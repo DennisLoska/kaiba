@@ -1,26 +1,23 @@
 # Scheduled Tasks
 
-Weekly unattended maintenance prompts for T3 Code `schedule_task`.
+Weekly unattended maintenance prompt for T3 Code `schedule_task`.
 
 ## Jobs
 
 | Job | Template | Mode | Primary output |
 | --- | --- | --- | --- |
-| Security Vulnerability Inspector | `jobs/security-inspector.md` | `pr-capable` | Small merged fix PR (Gemini 4 Neon + fresh Neon review) or `priority:critical`/`priority:high` GitHub issue |
-| Codestyle Inspector | `jobs/codestyle-inspector.md` | `pr-capable` | Small merged high-importance convergence PR or migration issue |
-| Garbage Collector | `jobs/garbage-collector.md` | `pr-capable` | Small merged high-impact cleanup PR, plus closed dead PRs and deleted merged branches |
-| Project Board Inspector | `jobs/project-board-inspector.md` | `issues-only` | Reconciled GitHub issues compared against default (`main`) branch (comments, labels, closes including deprecated/irrelevant) and one triage issue |
+| Chief Inspector | `jobs/chief-inspector.md` | `pr-capable` | 3-stage weekly sweep: parallel security/codestyle/GC codebase audit (optional <=5-file merged fix PR + PR/branch housekeeping), full parallel GitHub issue sweep & cleanup, and reconciled North Star backlog reprioritization |
 
 Every rendered prompt is `preamble.md` followed by the job body. The preamble holds the shared contract:
 
-- runs on **Gemini 4 Neon** (`antigravity/gemini-4-neon`);
+- runs on **Gemini 4 Neon** (`antigravity/gemini-4-neon`, `thought_level: "high"`), fanning out parallel read-only Antigravity subagents (`gemini-4-neon` / `gemini-helium`) for codebase and issue sweeps;
 - **standardized v6 `preflight:` YAML contract** executed before any discovery or edits;
-- **no `oneshot` harness**: implementation is done directly on Gemini 4 Neon, and code review is delegated to a fresh **Gemini 4 Neon** (`antigravity/gemini-4-neon`) reviewer via `delegate_task`;
+- **no `oneshot` harness or 3-seat `council`**: implementation is done directly on Gemini 4 Neon, and any code change is reviewed by a fresh **Gemini 4 Neon** (`antigravity/gemini-4-neon`, `thought_level: "high"`) reviewer via `delegate_task`;
 - **only critical and highly important findings** are fixed or ticketed (unimportant findings are ignored);
 - **small PR scope**: at most 1 PR per run, capped at 5 files, brought into a mergeable state (green CI + passing Gemini 4 Neon review) and merged;
 - GitHub issues in the project repo are always the project board and only tracker (Linear is retired; jobs never touch it);
 - dedupe through the `sched:<job-id>` GitHub issue label and the `sched/<job-id>/...` branch prefix;
-- the `outcome:` line.
+- the `housekeeping:` and `outcome:` lines.
 
 ## Preflight contract (v6)
 
@@ -66,31 +63,28 @@ Each file in `jobs/*.md` defines YAML front matter consumed by `render.sh`:
 ## Render and schedule
 
 ```sh
-scheduled-tasks/render.sh security-inspector acme scheduled-tasks/projects.example.tsv
+scheduled-tasks/render.sh chief-inspector acme scheduled-tasks/projects.example.tsv
 ```
 
 When using your local `scheduled-tasks/projects.tsv`, omit the third argument:
 
 ```sh
-scheduled-tasks/render.sh security-inspector <project>
+scheduled-tasks/render.sh chief-inspector <project>
 ```
 
 Pass the output as the `prompt` to T3 Code `schedule_task`, with these settings:
 
-- the project's `projectId` (create the scheduled task from an `antigravity/gemini-4-neon` session so T3 Code binds it to Gemini 4 Neon);
-- the target machine's `environmentId`;
-- `schedule: {type: "fixed_time", timeOfDay: "HH:MM", weekdays: [5]}`;
+- the project's `projectId` (create the scheduled task from an `antigravity/gemini-4-neon` `high` session so T3 Code binds it to Gemini 4 Neon High);
+- the target machine's `environmentId` (when targeting a linked environment);
+- `schedule: {type: "fixed_time", timeOfDay: "HH:MM", weekdays: [0]}` (Sunday night);
 - `bindToCurrentThread: false`, so each run gets its own thread.
 
-When you change a template, bump `version` in its front matter, re-render, and update the existing task by `scheduledTaskId` (or delete and recreate it from an `antigravity/gemini-4-neon` thread when changing the task's execution model). Do not leave duplicate tasks.
+When you change a template, bump `version` in its front matter, re-render, and update the existing task by `scheduledTaskId` (or delete and recreate it from an `antigravity/gemini-4-neon` `high` thread when changing the task's execution model). Do not leave duplicate tasks.
 
-## Default weekly slots (Fridays)
+## Default weekly slots (Sunday nights)
 
-Slots are staggered so runs do not compete for the same quota pools. The board inspector runs last, so it sees the tickets and PRs from the Friday runs.
+Slots are staggered by 30 minutes so runs do not collide on quota pools.
 
 | Job | project-a | project-b | project-c |
 | --- | --- | --- | --- |
-| security-inspector | 01:00 | 01:20 | 01:40 |
-| codestyle-inspector | 02:30 | 02:50 | 03:10 |
-| garbage-collector | 04:00 | 04:20 | 04:40 |
-| project-board-inspector | 06:00 | 06:20 | 06:40 |
+| chief-inspector | 22:00 | 22:30 | 23:00 |
