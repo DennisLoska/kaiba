@@ -380,7 +380,94 @@ check("F2: tiny/epic canonical state initialization and completion cleanup", tes
 check("F3: Epic Mode child coordinator-owned merging and gate propagation", test_f3_epic_child_merge_ownership_and_gates)
 check("F4: Epic Mode coordinator merge and deployment authorization guardrail", test_f4_epic_coordinator_merge_deploy_guardrail)
 
-# 8. No emdash (U+2014) anywhere in checked files
+# 8. Council Round 2 regression checks (F1-F3)
+def test_r2_f1_epic_gate3_wait_vs_auto_approve_cleanup():
+    epic = section(oneshot, "## Epic Mode")
+    require("or before Gate 3 confirmation" not in epic,
+            "Epic Mode Step 5 must not lump Gate 3 wait into auto-approve state removal")
+    contains_re(
+        epic,
+        r"auto-approve:\s*true.*without\s+explicit\s+merge/deploy\s+authorization.*"
+        r"remove\s+`?oneshot-state\.md`?.*runtime-resources/<run-id>/.*completed\s+run",
+        "Epic Mode Step 5 auto-approve Keep-PR-open completed cleanup (R2 F1)",
+    )
+    contains_re(
+        epic,
+        r"Interactive\s*\(non-`?auto-approve`?\)\s*run\s+awaiting\s+Gate\s*3\s+confirmation.*"
+        r"Preserve\s+`?oneshot-state\.md`?.*do\s+NOT\s+delete\s+state",
+        "Epic Mode Step 5 interactive Gate 3 wait preserves oneshot-state.md (R2 F1)",
+    )
+    contains_re(
+        epic,
+        r"awaiting\s+Gate\s*3\s+confirmation.*once\s+the\s+user\s+either\s+chooses\s+Keep\s+PRs\s+open\s+or\s+completes\s+the\s+authorized\s+merge",
+        "Epic Mode Step 5 defers state removal until Gate 3 resolves (R2 F1)",
+    )
+
+def test_r2_f2_epic_child_backlog_pr_lifecycle_and_thread():
+    epic = section(oneshot, "## Epic Mode")
+    state = section(oneshot, "## State Artifact")
+    contains_re(
+        epic,
+        r"epic_child:\s*<id>\s+ticket=<ref\|local>\s+thread=<id\|none>\s+sizing=<tiny\|scoped\|oneshot>",
+        "Epic Mode epic_child format includes thread=<id|none> (R2 F2)",
+    )
+    contains_re(
+        state,
+        r"epic_child:\s*<id>\s+ticket=<ref\|local>\s+thread=<id\|none>\s+sizing=<tiny\|scoped\|oneshot>",
+        "State Artifact epic_child format includes thread=<id|none> (R2 F2)",
+    )
+    contains_re(
+        epic,
+        r"after\s+each\s+child\s+PR\s+merges.*`?land`?\s+Part\s*4\s+backlog\s+filing.*"
+        r"##\s+Backlog.*`?backlog_tracker`?",
+        "Epic Mode Step 5 runs land Part 4 backlog filing after each child merge (R2 F2)",
+    )
+    contains_re(
+        epic,
+        r"backlog_tracker.*dedup.*AGENTS\.md",
+        "Epic Mode Step 5 child backlog filing honors dedup and AGENTS.md (R2 F2)",
+    )
+    contains_all(
+        epic,
+        ("link_pull_request", "link_pull_requests", "unwatch_pull_request"),
+        "Epic Mode Step 5 T3 Code PR linking/unwatching (R2 F2)",
+    )
+    contains_re(
+        epic,
+        r"unwatch_pull_request.*before\s+handback,\s+stopping,\s+or\s+asking\s+Gate\s*3",
+        "Epic Mode Step 5 unwatch_pull_request before handback/stop/Gate 3 (R2 F2)",
+    )
+
+def test_r2_f3_epic_coordinator_plan_approval_gate():
+    epic = section(oneshot, "## Epic Mode")
+    step2_match = re.search(r"^2\.\s.*?(?=^3\.\s)", epic, re.MULTILINE | re.DOTALL)
+    require(step2_match is not None, "Epic Mode missing Step 2 block")
+    step2 = step2_match.group(0)
+    contains_re(
+        step2,
+        r"Coordinator\s+epic-plan\s+approval\s+gate.*non-`?auto-approve`?.*"
+        r"dependency\s+order.*tiny.*scoped.*oneshot.*approval\s+before\s+launching\s+any\s+Step\s*3\s+child\s+thread",
+        "Epic Mode Step 2 coordinator epic-plan approval gate before Step 3 (R2 F3)",
+    )
+    contains_re(
+        step2,
+        r"skip\s+this\s+approval\s+wait\s+under\s+`?auto-approve:\s*true`?",
+        "Epic Mode Step 2 skips epic-plan approval wait under auto-approve: true (R2 F3)",
+    )
+    step3_match = re.search(r"^3\.\s.*?(?=^4\.\s)", epic, re.MULTILINE | re.DOTALL)
+    require(step3_match is not None, "Epic Mode missing Step 3 block")
+    step3 = step3_match.group(0)
+    contains_re(
+        step3,
+        r"approves.*Step\s*2.*auto-approve:\s*true.*Gate\s*1\s*/\s*2.*Gate\s*3.*Keep\s+PR\s+open",
+        "Epic Mode Step 3 propagates Gate 1/2 after Step 2 approval and locks Gate 3 (R2 F3)",
+    )
+
+check("R2 F1: Epic Mode Step 5 splits auto-approve completion from interactive Gate 3 wait", test_r2_f1_epic_gate3_wait_vs_auto_approve_cleanup)
+check("R2 F2: Epic Mode Step 5 child backlog filing, T3 PR lifecycle, and thread= tracking", test_r2_f2_epic_child_backlog_pr_lifecycle_and_thread)
+check("R2 F3: Epic Mode Step 2 coordinator epic-plan approval gate before Step 3", test_r2_f3_epic_coordinator_plan_approval_gate)
+
+# 9. No emdash (U+2014) anywhere in checked files
 def test_no_emdash():
     files = (
         "skills/oneshot/SKILL.md",
