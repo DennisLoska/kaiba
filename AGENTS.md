@@ -4,10 +4,10 @@
 
 ## Context Hygiene and Subagent Routing
 
-- Searches >1 file or 50+ lines use `scout` (read-only, `path:line` tables), never inline loops. Without `Grep`/`Glob` (Claude Code), use `rg`/`fd` via shell; bound output (`rg -n --max-count`), quiet/failure-only test reporters, no huge `cat` dumps.
+- Searches >1 file or 50+ lines use `scout` (read-only, `path:line` tables), never inline loops. Without `Grep`/`Glob`, use `rg`/`fd` via shell; bound output (`rg -n --max-count`), quiet/failure-only reporters, no large `cat` dumps.
 - TDD red and CI use `tester` (uncommitted failing tests, never prod code; compressed excerpts).
-- Main orchestrates; never writes code inline. `dispatch` sends fresh agents per task (`tester` first for tests, then `implementer`/`implementer-deep`). Group related edits into cohesive tasks, not micro-tasks. Children work directly; no subagents unless asked.
-- Route 1-2 file mechanical/CSS/copy/config/rename edits needing no test run to `patch` instead of `implementer`. Council/CI test-running fixers use `implementer`/`implementer-deep`.
+- Main orchestrates; never writes code inline. `dispatch` sends fresh agents per task (`tester` first, then `implementer`/`implementer-deep`). Group related edits into cohesive tasks. Children work directly; no subagents unless asked.
+- Route 1-2 file mechanical/CSS/copy/config/rename edits needing no tests to `patch`. Council/CI test-running fixers use `implementer`/`implementer-deep`.
 - Runtime cleanup: follow `verify`'s Runtime & Process Cleanup contract at verification exit and every finish/stop (`oneshot`/`land`); release only run-owned resources, never unrelated services.
 - Standalone: `oneshot` runs end-to-end when invoked; every skill/seat works standalone across T3 Code, Claude Code, Codex, Antigravity, OpenCode without `oneshot-state.md`.
 
@@ -19,15 +19,15 @@
 
 ## Provider Profiles
 
-- **Location:** `PROVIDERS.md` beside `HARNESS.md` in `<dest>`, bound via `install.sh --profile <name>`, `--profile-file <path>`, or `--providers <list>`. Skills read active `PROVIDERS.md` (source `providers/<profile>.md`).
-- **Role vocabulary:** required primaries (8): `scout`, `tester`, `implementer`, `implementer-deep`, `patch`, `reviewer-a` (captain), `reviewer-b` (`agents/*.md`), plus ad-hoc `task-reviewer`. Optional `reviewer-c`, `designer`, `planner` need primary iff mentioned. Captain ruling is ad-hoc; alternatives use `design`. Advisory (validated, optional, not rendered): `driver`, `compaction`.
-- **Columns:** `role | rung | provider | model | effort | family | privacy`. `rung`: `primary|fallback|last-resort`. `provider`: T3 Code instance id (standalone dispatches only its own). `model`: catalog id (`^[A-Za-z0-9][A-Za-z0-9._/-]*$`). `effort`: `<option-id>=<value>` <= `high`, or `-` for verified default <= `high` (council reviewer-a/b/c may use `xhigh`; `-` only in `effort` on dispatched rows, plus `provider`/`model`/`family` on advisory rows, never `rung`/`privacy`). `family`: lowercase (`^[a-z0-9][a-z0-9-]*$`; one across providers). `privacy`: `ok|trains`.
+- **Location:** `PROVIDERS.md` beside `HARNESS.md` in `<dest>`, via `install.sh --profile <name>`, `--profile-file <path>`, or `--providers <list>`. Skills read active `PROVIDERS.md` (`providers/<profile>.md`).
+- **Roles:** required primaries (8): `scout`, `tester`, `implementer`, `implementer-deep`, `patch`, `reviewer-a` (captain), `reviewer-b` (`agents/*.md`), ad-hoc `task-reviewer`. Optional `reviewer-c`, `designer`, `planner` need primary iff listed. Captain ruling is ad-hoc; alternatives use `design`. Advisory (validated, optional, unrendered): `driver`, `compaction`.
+- **Columns:** `role | rung | provider | model | effort | family | privacy`. `rung`: `primary|fallback|last-resort`. `provider`: T3 Code id (standalone uses own). `model`: `^[A-Za-z0-9][A-Za-z0-9._/-]*$`. `effort`: `<option-id>=<value>` <= `high`, or `-` for verified default <= `high` (council reviewer-a/b/c <= `xhigh`; `-` only in `effort` on dispatched rows, plus `provider`/`model`/`family` on advisory, never `rung`/`privacy`). `family`: `^[a-z0-9][a-z0-9-]*$` (one across providers). `privacy`: `ok|trains`.
 - **Optional sections** (default pool `<provider>/<model>`, no reserve):
-  - `## Quota pools`: `pool | provider | models | window | soft-cap | reserve`. `pool` (`^[a-z0-9][a-z0-9-]*$`, unique); `models` (`^[A-Za-z0-9*][A-Za-z0-9._/*-]*$`) globs `model`; `window` (`^[1-9][0-9]*(h|d|w|mo)$`, e.g. `5h`) is cooldown; `soft-cap` (`-` or positive int) caps dispatches before reserving for `reserve` (`-` or comma-separated roles).
+  - `## Quota pools`: `pool | provider | models | window | soft-cap | reserve`. `pool` (`^[a-z0-9][a-z0-9-]*$`, unique); `models` (`^[A-Za-z0-9*][A-Za-z0-9._/*-]*$`) globs `model`; `window` (`^[1-9][0-9]*(h|d|w|mo)$`) cooldown; `soft-cap` (`-` or positive int) caps dispatches before `reserve` (`-` or comma-separated roles).
   - `## Backup ladder`: `order | roles | provider | model | effort | family | privacy`; unique positive `order`; `roles` `*` or comma-separated dispatched roles.
   - `## Single-provider review`: `provider | model | effort | family | privacy`: council-only distinct models per provider, verified effort <= `xhigh`; no provider-count gate; never widen review allowlist.
-- **Validation (installer):** Outside fences, optional headings select tables, skip `## Project management`; other `## ` headings select roles. Invalid profiles fail before writes (exit 1): missing primary, duplicate primary council model, invalid role/pool/backup/single-provider rows (7/6/7/5 cells). Above-high effort reports `effort above high` except `xhigh` on reviewer-a/b/c, council-only backup (no wildcard/mixed roles), and single-provider rows; reject higher levels everywhere; verify `-` at runtime. Retired roles warn and are ignored. `--prune` keeps unmanaged `<dest>/state/`. `--profile`, `--profile-file`, `--providers` conflict (exit 2). Refresh reuses `# profile`, `# profile-file <abs path>`, `# providers <list>`, `# pm <value>`; missing profile-file exits 2 (`install.sh: profile file not found: <path>`); pre-profile installs keep `opencode-go`.
-- **Project management:** `install.sh --pm <auto|github|linear|jira|none>` (default `github`, invalid exits 2; no flag/`# pm` prompts TTY once) writes `backlog_tracker: <value>` and `issue_tracker: <value>` under trailing `## Project management` in installed `PROVIDERS.md`.
+- **Validation:** Outside fences, optional headings select tables, skip `## Project management`; other `## ` select roles. Invalid profiles fail before writes (exit 1): missing primary, duplicate primary council model, invalid role/pool/backup/single-provider rows (7/6/7/5 cells). Above-high effort reports `effort above high` except `xhigh` on reviewer-a/b/c, council-only backup (no wildcard/mixed), and single-provider rows; reject higher levels everywhere; verify `-` at runtime. Retired roles warn/ignored. `--prune` keeps `<dest>/state/`. `--profile`/`--profile-file`/`--providers` conflict (exit 2). Refresh reuses `# profile`, `# profile-file <abs path>`, `# providers <list>`, `# pm <value>`; missing profile-file exits 2 (`install.sh: profile file not found: <path>`); pre-profile installs keep `opencode-go`.
+- **Project management:** `install.sh --pm <auto|github|linear|jira|none>` (default `github`, invalid exits 2; no flag/`# pm` prompts TTY once) writes `backlog_tracker: <value>` and `issue_tracker: <value>` under `## Project management` in `PROVIDERS.md`.
 
 ## Dispatch Adapter
 
@@ -54,7 +54,7 @@ Walk each role's rungs in ladder order (`primary -> fallback -> last-resort`; op
 - **Failure classes:**
   - `exhausted` (HTTP 429, "weekly usage limit", "usage limit reached", "plan limit", "quota", "rate limit reached"): records ONLY that rung's resolved pool (an Antigravity 429 records only `antigravity-gemini`, an Opus 429 only `claude-code`); record every pool of that provider (same `retry_after`) only for account/organization-wide spend or billing cap across all models. Demote.
   - `unreachable` (unlisted in `orchestrator_capabilities`, disabled provider, `delegate_task` rejection, no adapter path): skip for session, announce, no ledger row.
-  - `transient` (HTTP 5xx, timeout, stream cut): retry once, then skip rung for this dispatch (no ledger row).
+  - `transient` (HTTP 5xx, timeout, stream cut): retry once, then skip rung (no ledger row).
   - `task failure` (bad output, failing tests): not a budget event; fix/debug caps apply.
   - Budget/eligibility skips cost no council rounds, budget guard or fix attempts.
 - **Soft cap & reserve:** once a pool's `soft_cap_counts` reaches its `soft-cap`, only `reserve` roles may use it this run.
@@ -82,17 +82,18 @@ Walk each role's rungs in ladder order (`primary -> fallback -> last-resort`; op
 
 ### Permission rules
 
-- Agent `permissions:` lists are last-match-wins.
-- Read-only seats deny `bash`/`shell` broadly, then allow narrow read-only commands: `scout` `git log`, `rg`, `fd`; `reviewer-a/b/c` `git diff`, `git log`, `git show`, `rg`, `fd` (denying secrets).
+- Agent `permissions:` are last-match-wins.
+- Read-only seats deny `bash`/`shell`, allowing narrow reads: `scout` `git log`, `rg`, `fd`; `reviewer-a/b/c` `git diff`, `git log`, `git show`, `rg`, `fd` (no secrets).
 - `implementer*`/`tester` allow `bash`/`shell` broadly, then deny destructive (`rm -r*`, `git clean`, `git push`, `pkill`, `killall`) and secret readers (`<cmd> *<secret>*`: `cat`, `head`, `tail`, `less`, `strings`, `xxd`, `sed`, `awk`, `base64`, `od`, `paste`, `printenv`, `env`).
-- `patch` denies `bash`/`shell` broadly; edits files only.
+- `patch` denies `bash`/`shell`; edits only.
 - All seats deny `.env`, `.env.*`, `.zshrc`, `.zsh_history`, `.ssh/*` (bare/nested) after broad read allow.
-- No seat commits/pushes on `main`/`master`: `implementer*`/`tester` check `git branch --show-current` at Step 0 and refuse there (`tester` never commits); test/commit/push fixers use `implementer*`.
+- No seat commits/pushes on `main`/`master`: `implementer*`/`tester` check `git branch --show-current` at Step 0 and refuse (`tester` never commits); test/commit/push fixers use `implementer*`.
 - Shell/git denies are best-effort, not a sandbox.
 
 ### Review contracts
 
 - Land reads the effective last `council_verdict` in `$(git rev-parse --git-dir)/info/oneshot-state.md`: accept `council_verdict: PASS` (`mode=nominal`, `mode=degraded`, `mode=captain`, `mode=single`) or `council_verdict: SKIPPED` (`mode=unavailable` with attempts/skips). Require `head=<sha>` matching local/remote HEAD (`--match-head-commit <sha>`), same-head reviews, zero unresolved accepted findings, green checks (only `T3` nominal allows no-tests). FAIL/stale/unknown/unresolved block. Standalone uses same evidence.
+- Verified non-critical `tiny` exemption: `intake_track: tiny` (or `sizing=tiny` Epic child) may merge without `council_verdict` only on exact HEAD with <=2 files, no new architectural surface, same-HEAD `risk_tier_audit:` `result=ok` (no critical surface), green actual checks/CI (no `no-tests`), matching HEAD, and zero unresolved FAIL/findings.
 - `no-tests` is `provisional: no-tests`, never green tests except `T3` nominal with no suite, green build/lint, and state `no-tests decision: proceed`. CI `BLOCKED_EXTERNAL`: see `make-ci-green` and `land`.
 - Test-running fixers: `implementer` (`implementer-deep` for hard clusters), never `patch`.
 
