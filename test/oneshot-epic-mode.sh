@@ -41,6 +41,13 @@ def section(text, heading):
     next_section = re.search(r"^## ", remaining, re.MULTILINE)
     return remaining[:next_section.start()] if next_section else remaining
 
+def subsection(text, heading):
+    match = re.search(rf"^{re.escape(heading)}\s*$", text, re.MULTILINE)
+    require(match is not None, f"missing heading {heading!r}")
+    remaining = text[match.end():]
+    next_section = re.search(r"^#{2,3} ", remaining, re.MULTILINE)
+    return remaining[:next_section.start()] if next_section else remaining
+
 def contains_all(text, needles, context):
     for needle in needles:
         require(needle in text, f"{context}: missing {needle!r}")
@@ -264,7 +271,116 @@ check("AGENTS.md size limits and Project management line", test_agents_alignment
 check("skills/land/SKILL.md Part 4 issue_tracker alignment", test_land_alignment)
 check("README.md intake sizing, Epic Mode, and --pm docs", test_readme_alignment)
 
-# 7. No emdash (U+2014) anywhere in checked files
+# 7. Council review regression checks (F1-F4)
+def test_f1_tiny_council_exemption():
+    land_rules = section(land, "## Rules")
+    contains_all(land_rules, (
+        "intake_track: tiny",
+        "sizing=tiny",
+        "<=2",
+        "risk_tier_audit:",
+        "result=ok",
+        "tests_status: green",
+        "no-tests",
+    ), "land Rules tiny council exemption (F1)")
+    contains_re(land_rules, r"exempt.*council_verdict",
+                "land Rules tiny exemption from council_verdict (F1)")
+    contains_re(land_rules, r"no\s+`?T3`?\s+critical\s+risk\s+surface",
+                "land Rules tiny no critical surface (F1)")
+    contains_re(land_rules, r"zero\s+unresolved.*(finding|FAIL)",
+                "land Rules tiny zero unresolved findings/FAIL (F1)")
+
+    agents_review = subsection(agents, "### Review contracts")
+    contains_all(agents_review, (
+        "intake_track: tiny",
+        "sizing=tiny",
+        "<=2 files",
+        "risk_tier_audit:",
+        "result=ok",
+        "no-tests",
+    ), "AGENTS.md Review contracts tiny exemption (F1)")
+    contains_re(agents_review, r"merge\s+without\s+`?council_verdict`?",
+                "AGENTS.md Review contracts merge without council_verdict (F1)")
+    contains_re(agents_review, r"no\s+critical\s+surface",
+                "AGENTS.md Review contracts no critical surface (F1)")
+    contains_re(agents_review, r"green\s+actual\s+checks",
+                "AGENTS.md Review contracts green actual checks (F1)")
+    contains_re(agents_review, r"zero\s+unresolved\s+FAIL/findings",
+                "AGENTS.md Review contracts zero unresolved FAIL/findings (F1)")
+
+def test_f2_tiny_epic_state_lifecycle():
+    p0 = section(oneshot, "## Phase 0: INTAKE SIZING & ROUTING")
+    epic = section(oneshot, "## Epic Mode")
+    state = section(oneshot, "## State Artifact")
+
+    for name, block in (("Phase 0", p0), ("State Artifact", state)):
+        contains_all(block, (
+            'mkdir -p "$(git rev-parse --git-dir)/info"',
+            "run_id:",
+            "dispatch_adapter",
+            "primary_rungs",
+            "intake_track:",
+            "intake_reason:",
+            "risk_tier_requested",
+            "risk_tier",
+            "risk_tier_audit:",
+            "oneshot-state.md",
+            "runtime-resources/<run-id>/",
+        ), f"{name} tiny/epic state bootstrap & cleanup (F2)")
+        contains_re(block, r"same-HEAD\s+diff.*risk_tier_audit:.*result=ok",
+                    f"{name} tiny same-HEAD diff risk_tier_audit result=ok (F2)")
+        contains_re(block, r"(remove|delete).*oneshot-state\.md.*runtime-resources/<run-id>/",
+                    f"{name} tiny/epic completion state & handle removal (F2)")
+
+    contains_all(epic, (
+        'mkdir -p "$(git rev-parse --git-dir)/info"',
+        "run_id:",
+        "dispatch_adapter",
+        "primary_rungs",
+        "risk_tier_requested",
+        "risk_tier",
+        "risk_tier_audit:",
+        "oneshot-state.md",
+        "runtime-resources/<run-id>/",
+    ), "Epic Mode state bootstrap & cleanup (F2)")
+    contains_re(epic, r"(remove|delete).*oneshot-state\.md.*runtime-resources/<run-id>/",
+                "Epic Mode completion state & handle removal (F2)")
+
+def test_f3_epic_child_merge_ownership_and_gates():
+    epic = section(oneshot, "## Epic Mode")
+    contains_all(epic, (
+        "coordinator-owned",
+        "auto-approve",
+        "Keep PR open",
+    ), "Epic Mode child merge ownership & gate propagation (F3)")
+    contains_re(epic, r"never\s+merge\s+directly\s+to\s+the\s+default\s+branch",
+                "Epic Mode children never merge directly to default (F3)")
+    contains_re(epic, r"Gate\s*1\s*/\s*2",
+                "Epic Mode child Gate 1/2 propagation (F3)")
+    contains_re(epic, r"Gate\s*3.*Keep\s+PR\s+open",
+                "Epic Mode child Gate 3 Keep PR open (F3)")
+    contains_re(epic, r"PR\s+URL.*head\s+SHA.*(verification|council)",
+                "Epic Mode child handback evidence (F3)")
+
+def test_f4_epic_coordinator_merge_deploy_guardrail():
+    epic = section(oneshot, "## Epic Mode")
+    contains_re(epic, r"Gate\s*3.*merge\s+authorization|explicit\s+user\s+merge\s+authorization",
+                "Epic Mode coordinator Gate 3 / explicit merge authorization (F4)")
+    contains_re(epic, r"(deployment|rollout).*(authorization|authorized)|gate.*(merge|deployment|rollout)",
+                "Epic Mode deployment/rollout gated on authorization (F4)")
+    contains_re(epic, r"auto-approve.*without\s+explicit\s+merge.*keep.*child\s+PRs\s+open",
+                "Epic Mode default auto-approve keeps child PRs open (F4)")
+    contains_re(epic, r"dependency\s+merge\s+order.*wait\s+for\s+user\s+merge",
+                "Epic Mode waits for user merge instruction (F4)")
+    contains_re(epic, r"sizing=tiny",
+                "Epic Mode authorized merge honors verified sizing=tiny exemption (F4)")
+
+check("F1: verified non-critical tiny council exemption in land and AGENTS.md", test_f1_tiny_council_exemption)
+check("F2: tiny/epic canonical state initialization and completion cleanup", test_f2_tiny_epic_state_lifecycle)
+check("F3: Epic Mode child coordinator-owned merging and gate propagation", test_f3_epic_child_merge_ownership_and_gates)
+check("F4: Epic Mode coordinator merge and deployment authorization guardrail", test_f4_epic_coordinator_merge_deploy_guardrail)
+
+# 8. No emdash (U+2014) anywhere in checked files
 def test_no_emdash():
     files = (
         "skills/oneshot/SKILL.md",
