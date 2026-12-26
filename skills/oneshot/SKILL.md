@@ -36,6 +36,18 @@ Before entering Phase 1 or spawning ANY subagent, complete all three bootstrap c
 3. **Forbid same-model inheritance:** Every subagent (`scout`, `tester`, `implementer`, `implementer-deep`, `patch`, `task-reviewer`, `designer`, `planner`, `design`, `reviewer-a`, `reviewer-b`, `reviewer-c`, captain ruling) MUST resolve its exact `<provider>/<model> (<effort>)` rung from `PROVIDERS.md` per `HARNESS.md` `## Dispatch Adapter`: seat dispatches (`scout`, `tester`, `implementer`, `implementer-deep`, `patch`, `reviewer-*`) carry `Role contract:` + `Rung:` (or `Rung:` only on autoloaded pinned seats), while `task-reviewer`, `designer`, `planner` and `design` carry `Rung:` only (no `Role contract:`, as they have no agent file). Spawning native `inherit`/same-model subagents across roles when `PROVIDERS.md` routes those roles to distinct providers or models is a hard protocol violation.
 </HARD-GATE>
 
+## Phase 0: INTAKE SIZING & ROUTING
+
+Before entering Phase 1, autonomously classify the request into one of three tracks:
+
+- **`tiny`:** 1-2 files, isolated config tweak, icon/asset copy, typo/copy fix, or trivial rename with no new architectural surface. Fast-track out of full `oneshot` (skipping the full `shape` spec doc, `plan` doc, multi-wave dispatch, and multi-round council ceremony) into a lightweight direct path on a feature branch: delegated edit (`patch` for 1-2 file mechanical/config/copy/rename edits needing no test run, or `tester` TDD red + `implementer` when behavior/tests apply) -> `verify` (deterministic checks and runtime cleanup) -> push/PR/CI (when configured) -> merge/land.
+- **`single-pr`:** cohesive feature, bugfix, or refactor landing in one PR -> run the standard single-PR `oneshot` Phases 1 -> 7 with Risk Tiers (`T1`/`T2`/`T3`).
+- **`epic`:** multi-surface or large task spanning >1 independent subsystem, a cross-app/cross-package migration, or multi-PR scope -> enter `## Epic Mode`.
+
+**Critical-surface guard & monotonic upgrade:** Any task touching a `T3` critical risk surface (authentication/authorization/permissions, secrets/credentials, payments/billing, irreversible migrations, or public release/high-impact boundaries) cannot fast-track as `tiny`; route it to `single-pr` at `T3` (or `epic` when multi-PR). Respect explicit higher-rigor user overrides and never downgrade critical surfaces to `tiny`. Intake routing is monotonic: if a `tiny` task grows beyond 2 files, reveals unexpected complexity, or crosses a critical surface mid-flight, upgrade immediately to `single-pr` (and escalate effective `risk_tier` to `T3` if a critical surface is touched).
+
+Announce the selected track at start (`Intake sizing: <tiny|single-pr|epic> - <reason>`) and persist `intake_track: <tiny|single-pr|epic>` and `intake_reason: <reason>` in `oneshot-state.md` once the feature branch/worktree (or epic coordinator state) is active.
+
 ## Pipeline Overview
 
 ```dot
@@ -43,6 +55,9 @@ digraph oneshot {
     rankdir=TB;
     node [shape=box, style=rounded];
 
+    phase0 [label="0 INTAKE SIZING\ntiny | single-pr | epic"];
+    tiny [label="TINY FAST-TRACK\nfeature branch -> patch/implementer\n-> verify -> PR/CI -> land"];
+    epic [label="EPIC MODE\ncoordinator -> worktree child threads\n-> serialized merges -> final verify"];
     shape [label="1 SHAPE\nshape skill"];
     plan [label="2 PLAN\nplan skill"];
     dispatch [label="3 DISPATCH\ndispatch skill + tdd"];
@@ -55,6 +70,9 @@ digraph oneshot {
     stop [label="STOP: user"];
     debug [label="debug skill"];
 
+    phase0 -> tiny [label="tiny (non-critical)"];
+    phase0 -> shape [label="single-pr"];
+    phase0 -> epic [label="epic"];
     shape -> plan -> dispatch -> verify -> pr -> ci -> council;
     council -> finish [label="tier-appropriate PASS"];
     council -> ruling [label="tier-blocking findings or FAIL"];
@@ -66,7 +84,37 @@ digraph oneshot {
 }
 ```
 
-Run phases sequentially 1 -> 7 in the main session. No skipping. Validate the prior phase artifact exists before entering the next phase. When a step says to invoke a skill via the `skill` tool and the current host has no `skill` tool, read `../<skill>/SKILL.md` relative to this skill's directory instead.
+Phase 0 routes requests to the `tiny` fast-track, standard `single-pr` Phases 1 -> 7, or `## Epic Mode`. For `single-pr`, run phases sequentially 1 -> 7 in the main session. No skipping. Validate the prior phase artifact exists before entering the next phase. When a step says to invoke a skill via the `skill` tool and the current host has no `skill` tool, read `../<skill>/SKILL.md` relative to this skill's directory instead.
+
+---
+
+## Epic Mode
+
+When Phase 0 classifies a task as `epic`, the main `oneshot` thread acts as coordinator for a multi-PR wave:
+
+1. **Map and decompose:** Map the affected codebase (dispatching `scout` whenever searching >1 file or 50+ lines) and decompose the request into bounded, mergeable child workstreams with explicit dependency order (independent parallel waves vs dependent follow-ups) and non-overlapping file/subsystem boundaries.
+2. **Autonomous epic and child tickets:** Autonomously decide whether to create a parent epic ticket and child tickets using `## Issue Tracker Strategy`. Create external tickets when the resolved tracker is not `none` and >=2 independent PRs/workstreams benefit from tracking; deduplicate against existing open issues first, reuse and link existing user-supplied tickets rather than duplicating, and honor repository `AGENTS.md` issue rules. When the resolved tracker is `none`, skip external ticket creation and track locally. Persist `epic_ticket: <ref|none>` and one `epic_child:` record per workstream in `oneshot-state.md`.
+3. **Isolated worktree child threads:** Launch one isolated worktree child thread per ready child ticket (respecting dependency order):
+   - In T3 Code: launch top-level isolated worktree child threads via `t3_thread_launch` with `workspaceStrategy` (independent work from `remote/<default>` with `startFromOrigin: true`, or the local default branch when no remote exists; dependent work from its required local base; never shell-create worktrees or include checkout setup commands in child prompts). These Epic Mode child threads are top-level worktree threads and remain distinct from `delegate_task` (`childThreadId` rules still forbid calling `create_threads`, `t3_thread_launch`, or `t3_thread_interrupt` on a `delegate_task` `childThreadId`).
+   - Outside T3 Code: use the host's equivalent isolated worktree thread/session launcher (or isolated git worktree sessions).
+4. **Child-sizing rule:** Do not force full `oneshot` onto every child ticket. Size each child ticket individually before launch:
+   - **Tiny / mechanical child** (1-2 files, non-critical): direct `patch` / direct implement -> `verify` -> PR.
+   - **Small / scoped child** (well-defined single-module change with clear acceptance criteria): lightweight direct implement (with TDD for behavior changes) -> `verify` -> PR + CI -> Council review, skipping redundant per-child `shape`/`plan`.
+   - **Meaty / complex or high-risk (`T3`) child:** assign full `oneshot` for complex, meaty, or high-risk (`T3`) work (at the appropriate risk tier) inside that child's isolated worktree thread.
+5. **Track, serialize merges, and finish:** Track child progress in `oneshot-state.md` (`epic_child: <id> ticket=<ref|local> sizing=<tiny|scoped|oneshot> status=<pending|running|pr-open|merged|blocked> pr=<url|none>`), unblock dependent waves as prerequisites land, and serialize merges to the default branch one PR at a time in dependency order. Require every child PR to satisfy same-HEAD verification, green CI when configured, and its required Council verdict before merging; rebase or update remaining dependent or overlapping child PRs after each merge before merging the next. Once the full wave has landed on the default branch, fetch/pull default, run final integrated verification (tests, build, and checks on the merged default branch), execute any required deployment/rollout/install step, update and close the parent epic ticket (if created), run `verify`'s final runtime cleanup gate, and report the epic summary.
+
+---
+
+## Issue Tracker Strategy
+
+Epic Mode uses a lightweight, provider-agnostic strategy pattern configured by `issue_tracker:` (falling back to `backlog_tracker:`, default `github`) under `## Project management` in `PROVIDERS.md` (bound via `install.sh --pm <auto|github|linear|jira|none>`). Honor repository `AGENTS.md` issue rules when present. Strictly no custom MCP server, API client, or SDK connector code is introduced.
+
+- **`github` (GitHub Issues):** Use the GitHub CLI (`gh issue list`, `gh issue create`, `gh issue edit`, `gh issue close`) to deduplicate, create, link, and close epic and child issues.
+- **`linear` (Linear):** Use the harness-exposed Linear MCP server (or Linear CLI if available) to create, link, and update epic/project issues and child tickets.
+- **`jira` (Jira / Atlassian):** Use the harness-exposed Jira/Atlassian MCP server (or Jira CLI if available) to create, link, and transition epic and child issues.
+- **`auto`:** Select the first available strategy in order: `github` (authenticated `gh` with repo issues enabled) -> `linear` (Linear MCP/CLI) -> `jira` (Jira/Atlassian MCP/CLI) -> `none`.
+- **`none`:** Skip external issue creation and track epic progress and child links locally in `oneshot-state.md` and PR bodies.
+- **Other trackers:** Any other configured tracker uses its provider CLI or MCP server exposed by the harness, falling back to local tracking if unavailable.
 
 ---
 
@@ -271,7 +319,9 @@ Apply `verify`'s final cleanup gate to every finish choice before reporting comp
 
 ## State Artifact
 
-**Lossless state updates:** Preserve all canonical keys in `$(git rev-parse --git-dir)/info/oneshot-state.md`: `dispatch_adapter`, `primary_rungs`, `run_id`, `phase`, `risk_tier_requested`, `risk_tier`, `risk_tier_escalation:`, `risk_tier_audit:`, `branch`, `pr_url`, `author_models`, `author_families`, `author_commits`, `tests_status`, `council_round`, `council_verdict`, `captain`, `backlog`, `soft_cap_counts`, `runtime_resource:`, and `runtime_cleanup:`. Preserve existing values unless the current event explicitly updates them, and preserve unknown keys, standing findings, `earliest_resume`, member attempts/skips, votes, rulings, backlog filing receipts and task lifecycle records. Use append for event history or read-merge-write for a keyed update, retaining unrelated content and the effective-last-verdict convention. Never overwrite the state artifact with a truncated summary. A council-only run creates missing state but merges with existing pipeline state; it never replaces routing or author history.
+**Lossless state updates:** Preserve all canonical keys in `$(git rev-parse --git-dir)/info/oneshot-state.md`: `dispatch_adapter`, `primary_rungs`, `run_id`, `phase`, `risk_tier_requested`, `risk_tier`, `risk_tier_escalation:`, `risk_tier_audit:`, `branch`, `pr_url`, `author_models`, `author_families`, `author_commits`, `tests_status`, `council_round`, `council_verdict`, `captain`, `backlog`, `soft_cap_counts`, `runtime_resource:`, `runtime_cleanup:`, `intake_track`, `intake_reason`, `epic_ticket`, and `epic_child:`. Preserve existing values unless the current event explicitly updates them, and preserve unknown keys, standing findings, `earliest_resume`, member attempts/skips, votes, rulings, backlog filing receipts and task lifecycle records. Use append for event history or read-merge-write for a keyed update, retaining unrelated content and the effective-last-verdict convention. Never overwrite the state artifact with a truncated summary. A council-only run creates missing state but merges with existing pipeline state; it never replaces routing or author history.
+
+**Intake & Epic records:** Persist `intake_track: <tiny|single-pr|epic>` and `intake_reason: <reason>` once state is initialized; in `## Epic Mode`, also persist `epic_ticket: <ref|none>` and `epic_child: <id> ticket=<ref|local> sizing=<tiny|scoped|oneshot> status=<pending|running|pr-open|merged|blocked> pr=<url|none>` records.
 
 **Risk Tier records:** Persist these exact state formats:
 - `risk_tier_requested: <T1|T2|T3>`

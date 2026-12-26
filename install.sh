@@ -38,9 +38,9 @@ options:
                        ${ANTIGRAVITY_CONFIG:-$HOME/.gemini/config} plus any T3 Code instances under
                        ${T3_USERDATA_DIR:-$HOME/.t3/userdata}/providers/antigravity/*/config, sharing
                        the standalone root's profile binding on refresh)
-  --pm TRACKER         backlog tracker for deferred council findings: github, auto, linear, jira, or none
+  --pm TRACKER         issue and backlog tracker for epic tickets and deferred council findings: github, auto, linear, jira, or none
                        (also --pm=TRACKER; default: previous binding, else a one-time prompt on a TTY,
-                       else github); rendered as backlog_tracker: in PROVIDERS.md
+                       else github); rendered as backlog_tracker: and issue_tracker: in PROVIDERS.md
   --verify             check installed target health (manifest, required files, instruction wiring,
                        and shared state) without modifying the destination
   --doctor             alias for --verify
@@ -2092,7 +2092,7 @@ staged_profile="$(mktemp "${TMPDIR:-/tmp}/harness-profile.XXXXXXXX")"
 cp -p "$PROFILE_FILE" "$staged_profile"
 # render_profile <file> <tracker>: the profile with any previous
 # "## Project management" section and trailing blank lines dropped, followed by
-# a fresh trailing section naming the backlog tracker.
+# a fresh trailing section naming the backlog and issue tracker.
 render_profile() {
   PM_VALUE="$2" awk '
     /^[[:space:]]*```/ { fenced = !fenced }
@@ -2109,6 +2109,7 @@ render_profile() {
       print "## Project management"
       print ""
       print "backlog_tracker: " ENVIRON["PM_VALUE"]
+      print "issue_tracker: " ENVIRON["PM_VALUE"]
     }
   ' "$1"
 }
