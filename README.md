@@ -49,6 +49,14 @@ Add `auto-approve` to the initial request to skip the three approval pauses. The
 
 If a model is unavailable, the harness tries eligible routes from the profile. It stops if a required worker has no route left. The council can proceed with one reviewer. If none are available, it records why review was skipped and requires checks to pass before merge.
 
+## Intake sizing and Epic Mode
+
+Before entering Phase 1, `oneshot` autonomously sizes each request into one of three tracks:
+
+- **`tiny`:** 1-2 file non-critical tweaks (config edits, icon/asset copies, typo fixes, trivial renames). Fast-tracks on a feature branch through `patch` or direct implementation, verification, PR/CI, and land, skipping full spec/plan/council ceremony. Critical risk surfaces never fast-track as `tiny`, and growing scope upgrades monotonically to `single-pr`.
+- **`single-pr`:** cohesive features, bugfixes, or refactors landing in one PR through Phases 1-7 with Risk Tiers.
+- **`epic`:** multi-surface or multi-PR work entering **Epic Mode**. The main thread acts as coordinator, decomposes work into non-overlapping child workstreams, optionally tracks parent/child tickets via the configured issue tracker, launches isolated worktree child threads sized individually (lightweight direct execution for tiny/scoped children, full `oneshot` only for complex or `T3` children), serializes merges to the default branch one PR at a time in dependency order, and runs final integrated verification before closing the epic.
+
 ## Risk Tiers
 
 Choose the amount of review ceremony by specifying a tier in your `oneshot` request. If you do not specify one, T2 standard is the default.
@@ -83,13 +91,13 @@ Rerun oneshot in the same worktree to resume. The selected tier and escalation h
 
 ## Project backlog
 
-The backlog tracker controls where deferred council findings and risk-tier auto-deferred task/council yellows become tickets after merge.
+The `--pm <tracker>` option configures both `issue_tracker:` (for Epic Mode parent and child tickets) and `backlog_tracker:` (for deferred council findings and risk-tier auto-deferred task/council yellows filed after merge) under `## Project management` in `PROVIDERS.md`.
 
 | Installer option | Choices | Default |
 | --- | --- | --- |
 | `--pm <tracker>` | `github`, `linear`, `jira`, `auto`, `none` | `github` |
 
-Backlog tracker (`--pm`) in `auto` mode tries GitHub via an authenticated `gh`, then Linear MCP, then Jira MCP. With `none`, deferred findings stay in the PR.
+Backlog tracker (`--pm`) in `auto` mode tries GitHub via an authenticated `gh`, then Linear MCP, then Jira MCP. With `none`, epic tracking stays local and deferred findings stay in the PR.
 
 ## Further reading
 

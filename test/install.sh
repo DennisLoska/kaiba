@@ -64,7 +64,7 @@ PINS
 
 # expected_profile <source> [tracker]: path of the PROVIDERS.md an install of
 # <source> renders: the source without trailing blank lines, then a trailing
-# "## Project management" section naming the backlog tracker (default github).
+# "## Project management" section naming backlog_tracker and issue_tracker (default github).
 expected_profile() {
   local src="$1" pm="${2:-github}" out
   out="$TMPROOT/expected-profile.$(printf '%s|%s' "$src" "$pm" | cksum | cut -d' ' -f1).md"
@@ -72,7 +72,7 @@ expected_profile() {
     { line[NR] = $0; if ($0 !~ /^[[:space:]]*$/) last = NR }
     END { for (i = 1; i <= last; i++) print line[i] }
   ' "$src" >"$out"
-  printf '\n## Project management\n\nbacklog_tracker: %s\n' "$pm" >>"$out"
+  printf '\n## Project management\n\nbacklog_tracker: %s\nissue_tracker: %s\n' "$pm" "$pm" >>"$out"
   printf '%s' "$out"
 }
 
@@ -3178,22 +3178,26 @@ OPENCODE_CONFIG="$TMPROOT/sp-pm-dest" "$INSTALL" --profile-file "$TMPROOT/sp.md"
 grep -qxF 'backlog_tracker: github' "$TMPROOT/sp-pm-dest/PROVIDERS.md" || fail "80c: the rendered tracker comes from the install, not the source file"
 pass "single-provider review rows are validated and ## Project management is ignored by the validator"
 
-# 80d. --pm records, renders and reuses the backlog tracker.
+# 80d. --pm records, renders and reuses the backlog and issue tracker.
 for pm_val in auto github linear jira none; do
   pm_dest="$TMPROOT/pm-$pm_val"
   OPENCODE_CONFIG="$pm_dest" "$INSTALL" --pm "$pm_val" </dev/null >"$TMPROOT/pm.out" 2>&1 || { cat "$TMPROOT/pm.out" >&2; fail "80d: --pm $pm_val exits 0"; }
   [ "$(sed -n '3p' "$pm_dest/.harness-manifest")" = "# pm $pm_val" ] || fail "80d: manifest line 3 records # pm $pm_val"
-  cmp -s "$(expected_profile "$ROOT/providers/tri.md" "$pm_val")" "$pm_dest/PROVIDERS.md" || fail "80d: PROVIDERS.md ends with backlog_tracker: $pm_val"
+  cmp -s "$(expected_profile "$ROOT/providers/tri.md" "$pm_val")" "$pm_dest/PROVIDERS.md" || fail "80d: PROVIDERS.md ends with backlog_tracker and issue_tracker: $pm_val"
+  grep -qxF "issue_tracker: $pm_val" "$pm_dest/PROVIDERS.md" || fail "80d: PROVIDERS.md renders issue_tracker: $pm_val"
 done
 OPENCODE_CONFIG="$TMPROOT/pm-linear" "$INSTALL" --force </dev/null >"$TMPROOT/pm-refresh.out" 2>&1 || fail "80d: refresh exits 0"
 grep -qxF '# pm linear' "$TMPROOT/pm-linear/.harness-manifest" || fail "80d: refresh without --pm reuses the recorded tracker"
 grep -qxF 'backlog_tracker: linear' "$TMPROOT/pm-linear/PROVIDERS.md" || fail "80d: refresh re-renders the recorded tracker"
+grep -qxF 'issue_tracker: linear' "$TMPROOT/pm-linear/PROVIDERS.md" || fail "80d: refresh preserves issue_tracker"
 OPENCODE_CONFIG="$TMPROOT/pm-linear" "$INSTALL" --force --pm=github </dev/null >"$TMPROOT/pm-switch.out" 2>&1 || fail "80d: --pm=github refresh exits 0"
 grep -qxF '# pm github' "$TMPROOT/pm-linear/.harness-manifest" || fail "80d: an explicit --pm replaces the recorded tracker"
+grep -qxF 'issue_tracker: github' "$TMPROOT/pm-linear/PROVIDERS.md" || fail "80d: --pm=github overrides issue_tracker"
 [ "$(grep -c '^## Project management$' "$TMPROOT/pm-linear/PROVIDERS.md")" -eq 1 ] || fail "80d: refresh renders exactly one ## Project management section"
 OPENCODE_CONFIG="$TMPROOT/pm-default" "$INSTALL" </dev/null >"$TMPROOT/pm-default.out" 2>&1 || fail "80d: default install exits 0"
 grep -qxF '# pm github' "$TMPROOT/pm-default/.harness-manifest" || fail "80d: non-interactive installs default to github"
 grep -qxF 'backlog_tracker: github' "$TMPROOT/pm-default/PROVIDERS.md" || fail "80d: a default install renders backlog_tracker: github"
+grep -qxF 'issue_tracker: github' "$TMPROOT/pm-default/PROVIDERS.md" || fail "80d: a default install renders issue_tracker: github"
 if grep -qF 'Backlog tracker [' "$TMPROOT/pm-default.out"; then fail "80d: non-interactive installs never prompt"; fi
 for pm_bad in trello GitHub ''; do
   rc=0
@@ -3213,8 +3217,10 @@ HOME="$PM_ALL_HOME" "$INSTALL" --target all --pm jira </dev/null >"$TMPROOT/pm-a
 for pm_root in .config/opencode .codex .gemini/config .claude; do
   grep -qxF '# pm jira' "$PM_ALL_HOME/$pm_root/.harness-manifest" || fail "80d: --target all forwards --pm to $pm_root"
   grep -qxF 'backlog_tracker: jira' "$PM_ALL_HOME/$pm_root/PROVIDERS.md" || fail "80d: $pm_root/PROVIDERS.md renders the tracker"
+  grep -qxF 'issue_tracker: jira' "$PM_ALL_HOME/$pm_root/PROVIDERS.md" || fail "80d: $pm_root/PROVIDERS.md renders issue_tracker"
 done
 grep -qxF 'backlog_tracker: jira' "$PM_ALL_HOME/.gemini/config/skills/_harness/PROVIDERS.md" || fail "80d: antigravity skills/_harness/PROVIDERS.md carries backlog_tracker"
+grep -qxF 'issue_tracker: jira' "$PM_ALL_HOME/.gemini/config/skills/_harness/PROVIDERS.md" || fail "80d: antigravity skills/_harness/PROVIDERS.md carries issue_tracker"
 HOME="$PM_ALL_HOME" "$INSTALL" --verify </dev/null >"$TMPROOT/pm-all-verify.out" 2>&1 || { cat "$TMPROOT/pm-all-verify.out" >&2; fail "80d: --verify accepts installs carrying ## Project management"; }
 if script -qec true /dev/null >/dev/null 2>&1; then
   PM_TTY_DEST="$TMPROOT/pm-tty"
