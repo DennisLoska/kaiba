@@ -113,13 +113,36 @@ for name, text in (
 contains(council, (
     "seat <seat> stuck in starting (>45s), demoted to <next>",
     "Never go back to sleep waiting for a wedged `starting` seat",
+    "On any sibling or CI wakeup",
+    "Seat lost",
+    "SKIPPED/unavailable",
 ), "council straggler announcement and no-sleep rule")
+require("On the first sibling or CI wakeup" not in council,
+        "council must check stragglers on any sibling or CI wakeup, not only the first")
+captain_ruling = section(council, "## Captain ruling")
+contains(captain_ruling, (
+    'mode: "wait"',
+    "timeoutMs: 45000",
+    "waitTimedOut: true",
+    'status == "starting"',
+    "task_cancel",
+    "unreachable",
+    "retain `FAIL`",
+), "captain ruling startup liveness")
 contains(dispatch, (
     "Never sleep forever on a wedged `starting` child",
-), "dispatch no-sleep rule")
+    "budget stop: <role>",
+    "Seat lost",
+    "SKIPPED/unavailable",
+    "retain `FAIL`",
+), "dispatch no-sleep and no-next-rung rules")
 contains(oneshot, (
     "No phase (`shape`/`plan` drafts, `dispatch`, `council`) may wait indefinitely on a `starting`/wedged child",
-), "oneshot phase startup liveness rule")
+    "budget stop: <role>",
+    "Seat lost",
+    "SKIPPED/unavailable",
+    "retain `FAIL`",
+), "oneshot phase startup liveness and no-next-rung rules")
 
 bootstrap = section(dispatch, "## Step 0: Routing Bootstrap")
 contains(bootstrap, ("delegate_task", "clientRequestId", "target",

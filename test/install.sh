@@ -795,13 +795,31 @@ mkdir -p "$FIXTURE/skills"
 cp "$ROOT/NOTICE" "$ROOT/LICENSE" "$FIXTURE/"
 printf 'fixture harness\n' >"$FIXTURE/AGENTS.md"
 awk '
+  /^[|] scout [|] primary [|]/ {
+    rows[++n] = "| scout | primary | opencode | opencode-go/scout-primary | variant=low | google | ok |"
+    next
+  }
+  /^[|] scout [|] last-resort [|]/ {
+    rows[++n] = "| scout | last-resort | opencode | opencode-go/scout-last | variant=high | openai | ok |"
+    next
+  }
   /^[|] (scout|implementer|implementer-deep|patch|tester|reviewer-a|reviewer-b|reviewer-c|task-reviewer) [|]/ { rows[++n] = $0; next }
   { print }
   END { for (i = n; i >= 1; i--) print rows[i] }
 ' "$ROOT/providers/opencode-go.md" >"$FIXTURE/providers/reordered.md"
 printf '| unknown-role | bogus | ignored |\n' >>"$FIXTURE/providers/reordered.md"
 OPENCODE_CONFIG="$TMPROOT/reordered-dest" "$FIXTURE/install.sh" --profile reordered >"$TMPROOT/reordered.out"
+awk '
+  /^model: / { next }
+  { print }
+  /^mode: subagent$/ { print "model: opencode-go/scout-primary#low" }
+' "$ROOT/agents/scout.md" >"$TMPROOT/reordered-scout.md"
+grep -qxF 'model: opencode-go/scout-primary#low' "$TMPROOT/reordered-dest/agents/scout.md" ||
+  fail "reordered ladder pins scout primary opencode rung with #variant"
+cmp -s "$TMPROOT/reordered-scout.md" "$TMPROOT/reordered-dest/agents/scout.md" ||
+  fail "reordered ladder: scout.md"
 for expected in "$TMPROOT/tri-agents/"*.md; do
+  [ "${expected##*/}" = "scout.md" ] && continue
   cmp -s "$expected" "$TMPROOT/reordered-dest/agents/${expected##*/}" || fail "reordered ladder: ${expected##*/}"
 done
 pass "native pins follow ladder order and parser ignores unknown roles"
@@ -1069,12 +1087,12 @@ rc=0
 OPENCODE_CONFIG="$TMPROOT/charset-valid-dest" "$FIXTURE/install.sh" --profile charset >"$TMPROOT/charset-valid.out" 2>&1 || rc=$?
 [ "$rc" -eq 0 ] || { cat "$TMPROOT/charset-valid.out" >&2; fail "camelCase provider id claudeAgent is accepted"; }
 for bad_provider in bad_id -x; do
-  cp "$CHARSET_BASE" "$FIXTURE/providers/charset.md"
+  grep -v '^| compaction | last-resort |' "$CHARSET_BASE" >"$FIXTURE/providers/charset.md"
   printf '| compaction | last-resort | %s | valid | - | google | ok |\n' "$bad_provider" >>"$FIXTURE/providers/charset.md"
   rc=0
   OPENCODE_CONFIG="$TMPROOT/charset-bad-dest" "$FIXTURE/install.sh" --profile charset >"$TMPROOT/charset-bad.out" 2>"$TMPROOT/charset-bad.err" || rc=$?
   [ "$rc" -eq 1 ] || { cat "$TMPROOT/charset-bad.err" >&2; fail "provider id $bad_provider exits 1"; }
-  grep -qF 'install.sh: profile charset invalid row: compaction last-resort: ' "$TMPROOT/charset-bad.err" || { cat "$TMPROOT/charset-bad.err" >&2; fail "provider id $bad_provider is reported as an invalid row"; }
+  grep -qxF 'install.sh: profile charset invalid row: compaction last-resort: invalid provider' "$TMPROOT/charset-bad.err" || { cat "$TMPROOT/charset-bad.err" >&2; fail "provider id $bad_provider reports invalid provider"; }
   [ ! -e "$TMPROOT/charset-bad-dest" ] || fail "provider id $bad_provider writes nothing"
 done
 pass "provider ids accept camelCase and reject underscore and leading-hyphen ids"
