@@ -52,11 +52,11 @@ while read -r seat pin; do
     /^mode: subagent$/ && pin != "-" { print "model: " pin }
   ' "$ROOT/agents/$seat.md" >"$TMPROOT/tri-agents/$seat.md"
 done <<'PINS'
-scout opencode-go/deepseek-v4.1-flash#low
+scout -
 implementer -
 implementer-deep -
-patch opencode-go/deepseek-v4.1-flash#medium
-tester opencode-go/deepseek-v4.1-flash#medium
+patch -
+tester -
 reviewer-a -
 reviewer-b -
 reviewer-c -
@@ -629,41 +629,30 @@ grep -q 'inside the source checkout' "$TMPROOT/case28.link-interior-dot.out" || 
 [ -z "$(ls -A "$DOT_HOME")" ] || fail "./ and interior /./ destinations create nothing in HOME"
 pass "./ and <symlink-to-src>/missing/./sub exit 1 and create nothing"
 
-# 38. default tri binding and native pins
+# 38. default tri binding and unpinned delegate-only OpenCode seats
 cmp -s "$(expected_profile "$ROOT/providers/tri.md")" "$DEST/PROVIDERS.md" || fail "default selects tri"
 grep -qx 'PROVIDERS.md' "$MANIFEST" || fail "manifest owns PROVIDERS.md"
 [ "$(sed -n '2p' "$MANIFEST")" = '# profile tri' ] || fail "manifest line 2 names tri"
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#low' "$DEST/agents/scout.md" || fail "tri scout pin"
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#medium' "$DEST/agents/tester.md" || fail "tri tester pin"
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#medium' "$DEST/agents/patch.md" || fail "tri patch pin"
 [ ! -e "$DEST/agents/reviewer-esc.md" ] || fail "tri installs no retired reviewer-esc seat"
-for seat in implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
+for seat in scout tester patch implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
   if grep -q '^model:' "$DEST/agents/$seat.md"; then
     fail "tri $seat has no native pin"
   fi
   grep -qxF "note: $seat has no opencode rung; dispatch it through delegate_task only" "$TMPROOT/case1.out" || fail "tri reports the $seat delegate-only seat"
 done
-pass "default tri profile, manifest metadata, Revision 3 native pins and delegate-only notes"
+pass "default tri profile, manifest metadata, unpinned seats and delegate-only notes"
 
-# 39. New OpenCode pins preserve insertion positions and complete source bodies
+# 39. opencode-go leaves all OpenCode seats unpinned with delegate-only notes
 LEGACY_DEST="$TMPROOT/legacy-install"
 OPENCODE_CONFIG="$LEGACY_DEST" "$INSTALL" --profile opencode-go >"$TMPROOT/legacy.out"
-while IFS="$(printf '\t')" read -r seat line model; do
-  installed="$LEGACY_DEST/agents/$seat.md"
-  [ "$seat" != scout ] || model="model: opencode-go/deepseek-v4.1-flash#low"
-  [ "$seat" != patch ] && [ "$seat" != tester ] || model="model: opencode-go/deepseek-v4.1-flash#medium"
-  [ "$(sed -n "${line}p" "$installed")" = "$model" ] || fail "historical pin position: $seat"
-  [ "$(grep -c '^model: ' "$installed")" -eq 1 ] || fail "one model line: $seat"
-  awk -v line="$line" 'NR != line' "$installed" >"$TMPROOT/without-pin"
-  cmp -s "$ROOT/agents/$seat.md" "$TMPROOT/without-pin" || fail "current source body: $seat"
-done <"$ROOT/test/fixtures/legacy-pins.txt"
 cmp -s "$(expected_profile "$ROOT/providers/opencode-go.md")" "$LEGACY_DEST/PROVIDERS.md" || fail "legacy profile is byte copied"
 [ "$(sed -n '2p' "$LEGACY_DEST/.harness-manifest")" = '# profile opencode-go' ] || fail "legacy metadata"
-for seat in implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
+for seat in scout tester patch implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
   cmp -s "$ROOT/agents/$seat.md" "$LEGACY_DEST/agents/$seat.md" || fail "opencode-go leaves the delegate-only $seat seat unpinned"
+  grep -qxF "note: $seat has no opencode rung; dispatch it through delegate_task only" "$TMPROOT/legacy.out" || fail "opencode-go reports the $seat delegate-only seat"
 done
 [ ! -e "$LEGACY_DEST/agents/reviewer-esc.md" ] || fail "opencode-go installs no retired reviewer-esc seat"
-pass "opencode-go preserves the scout, tester and patch pins and leaves delegate-only seats unpinned"
+pass "opencode-go leaves all OpenCode seats unpinned with delegate-only notes"
 
 # 40. both flag forms bind the same profile
 OPENCODE_CONFIG="$LEGACY_DEST" "$INSTALL" --force --profile=opencode-go >"$TMPROOT/equals.out"
@@ -806,13 +795,31 @@ mkdir -p "$FIXTURE/skills"
 cp "$ROOT/NOTICE" "$ROOT/LICENSE" "$FIXTURE/"
 printf 'fixture harness\n' >"$FIXTURE/AGENTS.md"
 awk '
+  /^[|] scout [|] primary [|]/ {
+    rows[++n] = "| scout | primary | opencode | opencode-go/scout-primary | variant=low | google | ok |"
+    next
+  }
+  /^[|] scout [|] last-resort [|]/ {
+    rows[++n] = "| scout | last-resort | opencode | opencode-go/scout-last | variant=high | openai | ok |"
+    next
+  }
   /^[|] (scout|implementer|implementer-deep|patch|tester|reviewer-a|reviewer-b|reviewer-c|task-reviewer) [|]/ { rows[++n] = $0; next }
   { print }
   END { for (i = n; i >= 1; i--) print rows[i] }
 ' "$ROOT/providers/opencode-go.md" >"$FIXTURE/providers/reordered.md"
 printf '| unknown-role | bogus | ignored |\n' >>"$FIXTURE/providers/reordered.md"
 OPENCODE_CONFIG="$TMPROOT/reordered-dest" "$FIXTURE/install.sh" --profile reordered >"$TMPROOT/reordered.out"
+awk '
+  /^model: / { next }
+  { print }
+  /^mode: subagent$/ { print "model: opencode-go/scout-primary#low" }
+' "$ROOT/agents/scout.md" >"$TMPROOT/reordered-scout.md"
+grep -qxF 'model: opencode-go/scout-primary#low' "$TMPROOT/reordered-dest/agents/scout.md" ||
+  fail "reordered ladder pins scout primary opencode rung with #variant"
+cmp -s "$TMPROOT/reordered-scout.md" "$TMPROOT/reordered-dest/agents/scout.md" ||
+  fail "reordered ladder: scout.md"
 for expected in "$TMPROOT/tri-agents/"*.md; do
+  [ "${expected##*/}" = "scout.md" ] && continue
   cmp -s "$expected" "$TMPROOT/reordered-dest/agents/${expected##*/}" || fail "reordered ladder: ${expected##*/}"
 done
 pass "native pins follow ladder order and parser ignores unknown roles"
@@ -868,7 +875,10 @@ FENCE
 OPENCODE_CONFIG="$TMPROOT/fenced-dest" "$FIXTURE/install.sh" --profile fenced >"$TMPROOT/fenced.out"
 pass "fenced routing examples are ignored"
 
-cp "$ROOT/providers/opencode-go.md" "$FIXTURE/providers/evil.md"
+awk '
+  /^[|] scout [|] primary [|]/ { print "| scout | primary | opencode | opencode-go/custom-scout-flash | variant=low | google | ok |"; next }
+  { print }
+' "$ROOT/providers/opencode-go.md" >"$FIXTURE/providers/evil.md"
 # Body text cannot supply a missing frontmatter insertion point.
 sed '/^mode: subagent$/d' "$ROOT/agents/scout.md" >"$FIXTURE/agents/scout.md"
 printf '\nmode: subagent\n' >>"$FIXTURE/agents/scout.md"
@@ -928,8 +938,11 @@ for legacy_kind in headerless premanifest; do
   fi
   OPENCODE_CONFIG="$OLD_DEST" "$INSTALL" --force >"$TMPROOT/old.out"
   [ "$(sed -n '2p' "$OLD_DEST/.harness-manifest")" = '# profile opencode-go' ] || fail "$legacy_kind metadata"
-  grep -qxF 'model: opencode-go/deepseek-v4.1-flash#low' "$OLD_DEST/agents/scout.md" || fail "$legacy_kind scout pin"
-  grep -qxF 'model: opencode-go/deepseek-v4.1-flash#medium' "$OLD_DEST/agents/tester.md" || fail "$legacy_kind tester pin"
+  for seat in scout tester patch; do
+    if grep -q '^model:' "$OLD_DEST/agents/$seat.md"; then
+      fail "$legacy_kind leaves $seat unpinned"
+    fi
+  done
   grep -qxF 'profile: opencode-go (previous install predates profiles)' "$TMPROOT/old.out" || fail "$legacy_kind announcement"
   pass "$legacy_kind preserves historical profile"
 done
@@ -1022,22 +1035,19 @@ grep -q 'invalid row: scout last-resort: invalid privacy' "$TMPROOT/profile-inva
 [ ! -e "$TMPROOT/profile-invalid-dest" ] || fail "an invalid profile file writes nothing"
 pass "--profile-file conflicts with --profile and shares named-profile validation"
 
-# 51. the default tri profile renders the Revision 3 native pins
+# 51. the default tri profile leaves all OpenCode seats unpinned
 PINS_DEST="$TMPROOT/rebalance-pins"
 rc=0
 OPENCODE_CONFIG="$PINS_DEST" "$INSTALL" >"$TMPROOT/pins.out" 2>&1 || rc=$?
 [ "$rc" -eq 0 ] || { cat "$TMPROOT/pins.out" >&2; fail "fresh tri install exits 0"; }
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#low' "$PINS_DEST/agents/scout.md" || fail "tri scout pin"
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#medium' "$PINS_DEST/agents/tester.md" || fail "tri tester pin"
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#medium' "$PINS_DEST/agents/patch.md" || fail "tri patch pin"
 [ ! -e "$PINS_DEST/agents/reviewer-esc.md" ] || fail "tri installs no retired reviewer-esc seat"
-for seat in implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
+for seat in scout tester patch implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
   if grep -q '^model:' "$PINS_DEST/agents/$seat.md"; then
     fail "tri $seat has no native pin"
   fi
   grep -qxF "note: $seat has no opencode rung; dispatch it through delegate_task only" "$TMPROOT/pins.out" || fail "tri reports the $seat delegate-only seat"
 done
-pass "default tri renders the Revision 3 native pins"
+pass "default tri leaves all OpenCode seats unpinned with delegate-only notes"
 
 # 52. quad installs cleanly with the camelCase Claude Code provider id
 QUAD_DEST="$TMPROOT/quad-install"
@@ -1046,10 +1056,8 @@ rc=0
 OPENCODE_CONFIG="$QUAD_DEST" "$INSTALL" --profile quad >"$TMPROOT/quad.out" 2>&1 || rc=$?
 [ "$rc" -eq 0 ] || { cat "$TMPROOT/quad.out" >&2; fail "quad install exits 0 (claudeAgent provider id accepted)"; }
 cmp -s "$(expected_profile "$ROOT/providers/quad.md")" "$QUAD_DEST/PROVIDERS.md" || fail "quad PROVIDERS.md is a byte copy of providers/quad.md"
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#low' "$QUAD_DEST/agents/scout.md" || fail "quad scout pin"
-grep -qxF 'model: opencode-go/deepseek-v4.1-flash#medium' "$QUAD_DEST/agents/tester.md" || fail "quad tester pin"
 [ ! -e "$QUAD_DEST/agents/reviewer-esc.md" ] || fail "quad installs no retired reviewer-esc seat"
-for seat in implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
+for seat in scout tester patch implementer implementer-deep reviewer-a reviewer-b reviewer-c; do
   if grep -q '^model:' "$QUAD_DEST/agents/$seat.md"; then
     fail "quad $seat has no native pin"
   fi
@@ -1079,12 +1087,12 @@ rc=0
 OPENCODE_CONFIG="$TMPROOT/charset-valid-dest" "$FIXTURE/install.sh" --profile charset >"$TMPROOT/charset-valid.out" 2>&1 || rc=$?
 [ "$rc" -eq 0 ] || { cat "$TMPROOT/charset-valid.out" >&2; fail "camelCase provider id claudeAgent is accepted"; }
 for bad_provider in bad_id -x; do
-  cp "$CHARSET_BASE" "$FIXTURE/providers/charset.md"
+  grep -v '^| compaction | last-resort |' "$CHARSET_BASE" >"$FIXTURE/providers/charset.md"
   printf '| compaction | last-resort | %s | valid | - | google | ok |\n' "$bad_provider" >>"$FIXTURE/providers/charset.md"
   rc=0
   OPENCODE_CONFIG="$TMPROOT/charset-bad-dest" "$FIXTURE/install.sh" --profile charset >"$TMPROOT/charset-bad.out" 2>"$TMPROOT/charset-bad.err" || rc=$?
   [ "$rc" -eq 1 ] || { cat "$TMPROOT/charset-bad.err" >&2; fail "provider id $bad_provider exits 1"; }
-  grep -qF 'install.sh: profile charset invalid row: compaction last-resort: ' "$TMPROOT/charset-bad.err" || { cat "$TMPROOT/charset-bad.err" >&2; fail "provider id $bad_provider is reported as an invalid row"; }
+  grep -qxF 'install.sh: profile charset invalid row: compaction last-resort: invalid provider' "$TMPROOT/charset-bad.err" || { cat "$TMPROOT/charset-bad.err" >&2; fail "provider id $bad_provider reports invalid provider"; }
   [ ! -e "$TMPROOT/charset-bad-dest" ] || fail "provider id $bad_provider writes nothing"
 done
 pass "provider ids accept camelCase and reject underscore and leading-hyphen ids"
@@ -2676,7 +2684,7 @@ profile_pool_of() {
 # assert_shared_model_pools <profile> <label>: Opus/Sonnet share claude-code;
 # Neon/Helium share antigravity-gemini.
 assert_shared_model_pools() {
-  for model in claude-opus-5-6 claude-sonnet-5-6; do
+  for model in claude-opus-5-6 claude-sonnet-5-6 claude-haiku-5-5; do
     [ "$(profile_pool_of "$1" claudeAgent "$model")" = claude-code ] ||
       fail "$2 Claude pool for $model"
   done
@@ -2814,7 +2822,7 @@ for non_oc_combo in antigravity,codex antigravity,claude claude,codex; do
   [ "$rc" -eq 0 ] || { cat "$TMPROOT/prov-install-$prov_case.out" >&2; fail "--providers $non_oc_combo exits 0 (got $rc)"; }
   [ -f "$prov_md" ] || fail "--providers $non_oc_combo installs PROVIDERS.md"
   grep -qxF "# providers $non_oc_combo" "$prov_home/.config/opencode/.harness-manifest" || fail "--providers $non_oc_combo records '# providers $non_oc_combo' in .harness-manifest"
-  grep -q '| scout | primary | opencode |' "$prov_md" || fail "--providers $non_oc_combo preserves cross-provider scout policy"
+  grep -q '| scout | primary | antigravity |' "$prov_md" || fail "--providers $non_oc_combo preserves cross-provider scout policy"
   prov_pool_independence "$prov_md" 0 >"$TMPROOT/prov-pools-$prov_case.out"
   if [ -s "$TMPROOT/prov-pools-$prov_case.out" ]; then
     cat "$TMPROOT/prov-pools-$prov_case.out" >&2
@@ -2867,9 +2875,9 @@ for sc_list in antigravity,claude,opencode claude,codex,opencode claude,opencode
   HOME="$prov_home" "$INSTALL" --providers "$sc_list" >"$TMPROOT/scout.out" 2>&1 || fail "scout composition $sc_list"
   prov_md="$prov_home/.config/opencode/PROVIDERS.md"
   for sc_row in \
-    '| scout | primary | opencode | opencode-go/deepseek-v4.1-flash | variant=low | deepseek | ok |' \
-    '| scout | last-resort | antigravity | gemini-helium | thought_level=low | google | ok |' \
-    '| scout | fallback | codex | gpt-6-luna | reasoningEffort=low | openai | ok |'; do
+    '| scout | primary | antigravity | gemini-helium | thought_level=low | google | ok |' \
+    '| scout | fallback | claudeAgent | claude-haiku-5-5 | effort=low | anthropic | ok |' \
+    '| scout | last-resort | codex | gpt-6-luna | reasoningEffort=low | openai | ok |'; do
     grep -qxF "$sc_row" "$prov_md" || fail "$sc_list missing $sc_row"
   done
   pass "--providers $sc_list preserves fixed scout policy"
@@ -2959,12 +2967,12 @@ for shipped_providers in "$ROOT/providers/tri.md" "$ROOT/providers/quad.md"; do
 done
 pass "shipped tri and quad tables carry no Pro models and no third-party models on opencode"
 
-# 78. Cybernetic quota resilience: opencode-go pool presence, multi-provider backup diversity,
+# 78. Cybernetic quota resilience: active three-pool model, multi-provider backup diversity,
 # and distinct primary families for council seats under 2-provider profiles.
-grep -qF '| opencode-go | opencode | * | 5h | - | - |' "$ROOT/providers/tri.md" || fail "tri carries opencode-go pool row"
-grep -qF '| opencode-go | opencode | * | 5h | - | - |' "$ROOT/providers/quad.md" || fail "quad carries opencode-go pool row"
-grep -qF '| opencode-go | opencode | * | 5h | - | - |' "$ROOT/providers/opencode-go.md" || fail "opencode-go carries opencode-go pool row"
 for profile in tri quad opencode-go; do
+  if grep -qF '| opencode-go |' "$ROOT/providers/$profile.md"; then
+    fail "$profile carries no opencode-go pool row"
+  fi
   if backup_ladder "$ROOT/providers/$profile.md" | grep -qE '^[|] [0-9]+ [|] ([*]|[^|]*(scout|tester|patch|implementer)[^|]*) [|]'; then
     fail "$profile must ship review-only backups"
   fi
@@ -3021,8 +3029,10 @@ awk -F '|' "$POOL_RESOLVE_AWK"'
 if backup_ladder "$oc_md" | grep -qF '| opencode |'; then fail "dynamic backups must be review-only"; fi
 awk '/^## Backup ladder/,0' "$oc_md" | grep -qF '| claudeAgent |' || fail "dynamic backup ladder carries claudeAgent"
 
-grep -qF '| opencode-go | opencode | * | 5h | - | - |' "$prov_oc_home/.config/opencode/PROVIDERS.md" || fail "dynamic profile with opencode carries opencode-go pool row"
-pass "cybernetic quota resilience: opencode-go pools, backup diversity, and dual-provider council seats"
+if grep -qF '| opencode-go |' "$prov_oc_home/.config/opencode/PROVIDERS.md"; then
+  fail "dynamic profile with opencode carries no opencode-go pool row"
+fi
+pass "cybernetic quota resilience: three active pools, backup diversity, and dual-provider council seats"
 
 # 79. Harness compliance: explicit routing, self-review, available-seat verdicts,
 # all-active-seat re-review, and same-head merge evidence with green checks.
@@ -3393,9 +3403,8 @@ check_council_profile() {
   if { profile_rows "$md" roles | grep -E '^(task-reviewer|reviewer-[abc])[|]'; cat "$TMPROOT/cp-backup.txt" "$TMPROOT/cp-single.txt"; } | grep -qE 'gpt-6\.(1|2)-(sol|astra)'; then fail "$label keeps retired GPT 6.1/6.2 models out of review rows"; fi
   if profile_rows "$md" roles | grep -vE '^(task-reviewer|reviewer-[abc])[|]' | grep -qE 'gpt-6\.(1|2)-(sol|astra)'; then fail "$label keeps retired GPT 6.1/6.2 models out of non-review rows"; fi
   profile_rows "$md" "Quota pools" | grep -vxF 'pool|provider|models|window|soft-cap|reserve' | grep -vxE '(-+\|)+-+' >"$TMPROOT/cp-pools.txt"
-  [ "$(wc -l <"$TMPROOT/cp-pools.txt")" -eq 4 ] || fail "$label carries four quota pools"
+  [ "$(wc -l <"$TMPROOT/cp-pools.txt")" -eq 3 ] || fail "$label carries three quota pools"
   for expected_pool in \
-    'opencode-go|opencode|*|5h|-|-' \
     'claude-code|claudeAgent|*|5h|-|-' \
     'antigravity-gemini|antigravity|gemini-*|5h|-|-' \
     'codex|codex|*|5h|-|-'; do
@@ -3433,17 +3442,18 @@ for shipped in quad tri opencode-go codex antigravity claude; do
       profile_rows "$shipped_md" roles | grep -qxF "$quad_spec" || fail "80e: providers/$shipped.md carries spec row $quad_spec"
     done
     for quad_cheap in \
-      'scout|primary|opencode|opencode-go/deepseek-v4.1-flash|variant=low|deepseek|ok' \
-      'scout|fallback|codex|gpt-6-luna|reasoningEffort=low|openai|ok' \
-      'scout|last-resort|antigravity|gemini-helium|thought_level=low|google|ok' \
-      'tester|primary|opencode|opencode-go/deepseek-v4.1-flash|variant=medium|deepseek|ok' \
-      'tester|fallback|codex|gpt-6-luna|reasoningEffort=medium|openai|ok' \
-      'tester|last-resort|antigravity|gemini-helium|thought_level=medium|google|ok' \
-      'patch|primary|opencode|opencode-go/deepseek-v4.1-flash|variant=medium|deepseek|ok' \
-      'patch|fallback|codex|gpt-6-luna|reasoningEffort=medium|openai|ok' \
-      'patch|last-resort|antigravity|gemini-helium|thought_level=medium|google|ok' \
+      'scout|primary|antigravity|gemini-helium|thought_level=low|google|ok' \
+      'scout|fallback|claudeAgent|claude-haiku-5-5|effort=low|anthropic|ok' \
+      'scout|last-resort|codex|gpt-6-luna|reasoningEffort=low|openai|ok' \
+      'tester|primary|antigravity|gemini-helium|thought_level=medium|google|ok' \
+      'tester|fallback|claudeAgent|claude-haiku-5-5|effort=medium|anthropic|ok' \
+      'tester|last-resort|codex|gpt-6-luna|reasoningEffort=medium|openai|ok' \
+      'patch|primary|antigravity|gemini-helium|thought_level=medium|google|ok' \
+      'patch|fallback|claudeAgent|claude-haiku-5-5|effort=medium|anthropic|ok' \
+      'patch|last-resort|codex|gpt-6-luna|reasoningEffort=medium|openai|ok' \
       'compaction|primary|antigravity|gemini-helium|thought_level=low|google|ok' \
-      'compaction|fallback|codex|gpt-6-luna|reasoningEffort=low|openai|ok'; do
+      'compaction|fallback|claudeAgent|claude-haiku-5-5|effort=low|anthropic|ok' \
+      'compaction|last-resort|codex|gpt-6-luna|reasoningEffort=low|openai|ok'; do
       profile_rows "$shipped_md" roles | grep -qxF "$quad_cheap" || fail "80e: providers/$shipped.md carries cheap seat row $quad_cheap"
     done
     awk -F '|' '

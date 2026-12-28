@@ -69,6 +69,80 @@ require("first of a same-model fan-out (`timeoutMs: 20000`" in path1,
         "Path 1 must stagger same-model fan-out for prompt-cache reuse")
 require("No scoped-file edits while shared-checkout reviewers run" in path1,
         "Path 1 must freeze shared review scope")
+contains(path1, (
+    "timeoutMs: 45000",
+    "waitTimedOut: true",
+    'status == "starting"',
+    "task_cancel",
+    "unreachable",
+    "demote",
+    "t3_thread_read",
+    'view: "activity"',
+    "limit: 5",
+    "startedAt: null",
+    ">45s",
+    "requestedAt",
+), "Path 1 startup liveness and sibling-wakeup straggler fallback")
+routing_rules = section(agents, "## Routing Rules")
+contains(routing_rules, (
+    "`unreachable`",
+    'status: "starting"',
+    ">45s",
+    "startedAt: null",
+), "Routing Rules unreachable startup hang")
+
+for name, text in (
+    ("dispatch", dispatch),
+    ("council", council),
+    ("oneshot", oneshot),
+):
+    contains(text, (
+        "timeoutMs: 45000",
+        "waitTimedOut: true",
+        'status == "starting"',
+        "task_cancel",
+        "unreachable",
+        "demote",
+        "t3_thread_read",
+        'view: "activity"',
+        "limit: 5",
+        "startedAt: null",
+        ">45s",
+        "requestedAt",
+    ), f"{name} startup liveness and sibling-wakeup straggler fallback")
+contains(council, (
+    "seat <seat> stuck in starting (>45s), demoted to <next>",
+    "Never go back to sleep waiting for a wedged `starting` seat",
+    "On any sibling or CI wakeup",
+    "Seat lost",
+    "SKIPPED/unavailable",
+), "council straggler announcement and no-sleep rule")
+require("On the first sibling or CI wakeup" not in council,
+        "council must check stragglers on any sibling or CI wakeup, not only the first")
+captain_ruling = section(council, "## Captain ruling")
+contains(captain_ruling, (
+    'mode: "wait"',
+    "timeoutMs: 45000",
+    "waitTimedOut: true",
+    'status == "starting"',
+    "task_cancel",
+    "unreachable",
+    "retain `FAIL`",
+), "captain ruling startup liveness")
+contains(dispatch, (
+    "Never sleep forever on a wedged `starting` child",
+    "budget stop: <role>",
+    "Seat lost",
+    "SKIPPED/unavailable",
+    "retain `FAIL`",
+), "dispatch no-sleep and no-next-rung rules")
+contains(oneshot, (
+    "No phase (`shape`/`plan` drafts, `dispatch`, `council`) may wait indefinitely on a `starting`/wedged child",
+    "budget stop: <role>",
+    "Seat lost",
+    "SKIPPED/unavailable",
+    "retain `FAIL`",
+), "oneshot phase startup liveness and no-next-rung rules")
 
 bootstrap = section(dispatch, "## Step 0: Routing Bootstrap")
 contains(bootstrap, ("delegate_task", "clientRequestId", "target",

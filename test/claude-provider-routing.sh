@@ -143,11 +143,11 @@ def audit_profile_policy(name, text):
     1. driver: Neon high -> Astra high -> Opus 5.6 high
     2. implementer: Neon high -> Sonnet 5.6 high -> Astra high
     3. deep/draft/task review: Opus 5.6 -> Astra -> Neon
-    4. scout/tester/patch: DeepSeek Flash high -> Luna -> Helium
+    4. scout/tester/patch/compaction: Helium -> Haiku 5.5 -> Luna
     5. Antigravity purity: no Anthropic-family or Claude routes/pools; thought_level keys only
     6. Two-seat council A/B with shared Astra fallback; no shipped reviewer-c rows
-    7. Exact four pools, six review-only backups, three single-provider recovery rows
-    8. Safe efforts <= high outside council; council-only xhigh; closed review models
+    7. Exact three pools, six review-only backups, three single-provider recovery rows
+    8. Safe efforts <= high outside council; council-only xhigh; closed review models; no opencode rungs
     """
     tables = parse_markdown_tables(text)
     roles = tables['roles_table']
@@ -188,8 +188,8 @@ def audit_profile_policy(name, text):
     O_MED = ('claudeAgent', 'claude-opus-5-6', 'effort=medium', 'anthropic')
     S = ('claudeAgent', 'claude-sonnet-5-6', 'effort=high', 'anthropic')
     S_MED = ('claudeAgent', 'claude-sonnet-5-6', 'effort=medium', 'anthropic')
-    def deepseek(level):
-        return ('opencode', 'opencode-go/deepseek-v4.1-flash', f'variant={level}', 'deepseek')
+    def haiku(level):
+        return ('claudeAgent', 'claude-haiku-5-5', f'effort={level}', 'anthropic')
     def luna(level):
         return ('codex', 'gpt-6-luna', f'reasoningEffort={level}', 'openai')
     def helium(level):
@@ -210,13 +210,13 @@ def audit_profile_policy(name, text):
     for draft_role in ('designer', 'planner'):
         expect_ladder(draft_role, [rung_tuple(r, row) for r, row in zip(('primary', 'fallback', 'last-resort'), (O, A, N))])
 
-    # 4. Scout / tester / patch ladders: DeepSeek -> Luna -> Helium.
+    # 4. Scout / tester / patch ladders: Helium -> Haiku 5.5 -> Luna.
     for role in ('scout', 'tester', 'patch'):
         level = 'low' if role == 'scout' else 'medium'
-        expect_ladder(role, [rung_tuple(r, row) for r, row in zip(('primary', 'fallback', 'last-resort'), (deepseek(level), luna(level), helium(level)))])
+        expect_ladder(role, [rung_tuple(r, row) for r, row in zip(('primary', 'fallback', 'last-resort'), (helium(level), haiku(level), luna(level)))])
 
-    # 5. Compaction ladder: Helium low -> Luna low.
-    expect_ladder('compaction', [rung_tuple(r, row) for r, row in zip(('primary', 'fallback'), (helium('low'), luna('low')))])
+    # 5. Compaction ladder: Helium low -> Haiku 5.5 low -> Luna low.
+    expect_ladder('compaction', [rung_tuple(r, row) for r, row in zip(('primary', 'fallback', 'last-resort'), (helium('low'), haiku('low'), luna('low')))])
 
     # 6. Task review ladder: Neon medium -> Sonnet 5.6 medium -> Astra medium.
     expect_ladder('task-reviewer', [rung_tuple(r, row) for r, row in zip(('primary', 'fallback', 'last-resort'), (N_MED, S_MED, A_MED))])
@@ -243,9 +243,8 @@ def audit_profile_policy(name, text):
             check('claude' not in pool['pool'].lower(), f"[{name}] antigravity has claude quota pool: {pool['line']}")
             check('claude' not in pool['models'].lower(), f"[{name}] antigravity quota pool carries claude models: {pool['line']}")
 
-    # Exact four shared-model quota pools.
+    # Exact three shared-model quota pools.
     expected_pools = [
-        ('opencode-go', 'opencode', '*', '5h', '-', '-'),
         ('claude-code', 'claudeAgent', '*', '5h', '-', '-'),
         ('antigravity-gemini', 'antigravity', 'gemini-*', '5h', '-', '-'),
         ('codex', 'codex', '*', '5h', '-', '-'),
@@ -260,8 +259,11 @@ def audit_profile_policy(name, text):
         return f'{provider}/{model}'
     check(pool_of('claudeAgent', 'claude-opus-5-6') == 'claude-code', f"[{name}] Opus 5.6 must resolve to claude-code")
     check(pool_of('claudeAgent', 'claude-sonnet-5-6') == 'claude-code', f"[{name}] Sonnet 5.6 must resolve to claude-code")
+    check(pool_of('claudeAgent', 'claude-haiku-5-5') == 'claude-code', f"[{name}] Haiku 5.5 must resolve to claude-code")
     check(pool_of('antigravity', 'gemini-4-neon') == 'antigravity-gemini', f"[{name}] Neon must resolve to antigravity-gemini")
     check(pool_of('antigravity', 'gemini-helium') == 'antigravity-gemini', f"[{name}] Helium must resolve to antigravity-gemini")
+    for r in all_rows:
+        check(r['provider'] != 'opencode', f"[{name}] shipped profile must not contain opencode rung: {r['line']}")
 
     # Backup ladder: exact six review-only rows, no operational or wildcard rows.
     expected_backups = [
