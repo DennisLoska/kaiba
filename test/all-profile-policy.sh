@@ -30,8 +30,8 @@ O_MED = ('claudeAgent', 'claude-opus-5-6', 'effort=medium', 'anthropic')
 S = ('claudeAgent', 'claude-sonnet-5-6', 'effort=high', 'anthropic')
 S_MED = ('claudeAgent', 'claude-sonnet-5-6', 'effort=medium', 'anthropic')
 
-def deepseek(level):
-    return ('opencode', 'opencode-go/deepseek-v4.1-flash', f'variant={level}', 'deepseek')
+def haiku(level):
+    return ('claudeAgent', 'claude-haiku-5-5', f'effort={level}', 'anthropic')
 
 def luna(level):
     return ('codex', 'gpt-6-luna', f'reasoningEffort={level}', 'openai')
@@ -47,15 +47,15 @@ EXPECTED = {
     'driver': [N_MED, A_MED, O_MED],
     'designer': [O, A, N],
     'planner': [O, A, N],
-    'scout': [deepseek('low'), luna('low'), helium('low')],
+    'scout': [helium('low'), haiku('low'), luna('low')],
     'implementer': [N, S, A],
     'implementer-deep': [O, A, N],
-    'tester': [deepseek('medium'), luna('medium'), helium('medium')],
-    'patch': [deepseek('medium'), luna('medium'), helium('medium')],
+    'tester': [helium('medium'), haiku('medium'), luna('medium')],
+    'patch': [helium('medium'), haiku('medium'), luna('medium')],
     'task-reviewer': [N_MED, S_MED, A_MED],
     'reviewer-a': [council(O), council(A)],
     'reviewer-b': [council(N), council(A)],
-    'compaction': [helium('low'), luna('low')],
+    'compaction': [helium('low'), haiku('low'), luna('low')],
 }
 EXPECTED_BACKUPS = [
     ('1', 'task-reviewer', *N_MED, 'ok'),
@@ -67,7 +67,6 @@ EXPECTED_BACKUPS = [
 ]
 EXPECTED_SINGLE = [(*council(r), 'ok') for r in (O, A, N)]
 EXPECTED_POOLS = [
-    ('opencode-go', 'opencode', '*', '5h', '-', '-'),
     ('claude-code', 'claudeAgent', '*', '5h', '-', '-'),
     ('antigravity-gemini', 'antigravity', 'gemini-*', '5h', '-', '-'),
     ('codex', 'codex', '*', '5h', '-', '-'),
@@ -282,16 +281,15 @@ def validate_profile_policy(name, text):
     assert not [r for r in roles_table if r['role'] == 'reviewer-c'], (
         f"[{name}] shipped profile must not configure reviewer-c"
     )
-    # All OpenCode routes only fast Flash models.
+    # Shipped profiles have no opencode rungs.
     for row in all_rows:
-        if row['provider'] == 'opencode':
-            bm = row['base_model'].lower()
-            assert 'flash' in bm, (
-                f"[{name}] opencode route must be fast flash model, got: {row['line']}"
-            )
-            assert 'pro' not in bm and '72b' not in bm and 'r1' not in bm and 'spark' not in bm, (
-                f"[{name}] opencode route has pro/nonflash/large model: {row['line']}"
-            )
+        assert row['provider'] != 'opencode', (
+            f"[{name}] shipped profile must not contain opencode rung: {row['line']}"
+        )
+    # claude-haiku-5-5 is never review-eligible.
+    assert 'claude-haiku-5-5' not in ALLOWED_REVIEW_MODELS and 'claude-haiku-5-5' not in TASK_MODELS, (
+        f"[{name}] claude-haiku-5-5 must never be review-eligible"
+    )
 
 # Audit every self-contained shipped policy before exercising generated bindings.
 shipped_order = ['quad.md', 'tri.md', 'antigravity.md', 'claude.md', 'codex.md', 'opencode-go.md']

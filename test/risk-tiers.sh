@@ -792,27 +792,27 @@ ordered(table_row(roles_doc, 'implementer'),
 
 for role in ('scout', 'tester', 'patch'):
     ordered(table_row(roles_doc, role),
-            ('Deepseek', 'Luna', 'Gemini Helium'))
+            ('Gemini Helium', 'Haiku 5.5', 'Luna'))
 
 ordered(table_row(roles_doc, 'reviewer-a'), ('Opus 5.6', 'GPT 6.3 Astra'))
 ordered(table_row(roles_doc, 'reviewer-b'), ('Gemini 4 Neon', 'GPT 6.3 Astra'))
-ordered(table_row(roles_doc, 'compaction'), ('Gemini Helium', 'Luna'))
+ordered(table_row(roles_doc, 'compaction'), ('Gemini Helium', 'Haiku 5.5', 'Luna'))
 require('| `reviewer-c`' not in roles_doc, 'shipped role table configures C')
 
 skill_terms = {
     'codebase-design': ('designer', 'Opus 5.6', 'GPT 6.3 Astra', 'Neon'),
     'council': ('Opus 5.6', 'Gemini 4 Neon', 'GPT 6.3 Astra', 'xhigh'),
-    'debug': ('Deepseek', 'Neon', 'Opus 5.6'),
-    'dispatch': ('Deepseek', 'Neon', 'deep → Opus 5.6',
+    'debug': ('Gemini Helium', 'Neon', 'Opus 5.6'),
+    'dispatch': ('Gemini Helium', 'Neon', 'deep → Opus 5.6',
                  '`task-reviewer` → Gemini 4 Neon', 'Sonnet 5.6', 'GPT 6.3 Astra'),
     'domain-modeling': ('designer', 'Opus 5.6', 'GPT 6.3 Astra', 'Neon'),
-    'land': ('tester', 'Deepseek'),
+    'land': ('tester', 'Gemini Helium'),
     'make-ci-green': ('tester', 'Neon', 'Opus 5.6'),
     'oneshot': ('driver', 'owning skills'),
     'plan': ('planner', 'Opus 5.6', 'GPT 6.3 Astra', 'Neon'),
     'shape': ('designer', 'Opus 5.6', 'GPT 6.3 Astra', 'Neon'),
     'tdd': ('tester', 'Neon', 'deep → Opus 5.6'),
-    'verify': ('tester', 'Deepseek', 'debug'),
+    'verify': ('tester', 'Gemini Helium', 'debug'),
 }
 for skill, terms in skill_terms.items():
     contains(table_row(skills_doc, skill), terms, f'{skill} routing')

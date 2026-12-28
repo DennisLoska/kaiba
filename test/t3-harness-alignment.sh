@@ -69,6 +69,57 @@ require("first of a same-model fan-out (`timeoutMs: 20000`" in path1,
         "Path 1 must stagger same-model fan-out for prompt-cache reuse")
 require("No scoped-file edits while shared-checkout reviewers run" in path1,
         "Path 1 must freeze shared review scope")
+contains(path1, (
+    "timeoutMs: 45000",
+    "waitTimedOut: true",
+    'status == "starting"',
+    "task_cancel",
+    "unreachable",
+    "demote",
+    "t3_thread_read",
+    'view: "activity"',
+    "limit: 5",
+    "startedAt: null",
+    ">45s",
+    "requestedAt",
+), "Path 1 startup liveness and sibling-wakeup straggler fallback")
+routing_rules = section(agents, "## Routing Rules")
+contains(routing_rules, (
+    "`unreachable`",
+    'status: "starting"',
+    ">45s",
+    "startedAt: null",
+), "Routing Rules unreachable startup hang")
+
+for name, text in (
+    ("dispatch", dispatch),
+    ("council", council),
+    ("oneshot", oneshot),
+):
+    contains(text, (
+        "timeoutMs: 45000",
+        "waitTimedOut: true",
+        'status == "starting"',
+        "task_cancel",
+        "unreachable",
+        "demote",
+        "t3_thread_read",
+        'view: "activity"',
+        "limit: 5",
+        "startedAt: null",
+        ">45s",
+        "requestedAt",
+    ), f"{name} startup liveness and sibling-wakeup straggler fallback")
+contains(council, (
+    "seat <seat> stuck in starting (>45s), demoted to <next>",
+    "Never go back to sleep waiting for a wedged `starting` seat",
+), "council straggler announcement and no-sleep rule")
+contains(dispatch, (
+    "Never sleep forever on a wedged `starting` child",
+), "dispatch no-sleep rule")
+contains(oneshot, (
+    "No phase (`shape`/`plan` drafts, `dispatch`, `council`) may wait indefinitely on a `starting`/wedged child",
+), "oneshot phase startup liveness rule")
 
 bootstrap = section(dispatch, "## Step 0: Routing Bootstrap")
 contains(bootstrap, ("delegate_task", "clientRequestId", "target",
