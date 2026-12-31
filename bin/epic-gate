@@ -1224,6 +1224,101 @@ def gh_api_json(
         ) from exc
 
 
+GREEN_CONCLUSIONS = frozenset(("success", "neutral", "skipped"))
+
+
+def gh_api_items(
+    endpoint: str,
+    key: Optional[str] = None,
+    *,
+    allow_404: bool = False,
+    allow_bare_list: bool = False,
+) -> list[dict[str, Any]]:
+    """Fetch a paginated GitHub endpoint and extract items (envelope[key] or list of dicts)."""
+    pages = gh_api_json(endpoint, paginate=True, allow_404=allow_404)
+    if isinstance(pages, dict):
+        pages = [pages]
+    if not isinstance(pages, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for page in pages:
+        if key is None:
+            if isinstance(page, list):
+                items.extend(x for x in page if isinstance(x, dict))
+            elif isinstance(page, dict):
+                items.append(page)
+        elif isinstance(page, dict) and isinstance(page.get(key), list):
+            items.extend(page[key])
+        elif allow_bare_list and isinstance(page, list):
+            items.extend(page)
+    return items
+
+
+def active_workflows(repo: str, *, allow_404: bool = False) -> list[dict[str, Any]]:
+    """Return active non-dynamic GitHub Actions workflows for repo."""
+    workflows = gh_api_items(f"repos/{repo}/actions/workflows", "workflows", allow_404=allow_404)
+    return [
+        w
+        for w in workflows
+        if w.get("state") == "active" and not str(w.get("path") or "").startswith("dynamic/")
+    ]
+
+
+def fetch_commit_ci(
+    repo: str,
+    sha: str,
+    *,
+    allow_404: bool = False,
+    allow_bare_check_runs: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetch paginated check-runs then commit statuses for a commit SHA."""
+    check_runs = gh_api_items(
+        f"repos/{repo}/commits/{sha}/check-runs",
+        "check_runs",
+        allow_404=allow_404,
+        allow_bare_list=allow_bare_check_runs,
+    )
+    statuses = gh_api_items(
+        f"repos/{repo}/commits/{sha}/status",
+        "statuses",
+        allow_404=allow_404,
+    )
+    return check_runs, statuses
+
+
+def _iter_ci_outcomes(
+    check_runs: list[dict[str, Any]], statuses: list[dict[str, Any]]
+) -> Any:
+    for cr in check_runs:
+        cstatus, cconc = cr.get("status"), cr.get("conclusion")
+        if cstatus != "completed" or cconc not in GREEN_CONCLUSIONS:
+            yield cstatus != "completed", f"{cr.get('name', 'check-run')}({cstatus}/{cconc})"
+    for st in statuses:
+        sstate = st.get("state")
+        if sstate != "success":
+            yield sstate == "pending", f"{st.get('context', 'status')}({sstate})"
+
+
+def evaluate_ci(
+    check_runs: list[dict[str, Any]],
+    statuses: list[dict[str, Any]],
+    *,
+    stop_on_fail: bool = False,
+) -> tuple[str, list[str]]:
+    """Return (ci_state, bad_labels) across check-runs and commit statuses."""
+    state = "passed"
+    bad: list[str] = []
+    for is_pending, label in _iter_ci_outcomes(check_runs, statuses):
+        if is_pending:
+            state = "pending" if state == "passed" else state
+        elif stop_on_fail:
+            return "failed", bad
+        else:
+            state = "failed"
+        bad.append(label)
+    return state, bad
+
+
 # ---------------------------------------------------------------------------
 # Command 1: event emit
 # ---------------------------------------------------------------------------
@@ -2024,101 +2119,35 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
         problem = f"PR #{args.pr} body is missing a non-empty Verification/Evidence section"
     log.check("evidence_section", problem, "verification/evidence section present")
 
-    checks, errors = log.checks, log.errors
     # 4. Paginated CI check-runs and commit statuses
     if head_mismatch:
         # Do not query commit-SHA endpoints for an unpushed/mismatched SHA (avoids 422 -> exit 6).
-        checks.append(
-            {
-                "name": "ci_checks",
-                "status": "skip",
-                "detail": "skipped due to remote HEAD mismatch",
-            }
-        )
+        log.skip("ci_checks", "skipped due to remote HEAD mismatch")
     else:
-        cr_pages = gh_api_json(
-            f"repos/{repo}/commits/{args.head}/check-runs", paginate=True
-        )
-        check_runs: list[dict[str, Any]] = []
-        if isinstance(cr_pages, dict):
-            cr_pages = [cr_pages]
-        if isinstance(cr_pages, list):
-            for page in cr_pages:
-                if isinstance(page, dict) and isinstance(page.get("check_runs"), list):
-                    check_runs.extend(page["check_runs"])
-                elif isinstance(page, list):
-                    check_runs.extend(page)
-
-        status_pages = gh_api_json(
-            f"repos/{repo}/commits/{args.head}/status", paginate=True
-        )
-        statuses: list[dict[str, Any]] = []
-        if isinstance(status_pages, dict):
-            status_pages = [status_pages]
-        if isinstance(status_pages, list):
-            for page in status_pages:
-                if isinstance(page, dict) and isinstance(page.get("statuses"), list):
-                    statuses.extend(page["statuses"])
-
+        check_runs, statuses = fetch_commit_ci(repo, args.head, allow_bare_check_runs=True)
         total_ci = len(check_runs) + len(statuses)
-        if total_ci == 0:
-            if not args.allow_zero_ci:
-                msg = "zero CI checks reported; pass --allow-zero-ci only for zero-workflow repos"
-                checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
-                errors.append(msg)
-            else:
-                wf_pages = gh_api_json(f"repos/{repo}/actions/workflows", paginate=True)
-                workflows: list[dict[str, Any]] = []
-                if isinstance(wf_pages, dict):
-                    wf_pages = [wf_pages]
-                if isinstance(wf_pages, list):
-                    for page in wf_pages:
-                        if isinstance(page, dict) and isinstance(page.get("workflows"), list):
-                            workflows.extend(page["workflows"])
-                active_wfs = [
-                    w
-                    for w in workflows
-                    if w.get("state") == "active"
-                    and not str(w.get("path") or "").startswith("dynamic/")
-                ]
-                if not active_wfs:
-                    checks.append(
-                        {
-                            "name": "ci_checks",
-                            "status": "pass",
-                            "detail": "zero active workflows confirmed via API (--allow-zero-ci)",
-                        }
-                    )
-                else:
-                    names = ", ".join(str(w.get("name", w.get("path", "?"))) for w in active_wfs)
-                    msg = f"--allow-zero-ci rejected: repo has active workflow(s): {names}"
-                    checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
-                    errors.append(msg)
+        if total_ci == 0 and not args.allow_zero_ci:
+            log.fail(
+                "ci_checks",
+                "zero CI checks reported; pass --allow-zero-ci only for zero-workflow repos",
+            )
+        elif total_ci == 0:
+            active_wfs = active_workflows(repo)
+            names = ", ".join(str(w.get("name", w.get("path", "?"))) for w in active_wfs)
+            problem = (
+                f"--allow-zero-ci rejected: repo has active workflow(s): {names}"
+                if active_wfs
+                else None
+            )
+            log.check(
+                "ci_checks",
+                problem,
+                "zero active workflows confirmed via API (--allow-zero-ci)",
+            )
         else:
-            bad_ci: list[str] = []
-            for cr in check_runs:
-                cstatus = cr.get("status")
-                cconc = cr.get("conclusion")
-                cname = cr.get("name", "check-run")
-                if cstatus != "completed" or cconc not in ("success", "neutral", "skipped"):
-                    bad_ci.append(f"{cname}({cstatus}/{cconc})")
-            for st in statuses:
-                sstate = st.get("state")
-                sctx = st.get("context", "status")
-                if sstate != "success":
-                    bad_ci.append(f"{sctx}({sstate})")
-            if not bad_ci:
-                checks.append(
-                    {
-                        "name": "ci_checks",
-                        "status": "pass",
-                        "detail": f"all {total_ci} check(s) green",
-                    }
-                )
-            else:
-                msg = f"failing/pending CI checks: {', '.join(bad_ci)}"
-                checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
-                errors.append(msg)
+            _, bad_ci = evaluate_ci(check_runs, statuses)
+            problem = f"failing/pending CI checks: {', '.join(bad_ci)}" if bad_ci else None
+            log.check("ci_checks", problem, f"all {total_ci} check(s) green")
 
     # 5. Live repo-release lease held by composite holder (owner, epic_id)
     holder = ("repo-release", repo, args.owner, args.epic)
@@ -2788,6 +2817,34 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
 # Command 10: import-github
 # ---------------------------------------------------------------------------
 
+EPOCH_ISO = "1970-01-01T00:00:00Z"
+GH_REPO_PART = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
+WAVE_TITLE_RE = re.compile(r"^Wave\s+(\d+)\b", re.IGNORECASE)
+CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$")
+MD_ISSUE_URL_RE = re.compile(
+    rf"\[([^\]]+)\]\(https?://github\.com/({GH_REPO_PART})/issues/(\d+)\)"
+)
+BARE_ISSUE_URL_RE = re.compile(rf"https?://github\.com/({GH_REPO_PART})/issues/(\d+)")
+CROSS_ISSUE_REF_RE = re.compile(rf"\b({GH_REPO_PART})#(\d+)\b")
+LOCAL_ISSUE_REF_RE = re.compile(r"(?:^|[\s(\[])#(\d+)\b")
+DEP_CLAUSE_RE = re.compile(r"\b(?:depends\s+on|blocked\s+by|after)\s+([^\n;)]+)", re.IGNORECASE)
+ISSUE_REF_ONLY_RE = re.compile(rf"(?:{GH_REPO_PART})?#\d+")
+GH_REPO_URL_RE = re.compile(rf"github\.com/({GH_REPO_PART})/")
+CLOSE_REF_RE = re.compile(
+    rf"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b:?\s+"
+    rf"(?:https?://github\.com/({GH_REPO_PART})/issues/(\d+)|(?:({GH_REPO_PART}))?#(\d+)\b)",
+    re.IGNORECASE,
+)
+
+
+def iso_or(value: Any, fallback: str = EPOCH_ISO) -> str:
+    return format_iso(parse_iso_flexible(value or fallback))
+
+
+def iso_or_none(value: Any) -> Optional[str]:
+    return format_iso(parse_iso_flexible(value)) if value else None
+
 
 def make_issue_key(parent_repo: str, child_repo: str, number: int) -> str:
     c_repo = child_repo.lower()
@@ -2801,17 +2858,46 @@ def det_uuid(key: str) -> str:
     return str(uuid.uuid5(IMPORT_UUID_NAMESPACE, key))
 
 
-def flatten_gh_pages(raw: Any) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    if isinstance(raw, list):
-        for item in raw:
-            if isinstance(item, list):
-                out.extend(x for x in item if isinstance(x, dict))
-            elif isinstance(item, dict):
-                out.append(item)
-    elif isinstance(raw, dict):
-        out.append(raw)
-    return out
+def normalize_md_issue_links(text: str) -> str:
+    """Replace markdown issue links with owner/repo#N so ')' in URLs never truncates clauses."""
+    return MD_ISSUE_URL_RE.sub(lambda m: f"{m.group(2).lower()}#{m.group(3)}", text)
+
+
+def extract_dep_refs(clause_text: str, parent_repo: str) -> list[tuple[str, int]]:
+    norm = normalize_md_issue_links(clause_text)
+    found = [(m.group(1).lower(), int(m.group(2))) for m in BARE_ISSUE_URL_RE.finditer(norm)]
+    no_urls = BARE_ISSUE_URL_RE.sub("", norm)
+    found.extend(
+        (m.group(1).lower(), int(m.group(2))) for m in CROSS_ISSUE_REF_RE.finditer(no_urls)
+    )
+    no_cross = CROSS_ISSUE_REF_RE.sub("", no_urls)
+    found.extend((parent_repo, int(m.group(1))) for m in LOCAL_ISSUE_REF_RE.finditer(no_cross))
+    return found
+
+
+def find_primary_ref(
+    rest: str, parent_repo: str
+) -> Optional[tuple[int, int, str, int, Optional[str]]]:
+    """Find leftmost issue ref; ties break md_url, bare_url, cross_ref, local_ref."""
+    candidates: list[tuple[int, int, int, str, int, Optional[str]]] = []
+    for prio, regex in enumerate(
+        (MD_ISSUE_URL_RE, BARE_ISSUE_URL_RE, CROSS_ISSUE_REF_RE, LOCAL_ISSUE_REF_RE)
+    ):
+        m = regex.search(rest)
+        if not m:
+            continue
+        if prio == 0:
+            cand = (m.start(), 0, m.end(), m.group(2).lower(), int(m.group(3)), m.group(1).strip())
+        elif prio < 3:
+            cand = (m.start(), prio, m.end(), m.group(1).lower(), int(m.group(2)), None)
+        else:
+            # Exclude leading delimiter matched by (?:^|[\s(\[]) so start points at '#'.
+            cand = (m.start(1) - 1, 3, m.end(), parent_repo, int(m.group(1)), None)
+        candidates.append(cand)
+    if not candidates:
+        return None
+    start, _, end, child_repo, child_num, link_text = min(candidates, key=lambda c: (c[0], c[1]))
+    return start, end, child_repo, child_num, link_text
 
 
 def parse_checklist_body(
@@ -2821,124 +2907,46 @@ def parse_checklist_body(
     items: list[dict[str, Any]] = []
     deps: list[tuple[str, str]] = []
     seen_keys: set[str] = set()
-
-    heading_re = re.compile(r"^(#{1,6})\s+(.+)$")
-    wave_title_re = re.compile(r"^Wave\s+(\d+)\b", re.IGNORECASE)
-    cb_re = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$")
-    md_url_re = re.compile(
-        r"\[([^\]]+)\]\(https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)\)"
-    )
-    bare_url_re = re.compile(
-        r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)"
-    )
-    cross_ref_re = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
-    local_ref_re = re.compile(r"(?:^|[\s(\[])#(\d+)\b")
-    dep_clause_re = re.compile(
-        r"\b(?:depends\s+on|blocked\s+by|after)\s+([^\n;)]+)", re.IGNORECASE
-    )
-
-    def normalize_md_issue_links(text: str) -> str:
-        """Replace markdown issue links with canonical owner/repo#N so ')' inside URLs never truncates clauses."""
-        return md_url_re.sub(
-            lambda m: f"{m.group(2).lower()}#{m.group(3)}", text
-        )
-
-    def extract_dep_refs(clause_text: str) -> list[tuple[str, int]]:
-        found: list[tuple[str, int]] = []
-        norm = normalize_md_issue_links(clause_text)
-        for um in bare_url_re.finditer(norm):
-            found.append((um.group(1).lower(), int(um.group(2))))
-        no_urls = bare_url_re.sub("", norm)
-        for xm in cross_ref_re.finditer(no_urls):
-            found.append((xm.group(1).lower(), int(xm.group(2))))
-        no_cross = cross_ref_re.sub("", no_urls)
-        for lm in local_ref_re.finditer(no_cross):
-            found.append((parent_repo, int(lm.group(1))))
-        return found
-
     current_wave: Optional[int] = None
     current_wave_level: Optional[int] = None
+
     for line in (body or "").splitlines():
-        hm = heading_re.match(line.strip())
+        hm = HEADING_RE.match(line.strip())
         if hm:
             h_level = len(hm.group(1))
-            wm = wave_title_re.match(hm.group(2).strip())
+            wm = WAVE_TITLE_RE.match(hm.group(2).strip())
             if wm:
-                current_wave = int(wm.group(1))
-                current_wave_level = h_level
+                current_wave, current_wave_level = int(wm.group(1)), h_level
             elif current_wave_level is not None and h_level <= current_wave_level:
-                current_wave = None
-                current_wave_level = None
+                current_wave = current_wave_level = None
             continue
-        cm = cb_re.match(line)
+        cm = CHECKBOX_RE.match(line)
         if not cm:
             continue
         checked = cm.group(1).lower() == "x"
         rest = cm.group(2).strip()
-
-        # Find the leftmost primary issue reference across all 4 styles (ties broken by specificity).
-        candidates: list[tuple[int, int, str, re.Match[str]]] = []
-        m1 = md_url_re.search(rest)
-        if m1:
-            candidates.append((m1.start(), 0, "md_url", m1))
-        m2 = bare_url_re.search(rest)
-        if m2:
-            candidates.append((m2.start(), 1, "bare_url", m2))
-        m3 = cross_ref_re.search(rest)
-        if m3:
-            candidates.append((m3.start(), 2, "cross_ref", m3))
-        m4 = local_ref_re.search(rest)
-        if m4:
-            # Exclude leading delimiter matched by (?:^|[\s(\[]) so start points at '#'.
-            candidates.append((m4.start(1) - 1, 3, "local_ref", m4))
-
-        if not candidates:
+        ref = find_primary_ref(rest, parent_repo)
+        if ref is None:
             continue
-        candidates.sort(key=lambda c: (c[0], c[1]))
-        primary_start, _, kind, pm = candidates[0]
-
-        child_repo: str
-        child_num: int
-        link_text = ""
-        if kind == "md_url":
-            link_text = pm.group(1).strip()
-            child_repo = pm.group(2).lower()
-            child_num = int(pm.group(3))
-        elif kind == "bare_url":
-            child_repo = pm.group(1).lower()
-            child_num = int(pm.group(2))
-        elif kind == "cross_ref":
-            child_repo = pm.group(1).lower()
-            child_num = int(pm.group(2))
-        else:
-            child_repo = parent_repo
-            child_num = int(pm.group(1))
+        primary_start, primary_end, child_repo, child_num, link_text = ref
 
         before_text = rest[:primary_start].strip()
-        trailing_raw = rest[pm.end() :].strip()
+        trailing_raw = rest[primary_end:].strip()
         trailing_norm = normalize_md_issue_links(trailing_raw)
-
         dep_targets: list[tuple[str, int]] = []
         label_tail = trailing_raw
-        for dep_m in dep_clause_re.finditer(trailing_norm):
-            cand_refs = extract_dep_refs(dep_m.group(1))
+        for dep_m in DEP_CLAUSE_RE.finditer(trailing_norm):
+            cand_refs = extract_dep_refs(dep_m.group(1), parent_repo)
             if cand_refs:
                 dep_targets.extend(cand_refs)
                 label_tail = trailing_norm[: dep_m.start()].rstrip(" (")
                 break
 
-        after_clean = re.sub(
-            r"^[\s:,-]+", "", f"{before_text} {label_tail}".strip()
-        ).strip()
-        if kind == "md_url":
-            if after_clean and re.fullmatch(
-                r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+", link_text
-            ):
-                label = after_clean
-            else:
-                label = link_text if not after_clean else f"{link_text} {after_clean}"
-        else:
+        after_clean = re.sub(r"^[\s:,-]+", "", f"{before_text} {label_tail}".strip()).strip()
+        if link_text is None or (after_clean and ISSUE_REF_ONLY_RE.fullmatch(link_text)):
             label = after_clean
+        else:
+            label = link_text if not after_clean else f"{link_text} {after_clean}"
 
         if not REPO_RE.match(child_repo):
             continue
@@ -2972,22 +2980,15 @@ def assert_import_registry_safe(epic_id: str, imp_root: str, target_dir: str) ->
     if not os.path.lexists(rpath):
         return
     if os.path.islink(rpath) or not os.path.isfile(rpath):
-        raise GateError(
-            f"registry entry for {epic_id!r} is not a regular file; refusing import",
-            EXIT_USAGE,
-        )
+        raise GateError(f"registry entry for {epic_id!r} is not a regular file; refusing import")
     try:
-        with open(rpath, "r", encoding="utf-8") as fh:
-            reg = loads_strict(fh.read())
+        reg = read_json(rpath)
     except (OSError, ValueError) as exc:
         raise GateError(
-            f"registry entry for {epic_id!r} is unreadable or corrupt; refusing import",
-            EXIT_USAGE,
+            f"registry entry for {epic_id!r} is unreadable or corrupt; refusing import"
         ) from exc
     if not isinstance(reg, dict) or not isinstance(reg.get("dir"), str):
-        raise GateError(
-            f"registry entry for {epic_id!r} is invalid; refusing import", EXIT_USAGE
-        )
+        raise GateError(f"registry entry for {epic_id!r} is invalid; refusing import")
     reg_real = os.path.realpath(reg["dir"])
     imp_real = os.path.realpath(imp_root)
     target_real = os.path.realpath(target_dir)
@@ -2996,8 +2997,7 @@ def assert_import_registry_safe(epic_id: str, imp_root: str, target_dir: str) ->
     )
     if not in_imported:
         raise GateError(
-            f"epic {epic_id!r} is registered to live directory {reg['dir']}; refusing to overwrite",
-            EXIT_USAGE,
+            f"epic {epic_id!r} is registered to live directory {reg['dir']}; refusing to overwrite"
         )
 
 
@@ -3008,94 +3008,92 @@ def derive_imported_pr_ci(
     if not head_sha or not SHA_RE.match(head_sha):
         return "none"
     try:
-        cr_pages = gh_api_json(
-            f"repos/{pr_repo}/commits/{head_sha}/check-runs", paginate=True, allow_404=True
-        )
-        st_pages = gh_api_json(
-            f"repos/{pr_repo}/commits/{head_sha}/status", paginate=True, allow_404=True
-        )
+        check_runs, statuses = fetch_commit_ci(pr_repo, head_sha, allow_404=True)
     except GateError:
         return "none"
-    check_runs: list[dict[str, Any]] = []
-    if isinstance(cr_pages, dict):
-        cr_pages = [cr_pages]
-    if isinstance(cr_pages, list):
-        for page in cr_pages:
-            if isinstance(page, dict) and isinstance(page.get("check_runs"), list):
-                check_runs.extend(page["check_runs"])
-    statuses: list[dict[str, Any]] = []
-    if isinstance(st_pages, dict):
-        st_pages = [st_pages]
-    if isinstance(st_pages, list):
-        for page in st_pages:
-            if isinstance(page, dict) and isinstance(page.get("statuses"), list):
-                statuses.extend(page["statuses"])
-
     if not check_runs and not statuses:
         if pr_repo not in repo_wf_cache:
             try:
-                wf_pages = gh_api_json(
-                    f"repos/{pr_repo}/actions/workflows", paginate=True, allow_404=True
-                )
+                repo_wf_cache[pr_repo] = bool(active_workflows(pr_repo, allow_404=True))
             except GateError:
-                wf_pages = None
-            if wf_pages is None:
                 repo_wf_cache[pr_repo] = False
-            else:
-                wfs: list[dict[str, Any]] = []
-                if isinstance(wf_pages, dict):
-                    wf_pages = [wf_pages]
-                if isinstance(wf_pages, list):
-                    for page in wf_pages:
-                        if isinstance(page, dict) and isinstance(
-                            page.get("workflows"), list
-                        ):
-                            wfs.extend(page["workflows"])
-                repo_wf_cache[pr_repo] = any(
-                    w.get("state") == "active"
-                    and not str(w.get("path") or "").startswith("dynamic/")
-                    for w in wfs
-                )
         return "pending" if repo_wf_cache[pr_repo] else "none"
-
-    has_pending = False
-    for cr in check_runs:
-        cstatus = cr.get("status")
-        cconc = cr.get("conclusion")
-        if cstatus != "completed":
-            has_pending = True
-        elif cconc not in ("success", "neutral", "skipped"):
-            return "failed"
-    for st in statuses:
-        sstate = st.get("state")
-        if sstate == "pending":
-            has_pending = True
-        elif sstate != "success":
-            return "failed"
-    return "pending" if has_pending else "passed"
+    state, _ = evaluate_ci(check_runs, statuses, stop_on_fail=True)
+    return state
 
 
 def extract_pitch(body: str, title: str) -> str:
     for para in re.split(r"\n\s*\n", (body or "").strip()):
         cleaned = para.strip()
-        if not cleaned or cleaned.startswith("#") or cleaned.startswith("- [") or cleaned.startswith("* ["):
-            continue
-        return " ".join(cleaned.splitlines())[:500]
+        if cleaned and not cleaned.startswith(("#", "- [", "* [")):
+            return " ".join(cleaned.splitlines())[:500]
     return title
 
 
+def imported_pr_event(
+    rank: int,
+    kind: str,
+    ts: str,
+    pr: dict[str, Any],
+    node_id: Optional[str],
+    pr_sha: Optional[str],
+    pr_state: str,
+    *,
+    merge_sha: Optional[str] = None,
+    **node_fields: Any,
+) -> tuple[str, str, tuple[Any, ...]]:
+    """Build a sortable mid_events tuple for pr.opened or pr.merged."""
+    stable_key = f"{kind}:{pr['repo']}#{pr['number']}"
+    verb = kind.split(".", 1)[1]
+    node_patch = dict(node_fields)
+    if pr_sha is not None:
+        node_patch["pr"] = {
+            "number": pr["number"],
+            "url": pr["url"],
+            "head_sha": pr_sha,
+            "merge_sha": merge_sha,
+            "state": pr_state,
+        }
+    patch = {"nodes": {node_id: node_patch}} if node_id is not None and node_patch else {}
+    summary = f"PR #{pr['number']} {verb}: {pr['title']}"
+    spec = (stable_key, kind, summary, patch, {"number": pr["number"]}, node_id)
+    return ts, f"{rank}:{stable_key}", spec
+
+
+def find_linked_issue(
+    pr: dict[str, Any], parent_repo: str, parent_issue: int, child_nodes: dict[str, Any]
+) -> Optional[str]:
+    """Map a PR to a child issue key via GitHub closing keywords (short refs and issue URLs)."""
+    for cm in CLOSE_REF_RE.finditer(f"{pr['title']}\n{pr['body']}"):
+        ref_repo = (cm.group(1) or cm.group(3) or pr["repo"]).lower()
+        ref_num = int(cm.group(2) or cm.group(4))
+        if ref_repo == parent_repo and ref_num == parent_issue:
+            continue
+        cand = make_issue_key(parent_repo, ref_repo, ref_num)
+        if cand in child_nodes:
+            return cand
+    return None
+
+
+def write_staged_text(path: str, text: str) -> None:
+    """Write a fsynced file directly inside a private staging directory."""
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def cmd_import_github(args: argparse.Namespace) -> NoReturn:
-    command = "import-github"
     repo = args.repo.lower()
     if not REPO_RE.match(repo):
-        raise GateError(f"invalid --repo: {args.repo!r}", EXIT_USAGE)
+        raise GateError(f"invalid --repo: {args.repo!r}")
     if args.issue < 1:
-        raise GateError(f"invalid --issue: {args.issue}", EXIT_USAGE)
+        raise GateError(f"invalid --issue: {args.issue}")
 
     owner, repo_name = repo.split("/", 1)
     epic_id = f"{owner}-{repo_name}-{args.issue}".lower()
     if not EPIC_ID_RE.match(epic_id):
-        raise GateError(f"derived epic ID is invalid: {epic_id!r}", EXIT_USAGE)
+        raise GateError(f"derived epic ID is invalid: {epic_id!r}")
 
     imp_root = imported_root_dir()
     target_dir = os.path.join(imp_root, epic_id)
@@ -3107,12 +3105,8 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
     if not isinstance(parent_issue, dict):
         raise GateError("invalid parent issue response from GitHub", EXIT_EXT_UNAVAILABLE)
 
-    comments = flatten_gh_pages(
-        gh_api_json(f"repos/{repo}/issues/{args.issue}/comments", paginate=True)
-    )
-    timeline = flatten_gh_pages(
-        gh_api_json(f"repos/{repo}/issues/{args.issue}/timeline", paginate=True)
-    )
+    comments = gh_api_items(f"repos/{repo}/issues/{args.issue}/comments")
+    timeline = gh_api_items(f"repos/{repo}/issues/{args.issue}/timeline")
 
     title = str(parent_issue.get("title") or f"Issue #{args.issue}")
     body = str(parent_issue.get("body") or "")
@@ -3120,41 +3114,25 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         parent_issue.get("html_url") or f"https://github.com/{repo}/issues/{args.issue}"
     )
     parent_state = str(parent_issue.get("state") or "open").lower()
-    created_ts = format_iso(
-        parse_iso_flexible(parent_issue.get("created_at") or "1970-01-01T00:00:00Z")
-    )
-    updated_ts = format_iso(
-        parse_iso_flexible(
-            parent_issue.get("updated_at")
-            or parent_issue.get("created_at")
-            or "1970-01-01T00:00:00Z"
-        )
-    )
+    created_ts = iso_or(parent_issue.get("created_at"))
+    updated_ts = iso_or(parent_issue.get("updated_at") or parent_issue.get("created_at"))
     closed_at_raw = parent_issue.get("closed_at")
-    closed_ts = (
-        format_iso(parse_iso_flexible(closed_at_raw))
-        if isinstance(closed_at_raw, str) and closed_at_raw
-        else None
-    )
+    closed_ts = iso_or_none(closed_at_raw) if isinstance(closed_at_raw, str) else None
 
     checklist_items, dep_edges = parse_checklist_body(body, repo)
 
     # Collect child issues by issue_key
-    child_nodes: dict[str, dict[str, Any]] = {}
-    for item in checklist_items:
-        ikey = item["issue_key"]
-        child_nodes[ikey] = {
-            "issue_key": ikey,
-            "repo": item["repo"],
-            "number": item["number"],
-            "label": item["label"] or f"Issue #{item['number']}",
-            "checked": item["checked"],
-            "wave": item["wave"],
-            "url": f"https://github.com/{item['repo']}/issues/{item['number']}",
-            "state": "closed" if item["checked"] else "open",
-            "created_at": created_ts,
-            "closed_at": None,
+    child_nodes = {
+        it["issue_key"]: {
+            "repo": it["repo"],
+            "number": it["number"],
+            "label": it["label"] or f"Issue #{it['number']}",
+            "wave": it["wave"],
+            "url": f"https://github.com/{it['repo']}/issues/{it['number']}",
+            "state": "closed" if it["checked"] else "open",
         }
+        for it in checklist_items
+    }
 
     # Discover cross-referenced PRs and additional issues from timeline
     discovered_prs: dict[tuple[str, int], dict[str, Any]] = {}
@@ -3169,19 +3147,17 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
             continue
         src_repo_raw = (src_issue.get("repository") or {}).get("full_name")
         if not isinstance(src_repo_raw, str) or not src_repo_raw:
-            # Derive from html_url if repository.full_name absent
-            hurl = str(src_issue.get("html_url") or "")
-            um = re.search(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/", hurl)
+            um = GH_REPO_URL_RE.search(str(src_issue.get("html_url") or ""))
             src_repo_raw = um.group(1) if um else repo
         src_repo = src_repo_raw.lower()
         if not REPO_RE.match(src_repo):
             continue
-        tev_ts_raw = tev.get("created_at") or src_issue.get("created_at") or created_ts
-        tev_ts = format_iso(parse_iso_flexible(tev_ts_raw))
+        tev_ts = iso_or(tev.get("created_at") or src_issue.get("created_at"), created_ts)
 
         if src_issue.get("pull_request") is not None:
             pr_key = (src_repo, src_num)
             if pr_key not in discovered_prs:
+                pr_meta = src_issue.get("pull_request") or {}
                 discovered_prs[pr_key] = {
                     "repo": src_repo,
                     "number": src_num,
@@ -3192,120 +3168,68 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
                     ),
                     "state": str(src_issue.get("state") or "open").lower(),
                     "body": str(src_issue.get("body") or ""),
-                    "created_at": format_iso(
-                        parse_iso_flexible(src_issue.get("created_at") or tev_ts)
-                    ),
-                    "merged_at": (
-                        format_iso(
-                            parse_iso_flexible(
-                                (src_issue.get("pull_request") or {}).get("merged_at")
-                            )
-                        )
-                        if (src_issue.get("pull_request") or {}).get("merged_at")
-                        else None
-                    ),
+                    "created_at": iso_or(src_issue.get("created_at"), tev_ts),
+                    "merged_at": iso_or_none(pr_meta.get("merged_at")),
                 }
         else:
             if src_repo == repo and src_num == args.issue:
                 continue
             ikey = make_issue_key(repo, src_repo, src_num)
             if EPIC_ID_RE.match(ikey) and ikey not in child_nodes:
+                iso_or(src_issue.get("created_at"), tev_ts)
+                iso_or_none(src_issue.get("closed_at"))
                 child_nodes[ikey] = {
-                    "issue_key": ikey,
                     "repo": src_repo,
                     "number": src_num,
                     "label": str(src_issue.get("title") or f"Issue #{src_num}"),
-                    "checked": str(src_issue.get("state") or "").lower() == "closed",
                     "wave": None,
                     "url": str(
                         src_issue.get("html_url")
                         or f"https://github.com/{src_repo}/issues/{src_num}"
                     ),
                     "state": str(src_issue.get("state") or "open").lower(),
-                    "created_at": format_iso(
-                        parse_iso_flexible(src_issue.get("created_at") or tev_ts)
-                    ),
-                    "closed_at": (
-                        format_iso(parse_iso_flexible(src_issue["closed_at"]))
-                        if src_issue.get("closed_at")
-                        else None
-                    ),
                 }
 
     # Enrich child issues with GitHub API when available (optional 404 fallback)
-    for ikey in sorted(child_nodes.keys()):
+    for ikey in sorted(child_nodes):
         ch = child_nodes[ikey]
-        fetched = gh_api_json(
-            f"repos/{ch['repo']}/issues/{ch['number']}", allow_404=True
-        )
-        if isinstance(fetched, dict):
-            if fetched.get("title") and (
-                not ch["label"] or ch["label"] == f"Issue #{ch['number']}"
-            ):
-                ch["label"] = str(fetched["title"])
-            if fetched.get("html_url"):
-                ch["url"] = str(fetched["html_url"])
-            if fetched.get("state"):
-                ch["state"] = str(fetched["state"]).lower()
-            if fetched.get("created_at"):
-                ch["created_at"] = format_iso(parse_iso_flexible(fetched["created_at"]))
-            if fetched.get("closed_at"):
-                ch["closed_at"] = format_iso(parse_iso_flexible(fetched["closed_at"]))
+        fetched = gh_api_json(f"repos/{ch['repo']}/issues/{ch['number']}", allow_404=True)
+        if not isinstance(fetched, dict):
+            continue
+        if fetched.get("title") and (not ch["label"] or ch["label"] == f"Issue #{ch['number']}"):
+            ch["label"] = str(fetched["title"])
+        if fetched.get("html_url"):
+            ch["url"] = str(fetched["html_url"])
+        if fetched.get("state"):
+            ch["state"] = str(fetched["state"]).lower()
+        for ts_key in ("created_at", "closed_at"):
+            if fetched.get(ts_key):
+                iso_or(fetched[ts_key])
 
     # Enrich PRs with GitHub API when available (head_sha, merge_sha, merged_at)
-    for pr_key in sorted(discovered_prs.keys()):
+    for pr_key in sorted(discovered_prs):
         pr = discovered_prs[pr_key]
-        fetched = gh_api_json(
-            f"repos/{pr['repo']}/pulls/{pr['number']}", allow_404=True
-        )
-        if isinstance(fetched, dict):
-            if fetched.get("title"):
-                pr["title"] = str(fetched["title"])
-            if fetched.get("html_url"):
-                pr["url"] = str(fetched["html_url"])
-            if fetched.get("body") is not None:
-                pr["body"] = str(fetched.get("body") or "")
-            head_sha = (fetched.get("head") or {}).get("sha")
-            if isinstance(head_sha, str) and SHA_RE.match(head_sha):
-                pr["head_sha"] = head_sha
-            merge_sha = fetched.get("merge_commit_sha")
-            if isinstance(merge_sha, str) and SHA_RE.match(merge_sha):
-                pr["merge_sha"] = merge_sha
-            if fetched.get("merged") or fetched.get("merged_at"):
-                pr["merged"] = True
-                if fetched.get("merged_at"):
-                    pr["merged_at"] = format_iso(parse_iso_flexible(fetched["merged_at"]))
-            else:
-                pr["merged"] = False
-            if fetched.get("state"):
-                pr["state"] = str(fetched["state"]).lower()
-        else:
+        fetched = gh_api_json(f"repos/{pr['repo']}/pulls/{pr['number']}", allow_404=True)
+        if not isinstance(fetched, dict):
             pr["merged"] = bool(pr.get("merged_at"))
-
-    # Map PRs to child issue keys via all 9 GitHub closing keywords (short refs and issue URLs)
-    close_ref_re = re.compile(
-        r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b:?\s+"
-        r"(?:https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)"
-        r"|(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b)",
-        re.IGNORECASE,
-    )
-    pr_to_issue: dict[tuple[str, int], Optional[str]] = {}
-    for pr_key, pr in discovered_prs.items():
-        linked_key: Optional[str] = None
-        for cm in close_ref_re.finditer(f"{pr['title']}\n{pr['body']}"):
-            if cm.group(1) is not None:
-                ref_repo = cm.group(1).lower()
-                ref_num = int(cm.group(2))
-            else:
-                ref_repo = (cm.group(3) or pr["repo"]).lower()
-                ref_num = int(cm.group(4))
-            if ref_repo == repo and ref_num == args.issue:
-                continue
-            cand = make_issue_key(repo, ref_repo, ref_num)
-            if cand in child_nodes:
-                linked_key = cand
-                break
-        pr_to_issue[pr_key] = linked_key
+            continue
+        if fetched.get("title"):
+            pr["title"] = str(fetched["title"])
+        if fetched.get("html_url"):
+            pr["url"] = str(fetched["html_url"])
+        if fetched.get("body") is not None:
+            pr["body"] = str(fetched.get("body") or "")
+        head_sha = (fetched.get("head") or {}).get("sha")
+        if isinstance(head_sha, str) and SHA_RE.match(head_sha):
+            pr["head_sha"] = head_sha
+        merge_sha = fetched.get("merge_commit_sha")
+        if isinstance(merge_sha, str) and SHA_RE.match(merge_sha):
+            pr["merge_sha"] = merge_sha
+        pr["merged"] = bool(fetched.get("merged") or fetched.get("merged_at"))
+        if fetched.get("merged_at"):
+            pr["merged_at"] = iso_or(fetched["merged_at"])
+        if fetched.get("state"):
+            pr["state"] = str(fetched["state"]).lower()
 
     # Build deterministic ordered event list
     raw_events: list[dict[str, Any]] = []
@@ -3314,29 +3238,21 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         stable_key: str,
         ts: str,
         kind: str,
-        actor: str,
         summary: str,
-        patch: dict[str, Any],
-        data: dict[str, Any],
+        patch: Optional[dict[str, Any]] = None,
+        data: Optional[dict[str, Any]] = None,
         *,
         node: Optional[str] = None,
         target: Optional[str] = None,
-        severity: str = "info",
     ) -> None:
-        ev: dict[str, Any] = {
-            "v": 1,
-            "id": det_uuid(f"{epic_id}:{stable_key}"),
-            "epic_id": epic_id,
-            "seq": 0,  # assigned after deterministic ordering
-            "ts": ts,
-            "kind": kind,
-            "actor": actor,
-            "severity": severity,
-            "summary": summary,
-            "provenance": "imported-github",
-            "patch": patch,
-            "data": data,
-        }
+        ev = make_event(
+            epic_id, 0, ts, kind, "github", summary,
+            event_id=det_uuid(f"{epic_id}:{stable_key}"),
+            provenance="imported-github",
+            patch=patch,
+            data=data,
+        )
+        # Imported events put target then node after data; do not pass them to make_event.
         if target is not None:
             ev["target"] = target
         if node is not None:
@@ -3344,24 +3260,22 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         raw_events.append(ev)
 
     # Event 1: epic.started (always seq 1)
-    initial_nodes: dict[str, Any] = {}
-    for ikey in sorted(child_nodes.keys()):
-        ch = child_nodes[ikey]
-        nd: dict[str, Any] = {
+    initial_nodes = {
+        f"issue:{ikey}": {
             "type": "issue",
             "label": ch["label"],
             "status": "passed" if ch["state"] == "closed" else "pending",
             "repo": ch["repo"],
             "url": ch["url"],
+            **({"wave": ch["wave"]} if ch["wave"] is not None else {}),
         }
-        if ch["wave"] is not None:
-            nd["wave"] = ch["wave"]
-        initial_nodes[f"issue:{ikey}"] = nd
-
-    initial_edges: dict[str, Any] = {}
-    for src_n, dst_n in sorted(set(dep_edges)):
-        if src_n in initial_nodes and dst_n in initial_nodes:
-            initial_edges[f"{src_n}->{dst_n}"] = {"kind": "depends_on"}
+        for ikey, ch in sorted(child_nodes.items())
+    }
+    initial_edges = {
+        f"{src_n}->{dst_n}": {"kind": "depends_on"}
+        for src_n, dst_n in sorted(set(dep_edges))
+        if src_n in initial_nodes and dst_n in initial_nodes
+    }
 
     started_patch: dict[str, Any] = {
         "epic": {
@@ -3381,122 +3295,52 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         started_patch["edges"] = initial_edges
 
     add_event(
-        "epic.started",
-        created_ts,
-        "epic.started",
-        "github",
-        f"Imported epic #{args.issue}: {title}",
+        "epic.started", created_ts, "epic.started", f"Imported epic #{args.issue}: {title}",
         started_patch,
-        {},
     )
 
     # Middle events sorted chronologically with deterministic tie-breakers
-    mid_events: list[tuple[str, str, dict[str, Any]]] = []
+    mid_events: list[tuple[str, str, tuple[Any, ...]]] = []
 
     for cmt in comments:
         cid = cmt.get("id")
         if cid is None:
             continue
-        cts = format_iso(parse_iso_flexible(cmt.get("created_at") or created_ts))
+        cts = iso_or(cmt.get("created_at"), created_ts)
         cbody = str(cmt.get("body") or "").strip()
         first_line = cbody.splitlines()[0].strip()[:200] if cbody else f"Comment {cid}"
-        mid_events.append(
-            (
-                cts,
-                f"1:comment:{cid}",
-                {
-                    "stable_key": f"comment:{cid}",
-                    "ts": cts,
-                    "kind": "note",
-                    "actor": "github",
-                    "summary": first_line,
-                    "patch": {},
-                    "data": {"comment_id": cid},
-                },
-            )
-        )
+        spec = (f"comment:{cid}", "note", first_line, {}, {"comment_id": cid}, None)
+        mid_events.append((cts, f"1:comment:{cid}", spec))
 
     merged_summary_prs: list[dict[str, Any]] = []
     repo_wf_cache: dict[str, Optional[bool]] = {}
-    for pr_key in sorted(discovered_prs.keys()):
+    for pr_key in sorted(discovered_prs):
         pr = discovered_prs[pr_key]
-        linked = pr_to_issue[pr_key]
+        linked = find_linked_issue(pr, repo, args.issue, child_nodes)
         node_id = f"issue:{linked}" if linked else None
         pr_sha = pr.get("head_sha")
-        has_real_sha = isinstance(pr_sha, str) and bool(SHA_RE.match(pr_sha))
+        valid_sha = pr_sha if isinstance(pr_sha, str) and SHA_RE.match(pr_sha) else None
         child_is_closed = bool(linked and child_nodes[linked]["state"] == "closed")
 
-        open_patch: dict[str, Any] = {}
-        if node_id is not None:
-            node_open_patch: dict[str, Any] = {}
-            pr_initial_state = (
-                "closed"
-                if pr.get("state") == "closed" and not pr.get("merged")
-                else "open"
-            )
-            if not child_is_closed and pr_initial_state == "open":
-                node_open_patch["status"] = "waiting"
-            if has_real_sha:
-                node_open_patch["pr"] = {
-                    "number": pr["number"],
-                    "url": pr["url"],
-                    "head_sha": pr_sha,
-                    "merge_sha": None,
-                    "state": pr_initial_state,
-                }
-            if node_open_patch:
-                open_patch = {"nodes": {node_id: node_open_patch}}
+        pr_initial_state = (
+            "closed" if pr.get("state") == "closed" and not pr.get("merged") else "open"
+        )
+        open_fields = (
+            {"status": "waiting"} if not child_is_closed and pr_initial_state == "open" else {}
+        )
         mid_events.append(
-            (
-                pr["created_at"],
-                f"2:pr.opened:{pr['repo']}#{pr['number']}",
-                {
-                    "stable_key": f"pr.opened:{pr['repo']}#{pr['number']}",
-                    "ts": pr["created_at"],
-                    "kind": "pr.opened",
-                    "actor": "github",
-                    "node": node_id,
-                    "summary": f"PR #{pr['number']} opened: {pr['title']}",
-                    "patch": open_patch,
-                    "data": {"number": pr["number"]},
-                },
+            imported_pr_event(
+                2, "pr.opened", pr["created_at"], pr, node_id, valid_sha, pr_initial_state,
+                **open_fields,
             )
         )
         if pr.get("merged"):
             m_ts = pr.get("merged_at") or updated_ts
-            merge_patch_obj: dict[str, Any] = {}
-            if node_id is not None:
-                node_merge_patch: dict[str, Any] = {
-                    "status": "merged",
-                    "ended_at": m_ts,
-                }
-                if has_real_sha:
-                    node_merge_patch["pr"] = {
-                        "number": pr["number"],
-                        "url": pr["url"],
-                        "head_sha": pr_sha,
-                        "merge_sha": pr.get("merge_sha"),
-                        "state": "merged",
-                    }
-                merge_patch_obj = {"nodes": {node_id: node_merge_patch}}
             mid_events.append(
-                (
-                    m_ts,
-                    f"3:pr.merged:{pr['repo']}#{pr['number']}",
-                    {
-                        "stable_key": f"pr.merged:{pr['repo']}#{pr['number']}",
-                        "ts": m_ts,
-                        "kind": "pr.merged",
-                        "actor": "github",
-                        "node": node_id,
-                        "summary": f"PR #{pr['number']} merged: {pr['title']}",
-                        "patch": merge_patch_obj,
-                        "data": {"number": pr["number"]},
-                    },
+                imported_pr_event(
+                    3, "pr.merged", m_ts, pr, node_id, valid_sha, "merged",
+                    merge_sha=pr.get("merge_sha"), status="merged", ended_at=m_ts,
                 )
-            )
-            pr_ci_state = derive_imported_pr_ci(
-                pr["repo"], pr_sha if has_real_sha else None, repo_wf_cache
             )
             merged_summary_prs.append(
                 {
@@ -3507,23 +3351,13 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
                     "title": pr["title"],
                     "merge_sha": pr.get("merge_sha"),
                     "council_rounds": None,
-                    "ci": pr_ci_state,
+                    "ci": derive_imported_pr_ci(pr["repo"], valid_sha, repo_wf_cache),
                     "backlog": [],
                 }
             )
 
-    mid_events.sort(key=lambda t: (t[0], t[1]))
-    for _, _, spec in mid_events:
-        add_event(
-            spec["stable_key"],
-            spec["ts"],
-            spec["kind"],
-            spec["actor"],
-            spec["summary"],
-            spec["patch"],
-            spec["data"],
-            node=spec.get("node"),
-        )
+    for ts, _, (skey, kind, summary, patch, data, node) in sorted(mid_events, key=lambda t: t[:2]):
+        add_event(skey, ts, kind, summary, patch, data, node=node)
 
     # Summary published event
     summary_ts = closed_ts or updated_ts
@@ -3531,23 +3365,18 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         "summary.published",
         summary_ts,
         "summary.published",
-        "github",
         "Imported executive summary published",
         {"epic": {"phase": "closeout"}} if parent_state == "closed" else {},
-        {},
         target="user",
     )
 
     if parent_state == "closed":
-        final_closed_ts = closed_ts or updated_ts
         add_event(
             "epic.closed",
-            final_closed_ts,
+            summary_ts,
             "epic.closed",
-            "github",
             f"Epic #{args.issue} closed on GitHub",
-            {"epic": {"status": "closed", "phase": "closeout", "closed_at": final_closed_ts}},
-            {},
+            {"epic": {"status": "closed", "phase": "closeout", "closed_at": summary_ts}},
             target="user",
         )
 
@@ -3564,12 +3393,6 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
     assert final_state is not None
     validate_state(final_state)
 
-    repos_set = {repo}
-    for ch in child_nodes.values():
-        repos_set.add(ch["repo"])
-    for mpr in merged_summary_prs:
-        repos_set.add(mpr["repo"])
-
     summary_doc = {
         "v": 1,
         "epic_id": epic_id,
@@ -3577,7 +3400,13 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         "status": "shipped" if parent_state == "closed" else "partial",
         "provenance": "imported-github",
         "pitch": extract_pitch(body, title),
-        "repos": sorted(repos_set),
+        "repos": sorted(
+            {
+                repo,
+                *(ch["repo"] for ch in child_nodes.values()),
+                *(mpr["repo"] for mpr in merged_summary_prs),
+            }
+        ),
         "safety_tag": None,
         "final_sha": None,
         "closed_at": closed_ts,
@@ -3602,47 +3431,29 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
     try:
         os.makedirs(os.path.join(staging, "handoffs"), exist_ok=True)
         os.makedirs(os.path.join(staging, "summary", "assets"), exist_ok=True)
-
-        with open(os.path.join(staging, "events.jsonl"), "w", encoding="utf-8") as fh:
-            for ev in raw_events:
-                fh.write(json.dumps(ev, separators=(",", ":"), ensure_ascii=False) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-
-        with open(os.path.join(staging, "state.json"), "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(final_state, indent=2, ensure_ascii=False) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-
-        with open(os.path.join(staging, "hazards.jsonl"), "w", encoding="utf-8") as fh:
-            fh.write("")
-            fh.flush()
-            os.fsync(fh.fileno())
-
-        with open(
-            os.path.join(staging, "summary", "executive-summary.json"),
-            "w",
-            encoding="utf-8",
-        ) as fh:
-            fh.write(json.dumps(summary_doc, indent=2, ensure_ascii=False) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-
+        for rel, content in (
+            ("events.jsonl", "".join(jsonl_line(ev) for ev in raw_events)),
+            ("state.json", json.dumps(final_state, indent=2, ensure_ascii=False) + "\n"),
+            ("hazards.jsonl", ""),
+            (
+                os.path.join("summary", "executive-summary.json"),
+                json.dumps(summary_doc, indent=2, ensure_ascii=False) + "\n",
+            ),
+        ):
+            write_staged_text(os.path.join(staging, rel), content)
         if os.path.exists(target_dir):
             backup = os.path.join(
                 imp_root, f".backup-{epic_id}.{os.getpid()}.{secrets.token_hex(4)}"
             )
             os.rename(target_dir, backup)
-            try:
-                os.rename(staging, target_dir)
-                staging = ""
-            except OSError:
-                os.rename(backup, target_dir)
-                backup = None
-                raise
-        else:
+        try:
             os.rename(staging, target_dir)
             staging = ""
+        except OSError:
+            if backup is not None:
+                os.rename(backup, target_dir)
+                backup = None
+            raise
     finally:
         if staging and os.path.isdir(staging):
             remove_tree_no_follow(staging)
@@ -3650,18 +3461,11 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
             remove_tree_no_follow(backup)
 
     write_registry(epic_id, target_dir, repo)
-    last_seq = raw_events[-1]["seq"]
-    emit_json(
-        True,
-        command,
-        checks=[
-            {
-                "name": "import_github",
-                "status": "pass",
-                "detail": f"imported {len(child_nodes)} issue(s), {len(raw_events)} event(s)",
-            }
-        ],
-        data={"epic_id": epic_id, "dir": target_dir, "seq": last_seq},
+    emit_pass(
+        args,
+        "import_github",
+        f"imported {len(child_nodes)} issue(s), {len(raw_events)} event(s)",
+        {"epic_id": epic_id, "dir": target_dir, "seq": raw_events[-1]["seq"]},
     )
 
 
