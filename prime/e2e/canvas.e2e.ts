@@ -363,10 +363,10 @@ test("a long summary never widens the dock, which keeps its three rows", async (
     expect(moment.x).toBeCloseTo(track.x, 0);
     expect(speeds.x + speeds.width).toBeCloseTo(track.x + track.width, 0);
     expect(moment.x + moment.width).toBeLessThanOrEqual(speeds.x);
-    // Both sides share the row of the buttons. Only the smallest phones need one more.
+    // Both sides share the row of the buttons. Only a window below 358 px needs one more.
     const middle = play.y + play.height / 2;
     for (const side of [moment, speeds]) {
-      if (width <= 320) expect(side.y).toBeGreaterThanOrEqual(play.y + play.height);
+      if (width < 358) expect(side.y).toBeGreaterThanOrEqual(play.y + play.height);
       else expect(Math.abs(side.y + side.height / 2 - middle)).toBeLessThan(2);
     }
     // Every speed can be hit with a finger, and its text fits.
@@ -375,7 +375,7 @@ test("a long summary never widens the dock, which keeps its three rows", async (
       expect(await speed.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
     }
   };
-  const widths = isMobile(testInfo) ? [320, 360, 375, 380, 385, 390] : [768, 1024, 1280];
+  const widths = isMobile(testInfo) ? [320, 344, 360, 375, 385, 390] : [768, 1024, 1280];
   await scrubber(page).fill("36");
   await expect(page.getByTestId("caption")).toHaveAttribute("title", long);
   await expect(page.getByTestId("caption")).toHaveCSS("text-overflow", "ellipsis");
@@ -395,6 +395,35 @@ test("a long summary never widens the dock, which keeps its three rows", async (
   await expect(inspector(page)).toBeVisible();
   await page.waitForTimeout(600);
   await expectInside(768);
+});
+
+test("the inspector has room for its content on a short phone", async ({ page }, testInfo) => {
+  test.skip(!isMobile(testInfo), "a phone has a sheet");
+  // What is left between the bars of a mobile browser.
+  for (const [width, height, least] of [
+    [320, 568, 80],
+    [375, 553, 110],
+    [390, 664, 110],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await open(page);
+    await card(page, "issue:43").focus();
+    await page.keyboard.press("Enter");
+    const drawer = inspector(page);
+    await expect(drawer).toBeVisible();
+    await page.waitForTimeout(600);
+    const [sheet, bar] = [await box(drawer), await box(dock(page))];
+    const stage = await box(page.getByTestId("stage"));
+    expect(sheet.y).toBeGreaterThanOrEqual(stage.y);
+    expect(sheet.y + sheet.height).toBeLessThanOrEqual(bar.y);
+    expect((await box(drawer.locator('[data-panel="overview"]'))).height).toBeGreaterThan(least);
+    await drawer.getByRole("tab", { name: /^Events/ }).click();
+    const row = drawer.locator("[data-event]").nth(4);
+    await row.locator("button").first().click();
+    await expect(row.getByTestId("event-details")).toBeInViewport();
+    await expect(row.locator("button").first()).toBeInViewport({ ratio: 1 });
+    await shot(page, testInfo, `inspector-short-${width}`);
+  }
 });
 
 test("a node that was renamed shows its title of that moment", async ({ page }) => {

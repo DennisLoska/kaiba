@@ -155,7 +155,7 @@ export function Inspector(props: InspectorProps) {
       aria-labelledby={titleId}
       tabindex="-1"
     >
-      <header class="flex items-start gap-3 border-b border-border p-4 pr-3">
+      <header class="flex items-start gap-3 border-b border-border p-4 pr-3 max-md:py-2">
         <Show when={type()}>
           {(look) => (
             <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
@@ -163,18 +163,18 @@ export function Inspector(props: InspectorProps) {
             </span>
           )}
         </Show>
-        <div class="min-w-0 flex-1 space-y-1.5">
+        <div class="min-w-0 flex-1 space-y-1.5 max-md:space-y-0.5">
           <p class="truncate font-mono text-[11px] leading-4 text-muted-foreground">
             {nodeId() ?? "Event of the epic"}
           </p>
           <h2
             id={titleId}
-            class="line-clamp-3 text-base leading-snug font-semibold [overflow-wrap:anywhere]"
+            class="line-clamp-3 text-base max-md:line-clamp-1 leading-snug font-semibold [overflow-wrap:anywhere]"
             title={known()?.label ?? event()?.summary}
           >
             {known()?.label ?? event()?.summary ?? "Nothing selected"}
           </h2>
-          <div class="flex flex-wrap items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5 max-md:flex-nowrap max-md:overflow-hidden">
             <Show when={node()}>{(current) => <StatusBadge status={current().status} />}</Show>
             <Show when={type()}>{(look) => <Chip>{look().label}</Chip>}</Show>
             <Show when={(node() ?? known())?.wave !== undefined}>
@@ -213,8 +213,8 @@ export function Inspector(props: InspectorProps) {
             onChange={(value) => setTab(value as Tab)}
             class="min-h-0 flex-1 gap-0"
           >
-            <div class="border-b border-border px-4 py-2">
-              <TabsList class="grid w-full grid-cols-2" aria-label="About this node">
+            <div class="border-b border-border px-4 py-2 max-md:py-1">
+              <TabsList class="grid w-full grid-cols-2 max-md:p-0.5" aria-label="About this node">
                 <TabsTrigger value="overview" class="sm:text-xs">
                   Overview
                 </TabsTrigger>

@@ -21,7 +21,8 @@
   .inspector {
     inset: auto 0.5rem calc(var(--dock-height, 0px) + 0.5rem);
     width: auto;
-    height: 46%;
+    /* A short screen shows less of the canvas, but always a few lines of what was chosen. */
+    height: min(max(46%, 16.5rem), 100% - var(--dock-height, 0px) - 1rem);
     translate: 0 calc(100% + 1.5rem);
   }
 }

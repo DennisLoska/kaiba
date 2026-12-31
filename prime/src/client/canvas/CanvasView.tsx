@@ -201,6 +201,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const { camera } = live;
   const [viewport, setViewport] = createSignal<Size>({ width: 0, height: 0 });
   const [dockHeight, setDockHeight] = createSignal(0);
+  const [drawerHeight, setDrawerHeight] = createSignal(0);
   const [settingsOpen, setSettingsOpen] = createSignal(window.innerWidth >= 1536);
   const [selected, setSelected] = createSignal<string>();
   const [ready, setReady] = createSignal(false);
@@ -220,7 +221,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   };
   const insets = (): Insets => {
     const home = homeInsets();
-    const sheet = selected() !== undefined && isPhone() ? viewport().height * 0.46 : 0;
+    const sheet = selected() !== undefined && isPhone() ? drawerHeight() : 0;
     return { ...home, right: home.right + coverRight(), bottom: home.bottom + sheet };
   };
   const fit = () => fitCamera(content(), viewport(), insets());
@@ -669,6 +670,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       <Inspector
         ref={(element) => {
           inspector = element;
+          observe(element, ({ height }) => setDrawerHeight(height));
         }}
         selection={selected() === undefined ? undefined : { node: selected() }}
         timeline={props.timeline}

@@ -77,17 +77,19 @@
   }
 }
 
-/* Smaller buttons leave each speed the 24 px that a finger needs. */
-@container (width < 22rem) {
-  .replay-buttons > button {
-    width: 2.5rem;
-    height: 2.5rem;
+/* Smaller buttons leave each speed the 24 px that a finger needs. With a mouse they are small enough. */
+@media (width < 48rem) {
+  @container (width < 22rem) {
+    .replay-buttons > button {
+      width: 2.5rem;
+      height: 2.5rem;
+    }
   }
 }
 
 /*
- * The smallest phones, 320 px wide, have no room for all of it side by side. There the buttons get a
- * line of their own, still in the middle.
+ * A window below 358 px, like that of the smallest phones and of a folded one, has no room for all of
+ * it side by side. There the buttons get a line of their own, still in the middle.
  */
 @container (width < 20.25rem) {
   .replay-controls {
