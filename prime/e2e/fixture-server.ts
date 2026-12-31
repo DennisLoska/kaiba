@@ -1,0 +1,242 @@
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import type { GpuTelemetry, SystemSnapshot } from "@pelen/kit/system";
+import {
+  createSystemHandler,
+  createSystemSampler,
+  createSystemSSEHandler,
+} from "@pelen/kit/system/server";
+import { THEME_INLINE_SCRIPT } from "@pelen/kit/themes";
+import { type Context, Hono } from "hono";
+import {
+  type EpicDetail,
+  type EpicListResponse,
+  type ErrorResponse,
+  type EventPage,
+  type HealthResponse,
+  MAX_EVENT_PAGE,
+  STREAM_HEARTBEAT_MS,
+  type StreamEvents,
+} from "../src/shared/contracts.ts";
+import { currentHazards, toListItem } from "../src/shared/epic-list.ts";
+import {
+  epicEventSchema,
+  epicStateSchema,
+  executiveSummarySchema,
+  handoffSchema,
+  hazardSchema,
+  parse,
+  worldSnapshotSchema,
+} from "../src/shared/schemas.ts";
+import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
+
+// The API of contracts/epic/v1/README.md, section 5, over the golden epic: no database, no hardware
+// access and the same result on every machine. It also serves the page of `bun run build:e2e`.
+// Usage: bun e2e/fixture-server.ts <port>
+
+const port = Number(process.argv[2]);
+if (!Number.isInteger(port) || port < 1) throw new Error("Usage: bun e2e/fixture-server.ts <port>");
+const DIST = join(import.meta.dirname, "../.verify/dist-e2e");
+
+const state = parse(epicStateSchema, await readJson(`${GOLDEN}/state.json`));
+const events = (await readJsonl(`${GOLDEN}/events.jsonl`)).map((line) =>
+  parse(epicEventSchema, line),
+);
+const hazards = currentHazards(
+  (await readJsonl(`${GOLDEN}/hazards.jsonl`)).map((line) => parse(hazardSchema, line)),
+);
+const handoffs = await Promise.all(
+  (await readdir(`${GOLDEN}/handoffs`))
+    .sort()
+    .map(async (file) => parse(handoffSchema, await readJson(`${GOLDEN}/handoffs/${file}`))),
+);
+const summary = parse(
+  executiveSummarySchema,
+  await readJson(`${GOLDEN}/summary/executive-summary.json`),
+);
+const world = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+
+// What a deployed Prime should send, so a view that breaks the policy fails here first.
+const PAGE_CSP = [
+  "default-src 'none'",
+  `script-src 'self' 'sha256-${createHash("sha256").update(THEME_INLINE_SCRIPT).digest("base64")}'`,
+  "style-src 'self'",
+  // Solid and Kobalte position elements with style attributes.
+  "style-src-attr 'unsafe-inline'",
+  "img-src 'self'",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+const ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+const GIB = 1024 ** 3;
+const gpu = (index: number, vendor: "nvidia" | "amd", usedGib: number, totalGib: number) =>
+  ({
+    index,
+    vendor,
+    name: `Example ${vendor === "amd" ? "integrated" : "dedicated"} GPU`,
+    utilizationPercent: 40 + index * 20,
+    vramUsedBytes: usedGib * GIB,
+    vramTotalBytes: totalGib * GIB,
+    temperatureC: 55 + index * 6,
+  }) satisfies GpuTelemetry;
+const system: SystemSnapshot = {
+  timestamp: Date.parse(world.ts),
+  platform: "linux",
+  uptimeSec: 123_456,
+  cpu: {
+    usagePercent: 37,
+    cores: [31, 45, 28, 44],
+    loadAvg: [2.4, 2.1, 1.8],
+    temperatureC: 61,
+    model: "Example CPU",
+  },
+  memory: {
+    totalBytes: 128 * GIB,
+    usedBytes: 80 * GIB,
+    freeBytes: 24 * GIB,
+    cachedBytes: 24 * GIB,
+    swapTotalBytes: 0,
+    swapUsedBytes: 0,
+  },
+  gpus: [gpu(0, "nvidia", 12, 32), gpu(1, "amd", 40, 108)],
+  disks: [
+    {
+      mount: "/",
+      totalBytes: 2000 * GIB,
+      usedBytes: 1400 * GIB,
+      availableBytes: 600 * GIB,
+    },
+  ],
+};
+const sampler = createSystemSampler({ probe: { sample: async () => system } });
+const systemHandler = createSystemHandler({ sampler });
+const systemStream = createSystemSSEHandler({ sampler, intervalMs: 1_000 });
+
+const fail = (c: Context, status: 400 | 404 | 405, error: string) =>
+  c.json({ error } satisfies ErrorResponse, status);
+
+function integer(text: string | undefined, fallback: number, min: number, max: number) {
+  if (text === undefined) return fallback;
+  const value = /^\d{1,15}$/.test(text) ? Number(text) : Number.NaN;
+  return value >= min && value <= max ? value : undefined;
+}
+
+const app = new Hono<{ Bindings: { server: Bun.Server<undefined> } }>();
+
+app.use(async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  if (!c.res.headers.has("Content-Security-Policy")) c.header("Content-Security-Policy", PAGE_CSP);
+});
+app.use(async (c, next) => {
+  if (c.req.method === "GET" || c.req.method === "HEAD") return next();
+  c.header("Allow", "GET, HEAD");
+  return fail(c, 405, "Prime is read-only");
+});
+
+app.get("/api/health", (c) =>
+  c.json({ ok: true, service: "prime", version: "fixture", db: "ok" } satisfies HealthResponse),
+);
+app.get("/api/epics", (c) =>
+  c.json({ epics: [toListItem(state, hazards, true)] } satisfies EpicListResponse),
+);
+for (const path of ["/api/epics/:id", "/api/epics/:id/*"]) {
+  app.use(path, (c, next) =>
+    c.req.param("id") === state.epic_id
+      ? next()
+      : Promise.resolve(fail(c, 404, "There is no epic with this ID")),
+  );
+}
+app.get("/api/epics/:id", (c) =>
+  c.json({ state, hazards, handoffs, has_summary: true } satisfies EpicDetail),
+);
+app.get("/api/epics/:id/events", (c) => {
+  const after = integer(c.req.query("after"), 0, 0, Number.MAX_SAFE_INTEGER);
+  const limit = integer(c.req.query("limit"), MAX_EVENT_PAGE, 1, MAX_EVENT_PAGE);
+  if (after === undefined) return fail(c, 400, "after must be an integer from 0");
+  if (limit === undefined) return fail(c, 400, `limit must be from 1 to ${MAX_EVENT_PAGE}`);
+  const later = events.filter(({ seq }) => seq > after);
+  return c.json({
+    events: later.slice(0, limit),
+    last_seq: state.seq,
+    has_more: later.length > limit,
+  } satisfies EventPage);
+});
+app.get("/api/epics/:id/summary", (c) => c.json(summary));
+app.get("/api/epics/:id/assets/:name", (c) => {
+  // Only names of the summary are served, so the name never becomes a path by itself.
+  const asset = summary.assets.find(({ name }) => name === c.req.param("name"));
+  if (!asset) return fail(c, 404, "There is no asset with this name");
+  c.header("Content-Security-Policy", ASSET_CSP);
+  c.header("Content-Type", asset.mime);
+  return c.body(Bun.file(`${GOLDEN}/summary/assets/${asset.name}`).stream());
+});
+app.get("/api/world", (c) => c.json(world));
+// The handler of @pelen/kit answers only GET. Hono drops the body for HEAD.
+app.get("/api/system", (c) => systemHandler(new Request(c.req.url)));
+
+const STREAM_HEADERS = {
+  "Content-Type": "text/event-stream",
+  "Cache-Control": "no-cache, no-transform",
+};
+app.get("/api/stream", (c) => {
+  if (c.req.method === "HEAD") return c.body(null, 200, STREAM_HEADERS);
+  // Bun closes a connection that is quiet for 10 seconds.
+  c.env.server.timeout(c.req.raw, 0);
+  // In this fixture the row ID of an event is its seq.
+  const last = integer(c.req.header("Last-Event-ID"), state.seq, 0, Number.MAX_SAFE_INTEGER);
+  const missed = events.filter(({ seq }) => seq > (last ?? state.seq));
+  let heartbeat: ReturnType<typeof setInterval>;
+  const stop = () => clearInterval(heartbeat);
+  c.req.raw.signal.addEventListener("abort", stop);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const encoder = new TextEncoder();
+      const send = (text: string) => controller.enqueue(encoder.encode(text));
+      for (const event of missed) send(frame("epic.event", event, event.seq));
+      send(frame("world", world));
+      heartbeat = setInterval(() => send(": heartbeat\n\n"), STREAM_HEARTBEAT_MS);
+    },
+    cancel: stop,
+  });
+  return c.body(stream, 200, STREAM_HEADERS);
+});
+app.get("/api/system/stream", (c) => {
+  if (c.req.method === "HEAD") return c.body(null, 200, STREAM_HEADERS);
+  c.env.server.timeout(c.req.raw, 0);
+  return systemStream(c.req.raw);
+});
+app.all("/api/*", (c) => fail(c, 404, "There is no such route"));
+
+app.get("*", async (c) => {
+  const { pathname } = new URL(c.req.url);
+  // URL parsing has resolved every "..", and an encoded one stays an ordinary file name.
+  const file = Bun.file(join(DIST, pathname));
+  if (pathname !== "/" && (await file.exists())) return send(file);
+  // Client routes have no extension. A missing script must not look like a page.
+  if (/\.[a-z0-9]+$/i.test(pathname)) return c.notFound();
+  return send(Bun.file(join(DIST, "index.html")));
+});
+
+/** Bun adds the type of a file only after the middleware, which reads the headers before that. */
+function send(file: Bun.BunFile): Response {
+  return new Response(file, { headers: { "Content-Type": file.type } });
+}
+
+function frame<K extends keyof StreamEvents>(event: K, data: StreamEvents[K], id?: number) {
+  const idLine = id === undefined ? "" : `id: ${id}\n`;
+  return `${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port,
+  fetch: (request, server) => app.fetch(request, { server }),
+});
+process.on("SIGTERM", () => void server.stop(true).then(() => process.exit(0)));
+console.log(`Prime fixture on ${server.url}`);

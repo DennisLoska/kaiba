@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "class": "repo-release",
+  "scope": "example/app",
+  "slot": 0,
+  "owner": "coordinator",
+  "epic_id": "example-app-42",
+  "pid": null,
+  "acquired_at": "2026-01-05T11:10:00.000Z",
+  "renewed_at": "2026-01-05T11:10:00.000Z",
+  "expires_at": "2026-01-05T11:40:00.000Z"
+}

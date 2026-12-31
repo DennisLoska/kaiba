@@ -1,0 +1,40 @@
+import { expect, test } from "bun:test";
+import { safeHref } from "../../../src/client/lib/links.ts";
+import { epicPath, parseRoute } from "../../../src/client/lib/route.ts";
+
+test.each([
+  ["/", { name: "dashboard" }],
+  ["", { name: "dashboard" }],
+  ["/epics/example-app-42/canvas", { name: "epic", epicId: "example-app-42", view: "canvas" }],
+  ["/epics/a.b_c-1/sequence/", { name: "epic", epicId: "a.b_c-1", view: "sequence" }],
+  ["/epics/example-app-42/summary", { name: "epic", epicId: "example-app-42", view: "summary" }],
+  ["/epics", { name: "not-found" }],
+  ["/epics/example-app-42", { name: "not-found" }],
+  ["/epics/example-app-42/replay", { name: "not-found" }],
+  ["/epics/example-app-42/canvas/x", { name: "not-found" }],
+  ["/epics/Example/canvas", { name: "not-found" }],
+  ["/epics/../canvas", { name: "not-found" }],
+  ["/epics/%2e%2e/canvas", { name: "not-found" }],
+  ["/other", { name: "not-found" }],
+] as const)("parseRoute(%p)", (path, route) => {
+  expect(parseRoute(path)).toEqual(route);
+});
+
+test("epicPath is the inverse of parseRoute", () => {
+  expect(epicPath("example-app-42", "sequence")).toBe("/epics/example-app-42/sequence");
+});
+
+test.each([
+  ["https://github.com/example/app/pull/51", "https://github.com/example/app/pull/51"],
+  ["t3-thread://v2/example/43", "t3-thread://v2/example/43"],
+  ["http://example.com/", undefined],
+  ["javascript:alert(1)", undefined],
+  [" JaVaScRiPt:alert(1)", undefined],
+  ["data:text/html,x", undefined],
+  ["/relative", undefined],
+  ["", undefined],
+  [null, undefined],
+  [undefined, undefined],
+])("safeHref(%p)", (url, href) => {
+  expect(safeHref(url)).toBe(href);
+});

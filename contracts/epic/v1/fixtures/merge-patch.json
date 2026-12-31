@@ -1,0 +1,23 @@
+[
+  {"name": "replaces a value", "target": {"a": "b"}, "patch": {"a": "c"}, "result": {"a": "c"}},
+  {"name": "adds a value", "target": {"a": "b"}, "patch": {"b": "c"}, "result": {"a": "b", "b": "c"}},
+  {"name": "removes a value", "target": {"a": "b"}, "patch": {"a": null}, "result": {}},
+  {"name": "removes one of two values", "target": {"a": "b", "b": "c"}, "patch": {"a": null}, "result": {"b": "c"}},
+  {"name": "replaces an array with a value", "target": {"a": ["b"]}, "patch": {"a": "c"}, "result": {"a": "c"}},
+  {"name": "replaces a value with an array", "target": {"a": "c"}, "patch": {"a": ["b"]}, "result": {"a": ["b"]}},
+  {"name": "merges nested objects", "target": {"a": {"b": "c"}}, "patch": {"a": {"b": "d", "c": null}}, "result": {"a": {"b": "d"}}},
+  {"name": "replaces an array of objects", "target": {"a": [{"b": "c"}]}, "patch": {"a": [1]}, "result": {"a": [1]}},
+  {"name": "replaces a whole array", "target": ["a", "b"], "patch": ["c", "d"], "result": ["c", "d"]},
+  {"name": "replaces an object with an array", "target": {"a": "b"}, "patch": ["c"], "result": ["c"]},
+  {"name": "replaces an object with null", "target": {"a": "foo"}, "patch": null, "result": null},
+  {"name": "replaces an object with a string", "target": {"a": "foo"}, "patch": "bar", "result": "bar"},
+  {"name": "keeps null that is already in the target", "target": {"e": null}, "patch": {"a": 1}, "result": {"e": null, "a": 1}},
+  {"name": "turns an array into an object", "target": [1, 2], "patch": {"a": "b", "c": null}, "result": {"a": "b"}},
+  {"name": "drops nested null in a new object", "target": {}, "patch": {"a": {"bb": {"ccc": null}}}, "result": {"a": {"bb": {}}}},
+  {"name": "keeps null inside an array", "target": {"a": [1]}, "patch": {"a": [null, {"b": null}]}, "result": {"a": [null, {"b": null}]}},
+  {"name": "keeps zero, false and empty strings", "target": {"a": 1, "b": true, "c": "x"}, "patch": {"a": 0, "b": false, "c": ""}, "result": {"a": 0, "b": false, "c": ""}},
+  {"name": "an empty patch changes nothing", "target": {"a": {"b": 1}}, "patch": {}, "result": {"a": {"b": 1}}},
+  {"name": "an empty object keeps the nested target", "target": {"a": {"b": 1}}, "patch": {"a": {}}, "result": {"a": {"b": 1}}},
+  {"name": "an empty object replaces a value", "target": {"a": 1}, "patch": {"a": {}}, "result": {"a": {}}},
+  {"name": "treats __proto__ as an ordinary key", "target": {"a": 1}, "patch": {"__proto__": {"b": 2}}, "result": {"a": 1, "__proto__": {"b": 2}}}
+]

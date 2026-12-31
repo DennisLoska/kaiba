@@ -1,0 +1,9 @@
+{
+  "slot": 1,
+  "serial": "emulator-5554",
+  "worktree": "/srv/example/example-mobile",
+  "holderPid": null,
+  "acquiredAt": "2026-01-05T11:05:00.000Z",
+  "lastHeartbeatAt": "2026-01-05T11:12:00.000Z",
+  "ttlMs": 3180000
+}

@@ -1,0 +1,173 @@
+import {
+  AppShell,
+  Button,
+  EmptyState,
+  IconAlert,
+  type NavItem,
+  Skeleton,
+  ThemeSwitcher,
+} from "@pelen/kit/ui";
+import FileText from "lucide-solid/icons/file-text";
+import LayoutDashboard from "lucide-solid/icons/layout-dashboard";
+import ListTree from "lucide-solid/icons/list-tree";
+import Workflow from "lucide-solid/icons/workflow";
+import {
+  createEffect,
+  createMemo,
+  ErrorBoundary,
+  lazy,
+  Match,
+  on,
+  type ParentProps,
+  Show,
+  Suspense,
+  Switch,
+} from "solid-js";
+import { Dynamic } from "solid-js/web";
+import { LiveBadge } from "./LiveBadge.tsx";
+import { LiveProvider } from "./lib/live.tsx";
+import { AppLink, currentPath, navigate } from "./lib/navigation.ts";
+import { type EpicView, epicPath, parseRoute } from "./lib/route.ts";
+
+const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
+/** Each view gets a new instance per epic, so `epicId` never changes while it is mounted. */
+const EPIC_VIEW_COMPONENTS = {
+  canvas: lazy(() => import("./canvas/CanvasView.tsx")),
+  sequence: lazy(() => import("./sequence/SequenceView.tsx")),
+  summary: lazy(() => import("./summary/SummaryView.tsx")),
+};
+const EPIC_TABS: { view: EpicView; label: string; icon: NavItem["icon"] }[] = [
+  { view: "canvas", label: "Canvas", icon: Workflow },
+  { view: "sequence", label: "Sequence", icon: ListTree },
+  { view: "summary", label: "Summary", icon: FileText },
+];
+const DASHBOARD: NavItem = {
+  href: "/",
+  label: "Dashboard",
+  icon: LayoutDashboard,
+  match: "exact",
+};
+
+export function App() {
+  const route = createMemo(() => parseRoute(currentPath()));
+  const epic = () => {
+    const current = route();
+    return current.name === "epic" ? current : undefined;
+  };
+  const epicId = createMemo(() => epic()?.epicId);
+  const nav = createMemo<NavItem[]>(() => {
+    const id = epicId();
+    if (id === undefined) return [DASHBOARD];
+    const tabs = EPIC_TABS.map(({ view, label, icon }) => ({
+      href: epicPath(id, view),
+      label,
+      icon,
+      match: "exact" as const,
+    }));
+    return [DASHBOARD, ...tabs];
+  });
+
+  createEffect(() => {
+    const tab = EPIC_TABS.find(({ view }) => view === epic()?.view);
+    document.title = tab ? `${tab.label} · ${epicId()} · Prime` : "Prime";
+  });
+
+  return (
+    <LiveProvider>
+      <AppShell
+        layout="header"
+        navVariant="tabs"
+        mobileNav="bottom-bar"
+        class="horizon"
+        // The canvas fills the space between the bars. Every other page scrolls.
+        fillViewport={epic()?.view === "canvas"}
+        currentPath={currentPath()}
+        link={AppLink}
+        nav={nav()}
+        brand={<Brand />}
+        headerActions={
+          <>
+            <LiveBadge />
+            <ThemeSwitcher align="end" />
+          </>
+        }
+      >
+        <ErrorBoundary fallback={(error, reset) => <ViewCrashed error={error} reset={reset} />}>
+          <Suspense fallback={<ViewLoading />}>
+            <Switch fallback={<NotFound />}>
+              <Match when={route().name === "dashboard"}>
+                <DashboardView />
+              </Match>
+              <Match when={epicId()} keyed>
+                {(id) => (
+                  <Show when={epic()?.view} keyed>
+                    {(view) => <Dynamic component={EPIC_VIEW_COMPONENTS[view]} epicId={id} />}
+                  </Show>
+                )}
+              </Match>
+            </Switch>
+          </Suspense>
+        </ErrorBoundary>
+      </AppShell>
+    </LiveProvider>
+  );
+}
+
+function Brand() {
+  return (
+    <AppLink
+      href="/"
+      class="press inline-flex items-center gap-2 rounded-md tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <img src="/favicon.svg" alt="" width="24" height="24" class="size-6" />
+      Prime
+    </AppLink>
+  );
+}
+
+function Centered(props: ParentProps) {
+  return (
+    <div class="mx-auto flex min-h-[60vh] w-full max-w-2xl items-center justify-center px-4 py-12">
+      {props.children}
+    </div>
+  );
+}
+
+function ViewLoading() {
+  return (
+    <div class="mx-auto w-full max-w-6xl space-y-4 px-4 py-6 md:px-6" aria-busy="true">
+      <Skeleton class="h-9 w-56" />
+      <Skeleton class="h-40 w-full" />
+    </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <Centered>
+      <EmptyState
+        title="Page not found"
+        description="No page of Prime has this address."
+        action={<Button onClick={() => navigate("/")}>Go to the dashboard</Button>}
+      />
+    </Centered>
+  );
+}
+
+/** Also shown when a view cannot be loaded, for example right after a new version was deployed. */
+function ViewCrashed(props: { error: unknown; reset: () => void }) {
+  console.error(props.error);
+  // The rest of Prime still works, so another page gets a new chance.
+  createEffect(on(currentPath, () => props.reset(), { defer: true }));
+  return (
+    <Centered>
+      <EmptyState
+        role="alert"
+        icon={<IconAlert size={24} />}
+        title="This page failed"
+        description={String(props.error)}
+        action={<Button onClick={() => window.location.reload()}>Reload</Button>}
+      />
+    </Centered>
+  );
+}
