@@ -1,0 +1,130 @@
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { listDir, regularDirStat, regularFileStat } from "../fs-util.ts";
+import { asRecord, parseRecord, SendError } from "./adapter.ts";
+import { redactSecrets } from "./redact.ts";
+
+export type Env = Readonly<Record<string, string | undefined>>;
+
+const MAX_REGISTRY_FILE_BYTES = 64 * 1024;
+const MAX_ERROR_CHARS = 300;
+const STDERR_BYTES = 4 * 1024;
+const KILL_AFTER_MS = 3_000;
+
+/**
+ * Whether a process has a lock on `path`, from the table of the kernel, because taking the lock to test
+ * it could stop the agent from getting it. The table has other device numbers than `stat` on btrfs, so
+ * only the inode counts. Null when the table is unreadable.
+ */
+export async function isFileLocked(path: string, procDir: string): Promise<boolean | null> {
+  const table = await readFile(join(procDir, "locks"), "utf8").catch(() => null);
+  if (table === null) return null;
+  const stat = await regularFileStat(path);
+  if (!stat) return false;
+  return table.split("\n").some((line) => line.split(/\s+/).some((cell) => cell.endsWith(`:${stat.ino}`)));
+}
+
+/**
+ * Whether a running Claude Code process has the session, from `sessions/<pid>.json`. A PID can belong to
+ * another process by now, so its start time has to match. Null without that registry.
+ */
+export async function isHeldByClaude(
+  registryDir: string,
+  sessionId: string,
+  procDir: string,
+): Promise<boolean | null> {
+  if (!(await regularDirStat(registryDir))) return null;
+  for (const name of await listDir(registryDir)) {
+    // The `.key` files next to them are credentials, so they are never opened.
+    if (!/^\d+\.json$/.test(name)) continue;
+    const path = join(registryDir, name);
+    const stat = await regularFileStat(path);
+    if (!stat || stat.size > MAX_REGISTRY_FILE_BYTES) continue;
+    const entry = asRecord(parseRecord(await readFile(path, "utf8").catch(() => "")));
+    if (entry?.sessionId !== sessionId) continue;
+    const startTime = await processStartTime(procDir, name.slice(0, -".json".length));
+    if (startTime !== null && (entry.procStart === undefined || `${entry.procStart}` === startTime)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Field 22 of `/proc/<pid>/stat`, or null for a process that has ended. */
+async function processStartTime(procDir: string, pid: string): Promise<string | null> {
+  const stat = await readFile(join(procDir, pid, "stat"), "utf8").catch(() => null);
+  if (stat === null) return null;
+  // The name can itself contain spaces and parentheses.
+  const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(" ");
+  return fields[0] === "Z" || fields[0] === "X" ? null : (fields[19] ?? null);
+}
+
+export interface CliCall {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Env;
+  /** Goes to stdin, where no other user of the host can read it and no text is an option. */
+  readonly input?: string;
+  readonly signal: AbortSignal;
+}
+
+export type RunCli = (call: CliCall) => Promise<void>;
+
+/** The absolute path of a CLI on the PATH of the server, or null. */
+export function findCommand(name: string, env: Env): string | null {
+  return Bun.which(name, { PATH: env.PATH ?? "" });
+}
+
+/** Runs a CLI without a shell until it ends. It throws a SendError with the end of its stderr. */
+export const runCli: RunCli = ({ command, args, cwd, env, input, signal }) =>
+  new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new SendError("Kaiba is stopping"));
+      return;
+    }
+    const child = spawn(command, [...args], {
+      cwd,
+      env: { ...env } as NodeJS.ProcessEnv,
+      shell: false,
+      stdio: ["pipe", "ignore", "pipe"],
+    });
+    let stderr = "";
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const abort = () => {
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_AFTER_MS);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    const finish = (error: SendError | null) => {
+      clearTimeout(killTimer);
+      signal.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve();
+    };
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-STDERR_BYTES);
+    });
+    child.on("error", () => finish(new SendError("The command of the agent did not start")));
+    child.on("close", (code) => {
+      if (signal.aborted) finish(new SendError("Kaiba stopped before the turn ended"));
+      else if (code === 0) finish(null);
+      else finish(new SendError(`The agent ended with code ${code}. ${lastLines(stderr)}`.trim()));
+    });
+    // The agent can end before it reads everything.
+    child.stdin.on("error", () => {});
+    child.stdin.end(input ?? "");
+  });
+
+/** The first line can be cut inside a secret, which would no longer look like one, so it is left out. */
+function lastLines(stderr: string): string {
+  const text = stderr.length < STDERR_BYTES ? stderr : stderr.slice(stderr.indexOf("\n") + 1);
+  const lines = redactSecrets(text.replace(/\u001b\[[0-9;]*m/g, "")).trim().split("\n");
+  let last = (lines.pop() ?? "").slice(0, MAX_ERROR_CHARS);
+  while (lines.length > 0 && last.length + (lines.at(-1) ?? "").length < MAX_ERROR_CHARS) {
+    last = `${lines.pop()}\n${last}`;
+  }
+  return last;
+}

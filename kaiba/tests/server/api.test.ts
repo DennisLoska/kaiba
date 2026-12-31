@@ -8,6 +8,8 @@ import { createApp } from "../../server/app.ts";
 import { KaibaDb } from "../../server/db.ts";
 import { createLiveIngestor } from "../../server/ingestor.ts";
 import { ASSET_CSP, PAGE_CSP } from "../../server/security.ts";
+import { SessionService } from "../../server/sessions/service.ts";
+import { createSessionStreams } from "../../server/sessions/stream.ts";
 import { createStreamHub } from "../../server/stream.ts";
 import { createKaibaSystemService } from "../../server/system.ts";
 import { FIXTURES, GOLDEN, readJson } from "../fixtures.ts";
@@ -78,6 +80,8 @@ async function createTestHarness() {
     drmDir: join(root, "nonexistent-drm"),
   });
 
+  const sessions = new SessionService({ db, adapters: [] });
+
   const app = createApp({
     address: { tailnetHost: "flux.example.ts.net", tailnetIp: "198.51.100.10" },
     db,
@@ -86,6 +90,8 @@ async function createTestHarness() {
     getWorld: async () => world,
     streamHub,
     system,
+    sessions,
+    sessionStreams: createSessionStreams(sessions),
     version: "0.1.0-test",
   });
 

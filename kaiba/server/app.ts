@@ -14,10 +14,18 @@ import {
   STREAM_HEARTBEAT_MS,
   type WorldSnapshot,
 } from "../src/shared/contracts.ts";
+import {
+  MAX_MESSAGE_CHARS,
+  type NodeSessionsResponse,
+  SESSION_ID_PATTERN,
+  type SendMessageResponse,
+} from "../src/shared/sessions.ts";
 import { allowedHosts, type TailnetAddress } from "./config.ts";
 import type { KaibaDb } from "./db.ts";
 import { assetFilePath, parseBoundedInt, verifyRegularFileInside } from "./fs-util.ts";
-import { ASSET_CSP, hostGuard, originGuard, readOnlyGuard, securityHeaders } from "./security.ts";
+import { ASSET_CSP, hostGuard, originGuard, securityHeaders, writeGuard } from "./security.ts";
+import type { SessionService } from "./sessions/service.ts";
+import type { SessionStreams } from "./sessions/stream.ts";
 import { STREAM_HEADERS, type StreamHub } from "./stream.ts";
 import type { KaibaSystemService } from "./system.ts";
 
@@ -33,12 +41,16 @@ export interface KaibaAppOptions {
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly streamHub: StreamHub;
   readonly system: KaibaSystemService;
+  readonly sessions: SessionService;
+  readonly sessionStreams: SessionStreams;
+  /** Tailscale logins that can write from another device. Nobody by default. */
+  readonly operators?: readonly string[];
   readonly heartbeatMs?: number;
   readonly replayBatchSize?: number;
   readonly version?: string;
 }
 
-const fail = (c: Context, status: 400 | 404 | 405 | 500, error: string) =>
+const fail = (c: Context, status: 400 | 404 | 405 | 409 | 429 | 500, error: string) =>
   c.json({ error } satisfies ErrorResponse, status);
 
 /** While a stream is open, Bun 1.3 leaves requests unanswered when it sends a Bun.file itself. */
@@ -61,6 +73,9 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     getWorld,
     streamHub,
     system,
+    sessions,
+    sessionStreams,
+    operators = [],
     heartbeatMs = STREAM_HEARTBEAT_MS,
     replayBatchSize,
     version = pkg.version,
@@ -69,7 +84,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   const app = new Hono<{ Bindings: AppBindings }>();
 
   // Outermost security middleware stack: headers wrap every response including 421/403/405.
-  app.use(securityHeaders(), hostGuard(allowedHosts(address)), originGuard(), readOnlyGuard());
+  app.use(securityHeaders(), hostGuard(allowedHosts(address)), originGuard(), writeGuard(operators));
 
   app.use("/api/*", async (c, next) => {
     await next();
@@ -153,6 +168,37 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     return c.body(await Bun.file(verifiedPath).bytes());
   });
 
+  app.get("/api/epics/:id/nodes/:node/sessions", async (c) => {
+    const found = await sessions.list(c.req.param("id"), c.req.param("node"));
+    if (!found) return fail(c, 404, "Node not found");
+    return c.json({ sessions: found } satisfies NodeSessionsResponse);
+  });
+
+  // An ID is only a key of the sessions that the server has listed, so it never becomes a path.
+  app.use("/api/sessions/:id/*", async (c, next) => {
+    const id = c.req.param("id");
+    if (!SESSION_ID_PATTERN.test(id) || !sessions.has(id)) return fail(c, 404, "Session not found");
+    return next();
+  });
+
+  app.get("/api/sessions/:id/stream", (c) => sessionStreams.open(c, c.req.param("id")));
+
+  app.post("/api/sessions/:id/messages", async (c) => {
+    const id = c.req.param("id");
+    const text = messageText(await c.req.text());
+    if (text === null) {
+      return fail(c, 400, `The body must be {"text": string} with 1 to ${MAX_MESSAGE_CHARS} characters`);
+    }
+    const state = await sessions.state(id);
+    if (!state) return fail(c, 404, "Session not found");
+    if (state.sendMode === "unsupported") {
+      return fail(c, 409, state.sendReason ?? "This session takes no messages");
+    }
+    const delivery = sessions.send(id, text);
+    if (!delivery) return fail(c, 429, "Too many messages already wait for this session");
+    return c.json({ delivery } satisfies SendMessageResponse, 202);
+  });
+
   app.get("/api/world", async (c) => c.json(await getWorld()));
 
   app.get("/api/stream", (c) =>
@@ -216,6 +262,19 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   });
 
   return app;
+}
+
+/** The text of a valid message, or null. */
+function messageText(body: string): string | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const text = typeof value === "object" && value !== null && "text" in value ? value.text : null;
+  if (typeof text !== "string" || text.trim() === "" || text.includes("\0")) return null;
+  return text.length <= MAX_MESSAGE_CHARS ? text : null;
 }
 
 function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {

@@ -29,6 +29,16 @@ import {
   parse,
   worldSnapshotSchema,
 } from "../src/shared/schemas.ts";
+import type {
+  AgentSession,
+  NodeSessionsResponse,
+  SendMessageRequest,
+  SendMessageResponse,
+  SessionDelivery,
+  SessionEntry,
+  SessionStreamEvents,
+} from "../src/shared/sessions.ts";
+import { originGuard, writeGuard } from "../server/security.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 
 // The API of contracts/epic/v1/README.md, section 5, over the golden epic: no database, no hardware
@@ -55,6 +65,15 @@ const summary = parse(
   executiveSummarySchema,
   await readJson(`${GOLDEN}/summary/executive-summary.json`),
 );
+interface FixtureSession {
+  session: AgentSession;
+  held: boolean | null;
+  entries: SessionEntry[];
+}
+const nodeSessions = (await readJson(
+  join(import.meta.dirname, "fixtures/sessions/sessions.json"),
+)) as Record<string, FixtureSession[]>;
+const allSessions = Object.values(nodeSessions).flat();
 const world = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
 
 // What a deployed Kaiba should send, so a view that breaks the policy fails here first.
@@ -117,7 +136,7 @@ const sampler = createSystemSampler({ probe: { sample: async () => system } });
 const systemHandler = createSystemHandler({ sampler });
 const systemStream = createSystemSSEHandler({ sampler, intervalMs: 1_000 });
 
-const fail = (c: Context, status: 400 | 404 | 405, error: string) =>
+const fail = (c: Context, status: 400 | 404 | 409, error: string) =>
   c.json({ error } satisfies ErrorResponse, status);
 
 function integer(text: string | undefined, fallback: number, min: number, max: number) {
@@ -133,11 +152,8 @@ app.use(async (c, next) => {
   c.header("X-Content-Type-Options", "nosniff");
   if (!c.res.headers.has("Content-Security-Policy")) c.header("Content-Security-Policy", PAGE_CSP);
 });
-app.use(async (c, next) => {
-  if (c.req.method === "GET" || c.req.method === "HEAD") return next();
-  c.header("Allow", "GET, HEAD");
-  return fail(c, 405, "Kaiba is read-only");
-});
+// The guards of the real server, so a page that could not write there fails here, too.
+app.use(originGuard(), writeGuard([]));
 
 app.get("/api/health", (c) =>
   c.json({ ok: true, service: "kaiba", version: "fixture", db: "ok" } satisfies HealthResponse),
@@ -176,6 +192,12 @@ app.get("/api/epics/:id/assets/:name", (c) => {
   c.header("Content-Type", asset.mime);
   return c.body(Bun.file(`${GOLDEN}/summary/assets/${asset.name}`).stream());
 });
+app.get("/api/epics/:id/nodes/:node/sessions", (c) => {
+  const node = c.req.param("node");
+  if (!Object.hasOwn(state.nodes, node)) return fail(c, 404, "Node not found");
+  const sessions = (nodeSessions[node] ?? []).map(({ session }) => session);
+  return c.json({ sessions } satisfies NodeSessionsResponse);
+});
 app.get("/api/world", (c) => c.json(world));
 // The handler of @pelen/kit answers only GET. Hono drops the body for HEAD.
 app.get("/api/system", (c) => systemHandler(new Request(c.req.url)));
@@ -206,6 +228,72 @@ app.get("/api/stream", (c) => {
   });
   return c.body(stream, 200, STREAM_HEADERS);
 });
+/** The open session streams. A message only reaches these, so tests do not see those of each other. */
+const followers = new Map<string, Set<(text: string) => void>>();
+app.get("/api/sessions/:id/stream", (c) => {
+  const found = allSessions.find(({ session }) => session.id === c.req.param("id"));
+  if (!found) return fail(c, 404, "Session not found");
+  if (c.req.method === "HEAD") return c.body(null, 200, STREAM_HEADERS);
+  c.env.server.timeout(c.req.raw, 0);
+  const { session, held, entries } = found;
+  const { sendMode, sendReason } = session;
+  const streams = followers.get(session.id) ?? new Set();
+  followers.set(session.id, streams);
+  let heartbeat: ReturnType<typeof setInterval>;
+  let follower: (text: string) => void;
+  const stop = () => {
+    clearInterval(heartbeat);
+    streams.delete(follower);
+  };
+  c.req.raw.signal.addEventListener("abort", stop);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const encoder = new TextEncoder();
+      follower = (text) => controller.enqueue(encoder.encode(text));
+      streams.add(follower);
+      follower(sessionFrame("session.entries", { reset: true, entries }));
+      follower(sessionFrame("session.state", { sendMode, sendReason, held, deliveries: [] }));
+      heartbeat = setInterval(() => follower(": heartbeat\n\n"), STREAM_HEARTBEAT_MS);
+    },
+    cancel: stop,
+  });
+  return c.body(stream, 200, STREAM_HEADERS);
+});
+/** A free session takes the message at once and shows it. In a held one it stays queued. */
+app.post("/api/sessions/:id/messages", async (c) => {
+  const found = allSessions.find(({ session }) => session.id === c.req.param("id"));
+  if (!found) return fail(c, 404, "Session not found");
+  const { session, held } = found;
+  const { sendMode, sendReason } = session;
+  if (sendMode === "unsupported") return fail(c, 409, sendReason ?? "Unsupported");
+  const { text } = (await c.req.json()) as SendMessageRequest;
+  const createdAt = new Date().toISOString();
+  const delivery: SessionDelivery = {
+    id: crypto.randomUUID(),
+    status: "queued",
+    createdAt,
+    error: null,
+  };
+  const publish = (frameText: string) => {
+    for (const follower of followers.get(session.id) ?? []) follower(frameText);
+  };
+  const publishState = (status: SessionDelivery["status"]) =>
+    publish(
+      sessionFrame("session.state", {
+        sendMode,
+        sendReason,
+        held,
+        deliveries: [{ ...delivery, status }],
+      }),
+    );
+  publishState("queued");
+  if (held !== true) {
+    const entry: SessionEntry = { id: delivery.id, role: "user", text, truncated: false, ts: createdAt };
+    publish(sessionFrame("session.entries", { reset: false, entries: [entry] }));
+    publishState("delivered");
+  }
+  return c.json({ delivery } satisfies SendMessageResponse, 202);
+});
 app.get("/api/system/stream", (c) => {
   if (c.req.method === "HEAD") return c.body(null, 200, STREAM_HEADERS);
   c.env.server.timeout(c.req.raw, 0);
@@ -234,6 +322,10 @@ async function send(file: Bun.BunFile): Promise<Response> {
 function frame<K extends keyof StreamEvents>(event: K, data: StreamEvents[K], id?: number) {
   const idLine = id === undefined ? "" : `id: ${id}\n`;
   return `${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+function sessionFrame<K extends keyof SessionStreamEvents>(event: K, data: SessionStreamEvents[K]) {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
 const server = Bun.serve({

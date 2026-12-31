@@ -27,6 +27,19 @@ export interface Config extends TailnetAddress {
   readonly quotaLedgerPaths: readonly string[] | null;
   readonly homeDir: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** Tailscale logins that can send messages to agents from another device. Nobody by default. */
+  readonly operators: readonly string[];
+  readonly sessionRoots: SessionRoots;
+}
+
+/** The data folder of each provider. Kaiba reads sessions from nowhere else. */
+export interface SessionRoots {
+  readonly claudeAgent: string;
+  readonly codex: string;
+  readonly opencode: string;
+  readonly antigravity: string;
+  /** Null unless `KAIBA_T3_SESSIONS` is 1, as T3 Code is only a fallback. */
+  readonly t3code: string | null;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -105,7 +118,30 @@ export function loadConfig(env: Env = process.env): Config {
     ]),
   ) as Record<LeaseClass, number>;
 
+  // Tailscale names a user by an address, such as alice@example.com or bob@github.
+  const operators = (read("KAIBA_OPERATORS") ?? "").split(",").map((login) => login.trim()).filter(Boolean);
+  for (const login of operators) {
+    if (!/^[^\s@]+@[^\s@]+$/.test(login)) {
+      throw new Error("KAIBA_OPERATORS must be Tailscale logins like alice@example.com, separated by commas");
+    }
+  }
+
+  const useT3 = read("KAIBA_T3_SESSIONS") ?? "0";
+  if (useT3 !== "0" && useT3 !== "1") throw new Error("KAIBA_T3_SESSIONS must be 0 or 1");
+  const xdgData = read("XDG_DATA_HOME");
+  const dataBase = xdgData && isAbsolute(xdgData) ? xdgData : join(homeDir, ".local", "share");
+  const sessionRoots: SessionRoots = {
+    claudeAgent: resolvePath(read("CLAUDE_CONFIG_DIR"), join(homeDir, ".claude")),
+    codex: resolvePath(read("CODEX_HOME"), join(homeDir, ".codex")),
+    opencode: join(dataBase, "opencode"),
+    antigravity: join(homeDir, ".gemini", "antigravity-cli"),
+    t3code:
+      useT3 === "1" ? resolvePath(read("T3_USERDATA_DIR"), join(homeDir, ".t3", "userdata")) : null,
+  };
+
   return {
+    operators,
+    sessionRoots,
     hostname,
     port,
     tailnetHost,

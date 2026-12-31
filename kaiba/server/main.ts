@@ -5,6 +5,8 @@ import { type Config, loadConfig } from "./config.ts";
 import { KaibaDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
 import { createApp } from "./app.ts";
+import { createSessionService, type SessionService } from "./sessions/service.ts";
+import { createSessionStreams } from "./sessions/stream.ts";
 import { createStreamHub, type StreamHub } from "./stream.ts";
 import { createKaibaSystemService, type KaibaSystemService } from "./system.ts";
 import { readWorldSnapshot } from "./world.ts";
@@ -22,6 +24,7 @@ export interface StartKaibaOptions {
   readonly config: Config;
   readonly system?: KaibaSystemService;
   readonly getWorld?: () => Promise<WorldSnapshot>;
+  readonly createSessions?: (config: Config, db: KaibaDb) => SessionService;
   readonly heartbeatMs?: number;
   readonly replayBatchSize?: number;
   readonly startIngestor?: boolean;
@@ -68,6 +71,9 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     },
   });
 
+  const sessions = (options.createSessions ?? createSessionService)(config, db);
+  const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
+
   const app = createApp({
     address: config,
     db,
@@ -76,6 +82,9 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     getWorld,
     streamHub,
     system,
+    sessions,
+    sessionStreams,
+    operators: config.operators,
     heartbeatMs,
     replayBatchSize,
   });
@@ -85,7 +94,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     port: config.port,
     // Disable Bun's 10s default idle timeout so long-lived SSE streams never drop.
     idleTimeout: 0,
-    maxRequestBodySize: 16 * 1024,
+    // A message of MAX_MESSAGE_CHARS characters can need six bytes for each of them in JSON.
+    maxRequestBodySize: 64 * 1024,
     fetch: (request, srv) => app.fetch(request, { server: srv }),
   });
 
@@ -103,6 +113,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     async stop() {
       await ingestor.stop();
       streamHub.closeAll();
+      sessionStreams.closeAll();
+      await sessions.stop();
       await server.stop(true);
       db.close();
     },
