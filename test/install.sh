@@ -93,11 +93,12 @@ pass "HARNESS.md is byte-identical to AGENTS.md"
 
 # 4. manifest records exactly the installed set, no more and no less
 [ -f "$MANIFEST" ] || fail "install writes .harness-manifest"
-(cd "$ROOT" && find agents skills -type f -print | sort >"$TMPROOT/case4.expected")
+(cd "$ROOT" && find agents skills bin -type f -print | sort >"$TMPROOT/case4.expected")
 printf 'HARNESS.md\nNOTICE\nLICENSE\nPROVIDERS.md\n' >>"$TMPROOT/case4.expected"
 sort -o "$TMPROOT/case4.expected" "$TMPROOT/case4.expected"
 grep -v '^#' "$MANIFEST" | sort >"$TMPROOT/case4.actual"
 cmp -s "$TMPROOT/case4.expected" "$TMPROOT/case4.actual" || fail "manifest matches the installed file set exactly"
+[ -x "$DEST/bin/epic-gate" ] || fail "clean install preserves executable bit on bin/epic-gate"
 pass "manifest matches the installed file set exactly"
 
 # 5. second run without --force refuses with a collision line
@@ -791,6 +792,7 @@ pass "optional reviewer-c validates and preserves three-seat compatibility"
 
 # 45. table order cannot override ladder order; unrelated rows are ignored
 cp -R "$ROOT/agents" "$FIXTURE/agents"
+cp -R "$ROOT/bin" "$FIXTURE/bin"
 mkdir -p "$FIXTURE/skills"
 cp "$ROOT/NOTICE" "$ROOT/LICENSE" "$FIXTURE/"
 printf 'fixture harness\n' >"$FIXTURE/AGENTS.md"
@@ -4359,6 +4361,64 @@ grep -qF 'Runtime & Process Cleanup contract at verification exit and every fini
   fail "81d: Antigravity on-demand harness stays below 24000 bytes"
 
 pass "81d: installed cleanup contracts and Antigravity on-demand harness limit"
+
+# 82. bin/epic-gate installation, executable bit, --verify, --prune, source guard, and zero prime/ refs
+BIN_HOME="$TMPROOT/bin-home"
+rc82=0
+HOME="$BIN_HOME" "$INSTALL" --target all --pm none </dev/null >"$TMPROOT/case82.out" 2>&1 || rc82=$?
+[ "$rc82" -eq 0 ] || { cat "$TMPROOT/case82.out" >&2; fail "82: --target all install exits 0"; }
+for bdest in "$BIN_HOME/.config/opencode" "$BIN_HOME/.codex" "$BIN_HOME/.gemini/config" "$BIN_HOME/.claude"; do
+  [ -f "$bdest/bin/epic-gate" ] || fail "82: bin/epic-gate installed in $bdest"
+  [ -x "$bdest/bin/epic-gate" ] || fail "82: bin/epic-gate is executable in $bdest"
+  cmp -s "$ROOT/bin/epic-gate" "$bdest/bin/epic-gate" || fail "82: bin/epic-gate byte-identical in $bdest"
+  grep -qx 'bin/epic-gate' "$bdest/.harness-manifest" || fail "82: bin/epic-gate tracked in manifest of $bdest"
+done
+
+# --verify checks bin/epic-gate presence and executable bit
+rc82v=0
+HOME="$BIN_HOME" "$INSTALL" --verify --target opencode >"$TMPROOT/case82v.out" 2>&1 || rc82v=$?
+[ "$rc82v" -eq 0 ] || { cat "$TMPROOT/case82v.out" >&2; fail "82: --verify passes with executable bin/epic-gate"; }
+grep -qF '[OK] required executable: bin/epic-gate' "$TMPROOT/case82v.out" || fail "82: --verify reports OK for bin/epic-gate"
+
+chmod -x "$BIN_HOME/.config/opencode/bin/epic-gate"
+rc82nx=0
+HOME="$BIN_HOME" "$INSTALL" --verify --target opencode >"$TMPROOT/case82nx.out" 2>&1 || rc82nx=$?
+[ "$rc82nx" -eq 1 ] || fail "82: --verify fails when bin/epic-gate is not executable"
+grep -qF '[FAIL] required file not executable: bin/epic-gate' "$TMPROOT/case82nx.out" || fail "82: --verify names non-executable bin/epic-gate"
+
+rm -f "$BIN_HOME/.config/opencode/bin/epic-gate"
+rc82m=0
+HOME="$BIN_HOME" "$INSTALL" --verify --target opencode >"$TMPROOT/case82m.out" 2>&1 || rc82m=$?
+[ "$rc82m" -eq 1 ] || fail "82: --verify fails when bin/epic-gate is missing"
+grep -qF '[FAIL] required executable missing: bin/epic-gate' "$TMPROOT/case82m.out" || fail "82: --verify names missing bin/epic-gate"
+
+# --prune removes stale manifest-owned bin/ files while keeping foreign bin/ files
+printf '#!/bin/sh\n' >"$BIN_HOME/.config/opencode/bin/stale-tool"
+printf '#!/bin/sh\n' >"$BIN_HOME/.config/opencode/bin/foreign-tool"
+printf 'bin/stale-tool\n' >>"$BIN_HOME/.config/opencode/.harness-manifest"
+rc82p=0
+HOME="$BIN_HOME" "$INSTALL" --force --prune --target opencode --pm none </dev/null >"$TMPROOT/case82p.out" 2>&1 || rc82p=$?
+[ "$rc82p" -eq 0 ] || { cat "$TMPROOT/case82p.out" >&2; fail "82: --force --prune restores bin/epic-gate"; }
+[ -x "$BIN_HOME/.config/opencode/bin/epic-gate" ] || fail "82: --force restores executable bit on bin/epic-gate"
+[ ! -e "$BIN_HOME/.config/opencode/bin/stale-tool" ] || fail "82: --prune removes stale manifest-owned bin/stale-tool"
+[ -f "$BIN_HOME/.config/opencode/bin/foreign-tool" ] || fail "82: --prune keeps foreign bin/foreign-tool"
+
+# Source guard rejects a checkout missing bin/
+NOBIN_SRC="$TMPROOT/nobin-src"
+mkdir -p "$NOBIN_SRC/agents" "$NOBIN_SRC/skills" "$NOBIN_SRC/providers"
+cp "$INSTALL" "$NOBIN_SRC/install.sh"
+cp "$ROOT/AGENTS.md" "$ROOT/NOTICE" "$ROOT/LICENSE" "$NOBIN_SRC/"
+cp "$ROOT/providers/tri.md" "$NOBIN_SRC/providers/tri.md"
+rc82nb=0
+OPENCODE_CONFIG="$TMPROOT/nobin-dest" "$NOBIN_SRC/install.sh" --pm none </dev/null >"$TMPROOT/case82nb.out" 2>&1 || rc82nb=$?
+[ "$rc82nb" -eq 1 ] || fail "82: source guard exits 1 when bin/ is missing"
+grep -qF 'bin/' "$TMPROOT/case82nb.out" || fail "82: source guard error mentions bin/"
+
+# install.sh must never reference prime/
+if grep -qE '(^|[^A-Za-z0-9_])prime/' "$INSTALL"; then
+  fail "82: install.sh must not reference prime/"
+fi
+pass "82: bin/epic-gate install, executable bit, --verify, --prune, source guard, and zero prime/ refs"
 
 printf 'all install tests passed (%d passed, 0 failed)\n' "$passed"
 

@@ -1,0 +1,4898 @@
+#!/usr/bin/env python3
+"""Deterministic CLI gate, event log, lease manager, and GitHub importer for Epic contract v1.
+
+Zero external dependencies (Python 3 standard library only). Never writes to SQLite,
+emu-pool, or quota-ledger.tsv. Every command prints exactly one JSON object to stdout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import uuid
+from typing import Any, NoReturn, Optional
+
+# ---------------------------------------------------------------------------
+# Contract v1 constants and patterns
+# ---------------------------------------------------------------------------
+
+EPIC_STATUSES = ("planned", "active", "blocked", "closed", "failed")
+RISK_TIERS = ("T1", "T2", "T3")
+NODE_STATUSES = (
+    "pending",
+    "running",
+    "waiting",
+    "passed",
+    "merged",
+    "failed",
+    "blocked",
+    "skipped",
+)
+TERMINAL_NODE_STATUSES = frozenset(("passed", "merged", "failed", "skipped"))
+NODE_TYPES = (
+    "phase",
+    "scout",
+    "architect",
+    "issue",
+    "release",
+    "deploy",
+    "acceptance",
+)
+EDGE_KINDS = ("depends_on", "feeds", "gates")
+SEVERITIES = ("info", "warn", "error", "critical")
+PROVENANCES = ("live", "backfill", "imported-github")
+PR_STATES = ("open", "merged", "closed")
+CI_STATES = ("pending", "passed", "failed", "none")
+VERDICTS = ("PASS", "FAIL", "SKIPPED")
+VOTES = ("PASS", "FAIL")
+FIXED_ACTORS = frozenset(
+    ("user", "coordinator", "scout", "architect", "council", "ci", "github", "host")
+)
+PAIRED_KINDS = (
+    "scout",
+    "architect",
+    "wave",
+    "council",
+    "ci",
+    "release",
+    "deploy",
+    "acceptance",
+)
+SINGLE_KINDS = (
+    "epic.started",
+    "epic.phase",
+    "epic.closed",
+    "child.launched",
+    "child.checkpoint",
+    "child.stalled",
+    "child.finished",
+    "pr.opened",
+    "pr.merged",
+    "gate.passed",
+    "gate.failed",
+    "lease.acquired",
+    "lease.released",
+    "lease.reaped",
+    "hazard.opened",
+    "hazard.resolved",
+    "handoff.written",
+    "summary.published",
+    "note",
+)
+EVENT_KINDS = frozenset(
+    list(SINGLE_KINDS)
+    + [f"{k}.started" for k in PAIRED_KINDS]
+    + [f"{k}.finished" for k in PAIRED_KINDS]
+)
+
+# Lease class -> (scope_required, default_capacity)
+LEASE_CLASSES: dict[str, tuple[bool, int]] = {
+    "emulators": (False, 2),
+    "heavy-tmp-db": (False, 2),
+    "gpu-lmstudio": (False, 1),
+    "repo-release": (True, 1),
+    "repo-migration": (True, 1),
+}
+
+MIME_BY_EXT: dict[str, str] = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "webp": "image/webp",
+    "svg": "image/svg+xml",
+}
+
+EPIC_ID_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
+NODE_ID_RE = re.compile(
+    r"\A(?:" + "|".join(NODE_TYPES) + r"):[a-z0-9][a-z0-9._-]{0,63}\Z"
+)
+REPO_RE = re.compile(r"\A[a-z0-9_.-]{1,39}/[a-z0-9_.-]{1,100}\Z")
+ASSET_NAME_RE = re.compile(
+    r"\A(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,99}\.(?:png|jpg|webp|svg)\Z"
+)
+TIME_RE = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\Z")
+UUID_RE = re.compile(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+
+IMPORT_UUID_NAMESPACE = uuid.UUID("7f3b9a10-2e44-5c81-9b30-1a6d8e4c2b0f")
+EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+EMDASH_BYTES = b"\xe2\x80\x94"
+
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_USAGE = 2
+EXIT_LEASE_BUSY = 3
+EXIT_HEAD_MISMATCH = 5
+EXIT_EXT_UNAVAILABLE = 6
+
+
+# ---------------------------------------------------------------------------
+# Exceptions & Output helpers
+# ---------------------------------------------------------------------------
+
+
+class GateError(Exception):
+    def __init__(
+        self,
+        message: str,
+        code: int = EXIT_USAGE,
+        checks: Optional[list[dict[str, str]]] = None,
+        data: Optional[dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.checks = checks or []
+        self.data = data or {}
+
+
+def emit_json(
+    ok: bool,
+    command: str,
+    checks: Optional[list[dict[str, str]]] = None,
+    errors: Optional[list[str]] = None,
+    data: Optional[dict[str, Any]] = None,
+    exit_code: int = EXIT_OK,
+) -> NoReturn:
+    payload = {
+        "ok": ok,
+        "command": command,
+        "checks": checks if checks is not None else [],
+        "errors": errors if errors is not None else [],
+        "data": data if data is not None else {},
+    }
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
+    sys.stdout.flush()
+    sys.exit(exit_code)
+
+
+def reject_json_constant(value: str) -> NoReturn:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def parse_finite_float(text: str) -> float:
+    val = float(text)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite JSON float: {text}")
+    return val
+
+
+def loads_strict(text: str) -> Any:
+    return json.loads(
+        text,
+        parse_constant=reject_json_constant,
+        parse_float=parse_finite_float,
+    )
+
+
+def load_json_file(path: str) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return loads_strict(fh.read())
+    except (OSError, ValueError) as exc:
+        raise GateError(f"cannot read valid JSON from {path}: {exc}", EXIT_USAGE) from exc
+
+
+def write_atomic_text(
+    path: str, content: str, mode: int = 0o644, *, create_parent: bool = True
+) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    if create_parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp.", suffix=".json", dir=parent)
+    closed = False
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            closed = True
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        tmp = ""
+    finally:
+        if not closed:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def write_atomic_bytes(path: str, data: bytes, mode: int = 0o644) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp.", suffix=".bin", dir=parent)
+    closed = False
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as fh:
+            closed = True
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        tmp = ""
+    finally:
+        if not closed:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def format_iso(when: dt.datetime) -> str:
+    utc = when.astimezone(dt.timezone.utc)
+    ms = utc.microsecond // 1000
+    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{ms:03d}Z"
+
+
+def now_iso() -> str:
+    return format_iso(dt.datetime.now(dt.timezone.utc))
+
+
+def parse_iso_strict(text: str) -> dt.datetime:
+    if not isinstance(text, str) or not TIME_RE.match(text):
+        raise ValueError(f"invalid timestamp: {text!r}")
+    try:
+        parsed = dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+            tzinfo=dt.timezone.utc
+        )
+    except ValueError as exc:
+        raise ValueError(f"invalid calendar timestamp: {text!r}") from exc
+    if format_iso(parsed) != text:
+        raise ValueError(f"non-canonical timestamp: {text!r}")
+    return parsed
+
+
+def parse_iso_flexible(text: str) -> dt.datetime:
+    """Parse GitHub or emu-pool ISO-8601 timestamps (with or without ms)."""
+    if not isinstance(text, str) or not text:
+        raise ValueError(f"invalid timestamp: {text!r}")
+    if TIME_RE.match(text):
+        return parse_iso_strict(text)
+    normalized = text
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    parsed = dt.datetime.fromisoformat(normalized)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def agent_world_root() -> str:
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    if not xdg:
+        xdg = os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(os.path.abspath(xdg), "agent-world")
+
+
+def registry_dir() -> str:
+    return os.path.join(agent_world_root(), "registry")
+
+
+def leases_root() -> str:
+    return os.path.join(agent_world_root(), "leases")
+
+
+def tmp_root_dir() -> str:
+    return os.path.join(agent_world_root(), "tmp")
+
+
+def imported_root_dir() -> str:
+    return os.path.join(agent_world_root(), "imported")
+
+
+# ---------------------------------------------------------------------------
+# Strict v1 Schema Validation
+# ---------------------------------------------------------------------------
+
+
+def is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def is_actor(v: Any) -> bool:
+    if not isinstance(v, str):
+        return False
+    if v.startswith("child:"):
+        return bool(EPIC_ID_RE.match(v[6:]))
+    return v in FIXED_ACTORS
+
+
+def is_edge_id(v: Any) -> bool:
+    if not isinstance(v, str):
+        return False
+    parts = v.split("->")
+    return len(parts) == 2 and all(bool(NODE_ID_RE.match(p)) for p in parts)
+
+
+def req_str(obj: dict[str, Any], key: str, path: str) -> str:
+    v = obj.get(key)
+    if not isinstance(v, str):
+        raise GateError(f"{path}.{key}: expected string", EXIT_USAGE)
+    return v
+
+
+def req_v1(obj: dict[str, Any], path: str) -> None:
+    v = obj.get("v")
+    if not (is_int(v) and v == 1):
+        raise GateError(f"{path}.v: expected 1", EXIT_USAGE)
+
+
+def req_time(obj: dict[str, Any], key: str, path: str) -> str:
+    v = obj.get(key)
+    try:
+        parse_iso_strict(v)
+    except ValueError as exc:
+        raise GateError(f"{path}.{key}: {exc}", EXIT_USAGE) from exc
+    return v
+
+
+def opt_time(obj: dict[str, Any], key: str, path: str) -> None:
+    if key in obj:
+        req_time(obj, key, path)
+
+
+def nullable_time(obj: dict[str, Any], key: str, path: str) -> None:
+    if key not in obj:
+        raise GateError(f"{path}.{key}: required (or null)", EXIT_USAGE)
+    if obj[key] is not None:
+        req_time(obj, key, path)
+
+
+def req_pattern(
+    obj: dict[str, Any], key: str, pattern: re.Pattern[str], desc: str, path: str
+) -> str:
+    v = obj.get(key)
+    if not isinstance(v, str) or not pattern.match(v):
+        raise GateError(f"{path}.{key}: expected {desc}", EXIT_USAGE)
+    return v
+
+
+def req_one_of(
+    obj: dict[str, Any], key: str, allowed: tuple[str, ...] | frozenset[str], path: str
+) -> str:
+    v = obj.get(key)
+    if not isinstance(v, str) or v not in allowed:
+        raise GateError(
+            f"{path}.{key}: expected one of {', '.join(sorted(allowed))}", EXIT_USAGE
+        )
+    return v
+
+
+def req_pos_int(obj: dict[str, Any], key: str, path: str) -> int:
+    v = obj.get(key)
+    if not (is_int(v) and v >= 1):
+        raise GateError(f"{path}.{key}: expected integer >= 1", EXIT_USAGE)
+    return v
+
+
+def req_nonneg_int(obj: dict[str, Any], key: str, path: str) -> int:
+    v = obj.get(key)
+    if not (is_int(v) and v >= 0):
+        raise GateError(f"{path}.{key}: expected integer >= 0", EXIT_USAGE)
+    return v
+
+
+def check_no_null_in_arrays(value: Any, path: str, in_array: bool = False) -> None:
+    if value is None and in_array:
+        raise GateError(f"{path}: null is not allowed inside arrays", EXIT_USAGE)
+    if isinstance(value, list):
+        for idx, item in enumerate(value):
+            check_no_null_in_arrays(item, f"{path}[{idx}]", True)
+    elif isinstance(value, dict):
+        for k, item in value.items():
+            check_no_null_in_arrays(item, f"{path}.{k}", in_array)
+
+
+def validate_patch(patch: Any, path: str = "patch") -> None:
+    if not isinstance(patch, dict):
+        raise GateError(f"{path}: expected object", EXIT_USAGE)
+    for key, val in patch.items():
+        if key == "epic":
+            if not isinstance(val, dict):
+                raise GateError(f"{path}.epic: expected object", EXIT_USAGE)
+        elif key == "nodes":
+            if not isinstance(val, dict):
+                raise GateError(f"{path}.nodes: expected object", EXIT_USAGE)
+            for nid, nval in val.items():
+                if not NODE_ID_RE.match(nid):
+                    raise GateError(
+                        f"{path}.nodes.{nid}: invalid node ID", EXIT_USAGE
+                    )
+                if nval is not None and not isinstance(nval, dict):
+                    raise GateError(
+                        f"{path}.nodes.{nid}: expected object or null", EXIT_USAGE
+                    )
+        elif key == "edges":
+            if not isinstance(val, dict):
+                raise GateError(f"{path}.edges: expected object", EXIT_USAGE)
+            for eid, eval_ in val.items():
+                if not is_edge_id(eid):
+                    raise GateError(
+                        f"{path}.edges.{eid}: invalid edge ID", EXIT_USAGE
+                    )
+                if eval_ is not None and not isinstance(eval_, dict):
+                    raise GateError(
+                        f"{path}.edges.{eid}: expected object or null", EXIT_USAGE
+                    )
+        else:
+            raise GateError(
+                f"{path}.{key}: expected only epic, nodes, and edges", EXIT_USAGE
+            )
+    check_no_null_in_arrays(patch, path, False)
+
+
+def validate_event(ev: Any, path: str = "event") -> None:
+    if not isinstance(ev, dict):
+        raise GateError(f"{path}: expected object", EXIT_USAGE)
+    req_v1(ev, path)
+    req_pattern(ev, "id", UUID_RE, "lowercase UUID", path)
+    req_pattern(ev, "epic_id", EPIC_ID_RE, "epic ID", path)
+    req_pos_int(ev, "seq", path)
+    req_time(ev, "ts", path)
+    req_one_of(ev, "kind", EVENT_KINDS, path)
+    if not is_actor(ev.get("actor")):
+        raise GateError(f"{path}.actor: invalid actor", EXIT_USAGE)
+    if "target" in ev and not is_actor(ev["target"]):
+        raise GateError(f"{path}.target: invalid actor", EXIT_USAGE)
+    if "node" in ev:
+        req_pattern(ev, "node", NODE_ID_RE, "node ID", path)
+    req_one_of(ev, "severity", SEVERITIES, path)
+    req_str(ev, "summary", path)
+    req_one_of(ev, "provenance", PROVENANCES, path)
+    validate_patch(ev.get("patch"), f"{path}.patch")
+    if not isinstance(ev.get("data"), dict):
+        raise GateError(f"{path}.data: expected object", EXIT_USAGE)
+
+
+def check_no_null_anywhere(value: Any, path: str) -> None:
+    if value is None:
+        raise GateError(f"{path}: state must never contain null", EXIT_USAGE)
+    if isinstance(value, list):
+        for i, item in enumerate(value):
+            check_no_null_anywhere(item, f"{path}[{i}]")
+    elif isinstance(value, dict):
+        for k, item in value.items():
+            check_no_null_anywhere(item, f"{path}.{k}")
+
+
+def validate_state(st: Any, path: str = "state") -> None:
+    if not isinstance(st, dict):
+        raise GateError(f"{path}: expected object", EXIT_USAGE)
+    check_no_null_anywhere(st, path)
+    req_v1(st, path)
+    req_pattern(st, "epic_id", EPIC_ID_RE, "epic ID", path)
+    req_pos_int(st, "seq", path)
+    req_time(st, "updated_at", path)
+
+    epic = st.get("epic")
+    if not isinstance(epic, dict):
+        raise GateError(f"{path}.epic: expected object", EXIT_USAGE)
+    ep = f"{path}.epic"
+    req_str(epic, "title", ep)
+    req_pattern(epic, "repo", REPO_RE, "lowercase owner/repo", ep)
+    req_pos_int(epic, "issue", ep)
+    req_str(epic, "url", ep)
+    req_one_of(epic, "status", EPIC_STATUSES, ep)
+    req_pattern(epic, "phase", EPIC_ID_RE, "phase slug", ep)
+    if "risk_tier" in epic:
+        req_one_of(epic, "risk_tier", RISK_TIERS, ep)
+    if "default_branch" in epic:
+        req_str(epic, "default_branch", ep)
+    if "safety_tag" in epic:
+        req_str(epic, "safety_tag", ep)
+    if "final_sha" in epic:
+        req_pattern(epic, "final_sha", SHA_RE, "40-hex SHA", ep)
+    opt_time(epic, "started_at", ep)
+    opt_time(epic, "closed_at", ep)
+    req_one_of(epic, "provenance", PROVENANCES, ep)
+    if "charter" in epic and not isinstance(epic["charter"], dict):
+        raise GateError(f"{ep}.charter: expected object", EXIT_USAGE)
+    if "baselines" in epic and not isinstance(epic["baselines"], dict):
+        raise GateError(f"{ep}.baselines: expected object", EXIT_USAGE)
+
+    nodes = st.get("nodes")
+    if not isinstance(nodes, dict):
+        raise GateError(f"{path}.nodes: expected object", EXIT_USAGE)
+    for nid, node in nodes.items():
+        np = f"{path}.nodes.{nid}"
+        if not NODE_ID_RE.match(nid):
+            raise GateError(f"{np}: invalid node ID", EXIT_USAGE)
+        if not isinstance(node, dict):
+            raise GateError(f"{np}: expected object", EXIT_USAGE)
+        req_one_of(node, "type", NODE_TYPES, np)
+        req_str(node, "label", np)
+        req_one_of(node, "status", NODE_STATUSES, np)
+        if "wave" in node:
+            req_nonneg_int(node, "wave", np)
+        if "repo" in node:
+            req_pattern(node, "repo", REPO_RE, "lowercase owner/repo", np)
+        for opt_s in ("url", "role", "model", "activity"):
+            if opt_s in node:
+                req_str(node, opt_s, np)
+        if "owned_paths" in node:
+            op = node["owned_paths"]
+            if not isinstance(op, list) or not all(isinstance(x, str) for x in op):
+                raise GateError(f"{np}.owned_paths: expected string array", EXIT_USAGE)
+        opt_time(node, "started_at", np)
+        opt_time(node, "ended_at", np)
+        if "thread" in node:
+            th = node["thread"]
+            if not isinstance(th, dict):
+                raise GateError(f"{np}.thread: expected object", EXIT_USAGE)
+            req_str(th, "url", f"{np}.thread")
+            req_str(th, "status", f"{np}.thread")
+        if "pr" in node:
+            pr = node["pr"]
+            if not isinstance(pr, dict):
+                raise GateError(f"{np}.pr: expected object", EXIT_USAGE)
+            pp = f"{np}.pr"
+            req_pos_int(pr, "number", pp)
+            req_str(pr, "url", pp)
+            req_pattern(pr, "head_sha", SHA_RE, "40-hex SHA", pp)
+            if "merge_sha" in pr:
+                req_pattern(pr, "merge_sha", SHA_RE, "40-hex SHA", pp)
+            req_one_of(pr, "state", PR_STATES, pp)
+        if "council" in node:
+            cn = node["council"]
+            if not isinstance(cn, dict):
+                raise GateError(f"{np}.council: expected object", EXIT_USAGE)
+            cp = f"{np}.council"
+            req_pos_int(cn, "round", cp)
+            if "cap" in cn:
+                req_pos_int(cn, "cap", cp)
+            if "verdict" in cn:
+                req_one_of(cn, "verdict", VERDICTS, cp)
+            if "head_sha" in cn:
+                req_pattern(cn, "head_sha", SHA_RE, "40-hex SHA", cp)
+            if "seats" in cn:
+                seats = cn["seats"]
+                if not isinstance(seats, list):
+                    raise GateError(f"{cp}.seats: expected array", EXIT_USAGE)
+                for si, seat in enumerate(seats):
+                    sp = f"{cp}.seats[{si}]"
+                    if not isinstance(seat, dict):
+                        raise GateError(f"{sp}: expected object", EXIT_USAGE)
+                    req_str(seat, "seat", sp)
+                    req_str(seat, "model", sp)
+                    if "vote" in seat:
+                        req_one_of(seat, "vote", VOTES, sp)
+        if "ci" in node:
+            ci = node["ci"]
+            if not isinstance(ci, dict):
+                raise GateError(f"{np}.ci: expected object", EXIT_USAGE)
+            cip = f"{np}.ci"
+            req_one_of(ci, "state", CI_STATES, cip)
+            if "url" in ci:
+                req_str(ci, "url", cip)
+            if "head_sha" in ci:
+                req_pattern(ci, "head_sha", SHA_RE, "40-hex SHA", cip)
+
+    edges = st.get("edges")
+    if not isinstance(edges, dict):
+        raise GateError(f"{path}.edges: expected object", EXIT_USAGE)
+    for eid, edge in edges.items():
+        edp = f"{path}.edges.{eid}"
+        if not is_edge_id(eid):
+            raise GateError(f"{edp}: invalid edge ID", EXIT_USAGE)
+        if not isinstance(edge, dict):
+            raise GateError(f"{edp}: expected object", EXIT_USAGE)
+        req_one_of(edge, "kind", EDGE_KINDS, edp)
+
+
+def validate_hazard(hz: Any, path: str = "hazard") -> None:
+    if not isinstance(hz, dict):
+        raise GateError(f"{path}: expected object", EXIT_USAGE)
+    req_v1(hz, path)
+    req_pattern(hz, "hazard_id", UUID_RE, "lowercase UUID", path)
+    req_pattern(hz, "epic_id", EPIC_ID_RE, "epic ID", path)
+    req_time(hz, "ts", path)
+    req_pattern(hz, "category", EPIC_ID_RE, "category slug", path)
+    req_one_of(hz, "severity", SEVERITIES, path)
+    req_one_of(hz, "status", ("open", "resolved"), path)
+    if "node" not in hz:
+        raise GateError(f"{path}.node: required (or null)", EXIT_USAGE)
+    if hz["node"] is not None:
+        req_pattern(hz, "node", NODE_ID_RE, "node ID", path)
+    req_str(hz, "summary", path)
+    if not isinstance(hz.get("evidence"), dict):
+        raise GateError(f"{path}.evidence: expected object", EXIT_USAGE)
+    if "mitigation" not in hz:
+        raise GateError(f"{path}.mitigation: required (or null)", EXIT_USAGE)
+    if hz["mitigation"] is not None and not isinstance(hz["mitigation"], str):
+        raise GateError(f"{path}.mitigation: expected string or null", EXIT_USAGE)
+
+
+def validate_handoff(hf: Any, path: str = "handoff") -> None:
+    if not isinstance(hf, dict):
+        raise GateError(f"{path}: expected object", EXIT_USAGE)
+    req_v1(hf, path)
+    req_pattern(hf, "epic_id", EPIC_ID_RE, "epic ID", path)
+    req_pattern(hf, "issue", EPIC_ID_RE, "issue key", path)
+    req_pattern(hf, "repo", REPO_RE, "lowercase owner/repo", path)
+    req_one_of(hf, "status", ("ready", "blocked", "interrupted"), path)
+    if "thread_url" not in hf or (
+        hf["thread_url"] is not None and not isinstance(hf["thread_url"], str)
+    ):
+        raise GateError(f"{path}.thread_url: expected string or null", EXIT_USAGE)
+    prs = hf.get("prs")
+    if not isinstance(prs, list):
+        raise GateError(f"{path}.prs: expected array", EXIT_USAGE)
+    if len(prs) > 2:
+        raise GateError(
+            f"{path}.prs: at most 2 PRs allowed (got {len(prs)})", EXIT_USAGE
+        )
+    for i, pr in enumerate(prs):
+        pp = f"{path}.prs[{i}]"
+        if not isinstance(pr, dict):
+            raise GateError(f"{pp}: expected object", EXIT_USAGE)
+        req_pos_int(pr, "number", pp)
+        req_str(pr, "url", pp)
+        req_pattern(pr, "head_sha", SHA_RE, "40-hex SHA", pp)
+        ver = pr.get("verification")
+        if not isinstance(ver, list):
+            raise GateError(f"{pp}.verification: expected array", EXIT_USAGE)
+        for vi, item in enumerate(ver):
+            vp = f"{pp}.verification[{vi}]"
+            if not isinstance(item, dict):
+                raise GateError(f"{vp}: expected object", EXIT_USAGE)
+            req_str(item, "cmd", vp)
+            if not is_int(item.get("exit_code")):
+                raise GateError(f"{vp}.exit_code: expected integer", EXIT_USAGE)
+            req_str(item, "summary", vp)
+        if "council" not in pr:
+            raise GateError(f"{pp}.council: required (or null)", EXIT_USAGE)
+        if pr["council"] is not None:
+            cn = pr["council"]
+            cp = f"{pp}.council"
+            if not isinstance(cn, dict):
+                raise GateError(f"{cp}: expected object or null", EXIT_USAGE)
+            req_pos_int(cn, "round", cp)
+            req_one_of(cn, "verdict", VERDICTS, cp)
+            req_pattern(cn, "head_sha", SHA_RE, "40-hex SHA", cp)
+        ci = pr.get("ci")
+        if not isinstance(ci, dict):
+            raise GateError(f"{pp}.ci: expected object", EXIT_USAGE)
+        req_one_of(ci, "state", CI_STATES, f"{pp}.ci")
+        if "url" not in ci or (ci["url"] is not None and not isinstance(ci["url"], str)):
+            raise GateError(f"{pp}.ci.url: expected string or null", EXIT_USAGE)
+        bl = pr.get("backlog")
+        if not isinstance(bl, list) or not all(isinstance(x, str) for x in bl):
+            raise GateError(f"{pp}.backlog: expected string array", EXIT_USAGE)
+    blockers = hf.get("blockers")
+    if not isinstance(blockers, list) or not all(isinstance(x, str) for x in blockers):
+        raise GateError(f"{path}.blockers: expected string array", EXIT_USAGE)
+    if not isinstance(hf.get("resources_released"), bool):
+        raise GateError(f"{path}.resources_released: expected boolean", EXIT_USAGE)
+    req_str(hf, "notes", path)
+    req_time(hf, "ts", path)
+
+
+def validate_executive_summary(sm: Any, path: str = "summary") -> None:
+    if not isinstance(sm, dict):
+        raise GateError(f"{path}: expected object", EXIT_USAGE)
+    req_v1(sm, path)
+    req_pattern(sm, "epic_id", EPIC_ID_RE, "epic ID", path)
+    req_str(sm, "title", path)
+    req_one_of(sm, "status", ("shipped", "partial", "aborted"), path)
+    req_one_of(sm, "provenance", PROVENANCES, path)
+    req_str(sm, "pitch", path)
+    repos = sm.get("repos")
+    if not isinstance(repos, list) or not all(
+        isinstance(r, str) and REPO_RE.match(r) for r in repos
+    ):
+        raise GateError(f"{path}.repos: expected array of owner/repo", EXIT_USAGE)
+    if "safety_tag" not in sm or (
+        sm["safety_tag"] is not None and not isinstance(sm["safety_tag"], str)
+    ):
+        raise GateError(f"{path}.safety_tag: expected string or null", EXIT_USAGE)
+    if "final_sha" not in sm:
+        raise GateError(f"{path}.final_sha: required (or null)", EXIT_USAGE)
+    if sm["final_sha"] is not None:
+        req_pattern(sm, "final_sha", SHA_RE, "40-hex SHA", path)
+    nullable_time(sm, "closed_at", path)
+
+    kpis = sm.get("kpis")
+    if not isinstance(kpis, list):
+        raise GateError(f"{path}.kpis: expected array", EXIT_USAGE)
+    for i, item in enumerate(kpis):
+        kp = f"{path}.kpis[{i}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{kp}: expected object", EXIT_USAGE)
+        req_str(item, "label", kp)
+        v = item.get("value")
+        if not (isinstance(v, str) or is_num(v)):
+            raise GateError(f"{kp}.value: expected string or finite number", EXIT_USAGE)
+        if "unit" not in item or (
+            item["unit"] is not None and not isinstance(item["unit"], str)
+        ):
+            raise GateError(f"{kp}.unit: expected string or null", EXIT_USAGE)
+        req_one_of(item, "tone", ("neutral", "good", "warn", "bad"), kp)
+
+    deltas = sm.get("deltas")
+    if not isinstance(deltas, list):
+        raise GateError(f"{path}.deltas: expected array", EXIT_USAGE)
+    for i, item in enumerate(deltas):
+        dp = f"{path}.deltas[{i}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{dp}: expected object", EXIT_USAGE)
+        req_str(item, "metric", dp)
+        if not is_num(item.get("before")):
+            raise GateError(f"{dp}.before: expected finite number", EXIT_USAGE)
+        if not is_num(item.get("after")):
+            raise GateError(f"{dp}.after: expected finite number", EXIT_USAGE)
+        if "unit" not in item or (
+            item["unit"] is not None and not isinstance(item["unit"], str)
+        ):
+            raise GateError(f"{dp}.unit: expected string or null", EXIT_USAGE)
+        req_one_of(item, "better", ("lower", "higher", "neutral"), dp)
+
+    mprs = sm.get("merged_prs")
+    if not isinstance(mprs, list):
+        raise GateError(f"{path}.merged_prs: expected array", EXIT_USAGE)
+    for i, item in enumerate(mprs):
+        mp = f"{path}.merged_prs[{i}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{mp}: expected object", EXIT_USAGE)
+        if "issue" not in item:
+            raise GateError(f"{mp}.issue: required (or null)", EXIT_USAGE)
+        if item["issue"] is not None:
+            req_pattern(item, "issue", EPIC_ID_RE, "issue key", mp)
+        req_pattern(item, "repo", REPO_RE, "lowercase owner/repo", mp)
+        req_pos_int(item, "number", mp)
+        req_str(item, "url", mp)
+        req_str(item, "title", mp)
+        if "merge_sha" not in item:
+            raise GateError(f"{mp}.merge_sha: required (or null)", EXIT_USAGE)
+        if item["merge_sha"] is not None:
+            req_pattern(item, "merge_sha", SHA_RE, "40-hex SHA", mp)
+        if "council_rounds" not in item:
+            raise GateError(f"{mp}.council_rounds: required (or null)", EXIT_USAGE)
+        if item["council_rounds"] is not None:
+            req_nonneg_int(item, "council_rounds", mp)
+        req_one_of(item, "ci", CI_STATES, mp)
+        bl = item.get("backlog")
+        if not isinstance(bl, list) or not all(isinstance(x, str) for x in bl):
+            raise GateError(f"{mp}.backlog: expected string array", EXIT_USAGE)
+
+    bts = sm.get("breakthroughs")
+    if not isinstance(bts, list):
+        raise GateError(f"{path}.breakthroughs: expected array", EXIT_USAGE)
+    for i, item in enumerate(bts):
+        bp = f"{path}.breakthroughs[{i}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{bp}: expected object", EXIT_USAGE)
+        req_str(item, "title", bp)
+        req_str(item, "body", bp)
+
+    health = sm.get("health")
+    if not isinstance(health, list):
+        raise GateError(f"{path}.health: expected array", EXIT_USAGE)
+    for i, item in enumerate(health):
+        hp = f"{path}.health[{i}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{hp}: expected object", EXIT_USAGE)
+        req_str(item, "service", hp)
+        if "url" not in item or (
+            item["url"] is not None and not isinstance(item["url"], str)
+        ):
+            raise GateError(f"{hp}.url: expected string or null", EXIT_USAGE)
+        req_one_of(item, "status", ("ok", "down", "unknown"), hp)
+        nullable_time(item, "checked_at", hp)
+
+    assets = sm.get("assets")
+    if not isinstance(assets, list):
+        raise GateError(f"{path}.assets: expected array", EXIT_USAGE)
+    asset_names: set[str] = set()
+    for i, item in enumerate(assets):
+        ap = f"{path}.assets[{i}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{ap}: expected object", EXIT_USAGE)
+        name = req_pattern(item, "name", ASSET_NAME_RE, "asset name", ap)
+        if name in asset_names:
+            raise GateError(f"{ap}.name: duplicate asset name {name}", EXIT_USAGE)
+        asset_names.add(name)
+        req_pattern(item, "sha256", SHA256_RE, "64-hex sha256", ap)
+        ext = name.rsplit(".", 1)[1]
+        expected_mime = MIME_BY_EXT[ext]
+        mime = req_one_of(item, "mime", tuple(MIME_BY_EXT.values()), ap)
+        if mime != expected_mime:
+            raise GateError(f"{ap}.mime: expected {expected_mime}", EXIT_USAGE)
+        req_nonneg_int(item, "bytes", ap)
+        for dim in ("width", "height"):
+            if dim not in item:
+                raise GateError(f"{ap}.{dim}: required (or null)", EXIT_USAGE)
+            if item[dim] is not None:
+                req_nonneg_int(item, dim, ap)
+
+    showcase = sm.get("showcase")
+    if not isinstance(showcase, list):
+        raise GateError(f"{path}.showcase: expected array", EXIT_USAGE)
+    for i, item in enumerate(showcase):
+        sp = f"{path}.showcase[{i}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{sp}: expected object", EXIT_USAGE)
+        aname = req_pattern(item, "asset", ASSET_NAME_RE, "asset name", sp)
+        if aname not in asset_names:
+            raise GateError(
+                f"{sp}.asset: {aname!r} is not present in assets", EXIT_USAGE
+            )
+        req_str(item, "caption", sp)
+        req_str(item, "alt", sp)
+        req_one_of(item, "theme", ("light", "dark", "any"), sp)
+
+    notes = sm.get("owner_notes")
+    if not isinstance(notes, list) or not all(isinstance(x, str) for x in notes):
+        raise GateError(f"{path}.owner_notes: expected string array", EXIT_USAGE)
+
+
+def validate_lease_file(obj: Any) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    for required_key in ("scope", "epic_id", "pid"):
+        if required_key not in obj:
+            return False
+    try:
+        req_v1(obj, "lease")
+        cls = req_one_of(obj, "class", tuple(LEASE_CLASSES.keys()), "lease")
+        scope_req, _ = LEASE_CLASSES[cls]
+        scope = obj["scope"]
+        if scope_req:
+            if not isinstance(scope, str) or not REPO_RE.match(scope):
+                return False
+        else:
+            if scope is not None:
+                return False
+        req_nonneg_int(obj, "slot", "lease")
+        owner = obj.get("owner")
+        if not isinstance(owner, str) or not (1 <= len(owner) <= 100):
+            return False
+        epic_id = obj["epic_id"]
+        if epic_id is not None and (
+            not isinstance(epic_id, str) or not EPIC_ID_RE.match(epic_id)
+        ):
+            return False
+        pid = obj["pid"]
+        if pid is not None and not (is_int(pid) and pid >= 1):
+            return False
+        req_time(obj, "acquired_at", "lease")
+        req_time(obj, "renewed_at", "lease")
+        req_time(obj, "expires_at", "lease")
+    except GateError:
+        return False
+    return True
+
+
+def canonical_handoff(hf: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy containing only contract-listed handoff fields."""
+    return {
+        "v": 1,
+        "epic_id": hf["epic_id"],
+        "issue": hf["issue"],
+        "repo": hf["repo"],
+        "status": hf["status"],
+        "thread_url": hf["thread_url"],
+        "prs": [
+            {
+                "number": pr["number"],
+                "url": pr["url"],
+                "head_sha": pr["head_sha"],
+                "verification": [
+                    {
+                        "cmd": v["cmd"],
+                        "exit_code": v["exit_code"],
+                        "summary": v["summary"],
+                    }
+                    for v in pr["verification"]
+                ],
+                "council": (
+                    None
+                    if pr["council"] is None
+                    else {
+                        "round": pr["council"]["round"],
+                        "verdict": pr["council"]["verdict"],
+                        "head_sha": pr["council"]["head_sha"],
+                    }
+                ),
+                "ci": {"state": pr["ci"]["state"], "url": pr["ci"]["url"]},
+                "backlog": list(pr["backlog"]),
+            }
+            for pr in hf["prs"]
+        ],
+        "blockers": list(hf["blockers"]),
+        "resources_released": hf["resources_released"],
+        "notes": hf["notes"],
+        "ts": hf["ts"],
+    }
+
+
+def canonical_summary(sm: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy containing only contract-listed executive summary fields."""
+    return {
+        "v": 1,
+        "epic_id": sm["epic_id"],
+        "title": sm["title"],
+        "status": sm["status"],
+        "provenance": sm["provenance"],
+        "pitch": sm["pitch"],
+        "repos": list(sm["repos"]),
+        "safety_tag": sm["safety_tag"],
+        "final_sha": sm["final_sha"],
+        "closed_at": sm["closed_at"],
+        "kpis": [
+            {
+                "label": k["label"],
+                "value": k["value"],
+                "unit": k["unit"],
+                "tone": k["tone"],
+            }
+            for k in sm["kpis"]
+        ],
+        "deltas": [
+            {
+                "metric": d["metric"],
+                "before": d["before"],
+                "after": d["after"],
+                "unit": d["unit"],
+                "better": d["better"],
+            }
+            for d in sm["deltas"]
+        ],
+        "merged_prs": [
+            {
+                "issue": p["issue"],
+                "repo": p["repo"],
+                "number": p["number"],
+                "url": p["url"],
+                "title": p["title"],
+                "merge_sha": p["merge_sha"],
+                "council_rounds": p["council_rounds"],
+                "ci": p["ci"],
+                "backlog": list(p["backlog"]),
+            }
+            for p in sm["merged_prs"]
+        ],
+        "breakthroughs": [
+            {"title": b["title"], "body": b["body"]} for b in sm["breakthroughs"]
+        ],
+        "health": [
+            {
+                "service": h["service"],
+                "url": h["url"],
+                "status": h["status"],
+                "checked_at": h["checked_at"],
+            }
+            for h in sm["health"]
+        ],
+        "showcase": [
+            {
+                "asset": s["asset"],
+                "caption": s["caption"],
+                "alt": s["alt"],
+                "theme": s["theme"],
+            }
+            for s in sm["showcase"]
+        ],
+        "assets": [
+            {
+                "name": a["name"],
+                "sha256": a["sha256"],
+                "mime": a["mime"],
+                "bytes": a["bytes"],
+                "width": a["width"],
+                "height": a["height"],
+            }
+            for a in sm["assets"]
+        ],
+        "owner_notes": list(sm["owner_notes"]),
+    }
+
+
+# ---------------------------------------------------------------------------
+# RFC 7386 Merge Patch & Event Fold
+# ---------------------------------------------------------------------------
+
+
+def merge_patch(target: Any, patch: Any) -> Any:
+    if not isinstance(patch, dict):
+        return patch
+    result = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = merge_patch(result.get(key), value)
+    return result
+
+
+def apply_event(state: Optional[dict[str, Any]], event: dict[str, Any]) -> dict[str, Any]:
+    before = state if state is not None else {"epic": {}, "nodes": {}, "edges": {}}
+    after = merge_patch(before, event["patch"])
+    return {
+        "v": 1,
+        "epic_id": event["epic_id"],
+        "seq": event["seq"],
+        "updated_at": event["ts"],
+        "epic": after.get("epic", {}),
+        "nodes": after.get("nodes", {}),
+        "edges": after.get("edges", {}),
+    }
+
+
+def fold_events(events: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    state: Optional[dict[str, Any]] = None
+    for ev in events:
+        state = apply_event(state, ev)
+    return state
+
+
+# ---------------------------------------------------------------------------
+# Registry & Epic File Operations
+# ---------------------------------------------------------------------------
+
+
+def registry_path(epic_id: str) -> str:
+    return os.path.join(registry_dir(), f"{epic_id}.json")
+
+
+def read_registry(epic_id: str) -> Optional[dict[str, Any]]:
+    if not EPIC_ID_RE.match(epic_id):
+        raise GateError(f"invalid epic ID: {epic_id!r}", EXIT_USAGE)
+    rpath = registry_path(epic_id)
+    if not os.path.isfile(rpath):
+        return None
+    try:
+        with open(rpath, "r", encoding="utf-8") as fh:
+            data = loads_strict(fh.read())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("dir"), str):
+        return None
+    return data
+
+
+def require_registry(epic_id: str) -> dict[str, Any]:
+    reg = read_registry(epic_id)
+    if reg is None:
+        raise GateError(f"epic {epic_id!r} is not registered", EXIT_USAGE)
+    epic_dir = reg["dir"]
+    if not os.path.isdir(epic_dir):
+        raise GateError(
+            f"registered directory for epic {epic_id!r} does not exist: {epic_dir}",
+            EXIT_USAGE,
+        )
+    return reg
+
+
+def write_registry(epic_id: str, epic_dir: str, repo: str) -> None:
+    os.makedirs(registry_dir(), exist_ok=True)
+    rpath = registry_path(epic_id)
+    existing = read_registry(epic_id)
+    registered_at = (
+        existing["registered_at"]
+        if existing and isinstance(existing.get("registered_at"), str)
+        else now_iso()
+    )
+    entry = {
+        "v": 1,
+        "epic_id": epic_id,
+        "dir": os.path.abspath(epic_dir),
+        "repo": repo.lower(),
+        "registered_at": registered_at,
+    }
+    write_atomic_text(rpath, json.dumps(entry, indent=2, ensure_ascii=False) + "\n")
+
+
+class EpicLock:
+    def __init__(self, epic_dir: str) -> None:
+        self.lock_path = os.path.join(epic_dir, ".lock")
+        self.fh: Optional[Any] = None
+
+    def __enter__(self) -> "EpicLock":
+        os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
+        self.fh = open(self.lock_path, "a+", encoding="utf-8")
+        fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.fh is not None:
+            try:
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                self.fh.close()
+                self.fh = None
+
+
+def read_events_unlocked(epic_dir: str) -> list[dict[str, Any]]:
+    epath = os.path.join(epic_dir, "events.jsonl")
+    if not os.path.exists(epath):
+        return []
+    events: list[dict[str, Any]] = []
+    try:
+        with open(epath, "r", encoding="utf-8") as fh:
+            for lineno, line in enumerate(fh, 1):
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                ev = loads_strict(stripped)
+                events.append(ev)
+    except (OSError, ValueError) as exc:
+        raise GateError(
+            f"corrupt events.jsonl in {epic_dir}: {exc}", EXIT_USAGE
+        ) from exc
+    return events
+
+
+def append_event_locked(
+    epic_dir: str,
+    epic_id: str,
+    kind: str,
+    actor: str,
+    summary: str,
+    *,
+    target: Optional[str] = None,
+    node: Optional[str] = None,
+    severity: str = "info",
+    patch: Optional[dict[str, Any]] = None,
+    data: Optional[dict[str, Any]] = None,
+    ts_override: Optional[str] = None,
+    provenance_override: Optional[str] = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Must be called while holding EpicLock(epic_dir)."""
+    events = read_events_unlocked(epic_dir)
+    if kind == "epic.started":
+        if events:
+            raise GateError(
+                f"epic {epic_id!r} already has events; epic.started must be seq 1",
+                EXIT_USAGE,
+            )
+        seq = 1
+        base_state = None
+    else:
+        if not events:
+            raise GateError(
+                f"epic {epic_id!r} has no events; emit epic.started first", EXIT_USAGE
+            )
+        seq = events[-1]["seq"] + 1
+        # Always fold from events.jsonl so missing/truncated/behind state.json self-repairs.
+        base_state = fold_events(events)
+
+    if ts_override is not None:
+        try:
+            parse_iso_strict(ts_override)
+        except ValueError as exc:
+            raise GateError(f"invalid --ts: {exc}", EXIT_USAGE) from exc
+        ts = ts_override
+        provenance = provenance_override or "backfill"
+        if events:
+            if ts < events[-1]["ts"]:
+                raise GateError(
+                    f"timestamp {ts} precedes last event timestamp {events[-1]['ts']}",
+                    EXIT_USAGE,
+                )
+            if provenance == "backfill" and any(
+                e.get("provenance") == "live" for e in events
+            ):
+                raise GateError(
+                    "backfilled events must precede the first live event", EXIT_USAGE
+                )
+    else:
+        ts = now_iso()
+        if events and ts < events[-1]["ts"]:
+            ts = events[-1]["ts"]
+        provenance = provenance_override or "live"
+
+    ev: dict[str, Any] = {
+        "v": 1,
+        "id": str(uuid.uuid4()),
+        "epic_id": epic_id,
+        "seq": seq,
+        "ts": ts,
+        "kind": kind,
+        "actor": actor,
+    }
+    if target is not None:
+        ev["target"] = target
+    if node is not None:
+        ev["node"] = node
+    ev["severity"] = severity
+    ev["summary"] = summary
+    ev["provenance"] = provenance
+    ev["patch"] = patch if patch is not None else {}
+    ev["data"] = data if data is not None else {}
+
+    validate_event(ev)
+    next_state = apply_event(base_state, ev)
+    validate_state(next_state)
+
+    epath = os.path.join(epic_dir, "events.jsonl")
+    line = json.dumps(ev, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
+    prev_size = os.path.getsize(epath) if os.path.exists(epath) else 0
+    try:
+        with open(epath, "a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        try:
+            if os.path.exists(epath):
+                os.truncate(epath, prev_size)
+        except OSError:
+            pass
+        raise
+
+    spath = os.path.join(epic_dir, "state.json")
+    write_atomic_text(
+        spath,
+        json.dumps(next_state, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+    )
+    return ev, next_state
+
+
+def emit_event_if_registered(
+    epic_id: Optional[str],
+    kind: str,
+    actor: str,
+    summary: str,
+    *,
+    target: Optional[str] = None,
+    node: Optional[str] = None,
+    severity: str = "info",
+    patch: Optional[dict[str, Any]] = None,
+    data: Optional[dict[str, Any]] = None,
+    best_effort: bool = False,
+) -> Optional[dict[str, Any]]:
+    if not epic_id:
+        return None
+    reg = read_registry(epic_id)
+    if reg is None:
+        return None
+    epic_dir = reg["dir"]
+    if not os.path.isdir(epic_dir):
+        return None
+    try:
+        with EpicLock(epic_dir):
+            ev, _ = append_event_locked(
+                epic_dir,
+                epic_id,
+                kind,
+                actor,
+                summary,
+                target=target,
+                node=node,
+                severity=severity,
+                patch=patch,
+                data=data,
+            )
+            return ev
+    except (GateError, OSError):
+        if best_effort:
+            return None
+        raise
+
+
+def read_hazards_unlocked(epic_dir: str) -> list[dict[str, Any]]:
+    hpath = os.path.join(epic_dir, "hazards.jsonl")
+    if not os.path.exists(hpath):
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        with open(hpath, "r", encoding="utf-8") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s:
+                    continue
+                out.append(loads_strict(s))
+    except (OSError, ValueError) as exc:
+        raise GateError(
+            f"corrupt hazards.jsonl in {epic_dir}: {exc}", EXIT_USAGE
+        ) from exc
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Subprocess helpers (git & gh)
+# ---------------------------------------------------------------------------
+
+
+def run_cmd(
+    argv: list[str], cwd: Optional[str] = None, binary: bool = False
+) -> subprocess.CompletedProcess[Any]:
+    try:
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=not binary,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise GateError(
+            f"required executable not found: {argv[0]}", EXIT_EXT_UNAVAILABLE
+        ) from exc
+    except OSError as exc:
+        raise GateError(
+            f"failed to run {argv[0]}: {exc}", EXIT_EXT_UNAVAILABLE
+        ) from exc
+
+
+def git_common_dir(repo_dir: str) -> str:
+    if not os.path.isdir(repo_dir):
+        raise GateError(f"repo directory does not exist: {repo_dir}", EXIT_USAGE)
+    res = run_cmd(
+        ["git", "-C", repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    )
+    if res.returncode != 0:
+        raise GateError(
+            f"not a git repository: {repo_dir} ({res.stderr.strip()})", EXIT_USAGE
+        )
+    return res.stdout.strip()
+
+
+GH_404_RE = re.compile(r"\bHTTP 404\b|\b404 Not Found\b")
+GH_410_RE = re.compile(r"\bHTTP 410\b|\b410 Gone\b")
+
+
+def gh_api_json(
+    endpoint: str, paginate: bool = False, allow_404: bool = False
+) -> Optional[Any]:
+    argv = ["gh", "api"]
+    if paginate:
+        argv.extend(["--paginate", "--slurp"])
+    argv.append(endpoint)
+    res = run_cmd(argv)
+    if res.returncode != 0:
+        err = res.stderr.strip() or res.stdout.strip()
+        is_404 = bool(GH_404_RE.search(err))
+        is_410 = bool(GH_410_RE.search(err))
+        if allow_404 and (is_404 or is_410):
+            return None
+        if is_404:
+            raise GateError(f"GitHub API 404 for {endpoint}: {err}", EXIT_FAIL)
+        raise GateError(
+            f"gh api failed for {endpoint}: {err}", EXIT_EXT_UNAVAILABLE
+        )
+    text = res.stdout.strip()
+    if not text:
+        return [] if paginate else {}
+    try:
+        return loads_strict(text)
+    except ValueError as exc:
+        raise GateError(
+            f"invalid JSON from gh api {endpoint}: {exc}", EXIT_EXT_UNAVAILABLE
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Command 1: event emit
+# ---------------------------------------------------------------------------
+
+
+def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
+    command = "event emit"
+    epic_id = args.epic
+    if not EPIC_ID_RE.match(epic_id):
+        raise GateError(f"invalid epic ID: {epic_id!r}", EXIT_USAGE)
+    if args.kind not in EVENT_KINDS:
+        raise GateError(f"invalid event kind: {args.kind!r}", EXIT_USAGE)
+    if not is_actor(args.actor):
+        raise GateError(f"invalid actor: {args.actor!r}", EXIT_USAGE)
+    if args.target is not None and not is_actor(args.target):
+        raise GateError(f"invalid target: {args.target!r}", EXIT_USAGE)
+    if args.node is not None and not NODE_ID_RE.match(args.node):
+        raise GateError(f"invalid node ID: {args.node!r}", EXIT_USAGE)
+    if args.severity not in SEVERITIES:
+        raise GateError(f"invalid severity: {args.severity!r}", EXIT_USAGE)
+
+    patch: dict[str, Any] = {}
+    if args.patch is not None:
+        try:
+            parsed_patch = loads_strict(args.patch)
+        except ValueError as exc:
+            raise GateError(f"invalid --patch JSON: {exc}", EXIT_USAGE) from exc
+        if not isinstance(parsed_patch, dict):
+            raise GateError("--patch must be a JSON object", EXIT_USAGE)
+        validate_patch(parsed_patch)
+        patch = parsed_patch
+
+    if args.status is not None:
+        if args.node is None:
+            raise GateError("--status requires --node", EXIT_USAGE)
+        if args.status not in NODE_STATUSES:
+            raise GateError(f"invalid node status: {args.status!r}", EXIT_USAGE)
+        nodes_patch = patch.get("nodes")
+        if isinstance(nodes_patch, dict) and args.node in nodes_patch and nodes_patch[args.node] is None:
+            raise GateError(
+                f"cannot combine --status with null deletion of {args.node}", EXIT_USAGE
+            )
+        patch = merge_patch(patch, {"nodes": {args.node: {"status": args.status}}})
+
+    data: dict[str, Any] = {}
+    if args.data is not None:
+        try:
+            parsed_data = loads_strict(args.data)
+        except ValueError as exc:
+            raise GateError(f"invalid --data JSON: {exc}", EXIT_USAGE) from exc
+        if not isinstance(parsed_data, dict):
+            raise GateError("--data must be a JSON object", EXIT_USAGE)
+        data = parsed_data
+
+    if args.kind == "epic.started":
+        repo_dir = args.repo_dir or "."
+        gdir = git_common_dir(repo_dir)
+        epic_dir = os.path.join(gdir, "info", "epics", epic_id)
+        existing_reg = read_registry(epic_id)
+        if existing_reg is not None and os.path.realpath(existing_reg["dir"]) != os.path.realpath(epic_dir):
+            raise GateError(
+                f"epic {epic_id!r} is already registered at {existing_reg['dir']}",
+                EXIT_USAGE,
+            )
+        # Pre-validate event and folded state BEFORE creating epic_dir or .lock.
+        preview_ts = args.ts if args.ts is not None else now_iso()
+        if args.ts is not None:
+            try:
+                parse_iso_strict(args.ts)
+            except ValueError as exc:
+                raise GateError(f"invalid --ts: {exc}", EXIT_USAGE) from exc
+        preview_ev: dict[str, Any] = {
+            "v": 1,
+            "id": str(uuid.uuid4()),
+            "epic_id": epic_id,
+            "seq": 1,
+            "ts": preview_ts,
+            "kind": args.kind,
+            "actor": args.actor,
+            "severity": args.severity,
+            "summary": args.summary,
+            "provenance": "backfill" if args.ts is not None else "live",
+            "patch": patch,
+            "data": data,
+        }
+        if args.target is not None:
+            preview_ev["target"] = args.target
+        if args.node is not None:
+            preview_ev["node"] = args.node
+        validate_event(preview_ev)
+        validate_state(apply_event(None, preview_ev))
+
+        os.makedirs(epic_dir, exist_ok=True)
+        with EpicLock(epic_dir):
+            existing_events = read_events_unlocked(epic_dir)
+            if (
+                existing_events
+                and existing_reg is None
+                and existing_events[0].get("kind") == "epic.started"
+                and existing_events[0].get("epic_id") == epic_id
+            ):
+                # Recover a missing registry entry if a prior write_registry failed after seq 1.
+                recovered_state = fold_events(existing_events)
+                assert recovered_state is not None
+                validate_state(recovered_state)
+                write_registry(epic_id, epic_dir, recovered_state["epic"]["repo"])
+                ev = existing_events[0]
+            else:
+                ev, next_state = append_event_locked(
+                    epic_dir,
+                    epic_id,
+                    args.kind,
+                    args.actor,
+                    args.summary,
+                    target=args.target,
+                    node=args.node,
+                    severity=args.severity,
+                    patch=patch,
+                    data=data,
+                    ts_override=args.ts,
+                )
+                write_registry(epic_id, epic_dir, next_state["epic"]["repo"])
+    else:
+        reg = require_registry(epic_id)
+        epic_dir = reg["dir"]
+        with EpicLock(epic_dir):
+            ev, _ = append_event_locked(
+                epic_dir,
+                epic_id,
+                args.kind,
+                args.actor,
+                args.summary,
+                target=args.target,
+                node=args.node,
+                severity=args.severity,
+                patch=patch,
+                data=data,
+                ts_override=args.ts,
+            )
+
+    emit_json(
+        True,
+        command,
+        checks=[{"name": "event_emit", "status": "pass", "detail": f"seq {ev['seq']}"}],
+        data={"id": ev["id"], "seq": ev["seq"]},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 2: hazard emit
+# ---------------------------------------------------------------------------
+
+
+def cmd_hazard_emit(args: argparse.Namespace) -> NoReturn:
+    command = "hazard emit"
+    reg = require_registry(args.epic)
+    epic_dir = reg["dir"]
+    actor = args.actor or "coordinator"
+    if not is_actor(actor):
+        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
+
+    evidence_override: Optional[dict[str, Any]] = None
+    if args.evidence is not None:
+        try:
+            parsed_ev = loads_strict(args.evidence)
+        except ValueError as exc:
+            raise GateError(f"invalid --evidence JSON: {exc}", EXIT_USAGE) from exc
+        if not isinstance(parsed_ev, dict):
+            raise GateError("--evidence must be a JSON object", EXIT_USAGE)
+        evidence_override = parsed_ev
+
+    with EpicLock(epic_dir):
+        events = read_events_unlocked(epic_dir)
+        if not events:
+            raise GateError(
+                f"epic {args.epic!r} has no events; emit epic.started first", EXIT_USAGE
+            )
+        ts = now_iso()
+        if ts < events[-1]["ts"]:
+            ts = events[-1]["ts"]
+
+        if args.resolve is not None:
+            if args.category is not None or args.severity is not None:
+                raise GateError(
+                    "--resolve cannot be combined with --category or --severity",
+                    EXIT_USAGE,
+                )
+            if not UUID_RE.match(args.resolve):
+                raise GateError(f"invalid --resolve UUID: {args.resolve!r}", EXIT_USAGE)
+            hazards = read_hazards_unlocked(epic_dir)
+            prev: Optional[dict[str, Any]] = None
+            for h in hazards:
+                if h.get("hazard_id") == args.resolve:
+                    prev = h
+            if prev is None:
+                raise GateError(
+                    f"hazard {args.resolve!r} not found in epic {args.epic!r}",
+                    EXIT_USAGE,
+                )
+            hazard: dict[str, Any] = {
+                "v": 1,
+                "hazard_id": args.resolve,
+                "epic_id": args.epic,
+                "ts": ts,
+                "category": prev["category"],
+                "severity": prev["severity"],
+                "status": "resolved",
+                "node": prev.get("node"),
+                "summary": args.summary if args.summary is not None else prev["summary"],
+                "evidence": (
+                    evidence_override
+                    if evidence_override is not None
+                    else copy.deepcopy(prev["evidence"])
+                ),
+                "mitigation": (
+                    args.mitigation
+                    if args.mitigation is not None
+                    else prev.get("mitigation")
+                ),
+            }
+            validate_hazard(hazard)
+            ev_kind = "hazard.resolved"
+            ev_severity = "info"
+        else:
+            if not args.category or not args.severity or args.summary is None:
+                raise GateError(
+                    "opening a hazard requires --category, --severity, and --summary",
+                    EXIT_USAGE,
+                )
+            hazard = {
+                "v": 1,
+                "hazard_id": str(uuid.uuid4()),
+                "epic_id": args.epic,
+                "ts": ts,
+                "category": args.category,
+                "severity": args.severity,
+                "status": "open",
+                "node": args.node,
+                "summary": args.summary,
+                "evidence": evidence_override if evidence_override is not None else {},
+                "mitigation": args.mitigation,
+            }
+            validate_hazard(hazard)
+            ev_kind = "hazard.opened"
+            ev_severity = hazard["severity"]
+
+        hpath = os.path.join(epic_dir, "hazards.jsonl")
+        hline = json.dumps(hazard, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
+        prev_hsize = os.path.getsize(hpath) if os.path.exists(hpath) else 0
+        try:
+            with open(hpath, "a", encoding="utf-8") as fh:
+                fh.write(hline)
+                fh.flush()
+                os.fsync(fh.fileno())
+            ev, _ = append_event_locked(
+                epic_dir,
+                args.epic,
+                ev_kind,
+                actor,
+                hazard["summary"],
+                node=hazard["node"],
+                severity=ev_severity,
+                patch={},
+                data={"hazard_id": hazard["hazard_id"]},
+                ts_override=ts,
+                provenance_override="live",
+            )
+        except Exception:
+            try:
+                if os.path.exists(hpath):
+                    os.truncate(hpath, prev_hsize)
+            except OSError:
+                pass
+            raise
+
+    emit_json(
+        True,
+        command,
+        checks=[
+            {
+                "name": "hazard_emit",
+                "status": "pass",
+                "detail": f"{ev_kind} {hazard['hazard_id']}",
+            }
+        ],
+        data={"hazard_id": hazard["hazard_id"], "seq": ev["seq"]},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 3: handoff write
+# ---------------------------------------------------------------------------
+
+
+def cmd_handoff_write(args: argparse.Namespace) -> NoReturn:
+    command = "handoff write"
+    reg = require_registry(args.epic)
+    epic_dir = reg["dir"]
+    if not EPIC_ID_RE.match(args.issue):
+        raise GateError(f"invalid issue key: {args.issue!r}", EXIT_USAGE)
+    actor = args.actor or "coordinator"
+    if not is_actor(actor):
+        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
+
+    handoff = load_json_file(args.input)
+    validate_handoff(handoff)
+    if handoff["epic_id"] != args.epic:
+        raise GateError(
+            f"handoff epic_id {handoff['epic_id']!r} does not match --epic {args.epic!r}",
+            EXIT_USAGE,
+        )
+    if handoff["issue"] != args.issue:
+        raise GateError(
+            f"handoff issue {handoff['issue']!r} does not match --issue {args.issue!r}",
+            EXIT_USAGE,
+        )
+
+    handoff_out = canonical_handoff(handoff)
+    handoffs_dir = os.path.join(epic_dir, "handoffs")
+    dest_path = os.path.join(handoffs_dir, f"{args.issue}.json")
+    with EpicLock(epic_dir):
+        os.makedirs(handoffs_dir, exist_ok=True)
+        write_atomic_text(
+            dest_path, json.dumps(handoff_out, indent=2, ensure_ascii=False) + "\n"
+        )
+        ev, _ = append_event_locked(
+            epic_dir,
+            args.epic,
+            "handoff.written",
+            actor,
+            f"Handoff written for issue {args.issue}",
+            target="coordinator" if actor != "coordinator" else None,
+            node=f"issue:{args.issue}",
+            severity="info",
+            patch={},
+            data={"status": handoff["status"]},
+        )
+
+    emit_json(
+        True,
+        command,
+        checks=[
+            {"name": "handoff_schema", "status": "pass", "detail": f"prs={len(handoff['prs'])}"}
+        ],
+        data={"path": dest_path, "seq": ev["seq"]},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 4: pre-council
+# ---------------------------------------------------------------------------
+
+
+def glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a git-style path glob (supporting **, *, ?) to a regex."""
+    pat = pattern.strip().lstrip("/")
+    if pat.startswith("./"):
+        pat = pat[2:]
+    out: list[str] = ["^"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat[i : i + 3] == "**/":
+            out.append("(?:.*/)?")
+            i += 3
+        elif pat[i : i + 2] == "**":
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pat[i]))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def detect_default_branch(
+    repo_dir: str, state: Optional[dict[str, Any]], issue_key: Optional[str] = None
+) -> Optional[str]:
+    # Always prefer the target repo's own origin/HEAD first (safe for cross-repo children).
+    res = run_cmd(
+        ["git", "-C", repo_dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]
+    )
+    if res.returncode == 0:
+        ref = res.stdout.strip()
+        prefix = "refs/remotes/origin/"
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+
+    # Fall back to state.epic.default_branch only when targeting the parent repo and the branch exists locally/remotely.
+    if state and isinstance(state.get("epic", {}).get("default_branch"), str):
+        epic_repo = state.get("epic", {}).get("repo")
+        use_epic_default = True
+        if issue_key:
+            node = state.get("nodes", {}).get(f"issue:{issue_key}", {})
+            node_repo = node.get("repo")
+            if isinstance(node_repo, str) and isinstance(epic_repo, str) and node_repo != epic_repo:
+                use_epic_default = False
+        if use_epic_default:
+            cand_db = state["epic"]["default_branch"]
+            for ref_cand in (f"refs/remotes/origin/{cand_db}", f"refs/heads/{cand_db}"):
+                r = run_cmd(["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", ref_cand])
+                if r.returncode == 0:
+                    return cand_db
+
+    for cand in ("main", "master"):
+        r = run_cmd(
+            ["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{cand}"]
+        )
+        if r.returncode == 0:
+            return cand
+    return None
+
+
+def find_diff_base(repo_dir: str, default_branch: Optional[str]) -> str:
+    candidates: list[str] = []
+    if default_branch:
+        candidates.extend([f"origin/{default_branch}", default_branch])
+    else:
+        candidates.extend(["origin/main", "origin/master", "main", "master"])
+    for ref in candidates:
+        chk = run_cmd(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", ref])
+        if chk.returncode == 0:
+            mb = run_cmd(["git", "-C", repo_dir, "merge-base", ref, "HEAD"])
+            if mb.returncode == 0 and mb.stdout.strip():
+                return mb.stdout.strip()
+    return EMPTY_TREE_SHA
+
+
+def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
+    command = "pre-council"
+    if not SHA_RE.match(args.head):
+        raise GateError(f"invalid --head SHA: {args.head!r}", EXIT_USAGE)
+    if args.issue is not None and not EPIC_ID_RE.match(args.issue):
+        raise GateError(f"invalid --issue key: {args.issue!r}", EXIT_USAGE)
+
+    repo_dir = args.repo_dir
+    git_common_dir(repo_dir)  # validates git repo and git binary
+
+    epic_state: Optional[dict[str, Any]] = None
+    epic_dir: Optional[str] = None
+    if args.epic is not None:
+        reg = require_registry(args.epic)
+        epic_dir = reg["dir"]
+        with EpicLock(epic_dir):
+            events = read_events_unlocked(epic_dir)
+            epic_state = fold_events(events)
+
+    checks: list[dict[str, str]] = []
+    errors: list[str] = []
+    head_mismatch = False
+
+    # 1. Exact HEAD
+    head_res = run_cmd(["git", "-C", repo_dir, "rev-parse", "HEAD"])
+    actual_head = head_res.stdout.strip() if head_res.returncode == 0 else ""
+    if actual_head == args.head:
+        checks.append({"name": "head_match", "status": "pass", "detail": actual_head})
+    else:
+        head_mismatch = True
+        msg = f"HEAD is {actual_head or '<none>'}, expected {args.head}"
+        checks.append({"name": "head_match", "status": "fail", "detail": msg})
+        errors.append(msg)
+
+    # 2. Clean working tree
+    st_res = run_cmd(["git", "-C", repo_dir, "status", "--porcelain"])
+    if st_res.returncode == 0 and not st_res.stdout.strip():
+        checks.append({"name": "clean_tree", "status": "pass", "detail": "working tree clean"})
+    else:
+        dirty_count = len([ln for ln in st_res.stdout.splitlines() if ln.strip()])
+        msg = f"working tree is dirty ({dirty_count} entry/entries)"
+        checks.append({"name": "clean_tree", "status": "fail", "detail": msg})
+        errors.append(msg)
+
+    # 3. Not on default branch
+    default_branch = detect_default_branch(repo_dir, epic_state, args.issue)
+    br_res = run_cmd(["git", "-C", repo_dir, "symbolic-ref", "--short", "HEAD"])
+    current_branch = br_res.stdout.strip() if br_res.returncode == 0 else ""
+    forbidden = {default_branch} if default_branch else {"main", "master"}
+    if not current_branch:
+        msg = "detached HEAD; expected a feature branch"
+        checks.append({"name": "non_default_branch", "status": "fail", "detail": msg})
+        errors.append(msg)
+    elif current_branch in forbidden:
+        msg = f"on default branch {current_branch!r}"
+        checks.append({"name": "non_default_branch", "status": "fail", "detail": msg})
+        errors.append(msg)
+    else:
+        checks.append(
+            {"name": "non_default_branch", "status": "pass", "detail": current_branch}
+        )
+
+    base = find_diff_base(repo_dir, default_branch)
+
+    # 4. Zero U+2014 (emdash) in added lines
+    diff_res = run_cmd(
+        [
+            "git",
+            "-C",
+            repo_dir,
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            f"{base}..HEAD",
+        ],
+        binary=True,
+    )
+    if diff_res.returncode != 0:
+        msg = "failed to compute git diff for U+2014 scan"
+        checks.append({"name": "no_emdash", "status": "fail", "detail": msg})
+        errors.append(msg)
+    else:
+        offending: list[str] = []
+        current_file = "<unknown>"
+        in_hunk = False
+        file_added_lines: list[bytes] = []
+        file_has_nul = False
+
+        def flush_file_scan() -> None:
+            if not file_has_nul:
+                for added_payload in file_added_lines:
+                    if EMDASH_BYTES in added_payload:
+                        if current_file not in offending:
+                            offending.append(current_file)
+                        break
+
+        for raw_line in diff_res.stdout.split(b"\n"):
+            if raw_line.startswith(b"diff --git "):
+                flush_file_scan()
+                file_added_lines = []
+                file_has_nul = False
+                in_hunk = False
+                current_file = "<unknown>"
+            elif not in_hunk and raw_line.startswith(b"+++ b/"):
+                current_file = raw_line[6:].decode("utf-8", errors="replace")
+            elif not in_hunk and raw_line.startswith(b"+++ "):
+                current_file = "<unknown>"
+            elif raw_line.startswith(b"@@ "):
+                in_hunk = True
+            elif in_hunk:
+                if b"\x00" in raw_line:
+                    file_has_nul = True
+                if raw_line.startswith(b"+"):
+                    file_added_lines.append(raw_line[1:])
+        flush_file_scan()
+        if not offending:
+            checks.append(
+                {"name": "no_emdash", "status": "pass", "detail": "zero U+2014 in added lines"}
+            )
+        else:
+            msg = f"U+2014 found in added lines of: {', '.join(offending)}"
+            checks.append({"name": "no_emdash", "status": "fail", "detail": msg})
+            errors.append(msg)
+
+    # 5. Optional owned-paths check
+    owned_patterns: list[str] = []
+    if args.owned_paths:
+        owned_patterns = [p.strip() for p in args.owned_paths.split(",") if p.strip()]
+    elif epic_state and args.issue:
+        node = epic_state.get("nodes", {}).get(f"issue:{args.issue}", {})
+        if isinstance(node.get("owned_paths"), list):
+            owned_patterns = [str(p) for p in node["owned_paths"]]
+
+    if not owned_patterns:
+        checks.append(
+            {
+                "name": "owned_paths",
+                "status": "skip",
+                "detail": "no owned_paths configured",
+            }
+        )
+    else:
+        names_res = run_cmd(
+            [
+                "git",
+                "-C",
+                repo_dir,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                f"{base}..HEAD",
+            ],
+            binary=True,
+        )
+        if names_res.returncode != 0:
+            msg = "failed to compute changed file list for owned_paths"
+            checks.append({"name": "owned_paths", "status": "fail", "detail": msg})
+            errors.append(msg)
+        else:
+            changed = [
+                p.decode("utf-8", errors="surrogateescape")
+                for p in names_res.stdout.split(b"\x00")
+                if p
+            ]
+            compiled = [glob_to_regex(p) for p in owned_patterns]
+            outside = [f for f in changed if not any(rx.match(f) for rx in compiled)]
+            if not outside:
+                checks.append(
+                    {
+                        "name": "owned_paths",
+                        "status": "pass",
+                        "detail": f"{len(changed)} changed file(s) within owned_paths",
+                    }
+                )
+            else:
+                msg = f"files outside owned_paths: {', '.join(outside)}"
+                checks.append({"name": "owned_paths", "status": "fail", "detail": msg})
+                errors.append(msg)
+
+    ok = len(errors) == 0
+    if args.epic is not None and epic_dir is not None:
+        ev_kind = "gate.passed" if ok else "gate.failed"
+        with EpicLock(epic_dir):
+            append_event_locked(
+                epic_dir,
+                args.epic,
+                ev_kind,
+                "coordinator",
+                f"pre-council {'passed' if ok else 'failed'} on {args.head[:8]}",
+                target=f"child:{args.issue}" if args.issue else None,
+                node=f"issue:{args.issue}" if args.issue else None,
+                severity="info" if ok else "warn",
+                patch={},
+                data={"gate": "pre-council", "head_sha": args.head},
+            )
+
+    exit_code = EXIT_OK if ok else (EXIT_HEAD_MISMATCH if head_mismatch else EXIT_FAIL)
+    emit_json(
+        ok,
+        command,
+        checks=checks,
+        errors=errors,
+        data={"head_sha": args.head},
+        exit_code=exit_code,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Lease primitives (shared by lease commands, pre-merge, closeout)
+# ---------------------------------------------------------------------------
+
+
+def lease_capacity(cls: str) -> int:
+    if cls not in LEASE_CLASSES:
+        raise GateError(f"unknown lease class: {cls!r}", EXIT_USAGE)
+    env_name = "AGENT_WORLD_CAP_" + cls.upper().replace("-", "_")
+    raw = os.environ.get(env_name)
+    if raw is not None and raw != "":
+        try:
+            val = int(raw)
+        except ValueError as exc:
+            raise GateError(
+                f"invalid {env_name}={raw!r}: expected integer >= 1", EXIT_USAGE
+            ) from exc
+        if val < 1:
+            raise GateError(
+                f"invalid {env_name}={raw!r}: expected integer >= 1", EXIT_USAGE
+            )
+        return val
+    return LEASE_CLASSES[cls][1]
+
+
+def lease_label(cls: str, scope: Optional[str]) -> str:
+    return f"{cls}:{scope}" if scope else cls
+
+
+def lease_dir_name(cls: str, scope: Optional[str], slot: int) -> str:
+    if scope is not None:
+        encoded = urllib.parse.quote(scope, safe="")
+        return f"{cls}__{encoded}__{slot}.lock"
+    return f"{cls}__{slot}.lock"
+
+
+class LeasesLock:
+    """Host-wide flock outside leases/ serializing renewal, reap, release, and capacity checks."""
+
+    def __init__(self) -> None:
+        self.lock_path = os.path.join(agent_world_root(), ".leases.lock")
+        self.fh: Optional[Any] = None
+
+    def __enter__(self) -> "LeasesLock":
+        os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
+        self.fh = open(self.lock_path, "a+", encoding="utf-8")
+        fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.fh is not None:
+            try:
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                self.fh.close()
+                self.fh = None
+
+
+def parse_lease_dir_name(dirname: str) -> Optional[tuple[str, Optional[str], int]]:
+    if not dirname.endswith(".lock"):
+        return None
+    stem = dirname[: -len(".lock")]
+    if "__" not in stem:
+        return None
+    cls, rest = stem.split("__", 1)
+    if cls not in LEASE_CLASSES:
+        return None
+    scope_req, _ = LEASE_CLASSES[cls]
+    if scope_req:
+        if "__" not in rest:
+            return None
+        enc_scope, slot_s = rest.rsplit("__", 1)
+        scope: Optional[str] = urllib.parse.unquote(enc_scope)
+        if not scope or not REPO_RE.match(scope):
+            return None
+    else:
+        if "__" in rest:
+            return None
+        scope = None
+        slot_s = rest
+    if not (slot_s.isascii() and slot_s.isdigit()):
+        return None
+    slot = int(slot_s)
+    if slot < 0:
+        return None
+    return cls, scope, slot
+
+
+def is_pid_gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    except OSError:
+        return False
+
+
+def read_emu_pool_leases(now_dt: dt.datetime) -> list[dict[str, Any]]:
+    """Read-only projection of emu-pool leases. Never writes to emu-pool."""
+    emu_dir = os.environ.get("AGENT_WORLD_EMU_POOL_DIR", "").strip()
+    if not emu_dir:
+        return []
+    ldir = os.path.join(emu_dir, "leases")
+    if not os.path.isdir(ldir):
+        return []
+    results: list[dict[str, Any]] = []
+    try:
+        entries = sorted(os.listdir(ldir))
+    except OSError:
+        return []
+    for name in entries:
+        if not (name.startswith("slot-") and name.endswith(".lock")):
+            continue
+        lpath = os.path.join(ldir, name, "lease.json")
+        if not os.path.isfile(lpath):
+            continue
+        try:
+            with open(lpath, "r", encoding="utf-8") as fh:
+                raw = loads_strict(fh.read())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        slot = raw.get("slot")
+        if not (is_int(slot) and slot >= 0):
+            continue
+        acq_raw = raw.get("acquiredAt")
+        if not isinstance(acq_raw, str):
+            continue
+        try:
+            acq_dt = parse_iso_flexible(acq_raw)
+        except ValueError:
+            continue
+        hb_raw = raw.get("lastHeartbeatAt")
+        if isinstance(hb_raw, str) and hb_raw:
+            try:
+                base_dt = parse_iso_flexible(hb_raw)
+            except ValueError:
+                base_dt = acq_dt
+        else:
+            base_dt = acq_dt
+        ttl_ms = raw.get("ttlMs")
+        if ttl_ms is None:
+            ttl_ms = 30 * 60 * 1000
+        if not (is_num(ttl_ms) and ttl_ms >= 0):
+            continue
+        exp_dt = base_dt + dt.timedelta(milliseconds=float(ttl_ms))
+        worktree = raw.get("worktree")
+        owner = "emu-pool"
+        if isinstance(worktree, str) and worktree.strip("/"):
+            seg = os.path.basename(worktree.rstrip("/"))
+            if seg:
+                owner = seg[:100]
+        holder_pid = raw.get("holderPid")
+        pid_gone = False
+        if is_int(holder_pid) and holder_pid > 0:
+            pid_gone = is_pid_gone(holder_pid)
+        stale = (now_dt >= exp_dt) or pid_gone
+        results.append(
+            {
+                "class": "emulators",
+                "scope": None,
+                "slot": slot,
+                "owner": owner,
+                "epic_id": None,
+                "acquired_at": format_iso(acq_dt),
+                "expires_at": format_iso(exp_dt),
+                "stale": stale,
+                "source": "emu-pool",
+            }
+        )
+    return results
+
+
+def scan_agent_world_leases(
+    now_dt: dt.datetime,
+) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, str, Optional[str], int, float]]]:
+    """Return (valid_leases, incomplete_dirs).
+
+    valid_leases: list of (dir_path, lease_dict)
+    incomplete_dirs: list of (dir_path, cls, scope, slot, mtime)
+    """
+    lroot = leases_root()
+    if not os.path.isdir(lroot):
+        return [], []
+    valid: list[tuple[str, dict[str, Any]]] = []
+    incomplete: list[tuple[str, str, Optional[str], int, float]] = []
+    try:
+        entries = sorted(os.listdir(lroot))
+    except OSError:
+        return [], []
+    for name in entries:
+        if not name.endswith(".lock"):
+            continue
+        dpath = os.path.join(lroot, name)
+        if os.path.islink(dpath) or not os.path.isdir(dpath):
+            continue
+        jpath = os.path.join(dpath, "lease.json")
+        loaded: Optional[dict[str, Any]] = None
+        if os.path.isfile(jpath) and not os.path.islink(jpath):
+            try:
+                with open(jpath, "r", encoding="utf-8") as fh:
+                    cand = loads_strict(fh.read())
+                if validate_lease_file(cand):
+                    loaded = cand
+            except (OSError, ValueError):
+                loaded = None
+        if loaded is not None:
+            valid.append((dpath, loaded))
+        else:
+            parsed = parse_lease_dir_name(name)
+            if parsed is not None:
+                try:
+                    mtime = os.stat(dpath).st_mtime
+                except OSError:
+                    continue
+                incomplete.append((dpath, parsed[0], parsed[1], parsed[2], mtime))
+    return valid, incomplete
+
+
+def remove_lease_dir_safely(dpath: str) -> bool:
+    """Atomically claim and remove a lease directory. Returns False if already gone."""
+    parent = os.path.dirname(dpath)
+    base = os.path.basename(dpath)
+    reaping = os.path.join(parent, f".reaping.{base}.{os.getpid()}.{secrets.token_hex(4)}")
+    try:
+        os.rename(dpath, reaping)
+    except OSError:
+        return False
+    try:
+        for entry in os.listdir(reaping):
+            ep = os.path.join(reaping, entry)
+            try:
+                os.unlink(ep)
+            except OSError:
+                pass
+        os.rmdir(reaping)
+    except OSError:
+        pass
+    return True
+
+
+def is_lease_stale_now(lease_obj: dict[str, Any], now_dt: Optional[dt.datetime] = None) -> bool:
+    ref = now_dt if now_dt is not None else dt.datetime.now(dt.timezone.utc)
+    return ref >= parse_iso_strict(lease_obj["expires_at"])
+
+
+def _reap_stale_leases_locked(
+    *,
+    filter_class: Optional[str] = None,
+    filter_scope: Optional[str] = None,
+    dry_run: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Scan and reap stale leases while holding LeasesLock.
+
+    Returns (reaped_records, pending_events_to_emit_after_unlock).
+    """
+    now_dt = dt.datetime.now(dt.timezone.utc)
+    now_epoch = time.time()
+    valid, incomplete = scan_agent_world_leases(now_dt)
+    reaped: list[dict[str, Any]] = []
+    pending_events: list[dict[str, Any]] = []
+
+    for dpath, lease in valid:
+        if filter_class is not None and (
+            lease["class"] != filter_class or lease["scope"] != filter_scope
+        ):
+            continue
+        if not is_lease_stale_now(lease, now_dt):
+            continue
+        if dry_run:
+            reaped.append(
+                {
+                    "class": lease["class"],
+                    "scope": lease["scope"],
+                    "slot": lease["slot"],
+                    "owner": lease["owner"],
+                    "epic_id": lease["epic_id"],
+                }
+            )
+            continue
+        # Re-verify expiry right before removal.
+        jpath = os.path.join(dpath, "lease.json")
+        try:
+            with open(jpath, "r", encoding="utf-8") as fh:
+                fresh = loads_strict(fh.read())
+        except (OSError, ValueError):
+            continue
+        if not validate_lease_file(fresh) or not is_lease_stale_now(fresh):
+            continue
+        if not remove_lease_dir_safely(dpath):
+            continue
+        rec = {
+            "class": fresh["class"],
+            "scope": fresh["scope"],
+            "slot": fresh["slot"],
+            "owner": fresh["owner"],
+            "epic_id": fresh["epic_id"],
+        }
+        reaped.append(rec)
+        if fresh["epic_id"]:
+            pending_events.append(rec)
+
+    for dpath, cls, scope, slot, mtime in incomplete:
+        if filter_class is not None and (cls != filter_class or scope != filter_scope):
+            continue
+        if now_epoch - mtime < 60.0:
+            continue
+        if dry_run:
+            reaped.append(
+                {
+                    "class": cls,
+                    "scope": scope,
+                    "slot": slot,
+                    "owner": None,
+                    "epic_id": None,
+                }
+            )
+            continue
+        # Re-verify still incomplete and >= 60s old right before removal.
+        jpath = os.path.join(dpath, "lease.json")
+        if os.path.isfile(jpath):
+            try:
+                with open(jpath, "r", encoding="utf-8") as fh:
+                    if validate_lease_file(loads_strict(fh.read())):
+                        continue
+            except (OSError, ValueError):
+                pass
+        try:
+            fresh_mtime = os.stat(dpath).st_mtime
+        except OSError:
+            continue
+        if time.time() - fresh_mtime < 60.0:
+            continue
+        if not remove_lease_dir_safely(dpath):
+            continue
+        reaped.append(
+            {
+                "class": cls,
+                "scope": scope,
+                "slot": slot,
+                "owner": None,
+                "epic_id": None,
+            }
+        )
+
+    return reaped, pending_events
+
+
+def emit_reaped_events(pending_events: list[dict[str, Any]]) -> None:
+    for rec in pending_events:
+        emit_event_if_registered(
+            rec["epic_id"],
+            "lease.reaped",
+            "coordinator",
+            f"Expired lease reaped: {lease_label(rec['class'], rec['scope'])} slot {rec['slot']}",
+            target="host",
+            severity="warn",
+            patch={},
+            data={
+                "class": rec["class"],
+                "scope": rec["scope"],
+                "slot": rec["slot"],
+                "owner": rec["owner"],
+            },
+            best_effort=True,
+        )
+
+
+def reap_stale_leases(
+    *,
+    filter_class: Optional[str] = None,
+    filter_scope: Optional[str] = None,
+    dry_run: bool = False,
+) -> list[dict[str, Any]]:
+    with LeasesLock():
+        reaped, pending_events = _reap_stale_leases_locked(
+            filter_class=filter_class, filter_scope=filter_scope, dry_run=dry_run
+        )
+    if not dry_run:
+        emit_reaped_events(pending_events)
+    return reaped
+
+
+# ---------------------------------------------------------------------------
+# Command 5: pre-merge
+# ---------------------------------------------------------------------------
+
+
+def has_evidence_section(body: str) -> bool:
+    if not body:
+        return False
+    lines = body.splitlines()
+    heading_re = re.compile(r"^(#{1,6})\s+(.+)$")
+    evidence_re = re.compile(r"(?:evidence|verification|test\s+plan)", re.IGNORECASE)
+    for idx, line in enumerate(lines):
+        m = heading_re.match(line.strip())
+        if m and evidence_re.search(m.group(2)):
+            level = len(m.group(1))
+            for sub in lines[idx + 1 :]:
+                sm = heading_re.match(sub.strip())
+                if sm and len(sm.group(1)) <= level:
+                    break
+                if sub.strip():
+                    return True
+    return False
+
+
+def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
+    command = "pre-merge"
+    repo = args.repo.lower()
+    if not REPO_RE.match(repo):
+        raise GateError(f"invalid --repo: {args.repo!r}", EXIT_USAGE)
+    if args.pr < 1:
+        raise GateError(f"invalid --pr: {args.pr}", EXIT_USAGE)
+    if not SHA_RE.match(args.head):
+        raise GateError(f"invalid --head SHA: {args.head!r}", EXIT_USAGE)
+    if not (1 <= len(args.owner) <= 100):
+        raise GateError("invalid --owner: expected 1..100 characters", EXIT_USAGE)
+    if args.issue is not None and not EPIC_ID_RE.match(args.issue):
+        raise GateError(f"invalid --issue key: {args.issue!r}", EXIT_USAGE)
+
+    epic_state: Optional[dict[str, Any]] = None
+    epic_dir: Optional[str] = None
+    if args.epic is not None:
+        reg = require_registry(args.epic)
+        epic_dir = reg["dir"]
+        with EpicLock(epic_dir):
+            events = read_events_unlocked(epic_dir)
+            epic_state = fold_events(events)
+
+    pr_data = gh_api_json(f"repos/{repo}/pulls/{args.pr}")
+    if not isinstance(pr_data, dict):
+        raise GateError("unexpected PR payload from GitHub API", EXIT_EXT_UNAVAILABLE)
+
+    # GitHub returns mergeable=null while computing; poll briefly before failing with exit 6.
+    if (
+        pr_data.get("state") == "open"
+        and not pr_data.get("draft")
+        and pr_data.get("mergeable") is None
+    ):
+        for _ in range(2):
+            time.sleep(0.5)
+            polled = gh_api_json(f"repos/{repo}/pulls/{args.pr}")
+            if isinstance(polled, dict):
+                pr_data = polled
+                if pr_data.get("mergeable") is not None:
+                    break
+
+    checks: list[dict[str, str]] = []
+    errors: list[str] = []
+    head_mismatch = False
+    mergeable_unknown = False
+
+    # 1. Remote HEAD matches
+    remote_sha = (pr_data.get("head") or {}).get("sha", "")
+    if remote_sha == args.head:
+        checks.append(
+            {"name": "remote_head_match", "status": "pass", "detail": remote_sha}
+        )
+    else:
+        head_mismatch = True
+        msg = f"remote PR head is {remote_sha or '<none>'}, expected {args.head}"
+        checks.append({"name": "remote_head_match", "status": "fail", "detail": msg})
+        errors.append(msg)
+
+    # 2. Mergeable
+    pr_state = pr_data.get("state")
+    draft = bool(pr_data.get("draft"))
+    mergeable = pr_data.get("mergeable")
+    mergeable_state = pr_data.get("mergeable_state")
+    if pr_state != "open":
+        msg = f"PR #{args.pr} is not open (state={pr_state})"
+        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
+        errors.append(msg)
+    elif draft:
+        msg = f"PR #{args.pr} is a draft"
+        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
+        errors.append(msg)
+    elif mergeable is None:
+        mergeable_unknown = True
+        msg = f"PR #{args.pr} mergeability is still being computed by GitHub (mergeable=null)"
+        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
+        errors.append(msg)
+    elif mergeable is True and mergeable_state not in ("dirty", "blocked", "behind"):
+        checks.append(
+            {
+                "name": "mergeable",
+                "status": "pass",
+                "detail": f"mergeable=true ({mergeable_state or 'ok'})",
+            }
+        )
+    else:
+        msg = f"PR #{args.pr} is not mergeable (mergeable={mergeable}, state={mergeable_state})"
+        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
+        errors.append(msg)
+
+    # 3. Evidence section present in PR body
+    body = pr_data.get("body") or ""
+    if has_evidence_section(body):
+        checks.append(
+            {
+                "name": "evidence_section",
+                "status": "pass",
+                "detail": "verification/evidence section present",
+            }
+        )
+    else:
+        msg = f"PR #{args.pr} body is missing a non-empty Verification/Evidence section"
+        checks.append({"name": "evidence_section", "status": "fail", "detail": msg})
+        errors.append(msg)
+
+    # 4. Paginated CI check-runs and commit statuses
+    if head_mismatch:
+        # Do not query commit-SHA endpoints for an unpushed/mismatched SHA (avoids 422 -> exit 6).
+        checks.append(
+            {
+                "name": "ci_checks",
+                "status": "skip",
+                "detail": "skipped due to remote HEAD mismatch",
+            }
+        )
+    else:
+        cr_pages = gh_api_json(
+            f"repos/{repo}/commits/{args.head}/check-runs", paginate=True
+        )
+        check_runs: list[dict[str, Any]] = []
+        if isinstance(cr_pages, dict):
+            cr_pages = [cr_pages]
+        if isinstance(cr_pages, list):
+            for page in cr_pages:
+                if isinstance(page, dict) and isinstance(page.get("check_runs"), list):
+                    check_runs.extend(page["check_runs"])
+                elif isinstance(page, list):
+                    check_runs.extend(page)
+
+        status_pages = gh_api_json(
+            f"repos/{repo}/commits/{args.head}/status", paginate=True
+        )
+        statuses: list[dict[str, Any]] = []
+        if isinstance(status_pages, dict):
+            status_pages = [status_pages]
+        if isinstance(status_pages, list):
+            for page in status_pages:
+                if isinstance(page, dict) and isinstance(page.get("statuses"), list):
+                    statuses.extend(page["statuses"])
+
+        total_ci = len(check_runs) + len(statuses)
+        if total_ci == 0:
+            if not args.allow_zero_ci:
+                msg = "zero CI checks reported; pass --allow-zero-ci only for zero-workflow repos"
+                checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
+                errors.append(msg)
+            else:
+                wf_pages = gh_api_json(f"repos/{repo}/actions/workflows", paginate=True)
+                workflows: list[dict[str, Any]] = []
+                if isinstance(wf_pages, dict):
+                    wf_pages = [wf_pages]
+                if isinstance(wf_pages, list):
+                    for page in wf_pages:
+                        if isinstance(page, dict) and isinstance(page.get("workflows"), list):
+                            workflows.extend(page["workflows"])
+                active_wfs = [
+                    w
+                    for w in workflows
+                    if w.get("state") == "active"
+                    and not str(w.get("path") or "").startswith("dynamic/")
+                ]
+                if not active_wfs:
+                    checks.append(
+                        {
+                            "name": "ci_checks",
+                            "status": "pass",
+                            "detail": "zero active workflows confirmed via API (--allow-zero-ci)",
+                        }
+                    )
+                else:
+                    names = ", ".join(str(w.get("name", w.get("path", "?"))) for w in active_wfs)
+                    msg = f"--allow-zero-ci rejected: repo has active workflow(s): {names}"
+                    checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
+                    errors.append(msg)
+        else:
+            bad_ci: list[str] = []
+            for cr in check_runs:
+                cstatus = cr.get("status")
+                cconc = cr.get("conclusion")
+                cname = cr.get("name", "check-run")
+                if cstatus != "completed" or cconc not in ("success", "neutral", "skipped"):
+                    bad_ci.append(f"{cname}({cstatus}/{cconc})")
+            for st in statuses:
+                sstate = st.get("state")
+                sctx = st.get("context", "status")
+                if sstate != "success":
+                    bad_ci.append(f"{sctx}({sstate})")
+            if not bad_ci:
+                checks.append(
+                    {
+                        "name": "ci_checks",
+                        "status": "pass",
+                        "detail": f"all {total_ci} check(s) green",
+                    }
+                )
+            else:
+                msg = f"failing/pending CI checks: {', '.join(bad_ci)}"
+                checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
+                errors.append(msg)
+
+    # 5. Live repo-release lease held by composite holder (owner, epic_id)
+    now_dt = dt.datetime.now(dt.timezone.utc)
+    valid_leases, _ = scan_agent_world_leases(now_dt)
+    held = False
+    for _, lease in valid_leases:
+        if (
+            lease["class"] == "repo-release"
+            and lease["scope"] == repo
+            and lease["owner"] == args.owner
+            and lease["epic_id"] == args.epic
+            and not is_lease_stale_now(lease, now_dt)
+        ):
+            held = True
+            break
+    if held:
+        checks.append(
+            {
+                "name": "repo_release_lease",
+                "status": "pass",
+                "detail": f"held by ({args.owner}, {args.epic})",
+            }
+        )
+    else:
+        msg = f"live repo-release:{repo} lease not held by ({args.owner}, {args.epic})"
+        checks.append({"name": "repo_release_lease", "status": "fail", "detail": msg})
+        errors.append(msg)
+
+    # 6. Council PASS on exact HEAD SHA (epic-only)
+    resolved_node_id: Optional[str] = f"issue:{args.issue}" if args.issue else None
+    if args.epic is None:
+        checks.append(
+            {
+                "name": "council_pass",
+                "status": "skip",
+                "detail": "standalone mode (no --epic)",
+            }
+        )
+    else:
+        nodes = (epic_state or {}).get("nodes", {})
+        target_node: Optional[dict[str, Any]] = None
+        if resolved_node_id is not None:
+            target_node = nodes.get(resolved_node_id)
+        else:
+            epic_repo = (epic_state or {}).get("epic", {}).get("repo")
+            for nid, nd in nodes.items():
+                pr_info = nd.get("pr")
+                if not isinstance(pr_info, dict):
+                    continue
+                nd_repo = nd.get("repo", epic_repo)
+                if pr_info.get("number") == args.pr and nd_repo == repo:
+                    resolved_node_id = nid
+                    target_node = nd
+                    break
+        if target_node is None:
+            msg = f"no epic node found for PR {repo}#{args.pr}"
+            checks.append({"name": "council_pass", "status": "fail", "detail": msg})
+            errors.append(msg)
+        else:
+            council = target_node.get("council")
+            if (
+                isinstance(council, dict)
+                and council.get("verdict") == "PASS"
+                and council.get("head_sha") == args.head
+            ):
+                checks.append(
+                    {
+                        "name": "council_pass",
+                        "status": "pass",
+                        "detail": f"round {council.get('round')} PASS on {args.head[:8]}",
+                    }
+                )
+            else:
+                verdict = council.get("verdict") if isinstance(council, dict) else None
+                csha = council.get("head_sha") if isinstance(council, dict) else None
+                msg = f"council verdict is {verdict!r} on {csha!r}, expected PASS on {args.head}"
+                checks.append({"name": "council_pass", "status": "fail", "detail": msg})
+                errors.append(msg)
+
+    ok = len(errors) == 0
+    if args.epic is not None and epic_dir is not None:
+        ev_kind = "gate.passed" if ok else "gate.failed"
+        actor = args.owner if is_actor(args.owner) else "coordinator"
+        with EpicLock(epic_dir):
+            append_event_locked(
+                epic_dir,
+                args.epic,
+                ev_kind,
+                actor,
+                f"pre-merge {'passed' if ok else 'failed'} for {repo}#{args.pr}",
+                node=resolved_node_id,
+                severity="info" if ok else "warn",
+                patch={},
+                data={"gate": "pre-merge", "head_sha": args.head},
+            )
+
+    if ok:
+        exit_code = EXIT_OK
+    elif head_mismatch:
+        exit_code = EXIT_HEAD_MISMATCH
+    elif mergeable_unknown and len(errors) == 1:
+        exit_code = EXIT_EXT_UNAVAILABLE
+    else:
+        exit_code = EXIT_FAIL
+    emit_json(
+        ok,
+        command,
+        checks=checks,
+        errors=errors,
+        data={"head_sha": args.head},
+        exit_code=exit_code,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 6: closeout
+# ---------------------------------------------------------------------------
+
+
+def cmd_closeout(args: argparse.Namespace) -> NoReturn:
+    command = "closeout"
+    reg = require_registry(args.epic)
+    epic_dir = reg["dir"]
+    actor = args.actor or "coordinator"
+    if not is_actor(actor):
+        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
+
+    checks: list[dict[str, str]] = []
+    errors: list[str] = []
+
+    with EpicLock(epic_dir):
+        events = read_events_unlocked(epic_dir)
+        if not events:
+            raise GateError(f"epic {args.epic!r} has no events", EXIT_USAGE)
+        state = fold_events(events)
+        assert state is not None
+        validate_state(state)
+        if state["epic"]["status"] == "closed":
+            msg = f"epic {args.epic!r} is already closed"
+            emit_json(
+                False,
+                command,
+                checks=[{"name": "not_already_closed", "status": "fail", "detail": msg}],
+                errors=[msg],
+                data={},
+                exit_code=EXIT_FAIL,
+            )
+        nodes = state["nodes"]
+
+        # 1. All nodes terminal
+        non_term = [
+            f"{nid}({nd['status']})"
+            for nid, nd in nodes.items()
+            if nd["status"] not in TERMINAL_NODE_STATUSES
+        ]
+        if not non_term:
+            checks.append(
+                {
+                    "name": "nodes_terminal",
+                    "status": "pass",
+                    "detail": f"all {len(nodes)} node(s) terminal",
+                }
+            )
+        else:
+            msg = f"non-terminal nodes: {', '.join(non_term)}"
+            checks.append({"name": "nodes_terminal", "status": "fail", "detail": msg})
+            errors.append(msg)
+
+        # 2. Zero open PRs
+        open_prs = [
+            f"{nid}#{nd['pr']['number']}"
+            for nid, nd in nodes.items()
+            if isinstance(nd.get("pr"), dict) and nd["pr"].get("state") == "open"
+        ]
+        if not open_prs:
+            checks.append(
+                {"name": "no_open_prs", "status": "pass", "detail": "zero open PRs"}
+            )
+        else:
+            msg = f"open PRs remain: {', '.join(open_prs)}"
+            checks.append({"name": "no_open_prs", "status": "fail", "detail": msg})
+            errors.append(msg)
+
+        # 3. Handoff for every non-skipped issue node
+        missing_hf: list[str] = []
+        for nid, nd in nodes.items():
+            if nd["type"] != "issue" or nd["status"] == "skipped":
+                continue
+            issue_key = nid.split(":", 1)[1]
+            hf_path = os.path.join(epic_dir, "handoffs", f"{issue_key}.json")
+            if not os.path.isfile(hf_path):
+                missing_hf.append(f"{issue_key}(missing)")
+                continue
+            try:
+                hf = load_json_file(hf_path)
+                validate_handoff(hf)
+                if hf["epic_id"] != args.epic or hf["issue"] != issue_key:
+                    missing_hf.append(f"{issue_key}(id mismatch)")
+            except GateError as exc:
+                missing_hf.append(f"{issue_key}({exc.message})")
+        if not missing_hf:
+            checks.append(
+                {
+                    "name": "handoffs_present",
+                    "status": "pass",
+                    "detail": "all required handoffs present and valid",
+                }
+            )
+        else:
+            msg = f"invalid/missing handoffs: {', '.join(missing_hf)}"
+            checks.append({"name": "handoffs_present", "status": "fail", "detail": msg})
+            errors.append(msg)
+
+        # 4. Zero held leases with this epic_id (even stale)
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        valid_leases, _ = scan_agent_world_leases(now_dt)
+        epic_leases = [
+            f"{lease_label(l['class'], l['scope'])}[{l['slot']}]"
+            for _, l in valid_leases
+            if l["epic_id"] == args.epic
+        ]
+        if not epic_leases:
+            checks.append(
+                {
+                    "name": "no_held_leases",
+                    "status": "pass",
+                    "detail": "zero leases held for epic",
+                }
+            )
+        else:
+            msg = f"leases still present for epic: {', '.join(epic_leases)}"
+            checks.append({"name": "no_held_leases", "status": "fail", "detail": msg})
+            errors.append(msg)
+
+        # 5. Zero open critical hazards (last-line-wins)
+        hazards = read_hazards_unlocked(epic_dir)
+        latest_hazards: dict[str, dict[str, Any]] = {}
+        for h in hazards:
+            hid = h.get("hazard_id")
+            if isinstance(hid, str):
+                latest_hazards[hid] = h
+        open_crit = [
+            hid
+            for hid, h in latest_hazards.items()
+            if h.get("status") == "open" and h.get("severity") == "critical"
+        ]
+        if not open_crit:
+            checks.append(
+                {
+                    "name": "no_open_critical_hazards",
+                    "status": "pass",
+                    "detail": "zero open critical hazards",
+                }
+            )
+        else:
+            msg = f"open critical hazards: {', '.join(open_crit)}"
+            checks.append(
+                {"name": "no_open_critical_hazards", "status": "fail", "detail": msg}
+            )
+            errors.append(msg)
+
+        # 6. Valid published executive summary + intact assets
+        sm_path = os.path.join(epic_dir, "summary", "executive-summary.json")
+        if not os.path.isfile(sm_path):
+            msg = "executive-summary.json missing"
+            checks.append({"name": "valid_summary", "status": "fail", "detail": msg})
+            errors.append(msg)
+        else:
+            try:
+                sm = load_json_file(sm_path)
+                validate_executive_summary(sm)
+                if sm["epic_id"] != args.epic:
+                    raise GateError("summary epic_id mismatch", EXIT_USAGE)
+                assets_root = os.path.join(epic_dir, "summary", "assets")
+                for asset in sm["assets"]:
+                    ap = os.path.join(assets_root, asset["name"])
+                    if not os.path.isfile(ap) or os.path.islink(ap):
+                        raise GateError(f"missing asset file: {asset['name']}", EXIT_FAIL)
+                    with open(ap, "rb") as afh:
+                        raw = afh.read()
+                    if len(raw) != asset["bytes"]:
+                        raise GateError(
+                            f"asset size mismatch: {asset['name']}", EXIT_FAIL
+                        )
+                    if hashlib.sha256(raw).hexdigest() != asset["sha256"]:
+                        raise GateError(
+                            f"asset sha256 mismatch: {asset['name']}", EXIT_FAIL
+                        )
+                checks.append(
+                    {
+                        "name": "valid_summary",
+                        "status": "pass",
+                        "detail": "executive summary and assets valid",
+                    }
+                )
+            except GateError as exc:
+                checks.append(
+                    {"name": "valid_summary", "status": "fail", "detail": exc.message}
+                )
+                errors.append(exc.message)
+
+        if errors:
+            emit_json(False, command, checks=checks, errors=errors, data={}, exit_code=EXIT_FAIL)
+
+        ts = now_iso()
+        if ts < events[-1]["ts"]:
+            ts = events[-1]["ts"]
+        ev, _ = append_event_locked(
+            epic_dir,
+            args.epic,
+            "epic.closed",
+            actor,
+            "Epic closed",
+            target="user",
+            severity="info",
+            patch={"epic": {"status": "closed", "phase": "closeout", "closed_at": ts}},
+            data={},
+            ts_override=ts,
+            provenance_override="live",
+        )
+
+    emit_json(
+        True,
+        command,
+        checks=checks,
+        data={"seq": ev["seq"]},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 7: lease acquire | release | list | reap
+# ---------------------------------------------------------------------------
+
+
+def validate_lease_args(cls: str, scope: Optional[str]) -> Optional[str]:
+    if cls not in LEASE_CLASSES:
+        raise GateError(f"unknown lease class: {cls!r}", EXIT_USAGE)
+    scope_req, _ = LEASE_CLASSES[cls]
+    if scope_req:
+        if not scope:
+            raise GateError(f"lease class {cls!r} requires --scope", EXIT_USAGE)
+        norm_scope = scope.lower()
+        if not REPO_RE.match(norm_scope):
+            raise GateError(f"invalid --scope: {scope!r}", EXIT_USAGE)
+        return norm_scope
+    if scope is not None:
+        raise GateError(f"lease class {cls!r} does not take --scope", EXIT_USAGE)
+    return None
+
+
+def cmd_lease_acquire(args: argparse.Namespace) -> NoReturn:
+    command = "lease acquire"
+    cls = args.lease_class
+    scope = validate_lease_args(cls, args.scope)
+    owner = args.owner
+    if not (1 <= len(owner) <= 100):
+        raise GateError("invalid --owner: expected 1..100 characters", EXIT_USAGE)
+    epic_id = args.epic
+    if epic_id is not None and not EPIC_ID_RE.match(epic_id):
+        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
+    ttl_min = args.ttl_min
+    if not (is_int(ttl_min) and ttl_min >= 1):
+        raise GateError("--ttl-min must be an integer >= 1", EXIT_USAGE)
+    pid = args.pid
+    if pid is not None and not (is_int(pid) and pid >= 1):
+        raise GateError("--pid must be an integer >= 1", EXIT_USAGE)
+
+    # Validate ttl_min range before touching disk (reject overflow cleanly with exit 2).
+    try:
+        _ = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=ttl_min)
+    except OverflowError as exc:
+        raise GateError(f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE) from exc
+
+    cap = lease_capacity(cls)
+    lroot = leases_root()
+    os.makedirs(lroot, exist_ok=True)
+
+    pending_reaped_events: list[dict[str, Any]] = []
+    renewed_lease: Optional[dict[str, Any]] = None
+    acquired: Optional[dict[str, Any]] = None
+
+    with LeasesLock():
+        # 1. Check same-holder renewal first under host-wide LeasesLock.
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        valid_leases, _ = scan_agent_world_leases(now_dt)
+        for dpath, existing in valid_leases:
+            if (
+                existing["class"] == cls
+                and existing["scope"] == scope
+                and existing["owner"] == owner
+                and existing["epic_id"] == epic_id
+            ):
+                jpath = os.path.join(dpath, "lease.json")
+                try:
+                    with open(jpath, "r", encoding="utf-8") as fh:
+                        cur = loads_strict(fh.read())
+                except (OSError, ValueError):
+                    continue
+                if not (
+                    validate_lease_file(cur)
+                    and cur["class"] == cls
+                    and cur["scope"] == scope
+                    and cur["owner"] == owner
+                    and cur["epic_id"] == epic_id
+                    and cur["acquired_at"] == existing["acquired_at"]
+                ):
+                    continue
+                renew_dt = dt.datetime.now(dt.timezone.utc)
+                try:
+                    exp_dt = renew_dt + dt.timedelta(minutes=ttl_min)
+                except OverflowError as exc:
+                    raise GateError(
+                        f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE
+                    ) from exc
+                renewed = dict(cur)
+                renewed["renewed_at"] = format_iso(renew_dt)
+                renewed["expires_at"] = format_iso(exp_dt)
+                if pid is not None:
+                    renewed["pid"] = pid
+                try:
+                    write_atomic_text(
+                        jpath,
+                        json.dumps(renewed, indent=2, ensure_ascii=False) + "\n",
+                        create_parent=False,
+                    )
+                    renewed_lease = renewed
+                    break
+                except OSError:
+                    break
+
+        if renewed_lease is None:
+            def try_acquire_slot_locked() -> Optional[dict[str, Any]]:
+                if cls == "emulators":
+                    check_now = dt.datetime.now(dt.timezone.utc)
+                    emu_live = sum(
+                        1 for e in read_emu_pool_leases(check_now) if not e["stale"]
+                    )
+                    aw_valid, aw_inc = scan_agent_world_leases(check_now)
+                    aw_used = sum(
+                        1 for _, l in aw_valid if l["class"] == "emulators"
+                    ) + sum(1 for _, c, _, _, _ in aw_inc if c == "emulators")
+                    if aw_used + emu_live >= cap:
+                        return None
+
+                for slot in range(cap):
+                    dpath = os.path.join(lroot, lease_dir_name(cls, scope, slot))
+                    acq_dt = dt.datetime.now(dt.timezone.utc)
+                    try:
+                        exp_dt = acq_dt + dt.timedelta(minutes=ttl_min)
+                    except OverflowError as exc:
+                        raise GateError(
+                            f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE
+                        ) from exc
+                    lease_obj = {
+                        "v": 1,
+                        "class": cls,
+                        "scope": scope,
+                        "slot": slot,
+                        "owner": owner,
+                        "epic_id": epic_id,
+                        "pid": pid,
+                        "acquired_at": format_iso(acq_dt),
+                        "renewed_at": format_iso(acq_dt),
+                        "expires_at": format_iso(exp_dt),
+                    }
+                    try:
+                        os.mkdir(dpath)
+                    except FileExistsError:
+                        continue
+                    try:
+                        write_atomic_text(
+                            os.path.join(dpath, "lease.json"),
+                            json.dumps(lease_obj, indent=2, ensure_ascii=False) + "\n",
+                            create_parent=False,
+                        )
+                    except Exception:
+                        remove_lease_dir_safely(dpath)
+                        raise
+                    return lease_obj
+                return None
+
+            acquired = try_acquire_slot_locked()
+            if acquired is None:
+                # Reap stale leases of our own class and scope, then retry once.
+                reaped, pending_reaped_events = _reap_stale_leases_locked(
+                    filter_class=cls, filter_scope=scope, dry_run=False
+                )
+                if reaped:
+                    acquired = try_acquire_slot_locked()
+
+    if renewed_lease is not None:
+        emit_json(
+            True,
+            command,
+            checks=[
+                {
+                    "name": "lease_acquire",
+                    "status": "pass",
+                    "detail": f"renewed {lease_label(cls, scope)} slot {renewed_lease['slot']}",
+                }
+            ],
+            data={"lease": renewed_lease, "renewed": True},
+        )
+
+    if pending_reaped_events:
+        emit_reaped_events(pending_reaped_events)
+
+    if acquired is None:
+        msg = f"no free slot for {lease_label(cls, scope)} (capacity {cap})"
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "lease_acquire", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={},
+            exit_code=EXIT_LEASE_BUSY,
+        )
+
+    actor = owner if is_actor(owner) else "coordinator"
+    emit_event_if_registered(
+        epic_id,
+        "lease.acquired",
+        actor,
+        f"Lease acquired: {lease_label(cls, scope)} slot {acquired['slot']}",
+        target="host",
+        severity="info",
+        patch={},
+        data={
+            "class": cls,
+            "scope": scope,
+            "slot": acquired["slot"],
+            "owner": owner,
+        },
+        best_effort=True,
+    )
+    emit_json(
+        True,
+        command,
+        checks=[
+            {
+                "name": "lease_acquire",
+                "status": "pass",
+                "detail": f"acquired {lease_label(cls, scope)} slot {acquired['slot']}",
+            }
+        ],
+        data={"lease": acquired, "renewed": False},
+    )
+
+
+def cmd_lease_release(args: argparse.Namespace) -> NoReturn:
+    command = "lease release"
+    cls = args.lease_class
+    scope = validate_lease_args(cls, args.scope)
+    owner = args.owner
+    if not (1 <= len(owner) <= 100):
+        raise GateError("invalid --owner: expected 1..100 characters", EXIT_USAGE)
+    epic_id = args.epic
+    if epic_id is not None and not EPIC_ID_RE.match(epic_id):
+        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
+
+    released_lease: Optional[dict[str, Any]] = None
+    with LeasesLock():
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        valid_leases, _ = scan_agent_world_leases(now_dt)
+        for dpath, lease in valid_leases:
+            if (
+                lease["class"] == cls
+                and lease["scope"] == scope
+                and lease["owner"] == owner
+                and lease["epic_id"] == epic_id
+            ):
+                if remove_lease_dir_safely(dpath):
+                    released_lease = lease
+                break
+
+    if released_lease is None:
+        msg = f"no matching {lease_label(cls, scope)} lease held by ({owner}, {epic_id})"
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "lease_release", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={},
+            exit_code=EXIT_FAIL,
+        )
+
+    # S1 Handoff Note 1: skip emitting event cleanly if epic_id is unregistered.
+    actor = owner if is_actor(owner) else "coordinator"
+    emit_event_if_registered(
+        epic_id,
+        "lease.released",
+        actor,
+        f"Lease released: {lease_label(cls, scope)} slot {released_lease['slot']}",
+        target="host",
+        severity="info",
+        patch={},
+        data={
+            "class": cls,
+            "scope": scope,
+            "slot": released_lease["slot"],
+            "owner": owner,
+        },
+        best_effort=True,
+    )
+    emit_json(
+        True,
+        command,
+        checks=[
+            {
+                "name": "lease_release",
+                "status": "pass",
+                "detail": f"released {lease_label(cls, scope)} slot {released_lease['slot']}",
+            }
+        ],
+        data={"lease": released_lease},
+    )
+
+
+def cmd_lease_list(args: argparse.Namespace) -> NoReturn:
+    command = "lease list"
+    now_dt = dt.datetime.now(dt.timezone.utc)
+    valid_leases, _ = scan_agent_world_leases(now_dt)
+    world_leases: list[dict[str, Any]] = []
+    for _, l in valid_leases:
+        world_leases.append(
+            {
+                "class": l["class"],
+                "scope": l["scope"],
+                "slot": l["slot"],
+                "owner": l["owner"],
+                "epic_id": l["epic_id"],
+                "acquired_at": l["acquired_at"],
+                "expires_at": l["expires_at"],
+                "stale": is_lease_stale_now(l, now_dt),
+                "source": "agent-world",
+            }
+        )
+    world_leases.extend(read_emu_pool_leases(now_dt))
+    world_leases.sort(
+        key=lambda x: (x["class"], x["scope"] or "", x["slot"], x["source"])
+    )
+    emit_json(
+        True,
+        command,
+        checks=[
+            {
+                "name": "lease_list",
+                "status": "pass",
+                "detail": f"{len(world_leases)} lease(s)",
+            }
+        ],
+        data={"leases": world_leases},
+    )
+
+
+def cmd_lease_reap(args: argparse.Namespace) -> NoReturn:
+    command = "lease reap"
+    reaped = reap_stale_leases(dry_run=bool(args.dry_run))
+    emit_json(
+        True,
+        command,
+        checks=[
+            {
+                "name": "lease_reap",
+                "status": "pass",
+                "detail": (
+                    f"would reap {len(reaped)} lease(s)"
+                    if args.dry_run
+                    else f"reaped {len(reaped)} lease(s)"
+                ),
+            }
+        ],
+        data={"reaped": reaped},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 8: summary publish
+# ---------------------------------------------------------------------------
+
+
+def cmd_summary_publish(args: argparse.Namespace) -> NoReturn:
+    command = "summary publish"
+    reg = require_registry(args.epic)
+    epic_dir = reg["dir"]
+    actor = args.actor or "coordinator"
+    if not is_actor(actor):
+        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
+
+    summary = load_json_file(args.input)
+    if not isinstance(summary, dict):
+        raise GateError("summary input must be a JSON object", EXIT_USAGE)
+    if summary.get("epic_id") != args.epic:
+        raise GateError(
+            f"summary epic_id {summary.get('epic_id')!r} does not match --epic {args.epic!r}",
+            EXIT_USAGE,
+        )
+
+    assets = summary.get("assets")
+    if not isinstance(assets, list):
+        raise GateError("summary.assets: expected array", EXIT_USAGE)
+
+    # Check showcase names for path traversal immediately.
+    showcase = summary.get("showcase")
+    if not isinstance(showcase, list):
+        raise GateError("summary.showcase: expected array", EXIT_USAGE)
+    for i, item in enumerate(showcase):
+        if not isinstance(item, dict):
+            raise GateError(f"summary.showcase[{i}]: expected object", EXIT_USAGE)
+        aname = item.get("asset")
+        if not isinstance(aname, str) or not ASSET_NAME_RE.match(aname):
+            raise GateError(
+                f"summary.showcase[{i}].asset: invalid or unsafe asset name {aname!r}",
+                EXIT_USAGE,
+            )
+
+    assets_dir: Optional[str] = args.assets_dir
+    if assets and assets_dir is None:
+        fallback_dir = os.path.join(os.path.dirname(os.path.abspath(args.input)), "assets")
+        if os.path.isdir(fallback_dir):
+            assets_dir = fallback_dir
+        else:
+            raise GateError(
+                "summary lists assets but --assets-dir was not provided", EXIT_USAGE
+            )
+
+    staged_assets: list[tuple[str, bytes]] = []
+    if assets:
+        assert assets_dir is not None
+        if not os.path.isdir(assets_dir):
+            raise GateError(f"--assets-dir does not exist: {assets_dir}", EXIT_USAGE)
+        real_assets_dir = os.path.realpath(assets_dir)
+        seen_names: set[str] = set()
+        for i, item in enumerate(assets):
+            if not isinstance(item, dict):
+                raise GateError(f"summary.assets[{i}]: expected object", EXIT_USAGE)
+            name = item.get("name")
+            if (
+                not isinstance(name, str)
+                or "/" in name
+                or "\\" in name
+                or ".." in name
+                or not ASSET_NAME_RE.match(name)
+            ):
+                raise GateError(
+                    f"summary.assets[{i}].name: invalid or unsafe asset name {name!r}",
+                    EXIT_USAGE,
+                )
+            if name in seen_names:
+                raise GateError(
+                    f"summary.assets[{i}].name: duplicate asset {name!r}", EXIT_USAGE
+                )
+            seen_names.add(name)
+            src_path = os.path.join(assets_dir, name)
+            if os.path.islink(src_path):
+                raise GateError(
+                    f"refusing symlinked asset: {src_path}", EXIT_USAGE
+                )
+            real_src = os.path.realpath(src_path)
+            if os.path.commonpath([real_assets_dir, real_src]) != real_assets_dir:
+                raise GateError(
+                    f"asset path escapes assets directory: {name!r}", EXIT_USAGE
+                )
+            if not os.path.isfile(src_path):
+                raise GateError(f"asset file not found: {src_path}", EXIT_USAGE)
+            with open(src_path, "rb") as afh:
+                raw = afh.read()
+            computed_sha = hashlib.sha256(raw).hexdigest()
+            computed_bytes = len(raw)
+            ext = name.rsplit(".", 1)[1]
+            expected_mime = MIME_BY_EXT[ext]
+
+            if item.get("mime") is None:
+                item["mime"] = expected_mime
+            elif item["mime"] != expected_mime:
+                raise GateError(
+                    f"summary.assets[{i}].mime: expected {expected_mime}", EXIT_USAGE
+                )
+
+            if item.get("sha256") in (None, ""):
+                item["sha256"] = computed_sha
+            elif item["sha256"] != computed_sha:
+                raise GateError(
+                    f"summary.assets[{i}].sha256 mismatch for {name!r}", EXIT_USAGE
+                )
+
+            if item.get("bytes") is None:
+                item["bytes"] = computed_bytes
+            elif item["bytes"] != computed_bytes:
+                raise GateError(
+                    f"summary.assets[{i}].bytes mismatch for {name!r}", EXIT_USAGE
+                )
+
+            item.setdefault("width", None)
+            item.setdefault("height", None)
+            staged_assets.append((name, raw))
+
+    validate_executive_summary(summary)
+    summary_out = canonical_summary(summary)
+
+    summary_dir = os.path.join(epic_dir, "summary")
+    dest_assets_dir = os.path.join(summary_dir, "assets")
+    summary_path = os.path.join(summary_dir, "executive-summary.json")
+
+    with EpicLock(epic_dir):
+        os.makedirs(dest_assets_dir, exist_ok=True)
+        for name, raw in staged_assets:
+            dest_asset = os.path.join(dest_assets_dir, name)
+            write_atomic_bytes(dest_asset, raw)
+        write_atomic_text(
+            summary_path, json.dumps(summary_out, indent=2, ensure_ascii=False) + "\n"
+        )
+        ev, _ = append_event_locked(
+            epic_dir,
+            args.epic,
+            "summary.published",
+            actor,
+            "Executive summary published",
+            target="user",
+            severity="info",
+            patch={"epic": {"phase": "closeout"}},
+            data={},
+        )
+
+    emit_json(
+        True,
+        command,
+        checks=[
+            {
+                "name": "summary_publish",
+                "status": "pass",
+                "detail": f"published summary with {len(staged_assets)} asset(s)",
+            }
+        ],
+        data={"path": summary_path, "seq": ev["seq"]},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 9: tmp init | cleanup
+# ---------------------------------------------------------------------------
+
+
+def has_symlink_ancestor(path: str, stop_at: str) -> bool:
+    """Return True if path or any ancestor down to stop_at is a symlink."""
+    cur = os.path.abspath(path)
+    stop = os.path.abspath(stop_at)
+    while True:
+        if os.path.islink(cur):
+            return True
+        if cur == stop or os.path.dirname(cur) == cur:
+            break
+        cur = os.path.dirname(cur)
+    return False
+
+
+def find_live_process_in_dir(real_target: str) -> Optional[str]:
+    """Return a non-empty busy/error reason if a live process uses real_target or /proc is unavailable, else None."""
+    prefix = real_target.rstrip("/") + "/"
+    if not os.path.isdir("/proc"):
+        return "cannot verify active processes (/proc unavailable)"
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return "cannot verify active processes (/proc unreadable)"
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        # Check cwd
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+            clean_cwd = cwd[:-10] if cwd.endswith(" (deleted)") else cwd
+            if clean_cwd == real_target or clean_cwd.startswith(prefix):
+                return f"busy directory (live process pid {pid})"
+        except OSError:
+            pass
+        # Check open file descriptors
+        fd_dir = f"/proc/{pid}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f"{fd_dir}/{fd}")
+            except OSError:
+                continue
+            clean = target[:-10] if target.endswith(" (deleted)") else target
+            if clean == real_target or clean.startswith(prefix):
+                return f"busy directory (live process pid {pid})"
+    return None
+
+
+def remove_tree_no_follow(root: str) -> None:
+    """Delete a directory tree without following symlinks."""
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
+        for fn in filenames:
+            os.unlink(os.path.join(dirpath, fn))
+        for dn in dirnames:
+            dp = os.path.join(dirpath, dn)
+            if os.path.islink(dp):
+                os.unlink(dp)
+            else:
+                os.rmdir(dp)
+    os.rmdir(root)
+
+
+def cmd_tmp_init(args: argparse.Namespace) -> NoReturn:
+    command = "tmp init"
+    epic_id = args.epic
+    issue_key = args.issue
+    if not EPIC_ID_RE.match(epic_id):
+        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
+    if not EPIC_ID_RE.match(issue_key):
+        raise GateError(f"invalid --issue: {issue_key!r}", EXIT_USAGE)
+
+    aw_root = agent_world_root()
+    troot = tmp_root_dir()
+    epic_tmp = os.path.join(troot, epic_id)
+    issue_tmp = os.path.join(epic_tmp, issue_key)
+
+    if len(issue_tmp) > 80:
+        msg = f"tmp path length {len(issue_tmp)} exceeds 80-char limit: {issue_tmp}"
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "path_length", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={},
+            exit_code=EXIT_FAIL,
+        )
+
+    if has_symlink_ancestor(issue_tmp, aw_root):
+        msg = f"refusing symlinked tmp path: {issue_tmp}"
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "no_symlink", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={},
+            exit_code=EXIT_FAIL,
+        )
+
+    os.makedirs(issue_tmp, mode=0o700, exist_ok=True)
+    owner_path = os.path.join(issue_tmp, ".owner.json")
+    if os.path.islink(owner_path):
+        msg = f"refusing symlinked .owner.json: {owner_path}"
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "owner_file", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={},
+            exit_code=EXIT_FAIL,
+        )
+    if os.path.isfile(owner_path):
+        existing = load_json_file(owner_path)
+        if (
+            not isinstance(existing, dict)
+            or existing.get("epic_id") != epic_id
+            or existing.get("issue") != issue_key
+        ):
+            msg = f"existing .owner.json belongs to a different owner: {owner_path}"
+            emit_json(
+                False,
+                command,
+                checks=[{"name": "owner_file", "status": "fail", "detail": msg}],
+                errors=[msg],
+                data={},
+                exit_code=EXIT_FAIL,
+            )
+    else:
+        if os.listdir(issue_tmp):
+            msg = f"refusing to adopt non-empty unowned directory: {issue_tmp}"
+            emit_json(
+                False,
+                command,
+                checks=[{"name": "owner_file", "status": "fail", "detail": msg}],
+                errors=[msg],
+                data={},
+                exit_code=EXIT_FAIL,
+            )
+        owner_meta = {
+            "v": 1,
+            "epic_id": epic_id,
+            "issue": issue_key,
+            "created_at": now_iso(),
+            "pid": os.getpid(),
+        }
+        write_atomic_text(
+            owner_path, json.dumps(owner_meta, indent=2, ensure_ascii=False) + "\n", 0o600
+        )
+
+    detail = f"length={len(issue_tmp)} (<=80)"
+    if len(issue_tmp) > 62:
+        detail += "; note: >62 chars may exceed Chromium socket path limit"
+    emit_json(
+        True,
+        command,
+        checks=[{"name": "tmp_init", "status": "pass", "detail": detail}],
+        data={"path": issue_tmp},
+    )
+
+
+def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
+    command = "tmp cleanup"
+    epic_id = args.epic
+    if not EPIC_ID_RE.match(epic_id):
+        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
+    if args.issue is not None and not EPIC_ID_RE.match(args.issue):
+        raise GateError(f"invalid --issue: {args.issue!r}", EXIT_USAGE)
+
+    troot = tmp_root_dir()
+    removed: list[str] = []
+    kept: list[dict[str, str]] = []
+    checks: list[dict[str, str]] = []
+
+    if not os.path.lexists(troot):
+        emit_json(
+            True,
+            command,
+            checks=[{"name": "tmp_cleanup", "status": "pass", "detail": "tmp root absent"}],
+            data={"removed": [], "kept": []},
+        )
+
+    if os.path.islink(troot) or not os.path.isdir(troot):
+        msg = "tmp root is a symlink or not a directory"
+        kept.append({"path": troot, "reason": msg})
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "tmp_root", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={"removed": removed, "kept": kept},
+            exit_code=EXIT_FAIL,
+        )
+
+    epic_tmp = os.path.join(troot, epic_id)
+    if not os.path.lexists(epic_tmp):
+        emit_json(
+            True,
+            command,
+            checks=[{"name": "tmp_cleanup", "status": "pass", "detail": "nothing to clean"}],
+            data={"removed": [], "kept": []},
+        )
+
+    if os.path.islink(epic_tmp) or not os.path.isdir(epic_tmp):
+        msg = "symlinked parent directory"
+        kept.append({"path": epic_tmp, "reason": msg})
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "no_symlink_parent", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={"removed": removed, "kept": kept},
+            exit_code=EXIT_FAIL,
+        )
+
+    real_troot = os.path.realpath(troot)
+    real_epic = os.path.realpath(epic_tmp)
+    if (
+        os.path.commonpath([real_troot, real_epic]) != real_troot
+        or real_epic != os.path.join(real_troot, epic_id)
+    ):
+        msg = "epic tmp directory resolves outside tmp root"
+        kept.append({"path": epic_tmp, "reason": msg})
+        emit_json(
+            False,
+            command,
+            checks=[{"name": "realpath_check", "status": "fail", "detail": msg}],
+            errors=[msg],
+            data={"removed": removed, "kept": kept},
+            exit_code=EXIT_FAIL,
+        )
+
+    candidates: list[tuple[str, str]] = []
+    if args.issue is not None:
+        cand_path = os.path.join(epic_tmp, args.issue)
+        if os.path.lexists(cand_path):
+            candidates.append((args.issue, cand_path))
+    else:
+        for name in sorted(os.listdir(epic_tmp)):
+            candidates.append((name, os.path.join(epic_tmp, name)))
+
+    for issue_key, target_path in candidates:
+        if os.path.islink(target_path):
+            kept.append({"path": target_path, "reason": "target is a symlink"})
+            continue
+        if not os.path.isdir(target_path):
+            kept.append({"path": target_path, "reason": "target is not a directory"})
+            continue
+        real_target = os.path.realpath(target_path)
+        expected_real = os.path.join(real_troot, epic_id, issue_key)
+        if (
+            os.path.commonpath([real_troot, real_target]) != real_troot
+            or real_target != expected_real
+        ):
+            kept.append({"path": target_path, "reason": "realpath escapes tmp root"})
+            continue
+
+        owner_path = os.path.join(target_path, ".owner.json")
+        if os.path.islink(owner_path) or not os.path.isfile(owner_path):
+            kept.append({"path": target_path, "reason": "missing or symlinked .owner.json"})
+            continue
+        try:
+            with open(owner_path, "r", encoding="utf-8") as fh:
+                owner_data = loads_strict(fh.read())
+        except (OSError, ValueError):
+            kept.append({"path": target_path, "reason": "unreadable .owner.json"})
+            continue
+        if (
+            not isinstance(owner_data, dict)
+            or owner_data.get("v") != 1
+            or owner_data.get("epic_id") != epic_id
+            or owner_data.get("issue") != issue_key
+        ):
+            kept.append({"path": target_path, "reason": "foreign .owner.json"})
+            continue
+
+        busy_reason = find_live_process_in_dir(real_target)
+        if busy_reason is not None:
+            kept.append({"path": target_path, "reason": busy_reason})
+            continue
+
+        if not args.dry_run:
+            try:
+                remove_tree_no_follow(target_path)
+            except OSError as exc:
+                kept.append({"path": target_path, "reason": f"removal failed: {exc}"})
+                continue
+        removed.append(target_path)
+
+    if args.issue is None and not args.dry_run and not kept:
+        try:
+            if not os.listdir(epic_tmp):
+                os.rmdir(epic_tmp)
+        except OSError:
+            pass
+
+    ok = len(kept) == 0
+    errors = [f"{k['path']}: {k['reason']}" for k in kept]
+    checks.append(
+        {
+            "name": "tmp_cleanup",
+            "status": "pass" if ok else "fail",
+            "detail": f"removed={len(removed)}, kept={len(kept)}",
+        }
+    )
+    emit_json(
+        ok,
+        command,
+        checks=checks,
+        errors=errors,
+        data={"removed": removed, "kept": kept},
+        exit_code=EXIT_OK if ok else EXIT_FAIL,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command 10: import-github
+# ---------------------------------------------------------------------------
+
+
+def make_issue_key(parent_repo: str, child_repo: str, number: int) -> str:
+    c_repo = child_repo.lower()
+    if c_repo == parent_repo.lower():
+        return str(number)
+    owner, name = c_repo.split("/", 1)
+    return f"{owner}-{name}-{number}".lower()
+
+
+def det_uuid(key: str) -> str:
+    return str(uuid.uuid5(IMPORT_UUID_NAMESPACE, key))
+
+
+def flatten_gh_pages(raw: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, list):
+                out.extend(x for x in item if isinstance(x, dict))
+            elif isinstance(item, dict):
+                out.append(item)
+    elif isinstance(raw, dict):
+        out.append(raw)
+    return out
+
+
+def parse_checklist_body(
+    body: str, parent_repo: str
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """Parse both body checklist styles (short #N/repo#N and full GitHub URLs)."""
+    items: list[dict[str, Any]] = []
+    deps: list[tuple[str, str]] = []
+    seen_keys: set[str] = set()
+
+    heading_re = re.compile(r"^(#{1,6})\s+(.+)$")
+    wave_title_re = re.compile(r"^Wave\s+(\d+)\b", re.IGNORECASE)
+    cb_re = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$")
+    md_url_re = re.compile(
+        r"\[([^\]]+)\]\(https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)\)"
+    )
+    bare_url_re = re.compile(
+        r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)"
+    )
+    cross_ref_re = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
+    local_ref_re = re.compile(r"(?:^|[\s(\[])#(\d+)\b")
+    dep_clause_re = re.compile(
+        r"\b(?:depends\s+on|blocked\s+by|after)\s+([^\n;)]+)", re.IGNORECASE
+    )
+
+    def normalize_md_issue_links(text: str) -> str:
+        """Replace markdown issue links with canonical owner/repo#N so ')' inside URLs never truncates clauses."""
+        return md_url_re.sub(
+            lambda m: f"{m.group(2).lower()}#{m.group(3)}", text
+        )
+
+    def extract_dep_refs(clause_text: str) -> list[tuple[str, int]]:
+        found: list[tuple[str, int]] = []
+        norm = normalize_md_issue_links(clause_text)
+        for um in bare_url_re.finditer(norm):
+            found.append((um.group(1).lower(), int(um.group(2))))
+        no_urls = bare_url_re.sub("", norm)
+        for xm in cross_ref_re.finditer(no_urls):
+            found.append((xm.group(1).lower(), int(xm.group(2))))
+        no_cross = cross_ref_re.sub("", no_urls)
+        for lm in local_ref_re.finditer(no_cross):
+            found.append((parent_repo, int(lm.group(1))))
+        return found
+
+    current_wave: Optional[int] = None
+    current_wave_level: Optional[int] = None
+    for line in (body or "").splitlines():
+        hm = heading_re.match(line.strip())
+        if hm:
+            h_level = len(hm.group(1))
+            wm = wave_title_re.match(hm.group(2).strip())
+            if wm:
+                current_wave = int(wm.group(1))
+                current_wave_level = h_level
+            elif current_wave_level is not None and h_level <= current_wave_level:
+                current_wave = None
+                current_wave_level = None
+            continue
+        cm = cb_re.match(line)
+        if not cm:
+            continue
+        checked = cm.group(1).lower() == "x"
+        rest = cm.group(2).strip()
+
+        # Find the leftmost primary issue reference across all 4 styles (ties broken by specificity).
+        candidates: list[tuple[int, int, str, re.Match[str]]] = []
+        m1 = md_url_re.search(rest)
+        if m1:
+            candidates.append((m1.start(), 0, "md_url", m1))
+        m2 = bare_url_re.search(rest)
+        if m2:
+            candidates.append((m2.start(), 1, "bare_url", m2))
+        m3 = cross_ref_re.search(rest)
+        if m3:
+            candidates.append((m3.start(), 2, "cross_ref", m3))
+        m4 = local_ref_re.search(rest)
+        if m4:
+            # Exclude leading delimiter matched by (?:^|[\s(\[]) so start points at '#'.
+            candidates.append((m4.start(1) - 1, 3, "local_ref", m4))
+
+        if not candidates:
+            continue
+        candidates.sort(key=lambda c: (c[0], c[1]))
+        primary_start, _, kind, pm = candidates[0]
+
+        child_repo: str
+        child_num: int
+        link_text = ""
+        if kind == "md_url":
+            link_text = pm.group(1).strip()
+            child_repo = pm.group(2).lower()
+            child_num = int(pm.group(3))
+        elif kind == "bare_url":
+            child_repo = pm.group(1).lower()
+            child_num = int(pm.group(2))
+        elif kind == "cross_ref":
+            child_repo = pm.group(1).lower()
+            child_num = int(pm.group(2))
+        else:
+            child_repo = parent_repo
+            child_num = int(pm.group(1))
+
+        before_text = rest[:primary_start].strip()
+        trailing_raw = rest[pm.end() :].strip()
+        trailing_norm = normalize_md_issue_links(trailing_raw)
+
+        dep_targets: list[tuple[str, int]] = []
+        label_tail = trailing_raw
+        for dep_m in dep_clause_re.finditer(trailing_norm):
+            cand_refs = extract_dep_refs(dep_m.group(1))
+            if cand_refs:
+                dep_targets.extend(cand_refs)
+                label_tail = trailing_norm[: dep_m.start()].rstrip(" (")
+                break
+
+        after_clean = re.sub(
+            r"^[\s:,-]+", "", f"{before_text} {label_tail}".strip()
+        ).strip()
+        if kind == "md_url":
+            if after_clean and re.fullmatch(
+                r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+", link_text
+            ):
+                label = after_clean
+            else:
+                label = link_text if not after_clean else f"{link_text} {after_clean}"
+        else:
+            label = after_clean
+
+        if not REPO_RE.match(child_repo):
+            continue
+        ikey = make_issue_key(parent_repo, child_repo, child_num)
+        if not EPIC_ID_RE.match(ikey):
+            continue
+        if ikey not in seen_keys:
+            seen_keys.add(ikey)
+            items.append(
+                {
+                    "issue_key": ikey,
+                    "repo": child_repo,
+                    "number": child_num,
+                    "checked": checked,
+                    "label": label,
+                    "wave": current_wave,
+                }
+            )
+        for dep_repo, dep_num in dep_targets:
+            if REPO_RE.match(dep_repo):
+                dkey = make_issue_key(parent_repo, dep_repo, dep_num)
+                if EPIC_ID_RE.match(dkey) and dkey != ikey:
+                    deps.append((f"issue:{dkey}", f"issue:{ikey}"))
+
+    return items, deps
+
+
+def assert_import_registry_safe(epic_id: str, imp_root: str, target_dir: str) -> None:
+    """Exit 2 if registry/<epic_id>.json exists and points outside imported/ or is corrupt."""
+    rpath = registry_path(epic_id)
+    if not os.path.lexists(rpath):
+        return
+    if os.path.islink(rpath) or not os.path.isfile(rpath):
+        raise GateError(
+            f"registry entry for {epic_id!r} is not a regular file; refusing import",
+            EXIT_USAGE,
+        )
+    try:
+        with open(rpath, "r", encoding="utf-8") as fh:
+            reg = loads_strict(fh.read())
+    except (OSError, ValueError) as exc:
+        raise GateError(
+            f"registry entry for {epic_id!r} is unreadable or corrupt; refusing import",
+            EXIT_USAGE,
+        ) from exc
+    if not isinstance(reg, dict) or not isinstance(reg.get("dir"), str):
+        raise GateError(
+            f"registry entry for {epic_id!r} is invalid; refusing import", EXIT_USAGE
+        )
+    reg_real = os.path.realpath(reg["dir"])
+    imp_real = os.path.realpath(imp_root)
+    target_real = os.path.realpath(target_dir)
+    in_imported = reg_real == target_real or (
+        os.path.commonpath([imp_real, reg_real]) == imp_real and reg_real != imp_real
+    )
+    if not in_imported:
+        raise GateError(
+            f"epic {epic_id!r} is registered to live directory {reg['dir']}; refusing to overwrite",
+            EXIT_USAGE,
+        )
+
+
+def derive_imported_pr_ci(
+    pr_repo: str, head_sha: Optional[str], repo_wf_cache: dict[str, Optional[bool]]
+) -> str:
+    """Derive a Contract v1 ci.state from GitHub check-runs, statuses, and workflows."""
+    if not head_sha or not SHA_RE.match(head_sha):
+        return "none"
+    try:
+        cr_pages = gh_api_json(
+            f"repos/{pr_repo}/commits/{head_sha}/check-runs", paginate=True, allow_404=True
+        )
+        st_pages = gh_api_json(
+            f"repos/{pr_repo}/commits/{head_sha}/status", paginate=True, allow_404=True
+        )
+    except GateError:
+        return "none"
+    check_runs: list[dict[str, Any]] = []
+    if isinstance(cr_pages, dict):
+        cr_pages = [cr_pages]
+    if isinstance(cr_pages, list):
+        for page in cr_pages:
+            if isinstance(page, dict) and isinstance(page.get("check_runs"), list):
+                check_runs.extend(page["check_runs"])
+    statuses: list[dict[str, Any]] = []
+    if isinstance(st_pages, dict):
+        st_pages = [st_pages]
+    if isinstance(st_pages, list):
+        for page in st_pages:
+            if isinstance(page, dict) and isinstance(page.get("statuses"), list):
+                statuses.extend(page["statuses"])
+
+    if not check_runs and not statuses:
+        if pr_repo not in repo_wf_cache:
+            try:
+                wf_pages = gh_api_json(
+                    f"repos/{pr_repo}/actions/workflows", paginate=True, allow_404=True
+                )
+            except GateError:
+                wf_pages = None
+            if wf_pages is None:
+                repo_wf_cache[pr_repo] = False
+            else:
+                wfs: list[dict[str, Any]] = []
+                if isinstance(wf_pages, dict):
+                    wf_pages = [wf_pages]
+                if isinstance(wf_pages, list):
+                    for page in wf_pages:
+                        if isinstance(page, dict) and isinstance(
+                            page.get("workflows"), list
+                        ):
+                            wfs.extend(page["workflows"])
+                repo_wf_cache[pr_repo] = any(
+                    w.get("state") == "active"
+                    and not str(w.get("path") or "").startswith("dynamic/")
+                    for w in wfs
+                )
+        return "pending" if repo_wf_cache[pr_repo] else "none"
+
+    has_pending = False
+    for cr in check_runs:
+        cstatus = cr.get("status")
+        cconc = cr.get("conclusion")
+        if cstatus != "completed":
+            has_pending = True
+        elif cconc not in ("success", "neutral", "skipped"):
+            return "failed"
+    for st in statuses:
+        sstate = st.get("state")
+        if sstate == "pending":
+            has_pending = True
+        elif sstate != "success":
+            return "failed"
+    return "pending" if has_pending else "passed"
+
+
+def extract_pitch(body: str, title: str) -> str:
+    for para in re.split(r"\n\s*\n", (body or "").strip()):
+        cleaned = para.strip()
+        if not cleaned or cleaned.startswith("#") or cleaned.startswith("- [") or cleaned.startswith("* ["):
+            continue
+        return " ".join(cleaned.splitlines())[:500]
+    return title
+
+
+def cmd_import_github(args: argparse.Namespace) -> NoReturn:
+    command = "import-github"
+    repo = args.repo.lower()
+    if not REPO_RE.match(repo):
+        raise GateError(f"invalid --repo: {args.repo!r}", EXIT_USAGE)
+    if args.issue < 1:
+        raise GateError(f"invalid --issue: {args.issue}", EXIT_USAGE)
+
+    owner, repo_name = repo.split("/", 1)
+    epic_id = f"{owner}-{repo_name}-{args.issue}".lower()
+    if not EPIC_ID_RE.match(epic_id):
+        raise GateError(f"derived epic ID is invalid: {epic_id!r}", EXIT_USAGE)
+
+    imp_root = imported_root_dir()
+    target_dir = os.path.join(imp_root, epic_id)
+
+    # Protect live epics registered outside imported/ BEFORE fetching or writing.
+    assert_import_registry_safe(epic_id, imp_root, target_dir)
+
+    parent_issue = gh_api_json(f"repos/{repo}/issues/{args.issue}")
+    if not isinstance(parent_issue, dict):
+        raise GateError("invalid parent issue response from GitHub", EXIT_EXT_UNAVAILABLE)
+
+    comments = flatten_gh_pages(
+        gh_api_json(f"repos/{repo}/issues/{args.issue}/comments", paginate=True)
+    )
+    timeline = flatten_gh_pages(
+        gh_api_json(f"repos/{repo}/issues/{args.issue}/timeline", paginate=True)
+    )
+
+    title = str(parent_issue.get("title") or f"Issue #{args.issue}")
+    body = str(parent_issue.get("body") or "")
+    issue_url = str(
+        parent_issue.get("html_url") or f"https://github.com/{repo}/issues/{args.issue}"
+    )
+    parent_state = str(parent_issue.get("state") or "open").lower()
+    created_ts = format_iso(
+        parse_iso_flexible(parent_issue.get("created_at") or "1970-01-01T00:00:00Z")
+    )
+    updated_ts = format_iso(
+        parse_iso_flexible(
+            parent_issue.get("updated_at")
+            or parent_issue.get("created_at")
+            or "1970-01-01T00:00:00Z"
+        )
+    )
+    closed_at_raw = parent_issue.get("closed_at")
+    closed_ts = (
+        format_iso(parse_iso_flexible(closed_at_raw))
+        if isinstance(closed_at_raw, str) and closed_at_raw
+        else None
+    )
+
+    checklist_items, dep_edges = parse_checklist_body(body, repo)
+
+    # Collect child issues by issue_key
+    child_nodes: dict[str, dict[str, Any]] = {}
+    for item in checklist_items:
+        ikey = item["issue_key"]
+        child_nodes[ikey] = {
+            "issue_key": ikey,
+            "repo": item["repo"],
+            "number": item["number"],
+            "label": item["label"] or f"Issue #{item['number']}",
+            "checked": item["checked"],
+            "wave": item["wave"],
+            "url": f"https://github.com/{item['repo']}/issues/{item['number']}",
+            "state": "closed" if item["checked"] else "open",
+            "created_at": created_ts,
+            "closed_at": None,
+        }
+
+    # Discover cross-referenced PRs and additional issues from timeline
+    discovered_prs: dict[tuple[str, int], dict[str, Any]] = {}
+    for tev in timeline:
+        if tev.get("event") != "cross-referenced":
+            continue
+        src_issue = (tev.get("source") or {}).get("issue")
+        if not isinstance(src_issue, dict):
+            continue
+        src_num = src_issue.get("number")
+        if not (is_int(src_num) and src_num >= 1):
+            continue
+        src_repo_raw = (src_issue.get("repository") or {}).get("full_name")
+        if not isinstance(src_repo_raw, str) or not src_repo_raw:
+            # Derive from html_url if repository.full_name absent
+            hurl = str(src_issue.get("html_url") or "")
+            um = re.search(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/", hurl)
+            src_repo_raw = um.group(1) if um else repo
+        src_repo = src_repo_raw.lower()
+        if not REPO_RE.match(src_repo):
+            continue
+        tev_ts_raw = tev.get("created_at") or src_issue.get("created_at") or created_ts
+        tev_ts = format_iso(parse_iso_flexible(tev_ts_raw))
+
+        if src_issue.get("pull_request") is not None:
+            pr_key = (src_repo, src_num)
+            if pr_key not in discovered_prs:
+                discovered_prs[pr_key] = {
+                    "repo": src_repo,
+                    "number": src_num,
+                    "title": str(src_issue.get("title") or f"PR #{src_num}"),
+                    "url": str(
+                        src_issue.get("html_url")
+                        or f"https://github.com/{src_repo}/pull/{src_num}"
+                    ),
+                    "state": str(src_issue.get("state") or "open").lower(),
+                    "body": str(src_issue.get("body") or ""),
+                    "created_at": format_iso(
+                        parse_iso_flexible(src_issue.get("created_at") or tev_ts)
+                    ),
+                    "merged_at": (
+                        format_iso(
+                            parse_iso_flexible(
+                                (src_issue.get("pull_request") or {}).get("merged_at")
+                            )
+                        )
+                        if (src_issue.get("pull_request") or {}).get("merged_at")
+                        else None
+                    ),
+                }
+        else:
+            if src_repo == repo and src_num == args.issue:
+                continue
+            ikey = make_issue_key(repo, src_repo, src_num)
+            if EPIC_ID_RE.match(ikey) and ikey not in child_nodes:
+                child_nodes[ikey] = {
+                    "issue_key": ikey,
+                    "repo": src_repo,
+                    "number": src_num,
+                    "label": str(src_issue.get("title") or f"Issue #{src_num}"),
+                    "checked": str(src_issue.get("state") or "").lower() == "closed",
+                    "wave": None,
+                    "url": str(
+                        src_issue.get("html_url")
+                        or f"https://github.com/{src_repo}/issues/{src_num}"
+                    ),
+                    "state": str(src_issue.get("state") or "open").lower(),
+                    "created_at": format_iso(
+                        parse_iso_flexible(src_issue.get("created_at") or tev_ts)
+                    ),
+                    "closed_at": (
+                        format_iso(parse_iso_flexible(src_issue["closed_at"]))
+                        if src_issue.get("closed_at")
+                        else None
+                    ),
+                }
+
+    # Enrich child issues with GitHub API when available (optional 404 fallback)
+    for ikey in sorted(child_nodes.keys()):
+        ch = child_nodes[ikey]
+        fetched = gh_api_json(
+            f"repos/{ch['repo']}/issues/{ch['number']}", allow_404=True
+        )
+        if isinstance(fetched, dict):
+            if fetched.get("title") and (
+                not ch["label"] or ch["label"] == f"Issue #{ch['number']}"
+            ):
+                ch["label"] = str(fetched["title"])
+            if fetched.get("html_url"):
+                ch["url"] = str(fetched["html_url"])
+            if fetched.get("state"):
+                ch["state"] = str(fetched["state"]).lower()
+            if fetched.get("created_at"):
+                ch["created_at"] = format_iso(parse_iso_flexible(fetched["created_at"]))
+            if fetched.get("closed_at"):
+                ch["closed_at"] = format_iso(parse_iso_flexible(fetched["closed_at"]))
+
+    # Enrich PRs with GitHub API when available (head_sha, merge_sha, merged_at)
+    for pr_key in sorted(discovered_prs.keys()):
+        pr = discovered_prs[pr_key]
+        fetched = gh_api_json(
+            f"repos/{pr['repo']}/pulls/{pr['number']}", allow_404=True
+        )
+        if isinstance(fetched, dict):
+            if fetched.get("title"):
+                pr["title"] = str(fetched["title"])
+            if fetched.get("html_url"):
+                pr["url"] = str(fetched["html_url"])
+            if fetched.get("body") is not None:
+                pr["body"] = str(fetched.get("body") or "")
+            head_sha = (fetched.get("head") or {}).get("sha")
+            if isinstance(head_sha, str) and SHA_RE.match(head_sha):
+                pr["head_sha"] = head_sha
+            merge_sha = fetched.get("merge_commit_sha")
+            if isinstance(merge_sha, str) and SHA_RE.match(merge_sha):
+                pr["merge_sha"] = merge_sha
+            if fetched.get("merged") or fetched.get("merged_at"):
+                pr["merged"] = True
+                if fetched.get("merged_at"):
+                    pr["merged_at"] = format_iso(parse_iso_flexible(fetched["merged_at"]))
+            else:
+                pr["merged"] = False
+            if fetched.get("state"):
+                pr["state"] = str(fetched["state"]).lower()
+        else:
+            pr["merged"] = bool(pr.get("merged_at"))
+
+    # Map PRs to child issue keys via all 9 GitHub closing keywords (short refs and issue URLs)
+    close_ref_re = re.compile(
+        r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b:?\s+"
+        r"(?:https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)"
+        r"|(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b)",
+        re.IGNORECASE,
+    )
+    pr_to_issue: dict[tuple[str, int], Optional[str]] = {}
+    for pr_key, pr in discovered_prs.items():
+        linked_key: Optional[str] = None
+        for cm in close_ref_re.finditer(f"{pr['title']}\n{pr['body']}"):
+            if cm.group(1) is not None:
+                ref_repo = cm.group(1).lower()
+                ref_num = int(cm.group(2))
+            else:
+                ref_repo = (cm.group(3) or pr["repo"]).lower()
+                ref_num = int(cm.group(4))
+            if ref_repo == repo and ref_num == args.issue:
+                continue
+            cand = make_issue_key(repo, ref_repo, ref_num)
+            if cand in child_nodes:
+                linked_key = cand
+                break
+        pr_to_issue[pr_key] = linked_key
+
+    # Build deterministic ordered event list
+    raw_events: list[dict[str, Any]] = []
+
+    def add_event(
+        stable_key: str,
+        ts: str,
+        kind: str,
+        actor: str,
+        summary: str,
+        patch: dict[str, Any],
+        data: dict[str, Any],
+        *,
+        node: Optional[str] = None,
+        target: Optional[str] = None,
+        severity: str = "info",
+    ) -> None:
+        ev: dict[str, Any] = {
+            "v": 1,
+            "id": det_uuid(f"{epic_id}:{stable_key}"),
+            "epic_id": epic_id,
+            "seq": 0,  # assigned after deterministic ordering
+            "ts": ts,
+            "kind": kind,
+            "actor": actor,
+            "severity": severity,
+            "summary": summary,
+            "provenance": "imported-github",
+            "patch": patch,
+            "data": data,
+        }
+        if target is not None:
+            ev["target"] = target
+        if node is not None:
+            ev["node"] = node
+        raw_events.append(ev)
+
+    # Event 1: epic.started (always seq 1)
+    initial_nodes: dict[str, Any] = {}
+    for ikey in sorted(child_nodes.keys()):
+        ch = child_nodes[ikey]
+        nd: dict[str, Any] = {
+            "type": "issue",
+            "label": ch["label"],
+            "status": "passed" if ch["state"] == "closed" else "pending",
+            "repo": ch["repo"],
+            "url": ch["url"],
+        }
+        if ch["wave"] is not None:
+            nd["wave"] = ch["wave"]
+        initial_nodes[f"issue:{ikey}"] = nd
+
+    initial_edges: dict[str, Any] = {}
+    for src_n, dst_n in sorted(set(dep_edges)):
+        if src_n in initial_nodes and dst_n in initial_nodes:
+            initial_edges[f"{src_n}->{dst_n}"] = {"kind": "depends_on"}
+
+    started_patch: dict[str, Any] = {
+        "epic": {
+            "title": title,
+            "repo": repo,
+            "issue": args.issue,
+            "url": issue_url,
+            "status": "active",
+            "phase": "execution",
+            "started_at": created_ts,
+            "provenance": "imported-github",
+        }
+    }
+    if initial_nodes:
+        started_patch["nodes"] = initial_nodes
+    if initial_edges:
+        started_patch["edges"] = initial_edges
+
+    add_event(
+        "epic.started",
+        created_ts,
+        "epic.started",
+        "github",
+        f"Imported epic #{args.issue}: {title}",
+        started_patch,
+        {},
+    )
+
+    # Middle events sorted chronologically with deterministic tie-breakers
+    mid_events: list[tuple[str, str, dict[str, Any]]] = []
+
+    for cmt in comments:
+        cid = cmt.get("id")
+        if cid is None:
+            continue
+        cts = format_iso(parse_iso_flexible(cmt.get("created_at") or created_ts))
+        cbody = str(cmt.get("body") or "").strip()
+        first_line = cbody.splitlines()[0].strip()[:200] if cbody else f"Comment {cid}"
+        mid_events.append(
+            (
+                cts,
+                f"1:comment:{cid}",
+                {
+                    "stable_key": f"comment:{cid}",
+                    "ts": cts,
+                    "kind": "note",
+                    "actor": "github",
+                    "summary": first_line,
+                    "patch": {},
+                    "data": {"comment_id": cid},
+                },
+            )
+        )
+
+    merged_summary_prs: list[dict[str, Any]] = []
+    repo_wf_cache: dict[str, Optional[bool]] = {}
+    for pr_key in sorted(discovered_prs.keys()):
+        pr = discovered_prs[pr_key]
+        linked = pr_to_issue[pr_key]
+        node_id = f"issue:{linked}" if linked else None
+        pr_sha = pr.get("head_sha")
+        has_real_sha = isinstance(pr_sha, str) and bool(SHA_RE.match(pr_sha))
+        child_is_closed = bool(linked and child_nodes[linked]["state"] == "closed")
+
+        open_patch: dict[str, Any] = {}
+        if node_id is not None:
+            node_open_patch: dict[str, Any] = {}
+            pr_initial_state = (
+                "closed"
+                if pr.get("state") == "closed" and not pr.get("merged")
+                else "open"
+            )
+            if not child_is_closed and pr_initial_state == "open":
+                node_open_patch["status"] = "waiting"
+            if has_real_sha:
+                node_open_patch["pr"] = {
+                    "number": pr["number"],
+                    "url": pr["url"],
+                    "head_sha": pr_sha,
+                    "merge_sha": None,
+                    "state": pr_initial_state,
+                }
+            if node_open_patch:
+                open_patch = {"nodes": {node_id: node_open_patch}}
+        mid_events.append(
+            (
+                pr["created_at"],
+                f"2:pr.opened:{pr['repo']}#{pr['number']}",
+                {
+                    "stable_key": f"pr.opened:{pr['repo']}#{pr['number']}",
+                    "ts": pr["created_at"],
+                    "kind": "pr.opened",
+                    "actor": "github",
+                    "node": node_id,
+                    "summary": f"PR #{pr['number']} opened: {pr['title']}",
+                    "patch": open_patch,
+                    "data": {"number": pr["number"]},
+                },
+            )
+        )
+        if pr.get("merged"):
+            m_ts = pr.get("merged_at") or updated_ts
+            merge_patch_obj: dict[str, Any] = {}
+            if node_id is not None:
+                node_merge_patch: dict[str, Any] = {
+                    "status": "merged",
+                    "ended_at": m_ts,
+                }
+                if has_real_sha:
+                    node_merge_patch["pr"] = {
+                        "number": pr["number"],
+                        "url": pr["url"],
+                        "head_sha": pr_sha,
+                        "merge_sha": pr.get("merge_sha"),
+                        "state": "merged",
+                    }
+                merge_patch_obj = {"nodes": {node_id: node_merge_patch}}
+            mid_events.append(
+                (
+                    m_ts,
+                    f"3:pr.merged:{pr['repo']}#{pr['number']}",
+                    {
+                        "stable_key": f"pr.merged:{pr['repo']}#{pr['number']}",
+                        "ts": m_ts,
+                        "kind": "pr.merged",
+                        "actor": "github",
+                        "node": node_id,
+                        "summary": f"PR #{pr['number']} merged: {pr['title']}",
+                        "patch": merge_patch_obj,
+                        "data": {"number": pr["number"]},
+                    },
+                )
+            )
+            pr_ci_state = derive_imported_pr_ci(
+                pr["repo"], pr_sha if has_real_sha else None, repo_wf_cache
+            )
+            merged_summary_prs.append(
+                {
+                    "issue": linked,
+                    "repo": pr["repo"],
+                    "number": pr["number"],
+                    "url": pr["url"],
+                    "title": pr["title"],
+                    "merge_sha": pr.get("merge_sha"),
+                    "council_rounds": None,
+                    "ci": pr_ci_state,
+                    "backlog": [],
+                }
+            )
+
+    mid_events.sort(key=lambda t: (t[0], t[1]))
+    for _, _, spec in mid_events:
+        add_event(
+            spec["stable_key"],
+            spec["ts"],
+            spec["kind"],
+            spec["actor"],
+            spec["summary"],
+            spec["patch"],
+            spec["data"],
+            node=spec.get("node"),
+        )
+
+    # Summary published event
+    summary_ts = closed_ts or updated_ts
+    add_event(
+        "summary.published",
+        summary_ts,
+        "summary.published",
+        "github",
+        "Imported executive summary published",
+        {"epic": {"phase": "closeout"}} if parent_state == "closed" else {},
+        {},
+        target="user",
+    )
+
+    if parent_state == "closed":
+        final_closed_ts = closed_ts or updated_ts
+        add_event(
+            "epic.closed",
+            final_closed_ts,
+            "epic.closed",
+            "github",
+            f"Epic #{args.issue} closed on GitHub",
+            {"epic": {"status": "closed", "phase": "closeout", "closed_at": final_closed_ts}},
+            {},
+            target="user",
+        )
+
+    # Enforce monotonic timestamps and assign gapless seq starting at 1.
+    prev_ts = created_ts
+    for idx, ev in enumerate(raw_events, 1):
+        ev["seq"] = idx
+        if ev["ts"] < prev_ts:
+            ev["ts"] = prev_ts
+        prev_ts = ev["ts"]
+        validate_event(ev)
+
+    final_state = fold_events(raw_events)
+    assert final_state is not None
+    validate_state(final_state)
+
+    repos_set = {repo}
+    for ch in child_nodes.values():
+        repos_set.add(ch["repo"])
+    for mpr in merged_summary_prs:
+        repos_set.add(mpr["repo"])
+
+    summary_doc = {
+        "v": 1,
+        "epic_id": epic_id,
+        "title": title,
+        "status": "shipped" if parent_state == "closed" else "partial",
+        "provenance": "imported-github",
+        "pitch": extract_pitch(body, title),
+        "repos": sorted(repos_set),
+        "safety_tag": None,
+        "final_sha": None,
+        "closed_at": closed_ts,
+        "kpis": [],
+        "deltas": [],
+        "merged_prs": merged_summary_prs,
+        "breakthroughs": [],
+        "health": [],
+        "showcase": [],
+        "assets": [],
+        "owner_notes": [],
+    }
+    validate_executive_summary(summary_doc)
+
+    # Re-check live-epic registry guard right before swapping/registering.
+    assert_import_registry_safe(epic_id, imp_root, target_dir)
+
+    # Build in temp dir, then atomically swap into imported/<epic_id>/, then register.
+    os.makedirs(imp_root, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=f".import-{epic_id}.", dir=imp_root)
+    backup: Optional[str] = None
+    try:
+        os.makedirs(os.path.join(staging, "handoffs"), exist_ok=True)
+        os.makedirs(os.path.join(staging, "summary", "assets"), exist_ok=True)
+
+        with open(os.path.join(staging, "events.jsonl"), "w", encoding="utf-8") as fh:
+            for ev in raw_events:
+                fh.write(json.dumps(ev, separators=(",", ":"), ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        with open(os.path.join(staging, "state.json"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(final_state, indent=2, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        with open(os.path.join(staging, "hazards.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write("")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        with open(
+            os.path.join(staging, "summary", "executive-summary.json"),
+            "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write(json.dumps(summary_doc, indent=2, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        if os.path.exists(target_dir):
+            backup = os.path.join(
+                imp_root, f".backup-{epic_id}.{os.getpid()}.{secrets.token_hex(4)}"
+            )
+            os.rename(target_dir, backup)
+            try:
+                os.rename(staging, target_dir)
+                staging = ""
+            except OSError:
+                os.rename(backup, target_dir)
+                backup = None
+                raise
+        else:
+            os.rename(staging, target_dir)
+            staging = ""
+    finally:
+        if staging and os.path.isdir(staging):
+            remove_tree_no_follow(staging)
+        if backup and os.path.isdir(backup):
+            remove_tree_no_follow(backup)
+
+    write_registry(epic_id, target_dir, repo)
+    last_seq = raw_events[-1]["seq"]
+    emit_json(
+        True,
+        command,
+        checks=[
+            {
+                "name": "import_github",
+                "status": "pass",
+                "detail": f"imported {len(child_nodes)} issue(s), {len(raw_events)} event(s)",
+            }
+        ],
+        data={"epic_id": epic_id, "dir": target_dir, "seq": last_seq},
+    )
+
+
+# ---------------------------------------------------------------------------
+# CLI Argument Parser (JSON-only stdout even on usage errors)
+# ---------------------------------------------------------------------------
+
+
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        cmd_label = self.prog
+        if cmd_label.startswith("epic-gate "):
+            cmd_label = cmd_label[len("epic-gate ") :]
+        err = GateError(message, EXIT_USAGE)
+        err.cmd_name = cmd_label  # type: ignore[attr-defined]
+        raise err
+
+    def print_help(self, file: Any = None) -> None:
+        emit_json(
+            True,
+            "help",
+            checks=[],
+            errors=[],
+            data={"usage": self.format_help()},
+            exit_code=EXIT_OK,
+        )
+
+
+def build_parser() -> JsonArgumentParser:
+    parser = JsonArgumentParser(prog="epic-gate", add_help=True)
+    sub = parser.add_subparsers(dest="group")
+
+    # event
+    p_event = sub.add_parser("event")
+    sub_event = p_event.add_subparsers(dest="action")
+    p_ev_emit = sub_event.add_parser("emit")
+    p_ev_emit.add_argument("--epic", required=True)
+    p_ev_emit.add_argument("--kind", required=True)
+    p_ev_emit.add_argument("--actor", required=True)
+    p_ev_emit.add_argument("--summary", required=True)
+    p_ev_emit.add_argument("--target")
+    p_ev_emit.add_argument("--node")
+    p_ev_emit.add_argument("--status")
+    p_ev_emit.add_argument("--severity", default="info")
+    p_ev_emit.add_argument("--patch")
+    p_ev_emit.add_argument("--data")
+    p_ev_emit.add_argument("--ts")
+    p_ev_emit.add_argument("--repo-dir")
+    p_ev_emit.set_defaults(func=cmd_event_emit, cmd_name="event emit")
+
+    # hazard
+    p_hazard = sub.add_parser("hazard")
+    sub_hazard = p_hazard.add_subparsers(dest="action")
+    p_hz_emit = sub_hazard.add_parser("emit")
+    p_hz_emit.add_argument("--epic", required=True)
+    p_hz_emit.add_argument("--category")
+    p_hz_emit.add_argument("--severity")
+    p_hz_emit.add_argument("--summary")
+    p_hz_emit.add_argument("--node")
+    p_hz_emit.add_argument("--actor")
+    p_hz_emit.add_argument("--evidence")
+    p_hz_emit.add_argument("--mitigation")
+    p_hz_emit.add_argument("--resolve")
+    p_hz_emit.set_defaults(func=cmd_hazard_emit, cmd_name="hazard emit")
+
+    # handoff
+    p_handoff = sub.add_parser("handoff")
+    sub_handoff = p_handoff.add_subparsers(dest="action")
+    p_hf_write = sub_handoff.add_parser("write")
+    p_hf_write.add_argument("--epic", required=True)
+    p_hf_write.add_argument("--issue", required=True)
+    p_hf_write.add_argument("--input", required=True)
+    p_hf_write.add_argument("--actor")
+    p_hf_write.set_defaults(func=cmd_handoff_write, cmd_name="handoff write")
+
+    # pre-council
+    p_pc = sub.add_parser("pre-council")
+    p_pc.add_argument("--repo-dir", required=True)
+    p_pc.add_argument("--head", required=True)
+    p_pc.add_argument("--epic")
+    p_pc.add_argument("--issue")
+    p_pc.add_argument("--owned-paths")
+    p_pc.set_defaults(func=cmd_pre_council, cmd_name="pre-council")
+
+    # pre-merge
+    p_pm = sub.add_parser("pre-merge")
+    p_pm.add_argument("--repo", required=True)
+    p_pm.add_argument("--pr", required=True, type=int)
+    p_pm.add_argument("--head", required=True)
+    p_pm.add_argument("--owner", required=True)
+    p_pm.add_argument("--epic")
+    p_pm.add_argument("--issue")
+    p_pm.add_argument("--allow-zero-ci", action="store_true")
+    p_pm.set_defaults(func=cmd_pre_merge, cmd_name="pre-merge")
+
+    # closeout
+    p_co = sub.add_parser("closeout")
+    p_co.add_argument("--epic", required=True)
+    p_co.add_argument("--actor")
+    p_co.set_defaults(func=cmd_closeout, cmd_name="closeout")
+
+    # lease
+    p_lease = sub.add_parser("lease")
+    sub_lease = p_lease.add_subparsers(dest="action")
+
+    p_la = sub_lease.add_parser("acquire")
+    p_la.add_argument("lease_class")
+    p_la.add_argument("--scope")
+    p_la.add_argument("--owner", required=True)
+    p_la.add_argument("--epic")
+    p_la.add_argument("--ttl-min", type=int, default=30)
+    p_la.add_argument("--pid", type=int)
+    p_la.set_defaults(func=cmd_lease_acquire, cmd_name="lease acquire")
+
+    p_lr = sub_lease.add_parser("release")
+    p_lr.add_argument("lease_class")
+    p_lr.add_argument("--scope")
+    p_lr.add_argument("--owner", required=True)
+    p_lr.add_argument("--epic")
+    p_lr.set_defaults(func=cmd_lease_release, cmd_name="lease release")
+
+    p_ll = sub_lease.add_parser("list")
+    p_ll.set_defaults(func=cmd_lease_list, cmd_name="lease list")
+
+    p_lreap = sub_lease.add_parser("reap")
+    p_lreap.add_argument("--dry-run", action="store_true")
+    p_lreap.set_defaults(func=cmd_lease_reap, cmd_name="lease reap")
+
+    # summary
+    p_summary = sub.add_parser("summary")
+    sub_summary = p_summary.add_subparsers(dest="action")
+    p_sp = sub_summary.add_parser("publish")
+    p_sp.add_argument("--epic", required=True)
+    p_sp.add_argument("--input", required=True)
+    p_sp.add_argument("--assets-dir")
+    p_sp.add_argument("--actor")
+    p_sp.set_defaults(func=cmd_summary_publish, cmd_name="summary publish")
+
+    # tmp
+    p_tmp = sub.add_parser("tmp")
+    sub_tmp = p_tmp.add_subparsers(dest="action")
+    p_ti = sub_tmp.add_parser("init")
+    p_ti.add_argument("--epic", required=True)
+    p_ti.add_argument("--issue", required=True)
+    p_ti.set_defaults(func=cmd_tmp_init, cmd_name="tmp init")
+
+    p_tc = sub_tmp.add_parser("cleanup")
+    p_tc.add_argument("--epic", required=True)
+    p_tc.add_argument("--issue")
+    p_tc.add_argument("--dry-run", action="store_true")
+    p_tc.set_defaults(func=cmd_tmp_cleanup, cmd_name="tmp cleanup")
+
+    # import-github
+    p_ig = sub.add_parser("import-github")
+    p_ig.add_argument("--repo", required=True)
+    p_ig.add_argument("--issue", required=True, type=int)
+    p_ig.set_defaults(func=cmd_import_github, cmd_name="import-github")
+
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> NoReturn:
+    parser = build_parser()
+    cmd_name = "epic-gate"
+    try:
+        args = parser.parse_args(argv)
+        if not hasattr(args, "func"):
+            raise GateError("missing subcommand; run with --help for usage", EXIT_USAGE)
+        cmd_name = getattr(args, "cmd_name", "epic-gate")
+        args.func(args)
+    except GateError as exc:
+        err_cmd = getattr(exc, "cmd_name", None) or cmd_name
+        emit_json(
+            False,
+            err_cmd,
+            checks=exc.checks,
+            errors=[exc.message],
+            data=exc.data,
+            exit_code=exc.code,
+        )
+    except Exception as exc:  # pragma: no cover - defensive JSON boundary
+        emit_json(
+            False,
+            cmd_name,
+            checks=[],
+            errors=[f"unexpected error: {exc}"],
+            data={},
+            exit_code=EXIT_FAIL,
+        )
+
+
+if __name__ == "__main__":
+    main()
