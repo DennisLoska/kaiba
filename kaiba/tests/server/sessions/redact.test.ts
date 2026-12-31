@@ -106,6 +106,10 @@ const SECRETS: Record<string, [text: string, secret: string]> = {
   "a new key": ["NEW_KEY=hunter2", "hunter2"],
   "a new key in JSON": ['{"new_key": "hunter2"}', "hunter2"],
   "a new key before a harmless one": ["| NEW_KEY or new key | hunter2 |", "hunter2"],
+  "a table cell with a new key": ["| New key | hunter2 |", "hunter2"],
+  "a table cell with a JSON key": ["| JSON key | hunter2 |", "hunter2"],
+  "a table cell with a second key": ["| Second key | hunter2 |", "hunter2"],
+  "a header behind the comma of an assignment": ["NEW_KEY=abc,Authorization:Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
   "a table cell with a longer name": ["| Secret Access Key | hunter2 |\n| Admin password | hunter2 |", "hunter2"],
   "a heading below a label": ["Here are the credentials:\n\n[staging]\nadmin:hunter2", "hunter2"],
   "a call on several lines": ['const token = decrypt(\n  "hunter2",\n);', "hunter2"],
@@ -192,6 +196,12 @@ describe("redactSecrets", () => {
   test("keeps the lines behind a nested value", () => {
     expect(redactSecrets("a: 1\nsecrets:\n  x: abc\n  y: def\nport: 1")).toBe("a: 1\nsecrets:\n  [redacted]\nport: 1");
     expect(redactSecrets("Password: abc\nUser: me")).toBe("Password: [redacted]\nUser: me");
+  });
+
+  test("hides an assignment and the header behind its comma on their own", () => {
+    expect(redactSecrets("NEW_KEY=abc,Authorization:Basic dXNlcjpwYXNz\nPORT=1")).toBe(
+      "NEW_KEY=[redacted],Authorization:[redacted]\nPORT=1",
+    );
   });
 
   test("keeps the variables behind an empty one", () => {

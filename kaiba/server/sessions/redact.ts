@@ -61,14 +61,14 @@ const OPEN_KEYS: ReadonlySet<string> = new Set([
   "object",
   "issue",
 ]);
-/** Words that only count before a separate `key`: `the new key: ` is a sentence, and `NEW_KEY=` is a secret. */
+/** Words before a separate `key` in a sentence, as in `press any key: `. A label in a table is no sentence. */
 const PROSE_OPEN_KEYS: ReadonlySet<string> = new Set(
-  "a an and any arrow by each first hot is json new no of on one or per press same second that the this to unique which with".split(
+  "a an and any arrow by each hot is no of on one or per press same that the this to unique which with".split(
     " ",
   ),
 );
 
-function isSecretName(name: string): boolean {
+function isSecretName(name: string, isProse = true): boolean {
   if (SECRET_PART.test(name) || HEADER_NAME.test(name)) return true;
   const words = name
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
@@ -76,7 +76,7 @@ function isSecretName(name: string): boolean {
     .toLowerCase()
     .split(/[^a-z]+/)
     .filter(Boolean);
-  const proseIndex = /\skey$/i.test(name) ? words.length - 1 : -1;
+  const proseIndex = isProse && /\skey$/i.test(name) ? words.length - 1 : -1;
   return words.some((word, index) => {
     if (SECRET_WORDS.has(word)) return true;
     const before = words[index - 1];
@@ -220,10 +220,19 @@ function valueLength(text: string, outer: string): number {
     return rest === null ? line : lineEnd(text, end - 1 + rest);
   }
   if (end >= line || (/[:=]$/.test(word) && !isHarmlessWord)) return line;
-  if (/\s/.test(text[end] ?? "")) return whole(end);
+  // The header in `KEY=abc,Authorization:Basic def` goes on behind the space, so it counts on its own.
+  if (/\s/.test(text[end] ?? "")) return adjacentHeader(word) ?? whole(end);
   // `"token=abc" ` ends with the quote that opened before the name.
   const isOuter = outer !== "" && quoteAt(text, end) === outer && hasEnded(text, end + outer.length);
   return isOuter ? end : line;
+}
+
+/** The separator before a header in a bare word, or null without one. */
+function adjacentHeader(word: string): number | null {
+  for (const match of word.matchAll(/[,;](?=([\w.-]{1,64})[:=])/g)) {
+    if (HEADER_NAME.test(match[1] ?? "")) return match.index;
+  }
+  return null;
 }
 
 function hasEnded(text: string, end: number): boolean {
@@ -382,8 +391,9 @@ const HEADING = /^[[(][^\r\n]{0,100}[\])][ \t]*\r?\n[ \t]*[^\s]/;
 /** The first two words of a sentence. */
 const REVIEW = /^[\w./-]+ +[\w(]/;
 
+/** Whether the text of a table cell or an XML element can stay. */
 function isShown(name: string, value: string): boolean {
-  return !isSecretName(name) || isHarmless(name, value.trim()) || /^["'`*\s]*(?:\[redacted\]["'`*\s]*)?$/.test(value);
+  return !isSecretName(name, false) || isHarmless(name, value.trim()) || /^["'`*\s]*(?:\[redacted\]["'`*\s]*)?$/.test(value);
 }
 
 /** Replaces everything that looks like a credential. It prefers to hide too much. */
