@@ -145,21 +145,23 @@ For threads outside an epic, embed these clauses into every launch prompt so chi
 
 ```markdown
 ## Execution & Orchestration Rules (MANDATORY)
-- **Autonomy:** Full auto mode. Do not pause for interactive approval gates.
+- **Autonomy:** Do not pause for interactive planning gates. This never authorizes a merge, release or deployment.
 - **Models:** route by role through `PROVIDERS.md`. User constraints, verbatim: <constraints or "none">.
 - **Scope:** max 2 PRs. Report further work as a new issue.
 - **No permission tokens:** do not ask for or wait for one. Report a missing capability as a blocker.
-- **Anti-stall breaker:** Never wait more than 10 minutes on any hung, dropped, or rate-limited delegate or council reviewer seat (especially a seat that has not started after 3 minutes). Cancel it and fall back to healthy seats / degraded single-seat review rather than blocking.
+- **Anti-stall breaker:** Never wait more than 10 minutes on any hung, dropped, or rate-limited delegate or council reviewer seat (cancel a delegate that has not started after 45 seconds). Cancel it and fall back to healthy seats / degraded single-seat review rather than blocking.
 - **Review cap:** Max 3 council rounds (absolute max 5 only for critical correctness, security, or data-loss bugs). Defer remaining non-blocking style/follow-up nits to `## Backlog` so they can be filed as tracking issues after merge.
 - **CI & PR rules:**
   - Verify all local checks before pushing.
   - Link the PR immediately via `link_pull_request` where available.
   - Check whether this repo has applicable CI workflows before calling `watch_pull_request`; do not watch a PR when zero CI workflows apply.
-  - On merge conflicts or `BEHIND` state, rebase onto fresh `origin/<default>`, re-verify, and push.
-- **Merge & deploy ownership:**
-  - <Choose ONE:>
-    - **Coordinator-owned merge (same-repo parallel wave):** Leave the PR open in ready-to-merge state (green CI + council PASS) and return PR URL, head SHA, verification/council evidence, and any blockers. Do NOT merge directly.
-    - **Self-merge (independent repo):** Once CI is green on the exact reviewed HEAD SHA and council passes, squash-merge with `--match-head-commit <sha>`, file `## Backlog` items as issues, unwatch the PR, and <deploy/restart instructions OR "do NOT restart live services">.
+  - On merge conflicts or `BEHIND` state, rebase onto fresh `origin/<default>`, re-verify, push, and get a fresh review of the new HEAD.
+- **Merge, release & deploy ownership:**
+  - <Choose ONE. Use the first unless the user explicitly authorized merging:>
+    - **Keep PR open (merge not authorized):** Stop at ready-to-merge. Return PR URL, head SHA, verification/council evidence, and any blockers.
+    - **Coordinator-owned merge (same-repo parallel wave):** Leave the PR open in ready-to-merge state (green CI + council PASS) and return the same. Do NOT merge directly.
+    - **Self-merge (independent repo, merge explicitly authorized):** Once CI is green on the exact reviewed HEAD SHA and council passes, run the merge gate <paste section 6, with the absolute `epic-gate` path if installed> and squash-merge with `--match-head-commit <sha>`. Then file `## Backlog` items as issues and unwatch the PR.
+  - Release: <authorized: exact scope | NOT authorized: no release PR, no version tag>. Deploy and restarts: <authorized: exact steps | NOT authorized>.
 ```
 
 ---
@@ -230,9 +232,9 @@ pre_merge() {
   view="$(gh pr view "$pr" --repo "$repo" --json state,isDraft,headRefOid,mergeable,mergeStateStatus,body)" || return 6
   [ "$(jq -r .headRefOid <<<"$view")" = "$sha" ] || { echo "remote HEAD moved" >&2; return 5; }
   jq -e '.state == "OPEN" and (.isDraft | not) and .mergeable == "MERGEABLE"
-    and (.mergeStateStatus | IN("BEHIND", "DIRTY", "BLOCKED") | not)' <<<"$view" >/dev/null ||
+    and (.mergeStateStatus | IN("CLEAN", "HAS_HOOKS"))' <<<"$view" >/dev/null ||
     { echo "not mergeable" >&2; return 1; }
-  jq -r .body <<<"$view" | grep -Eiq '^## (verification|test plan)' ||
+  jq -e '.body // "" | test("(^|\n)## (verification|test plan)"; "i")' <<<"$view" >/dev/null ||
     { echo "no evidence section" >&2; return 1; }
 }
 ```

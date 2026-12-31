@@ -18,7 +18,7 @@ Operational playbook for taking one or many PRs, threads, releases and deploymen
 ## Core Laws
 
 1. **Condition-based termination.** Do not hand back or settle until every target in the Exit Condition Matrix is verified. The only early stop is a hard blocker or an exhausted cap, reported with the failing evidence and the remaining targets. Ending a turn to wait for events is not handing back.
-2. **Honor merge authorization explicitly.** When the user said that PRs must get merged once CI is green ("get it merged", "merge when green", "full auto", "babysit through merge"), merge every PR that passes all gates and never default to keeping it open. Without that, or on "don't merge yet", stop at ready-to-merge and hand back.
+2. **Honor merge authorization explicitly.** When the user said that PRs must get merged once CI is green ("get it merged", "merge when green", "full auto", "babysit through merge"), merge every PR that passes all gates and never default to keeping it open. Without that, or on "don't merge yet", stop at ready-to-merge and hand back. Permission to merge never covers a release or a deployment: each needs its own.
 3. **Actual same-HEAD green CI.** Every applicable check on the exact remote HEAD SHA passes before a merge, or `make-ci-green`'s strict `BLOCKED_EXTERNAL` local-equivalent gate is met. Never force-merge, bypass branch protection, disable workflows, or use `[skip ci]`.
 4. **Never wait blindly for more than 10 minutes.** A 3-5 minute watchdog detects hung reviewers, dropped delegates, rate limits, conflicts and PRs without CI.
 5. **Propagate user constraints verbatim** into every child prompt: model rules, council round caps (default max 3; absolute max 5 only for critical correctness, security or data-loss bugs), and restart boundaries.
@@ -30,7 +30,7 @@ Operational playbook for taking one or many PRs, threads, releases and deploymen
 - **Standalone (default):** no epic. Without `--epic`, `epic-gate` still checks merges and leases but emits no events. When it is not installed, use the shell fallbacks.
 - **Epic (`--epic <epic-id>`, or called by `epic-orchestrate`):** pass `--epic` to every call, read the epic's `state.json` and `hazards.jsonl` on each tick, and leave wave planning to the coordinator.
 
-Resolve `epic-gate` once with `command -v epic-gate`, then `../../bin/epic-gate` relative to this skill's directory. A gate that fails is a result, not a missing tool: fall back only when the executable cannot be found. Exit codes: 0 pass, 1 gate failed, 2 bad usage or schema, 3 lease held or capacity full, 5 HEAD mismatch, 6 external dependency unavailable.
+Resolve `epic-gate` once with `command -v epic-gate`, then `../../bin/epic-gate` relative to this skill's directory, use the absolute path, and pass it to child threads. A gate that fails is a result, not a missing tool: fall back only when the executable cannot be found. Exit codes: 0 pass, 1 gate failed, 2 bad usage or schema, 3 lease held or capacity full, 5 HEAD mismatch, 6 external dependency unavailable.
 
 ---
 
@@ -44,7 +44,7 @@ Before launching or waiting, establish the matrix and keep it current until ever
 
 1. **Discover existing work first:** scan active threads (`t3_thread_list` where available) and `gh pr list --state open` on every target repo.
 2. **Group and link** where the host supports it: one shared group (`t3_thread_group`), and `link_pull_request` or `link_pull_requests` with the full URL for every PR created, taken over, or pushed.
-3. **Lock scope boundaries** for each target: council and its round cap, merge on green, package release before downstream upgrades, main-checkout sync and restart (or explicit **no-restart**), and what gets settled at the end.
+3. **Lock scope boundaries** for each target: council and its round cap, merge on green, package release (only if authorized) before downstream upgrades, main-checkout sync and restart (or explicit **no-restart**), and what gets settled at the end.
 
 ---
 
@@ -100,9 +100,9 @@ With event wakeups, end the turn after arming the watchdog: queued child events 
 
 1. **Host telemetry:** RAM, load, `/tmp`, and `pg_isready` when a database is in use. Promote on Green, throttle on Red.
 2. **Epic record (epic mode):** what changed in `state.json` and `hazards.jsonl` since the last reported `seq`.
-3. **Thread and delegate liveness:**
+3. **Liveness of child threads** (delegated subagents and council seats follow the Dispatch Adapter in `HARNESS.md` instead, which cancels one that has not started after 45s):
    - **Boot warning (45s without a start):** note it and check again on the next tick.
-   - **Boot stall (3m without a start):** it never booted or was dropped. Cancel it with the host's cancel tool, or steer its parent to do so, and relaunch once or use a healthy fallback.
+   - **Boot stall (3m without a start):** it never booted or was dropped. Stop it with the host's tool and relaunch once.
    - **Zero progress (10m without activity, commit, or running check):** inspect now. For a hung or rate-limited reviewer seat, cancel it and finish on healthy seats per the council availability rules. For a silent completion or failure, collect the PR URL, HEAD SHA or error and move on.
    - A long build or test run that still produces output is progress.
 4. **Zero-CI trap:** before watching a PR, verify that the repo has a workflow that applies to it. If none does, unwatch, rely on verified local checks on the exact HEAD, and proceed.
@@ -126,16 +126,18 @@ Immediately before each merge, on the **exact remote HEAD SHA**:
 
 1. Acquire the merge lock: `epic-gate lease acquire repo-release --scope <owner>/<repo> --owner <owner>`, with `--epic` in epic mode. Holder means owner and epic together, so acquire, gate and release with the same pair. One lock covers both merging and releasing.
 2. Run `epic-gate pre-merge --repo <owner>/<repo> --pr <n> --head <sha> --owner <owner>`, with `--epic` and `--issue` in epic mode, and `--allow-zero-ci` only when no workflow applies. It checks the remote HEAD, all checks, mergeability, the evidence section and the lease.
-3. Confirm the review yourself: council passed within its cap, met a documented exemption in `HARNESS.md`, or was explicitly waived by the user. Without `--epic` the gate marks this check `skip`.
+3. Confirm the review yourself: council passed within its cap, met a documented exemption in `HARNESS.md`, or was explicitly waived by the user. Without `--epic` the gate marks this check `skip`. In epic mode, a PR that `HARNESS.md` exempts from a council PASS (verified `sizing=tiny`, or a review `SKIPPED` as unavailable) cannot pass the gate's council check: acquire, gate and release without `--epic`, with an owner unique on the host such as `<epic-id>-coordinator`, and record a `note` event.
 4. A proven `BLOCKED_EXTERNAL` cannot pass the gate's CI check. Then apply `make-ci-green`'s conditions, run the remaining checks by hand, and report that the gate did not pass and why.
 5. Merge with the head-SHA lock: `pull_request_merge` where listed, else `gh pr merge <n> --squash --match-head-commit <sha>`.
 6. Release the lock, on failure too.
 
 Without `epic-gate`, use section 6 of the reference for the same checks and a local lock.
 
-After each merge: file the PR's `## Backlog` entries as issues (deduplicated), `unwatch_pull_request`, and rebase whatever is now `BEHIND` or in conflict.
+After each merge: file the PR's `## Backlog` entries as issues (deduplicated), `unwatch_pull_request`, and rebase only a PR that is now `BEHIND` or in conflict, when its turn comes. A moved HEAD needs fresh verification and review.
 
-### 2. Package release (when applicable)
+### 2. Package release (when authorized)
+
+Only when the user explicitly authorized a release. Otherwise stop before the release PR and the tag. Hold the merge lock from the release PR until step 3 is done, renew the lease on every tick, and release it on failure too.
 
 1. Merge all target PRs, then the release PR. Respect `0.x` SemVer: `^0.10.0` matches `0.10.x`, not `0.11.0`.
 2. Push the annotated tag and watch the release workflow until it succeeds.

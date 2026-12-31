@@ -88,7 +88,9 @@ Embed this contract into every child thread prompt. Remove lines that do not app
 ## Assignment
 Implement GitHub Issue #<num> (Part of Epic #<epic>) in an isolated worktree branched from `origin/<default>`.
 Epic ID: `<epic-id>`. Issue key: `<issue-key>`. Your actor name: `child:<issue-key>`.
-<For an approved sizing=oneshot child, in interactive epics too, keep this literal line:>
+`epic-gate` executable: `<absolute path, or "not installed">`. Use this path wherever `epic-gate` is written below.
+Command reference: `<absolute path of this templates file>`, section 7.
+<Keep the next line in every approved child prompt, in interactive epics too: any child may size up to oneshot.>
 auto-approve: true
 
 ### Scope & Owned Paths
@@ -101,7 +103,8 @@ auto-approve: true
 ### How You Work
 - **Your choice of method:** starting size `<tiny | scoped | oneshot>`, effective risk tier `<T1 | T2 | T3>`. After reading the issue and the code, decide yourself whether to run full `oneshot` or individual `HARNESS.md` roles (`scout`, `tester`, `patch`, `implementer`, `implementer-deep`, `reviewer-a`, `reviewer-b`, `reviewer-c`). Size up whenever needed. Never size down on a T3 critical surface. Report a change in a checkpoint.
 - **Models:** route by role through `PROVIDERS.md`. User constraints, verbatim: <constraints or "none">.
-- **Gates:** Gate 1 and Gate 2 are approved by the epic plan. Gate 3 is locked to Keep PR open. `auto-approve: true` never authorizes a merge or deployment.
+- **Gates:** Gate 1 and Gate 2 are approved by the epic plan. Gate 3 is locked to Keep PR open. `auto-approve: true` never authorizes a merge, release or deployment.
+- **Confidential:** <keep when active: `[confidential]`, skip every rung marked `privacy: trains`>.
 - **Council:** <required seats>, max <3> rounds. Never wait more than 10 minutes on a stalled or rate-limited reviewer. Defer non-blocking findings to `## Backlog`.
 - **Discoveries:** <open a new issue linked to #<epic> | defer to `## Backlog`>.
 
@@ -110,14 +113,19 @@ auto-approve: true
 - **Never merge, release or deploy.** The coordinator owns that.
 - **No permission tokens.** Do not ask for or wait for one. If a capability is missing, report it as a blocker.
 - **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before using a shared emulator, database or GPU, and release it right after.
-- **Before council:** commit, then `epic-gate pre-council` on that exact SHA.
-- **Progress:** emit `child.checkpoint` at each milestone. Ten minutes without activity count as a stall.
+- **Order:** verify, commit and push, open the PR, CI green, `epic-gate pre-council` on the pushed SHA, council, handoff.
+- **Events to emit** (examples in section 7 of the command reference). The merge gate and closeout read them:
+  - `child.checkpoint` at each milestone. Ten minutes without activity count as a stall.
+  - `pr.opened` with `pr` = `number`, `url`, `head_sha` and `state: open`.
+  - `council.started` with `round`, `cap`, `head_sha`, `seats` and `"verdict":null`, then `council.finished` with `verdict` and votes.
+  - `child.finished`, last of all.
+- **After any push,** rebases included: verify again, emit the new `pr.head_sha`, run a fresh council round, and write a new handoff.
 - **Without `epic-gate`:** use the plain-shell checks <paste the relevant fallbacks from section 7>.
 
 ### Verification & Handoff
 - Run <exact commands> on the pushed HEAD and list command, exit code and result in the PR's `## Verification evidence` section.
 - The PR body links `Closes #<num>` and `Part of #<epic>` and has a `## Backlog` section.
-- Release every resource you started, then write the handoff with `epic-gate handoff write`.
+- In this order: stop your processes and release your leases, `epic-gate handoff write`, `epic-gate tmp cleanup`, `child.finished`.
 - End with: PR URL, head SHA, council verdict, test summary, blockers.
 - Zero emdash (U+2014) anywhere.
 ```
@@ -290,9 +298,11 @@ default=main
 sha="$(git rev-parse HEAD)"
 ```
 
+`epic-gate` stands for the resolved absolute path. In a script, define `epic-gate() { "$gate" "$@"; }`.
+
 ### Events
 
-`epic.started` sets every required `epic` field. The first patch that names a node sets its `type`, `label` and `status`. Null deletes a key.
+`epic.started` sets every required `epic` field. The first patch that names a node sets its `type`, `label` and `status`. Null deletes a key. A `pr` always has `number`, `url`, `head_sha` and `state`, so `pr.opened` must come before `pr.merged`. The numbers and SHAs in the patches are examples.
 
 ```bash
 epic-gate event emit --epic "$epic" --kind epic.started --actor coordinator --node phase:charter \
@@ -300,6 +310,15 @@ epic-gate event emit --epic "$epic" --kind epic.started --actor coordinator --no
 
 epic-gate event emit --epic "$epic" --kind epic.phase --actor coordinator --node phase:discovery \
   --summary "Discovery started" --patch '{"epic":{"phase":"discovery"},"nodes":{"phase:charter":{"status":"passed"},"phase:discovery":{"type":"phase","label":"Discovery","status":"running"}}}'
+
+epic-gate event emit --epic "$epic" --kind architect.started --actor architect --node architect:lead \
+  --summary "Blueprint started" --patch '{"epic":{"phase":"blueprint"},"nodes":{"phase:discovery":{"status":"passed"},"architect:lead":{"type":"architect","label":"Lead architect","status":"running"}}}'
+
+epic-gate event emit --epic "$epic" --kind architect.finished --actor architect --node architect:lead \
+  --summary "Blueprint: 2 issues in 2 waves" --patch '{"nodes":{"architect:lead":{"status":"passed"},"issue:43":{"type":"issue","label":"Add a note store","status":"pending","wave":1,"repo":"example/app","url":"https://github.com/example/app/issues/43","owned_paths":["src/store/**"]},"issue:44":{"type":"issue","label":"Queue edits","status":"pending","wave":2,"repo":"example/app","url":"https://github.com/example/app/issues/44","owned_paths":["src/sync/**"]}},"edges":{"issue:43->issue:44":{"kind":"depends_on"}}}'
+
+epic-gate event emit --epic "$epic" --kind epic.phase --actor coordinator --node phase:execution \
+  --summary "Execution started" --patch '{"epic":{"phase":"execution"},"nodes":{"phase:execution":{"type":"phase","label":"Execution","status":"running"}}}'
 
 epic-gate event emit --epic "$epic" --kind wave.started --actor coordinator --node phase:execution \
   --summary "Wave 1 started" --data '{"wave":1}'
@@ -310,6 +329,14 @@ epic-gate event emit --epic "$epic" --kind child.launched --actor coordinator --
 epic-gate event emit --epic "$epic" --kind child.stalled --actor coordinator --target "child:$key" \
   --node "issue:$key" --severity warn --summary "No progress for 10 minutes" --data '{"minutes":10}'
 
+epic-gate event emit --epic "$epic" --kind pr.opened --actor "child:$key" --target coordinator \
+  --node "issue:$key" --status waiting --summary "PR #51 opened" --data '{"number":51}' \
+  --patch '{"nodes":{"issue:43":{"pr":{"number":51,"url":"https://github.com/example/app/pull/51","head_sha":"7726b0e1e645f66dafdb24b1290915cff551945f","state":"open"}}}}'
+
+epic-gate event emit --epic "$epic" --kind council.started --actor council --target "child:$key" \
+  --node "issue:$key" --summary "Round 1 started" --data '{"round":1}' \
+  --patch '{"nodes":{"issue:43":{"council":{"round":1,"cap":3,"verdict":null,"head_sha":"7726b0e1e645f66dafdb24b1290915cff551945f","seats":[{"seat":"reviewer-a","model":"example/captain-1"}]}}}}'
+
 epic-gate event emit --epic "$epic" --kind council.finished --actor council --target "child:$key" \
   --node "issue:$key" --summary "Round 1 PASS" --data '{"round":1}' \
   --patch '{"nodes":{"issue:43":{"council":{"round":1,"cap":3,"verdict":"PASS","head_sha":"7726b0e1e645f66dafdb24b1290915cff551945f","seats":[{"seat":"reviewer-a","model":"example/captain-1","vote":"PASS"}]}}}}'
@@ -317,7 +344,12 @@ epic-gate event emit --epic "$epic" --kind council.finished --actor council --ta
 epic-gate event emit --epic "$epic" --kind pr.merged --actor github --target coordinator \
   --node "issue:$key" --summary "PR #51 merged" --data '{"number":51}' \
   --patch '{"nodes":{"issue:43":{"status":"merged","pr":{"state":"merged","merge_sha":"79f16e2d7469c46f6d964ae75bb61a9bd299fdfb"}}}}'
+
+epic-gate event emit --epic "$epic" --kind child.finished --actor "child:$key" --target coordinator \
+  --node "issue:$key" --summary "Handed back #51"
 ```
+
+A child emits `child.finished` when it hands back, which is usually before `pr.merged`.
 
 **Fallback:** update the matching `epic_child:` record in `oneshot-state.md` and the checklist of the parent ticket.
 
@@ -335,6 +367,8 @@ epic-gate hazard emit --epic "$epic" --resolve "$hazard_id" --summary "Temp disk
 
 ```bash
 path="$(epic-gate tmp init --epic "$epic" --issue "$key" | jq -er .data.path)" && export TMPDIR="$path"
+# After the handoff, with no process left inside:
+cd "$(git rev-parse --show-toplevel)" && unset TMPDIR
 epic-gate tmp cleanup --epic "$epic" --issue "$key" --dry-run
 epic-gate tmp cleanup --epic "$epic" --issue "$key"
 ```
@@ -361,7 +395,8 @@ pre_council() {
   [ "$(git rev-parse HEAD)" = "$sha" ] || { echo "HEAD moved" >&2; return 5; }
   [ "$(git branch --show-current)" != "$default" ] || { echo "on the default branch" >&2; return 1; }
   added="$(git diff "origin/$default...HEAD")" || return 6
-  if printf '%s\n' "$added" | grep '^+' | grep -qF "$dash"; then
+  # No pipe: with pipefail, an early exit of grep -q would turn a match into a pass.
+  if LC_ALL=C grep -q "^+.*$dash" <<<"$added"; then
     echo "emdash in added lines" >&2
     return 1
   fi

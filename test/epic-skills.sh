@@ -105,6 +105,8 @@ classes = {c: "a repo" in scope for c, scope in
            re.findall(r"^\| `([a-z-]+)` \| (null|a repo, required) \|", section(contract, "### 2.5 Lease"), re.M)}
 state_section = section(contract, "### 2.2 State")
 node_status = set(re.search(r"\| Node `status` \| `([^`]+)`", state_section)[1].split())
+severities = set(re.search(r"\| `severity` \| `([^`]+)`", event_section)[1].split())
+edge_kind = set(re.search(r"\| Edge `kind` \| `([^`]+)`", state_section)[1].split())
 node_type = set(re.search(r"\| Node `type` \| `([^`]+)`", state_section)[1].split())
 
 
@@ -147,7 +149,10 @@ def t_commands():
             if command == "event emit":
                 require({"--epic", "--kind", "--actor", "--summary"} <= used, f"{name}: {words}")
                 require(option["--kind"] in kinds, f"{name}: kind {option['--kind']}")
-                require(option["--actor"] in actors, f"{name}: actor {option['--actor']}")
+                for flag in ("--actor", "--target"):
+                    who = option.get(flag, "coordinator")
+                    require(who in actors or who.startswith("child:"), f"{name}: {flag} {who}")
+                require(option.get("--severity", "info") in severities, f"{name}: severity")
                 require("--status" not in used or
                         ("--node" in used and option["--status"] in node_status), f"{name}: --status")
                 patch = json.loads(option.get("--patch", "{}"))
@@ -160,6 +165,9 @@ def t_commands():
                     require({"title", "repo", "issue", "url", "status", "phase", "provenance"}
                             <= set(patch["epic"]), f"{name}: epic.started misses required fields")
                 json.loads(option.get("--data", "{}"))
+            if command == "hazard emit":
+                require("--resolve" in used or {"--category", "--severity", "--summary"} <= used, f"{name}: {words}")
+                require(option.get("--severity", "info") in severities, f"{name}: hazard severity")
             if command in ("lease acquire", "lease release"):
                 require(words[2] in classes, f"{name}: lease class {words[2]}")
                 require(("--scope" in used) == classes[words[2]], f"{name}: scope of {words[2]}")
@@ -181,6 +189,82 @@ def t_commands():
         require(used <= flags[command], f"inline: epic-gate {text}")
 
 
+def fold_patch(target, patch):
+    if not isinstance(patch, dict):
+        return patch
+    result = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = fold_patch(result.get(key), value)
+    return result
+
+
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def t_replay():
+    """the documented events, folded in order, keep the state valid and never carry an old verdict"""
+    state, seen = {"epic": {}, "nodes": {}, "edges": {}}, []
+    for words in commands(epic_ref):
+        if words[:2] != ["event", "emit"]:
+            continue
+        option = {w: words[i + 1].replace("$key", "43") for i, w in enumerate(words[:-1]) if w.startswith("--")}
+        kind = option["--kind"]
+        if kind == "council.started":
+            # An earlier round passed on another SHA. The new round must clear that verdict.
+            state["nodes"]["issue:43"]["council"] = {"round": 1, "verdict": "PASS", "head_sha": "0" * 40}
+        if "--status" in option:
+            state = fold_patch(state, {"nodes": {option["--node"]: {"status": option["--status"]}}})
+        state = fold_patch(state, json.loads(option.get("--patch", "{}")))
+        seen.append(kind)
+        if kind == "council.started":
+            require("verdict" not in state["nodes"]["issue:43"]["council"], "an old verdict survives council.started")
+        for key, node in state["nodes"].items():
+            require({"type", "label", "status"} <= set(node), f"{kind}: {key} is incomplete")
+            require(node["type"] == key.split(":")[0], f"{kind}: {key} has type {node['type']}")
+            if "pr" in node:
+                require({"number", "url", "head_sha", "state"} <= set(node["pr"]), f"{kind}: incomplete pr")
+                require(SHA.fullmatch(node["pr"]["head_sha"]), f"{kind}: head_sha")
+            if "council" in node:
+                require("round" in node["council"] and SHA.fullmatch(node["council"]["head_sha"]), f"{kind}: council")
+        for key, edge in state["edges"].items():
+            require(edge["kind"] in edge_kind and set(key.split("->")) <= set(state["nodes"]), f"{kind}: edge {key}")
+    require(seen[0] == "epic.started", "the first event is not epic.started")
+    require({"architect.finished", "pr.opened", "council.started", "council.finished", "pr.merged",
+             "child.finished"} <= set(seen), f"seen: {seen}")
+    require(state["nodes"]["issue:43"]["status"] == "merged", "the issue is not merged at the end")
+
+
+def t_child_order():
+    """children: PR, CI, council, handoff, then cleanup; keep-open runs never close the epic"""
+    phase = section(epic, "## Phase 3: Wave Execution")
+    order = [phase.index(key) for key in ("opens the PR", "gets CI green", "`epic-gate pre-council`",
+                                          "`council.started`", "`epic-gate handoff write`",
+                                          "`epic-gate tmp cleanup`", "`child.finished`")]
+    require(order == sorted(order), f"order in Phase 3: {order}")
+    child = section(epic_ref, "## 4. Child Worktree Thread Prompt Contract")
+    has(child, r"`epic-gate handoff write`, `epic-gate tmp cleanup`, `child\.finished`", r"`\"verdict\":null`",
+        r"`epic-gate` executable: `<absolute path", r"`pr\.opened` with `pr` = `number`, `url`, `head_sha`")
+    closeout = section(epic, "## Phase 7: Closeout")
+    has(closeout, r"when PRs stay open.*none of the steps below apply.*leave the ticket open")
+    has(section(epic, "## Phase 4: Watch, Merge, Advance"), r"every rebase costs a fresh council round")
+
+
+def t_authorization():
+    """merge, release and deploy each need their own authorization"""
+    has(section(epic, "## Coordinator Contract"), r"permission to merge never covers a release PR")
+    has(section(epic, "## Phase 5: Release and Rollout (when authorized)"), r"only when the user explicitly authorized a release")
+    section(epic, "## Phase 6: Deploy and Acceptance (when authorized)")
+    has(section(babysit, "## Core Laws"), r"permission to merge never covers a release or a deployment")
+    has(section(babysit, "### 2. Package release (when authorized)"), r"only when the user explicitly authorized a release")
+    prompt = section(babysit_ref, "## 4. Child-Thread Launch Prompt Template")
+    has(prompt, r"never authorizes a merge, release or deployment", r"keep PR open \(merge not authorized\)",
+        r"self-merge \(independent repo, merge explicitly authorized\)", r"run the merge gate")
+    require("full auto" not in prompt.lower(), "the child prompt claims full auto")
+
+
 def t_merge_holder():
     """acquire, pre-merge and release name the same lease holder, in the same order"""
     for name in ("epic-ref", "babysit-ref"):
@@ -189,7 +273,8 @@ def t_merge_holder():
         order = [next((i for i, line in enumerate(steps) if key in line), None)
                  for key in ("lease acquire repo-release", "pre-merge", "gh pr merge", "lease release repo-release")]
         require(None not in order and order == sorted(order), f"{name}: order {order}")
-        holders = {(re.search(r"--owner (\S+)", steps[i])[1], "--epic" in steps[i])
+        value = lambda line, flags: (re.search(rf"--(?:{flags}) (\S+)", line) or [None, None])[1]
+        holders = {(value(steps[i], "owner"), value(steps[i], "epic"), value(steps[i], "scope|repo"))
                    for i in (order[0], order[1], order[3])}
         require(len(holders) == 1, f"{name}: holders {holders}")
         require("--match-head-commit" in steps[order[2]], f"{name}: merge without a head lock")
@@ -207,12 +292,34 @@ def t_boundaries():
         require(kind in kinds, f"unknown event kind {kind}")
 
 
+# The fields that the contract allows to be null, and the values it fixes.
+NULLABLE = {"thread_url", "council", "url", "safety_tag", "final_sha", "closed_at", "unit", "issue",
+            "merge_sha", "council_rounds", "checked_at", "width", "height"}
+ENUMS = {"handoff.status": {"ready", "blocked", "interrupted"}, "summary.status": {"shipped", "partial", "aborted"},
+         "summary.kpis[].tone": {"neutral", "good", "warn", "bad"},
+         "summary.deltas[].better": {"lower", "higher", "neutral"},
+         "summary.health[].status": {"ok", "down", "unknown"}, "summary.showcase[].theme": {"light", "dark", "any"},
+         "summary.merged_prs[].ci": {"pending", "passed", "failed", "none"},
+         "handoff.prs[].ci.state": {"pending", "passed", "failed", "none"}}
+
+
 def same_keys(document, golden, where):
-    require(type(document) is type(golden) or None in (document, golden), f"{where}: type")
+    leaf = where.rsplit(".", 1)[-1]
+    if document is None:
+        require(leaf in NULLABLE and where not in ("handoff.issue", "handoff.prs[].url", "summary.merged_prs[].url"),
+                f"{where} may not be null")
+        return
+    if golden is not None:
+        require(type(document) is type(golden), f"{where}: type")
+    require(where not in ENUMS or document in ENUMS[where], f"{where}: {document}")
+    if leaf in ("head_sha", "merge_sha", "final_sha"):
+        require(SHA.fullmatch(document), f"{where}: {document}")
+    if leaf == "sha256":
+        require(re.fullmatch(r"[0-9a-f]{64}", document), f"{where}: {document}")
     if isinstance(document, dict):
         require(set(document) == set(golden), f"{where}: {set(document) ^ set(golden)}")
         for key in document:
-            same_keys(document[key], golden[key], f"{where}.{key}")
+            same_keys(document[key], golden[key], f"{where}.{key}") if golden else None
     elif isinstance(document, list) and document and golden:
         for item in document:
             same_keys(item, golden[0], f"{where}[]") if isinstance(item, dict) else None
@@ -372,13 +479,18 @@ def t_pre_council():
     require(run("sha=0000000000000000000000000000000000000000") == 5, "moved HEAD")
     require(run("echo x >dirty") == 1, "dirty tree")
     (repo / "dirty").unlink()
-    require(run("default=feature") != 0, "default branch")
+    bash("git update-ref refs/remotes/origin/feature HEAD", repo)
+    require(run("default=feature") == 1, "default branch")
     (repo / "file").write_text("a \u2014 b\n", encoding="utf-8")
     bash("git commit -qam dash", repo)
     require(run() == 1, "emdash")
     (repo / "file").write_text("a - b\n", encoding="utf-8")
     bash("git commit -qam plain", repo)
     require(run() == 0, "removed emdash")
+    # The match comes first in a diff that is larger than a pipe buffer.
+    (repo / "file").write_text("a \u2014 b\n" + "filler line\n" * 30000, encoding="utf-8")
+    bash("git commit -qam big", repo)
+    require(run("set -o pipefail") == 1, "emdash at the top of a large diff with pipefail")
 
 
 def t_merge_fallback():
@@ -400,9 +512,12 @@ def t_merge_fallback():
                     repo, VIEW=view).returncode
 
     require(pre_merge() == 0, "good PR")
+    require(pre_merge(body="## Summary\nx\n## Test plan\n" + "evidence\n" * 9000) == 0, "large body")
     require(pre_merge(headRefOid="def") == 5, "moved head")
     for change in ({"state": "MERGED"}, {"isDraft": True}, {"mergeable": "CONFLICTING"},
-                   {"mergeable": "UNKNOWN"}, {"mergeStateStatus": "BEHIND"}, {"body": "no evidence"}):
+                   {"mergeable": "UNKNOWN"}, {"mergeStateStatus": "BEHIND"},
+                   {"mergeStateStatus": "UNSTABLE"}, {"mergeStateStatus": "UNKNOWN"}, {"body": "no evidence"},
+                   {"body": None}):
         require(pre_merge(**change) == 1, str(change))
 
 
@@ -416,7 +531,8 @@ def t_pg_state():
     require(out == "unknown", f"missing tool: {out}")
 
 
-for test in (t_contract_parsed, t_commands, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_ttls,
+for test in (t_contract_parsed, t_commands, t_replay, t_child_order,
+             t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_ttls,
              t_turns, t_telemetry, t_standalone, t_fallbacks, t_links, t_hygiene, t_syntax, t_pre_council,
              t_merge_fallback, t_pg_state):
     check(test)

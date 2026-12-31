@@ -496,6 +496,30 @@ def test_issue_97_auto_approve_trigger():
     prompt = templates.split("\n## 4. Child Worktree Thread Prompt Contract\n")[1].split("\n## 5. ")[0]
     require("\nauto-approve: true\n" in prompt, "child prompt template misses the literal trigger line")
 
+# The standalone fallback in oneshot keeps the same guardrails in short form.
+def test_standalone_fallback_guardrails():
+    fallback = oneshot.split("\n### Standalone fallback\n")[1].split("\n## ")[0]
+    contains_all(fallback, (
+        "epic_ticket:", "epic_child:", "thread=<id>", "`risk_tier`", "`[confidential]`",
+        "link_pull_request", "link_pull_requests", "unwatch_pull_request", "oneshot-state.md",
+        "`sizing=tiny` exemption", "PR URL, head SHA, verification/council evidence, and blockers",
+    ), "oneshot standalone fallback")
+    for pattern in (
+        r"wait\s+for\s+explicit\s+user\s+approval\s+before\s+launching\s+any\s+child\s+thread",
+        r"do\s+not\s+force\s+full\s+`oneshot`",
+        r"never\s+merge\s+directly\s+to\s+the\s+default\s+branch",
+        r"explicit\s+user\s+merge\s+authorization",
+        r"`auto-approve:\s*true`\s+alone\s+keeps\s+all\s+child\s+PRs\s+open",
+        r"one\s+PR\s+at\s+a\s+time\s+in\s+dependency\s+order",
+        r"release,\s+deployment,\s+rollout\s+and\s+install\s+steps\s+each\s+need\s+their\s+own\s+explicit\s+user\s+authorization",
+        r"`land`\s+Part\s*4\s+backlog\s+filing\s+after\s+each\s+merge",
+        r"final\s+integrated\s+verification",
+        r"close\s+it\s+only\s+once\s+every\s+child\s+PR\s+has\s+merged",
+        r"preserve\s+`oneshot-state\.md`\s+while\s+awaiting\s+Gate\s*3",
+    ):
+        contains_re(fallback, pattern, "oneshot standalone fallback")
+
+check("oneshot standalone fallback keeps the Epic Mode guardrails", test_standalone_fallback_guardrails)
 check("Issue 97: auto-approve trigger reaches approved sizing=oneshot children", test_issue_97_auto_approve_trigger)
 check("R2 F1: Epic Mode Step 5 splits auto-approve completion from interactive Gate 3 wait", test_r2_f1_epic_gate3_wait_vs_auto_approve_cleanup)
 check("R2 F2: Epic Mode Step 5 child backlog filing, T3 PR lifecycle, and thread= tracking", test_r2_f2_epic_child_backlog_pr_lifecycle_and_thread)
