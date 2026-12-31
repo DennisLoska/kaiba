@@ -1,0 +1,52 @@
+.inspector {
+  position: absolute;
+  inset: 0.75rem 0.75rem 0.75rem auto;
+  width: 23.5rem;
+  visibility: hidden;
+  translate: calc(100% + 1.5rem) 0;
+  opacity: 0;
+}
+
+.inspector[data-open] {
+  visibility: visible;
+  translate: 0 0;
+  opacity: 1;
+}
+
+.inspector:focus {
+  outline: none;
+}
+
+@media (width < 48rem) {
+  .inspector {
+    inset: auto 0.5rem calc(var(--dock-height, 0px) + 0.5rem);
+    width: auto;
+    height: 46%;
+    translate: 0 calc(100% + 1.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Leaves quickly, and arrives with some weight. */
+  .inspector {
+    transition:
+      translate 200ms ease-in,
+      opacity 160ms ease-in,
+      visibility 0s 200ms;
+  }
+
+  .inspector[data-open] {
+    transition:
+      translate 460ms var(--ease-spring),
+      opacity 160ms ease-out,
+      visibility 0s;
+  }
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 0.375rem 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
