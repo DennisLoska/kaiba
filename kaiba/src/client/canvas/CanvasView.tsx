@@ -272,12 +272,18 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     const { width, height } = viewport();
     return { x: (left + width - right) / 2, y: (top + height - bottom) / 2 };
   };
-  const takeOver = () => {
+  /** From here on, no new size brings the whole epic or the chosen card back. */
+  const stayHere = () => {
     following = false;
-    followsReplay = false;
     settling = false;
   };
+  const takeOver = () => {
+    stayHere();
+    followsReplay = false;
+  };
   const reveal = (id: string) => {
+    // Also when the card is in sight already, because the user is there now.
+    settling = false;
     live.apply((engine) => {
       const next = revealCamera(engine.camera, rectOf(id), viewport(), insets());
       if (next.x === engine.camera.x && next.y === engine.camera.y) return;
@@ -402,7 +408,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     positionOf: (id) => (morphing() && drawnAt(id)) || at(id),
     onHold: hold,
     onDrop: (id, point) => {
-      following = false;
+      stayHere();
       place({ ...placement(), [id]: point });
     },
     onTakeOver: takeOver,
@@ -427,7 +433,8 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       const [x, y] = STEPS[arrow];
       if (node !== undefined && event.altKey) {
         const from = target()[node];
-        following = false;
+        // First, because a new place can change the bounds.
+        stayHere();
         if (from) place({ ...placement(), [node]: { x: from.x + x * 24, y: from.y + y * 24 } });
         reveal(node);
       } else if (node !== undefined) {

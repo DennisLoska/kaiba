@@ -2,12 +2,14 @@ import type { ShellLink } from "@pelen/kit/ui";
 import { batch, createSignal, mergeProps, untrack } from "solid-js";
 import { createDynamic } from "solid-js/web";
 
-const [path, setPath] = createSignal(window.location.pathname);
+/** With one slash at its start. The server accepts more, but a browser reads "//epics" as a host. */
+const withOneSlash = (address: string) => address.replace(/^\/+/, "/");
+const [path, setPath] = createSignal(withOneSlash(window.location.pathname));
 const [search, setSearch] = createSignal(window.location.search);
 /** Together, so nothing sees the new path with the old query. */
 const show = (pathname: string, query: string) =>
   batch(() => {
-    setPath(pathname);
+    setPath(withOneSlash(pathname));
     setSearch(query);
   });
 window.addEventListener("popstate", () => show(window.location.pathname, window.location.search));
@@ -19,7 +21,10 @@ export const currentSearch = search;
 
 /** Goes to an address of Kaiba, which may have a query. With `replace`, back does not return here. */
 export function navigate(to: string, { replace = false }: { replace?: boolean } = {}): void {
-  const { pathname, search: query, hash } = new URL(to, window.location.href);
+  const url = new URL(withOneSlash(to), window.location.href);
+  const { search: query, hash } = url;
+  // Once more, because an address that is only a query keeps the path of the page.
+  const pathname = withOneSlash(url.pathname);
   const isSamePath = pathname === untrack(path);
   if (isSamePath && query === untrack(search)) return;
   const address = `${pathname}${query}${hash}`;

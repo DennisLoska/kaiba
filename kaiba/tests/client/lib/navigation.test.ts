@@ -108,6 +108,29 @@ describe("navigation", () => {
     expect(fake.log.scrolls).toEqual([]);
   });
 
+  test("slashes at the start are one slash, and never a host", () => {
+    // The server and the routes accept such an address.
+    fake.popTo("http://kaiba.test//epics/a/canvas");
+    expect(nav.currentPath()).toBe("/epics/a/canvas");
+    nav.navigate("//epics/a/canvas");
+    expect(fake.log.history).toEqual([]);
+    nav.navigate(`${nav.currentPath()}?node=issue:43`, { replace: true });
+    expect(fake.log.history).toEqual(["replace /epics/a/canvas?node=issue:43"]);
+    expect(nav.currentPath()).toBe("/epics/a/canvas");
+    expect(fake.log.scrolls).toEqual([]);
+    fake.popTo("http://kaiba.test//epics/a/canvas");
+    fake.clear();
+    // An address relative to such a page is clean too.
+    nav.navigate("?node=issue:44");
+    nav.navigate("///epics/b/canvas");
+    expect(fake.log.history).toEqual([
+      "push /epics/a/canvas?node=issue:44",
+      "push /epics/b/canvas",
+    ]);
+    expect(nav.currentPath()).toBe("/epics/b/canvas");
+    expect(fake.log.scrolls).toEqual([[0, 0]]);
+  });
+
   test("replace replaces the entry instead of adding one", () => {
     nav.navigate("/epics/a?node=issue:44", { replace: true });
     expect(fake.log.history).toEqual(["replace /epics/a?node=issue:44"]);

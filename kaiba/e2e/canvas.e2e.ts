@@ -39,9 +39,12 @@ async function settled(page: Page): Promise<View> {
   await expect.poll(() => isResting(page)).toBe(true);
   return readView(page);
 }
+/** The first view after a page load. On a busy machine a new browser takes seconds to draw anything. */
+const appears = (page: Page, id: string) =>
+  expect(card(page, id)).toBeVisible({ timeout: 15_000 });
 async function open(page: Page): Promise<View> {
   await page.goto(CANVAS);
-  await expect(card(page, "phase:charter")).toBeVisible();
+  await appears(page, "phase:charter");
   return settled(page);
 }
 async function box(locator: Locator) {
@@ -290,7 +293,7 @@ test("horizontal has columns of lanes, and vertical has rows around one line", a
 
   // It is remembered, and everything still fits on the screen.
   await page.reload();
-  await expect(card(page, "phase:charter")).toBeVisible();
+  await appears(page, "phase:charter");
   await settled(page);
   await expectRows();
   await shot(page, testInfo, "canvas-vertical");
@@ -376,9 +379,8 @@ test("each orientation remembers its own places", async ({ page }) => {
   await page.keyboard.press("ArrowUp");
   await expect(card(page, "phase:charter")).toBeFocused();
   await page.keyboard.press("Alt+ArrowRight");
-  await expect.poll(readPlace).not.toBe(start);
-  await page.waitForTimeout(700);
-  const moved = await readPlace();
+  const moved = start.replace(/-?[\d.]+/, (x) => String(Number(x) + 24));
+  await expect.poll(readPlace).toBe(moved);
   await turn("Horizontal");
   expect(await readPlace()).toBe(home);
   await turn("Vertical");
@@ -415,8 +417,13 @@ const watchToggle = (page: Page) =>
     const before = look();
     button.click();
     const after = [look()];
-    const end = performance.now() + 1_000;
-    while (performance.now() < end) {
+    const start = performance.now();
+    const isOver = () => {
+      const now = after.at(-1);
+      return performance.now() - start > 1_000 && !now?.morph && now?.opacity === 1;
+    };
+    // A second is plenty, but not on a busy machine.
+    while (!isOver() && performance.now() - start < 5_000) {
       await new Promise(requestAnimationFrame);
       after.push(look());
     }
@@ -424,8 +431,9 @@ const watchToggle = (page: Page) =>
   });
 
 test("the toggle moves the cards by CSS, and the edges come back at the end", async ({ page }) => {
+  test.slow();
   await open(page);
-  for (const _ of ["there", "back"]) {
+  const expectMorph = async () => {
     const { before, after } = await watchToggle(page);
     const [first, last] = [after[0], after.at(-1)];
     if (!first || !last) throw new Error("nothing was seen");
@@ -445,8 +453,26 @@ test("the toggle moves the cards by CSS, and the edges come back at the end", as
     expect(taken.length).toBeGreaterThan(0);
     for (const { opacity } of taken) expect(opacity).toBeLessThan(0.05);
     expect(last).toMatchObject({ opacity: 1, morph: false, byCss: false });
-  }
+  };
+  // There and back, without a pause between them. A machine that is too busy to draw spoils a
+  // measurement, so it gets more than one. What is wrong would be so each time.
+  await expect(async () => {
+    await expectMorph();
+    await expectMorph();
+  }).toPass({ timeout: 60_000 });
 });
+
+/**
+ * Presses the other layout, and says whether the cards are on their way then. Both in the page,
+ * because on a busy machine they could arrive before the test asks.
+ */
+const turnLayout = (page: Page) =>
+  page.evaluate(() => {
+    document
+      .querySelector<HTMLElement>('[role="group"][aria-label="Layout"] [aria-pressed="false"]')
+      ?.click();
+    return document.querySelector<HTMLElement>(".canvas-world")?.dataset.morph !== undefined;
+  });
 
 test("there and back again quickly ends where it began", async ({ page }) => {
   await open(page);
@@ -456,15 +482,9 @@ test("there and back again quickly ends where it began", async ({ page }) => {
   await page.waitForTimeout(500);
   await settled(page);
   const before = [await path(), await place()];
-  await page.evaluate(async () => {
-    for (let turn = 0; turn < 2; turn += 1) {
-      document
-        .querySelector<HTMLElement>('[role="group"][aria-label="Layout"] [aria-pressed="false"]')
-        ?.click();
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-  });
-  await expect(world(page)).toHaveAttribute("data-morph", "");
+  expect(await turnLayout(page)).toBe(true);
+  await page.waitForTimeout(100);
+  expect(await turnLayout(page)).toBe(true);
   await settled(page);
   await expect(page.locator(".canvas-edges")).toHaveCSS("opacity", "1");
   expect([await path(), await place()]).toEqual(before);
@@ -489,8 +509,7 @@ test("live updates that move nothing do not keep the edges away", async ({ page 
   const live = await serveLive(page, 79);
   await open(page);
   await openPanel(page);
-  await panel(page).locator('[aria-label="Layout"] [aria-pressed="false"]').click();
-  await expect(world(page)).toHaveAttribute("data-morph", "");
+  expect(await turnLayout(page)).toBe(true);
   let seq = 79;
   let isOver = false;
   const end = Date.now() + 3_000;
@@ -610,6 +629,8 @@ async function patchEvents(page: Page, change: (event: EpicEvent) => Partial<Epi
 test("a long summary never widens the replay, and nothing of it is cut off", async ({
   page,
 }, testInfo) => {
+  // Everything is measured at up to six widths, which takes a busy machine a while.
+  test.slow();
   const long = "A summary that goes on and on. ".repeat(10) + "x".repeat(60);
   await patchEvents(page, () => ({ summary: long }));
   await open(page);
@@ -1755,19 +1776,22 @@ test("the keys leave text fields, dialogs and the shortcuts of the browser alone
 });
 
 const linkTo = (id: string) => `${CANVAS}?node=${id}`;
-/** The whole card is on the canvas, and not below the inspector. */
-async function expectChosen(page: Page, id: string, testInfo: TestInfo) {
-  await expect(card(page, id)).toHaveAttribute("aria-expanded", "true");
-  await expect(inspector(page)).toContainText(id);
-  await expect(card(page, id)).toBeVisible();
-  await page.waitForTimeout(600);
-  await settled(page);
+/** The whole card is on the canvas, and not below the open inspector. */
+async function expectInSight(page: Page, id: string, isPhone: boolean) {
   const [node, side] = [await box(card(page, id)), await box(inspector(page))];
   const stage = await box(page.getByTestId("stage"));
   expect(node.x).toBeGreaterThanOrEqual(stage.x);
   expect(node.y).toBeGreaterThanOrEqual(stage.y);
-  if (isMobile(testInfo)) expect(node.y + node.height).toBeLessThanOrEqual(side.y);
+  if (isPhone) expect(node.y + node.height).toBeLessThanOrEqual(side.y);
   else expect(node.x + node.width).toBeLessThanOrEqual(side.x);
+}
+async function expectChosen(page: Page, id: string, testInfo: TestInfo) {
+  await expect(card(page, id)).toHaveAttribute("aria-expanded", "true");
+  await expect(inspector(page)).toContainText(id);
+  await appears(page, id);
+  await page.waitForTimeout(600);
+  await settled(page);
+  await expectInSight(page, id, isMobile(testInfo));
 }
 
 test("a link to a node opens it in the first view", async ({ page }, testInfo) => {
@@ -1797,7 +1821,7 @@ test("after a linked card is closed, new events leave the view alone", async ({ 
   const live = await serveLive(page, 35);
   await page.goto(linkTo("issue:43"));
   // The inspector is there a frame before the first view of the canvas.
-  await expect(card(page, "issue:43")).toBeVisible();
+  await appears(page, "issue:43");
   await settled(page);
   await page.keyboard.press("Escape");
   await expect(inspector(page)).toHaveCount(0);
@@ -1809,10 +1833,82 @@ test("after a linked card is closed, new events leave the view alone", async ({ 
   expect(await settled(page)).toEqual(before);
 });
 
+test("after the keyboard left a linked card, new events leave the view alone", async ({ page }) => {
+  const live = await serveLive(page, 35);
+  for (const key of ["g", "Tab"]) {
+    live.reset(35);
+    await page.goto(linkTo("issue:43"));
+    await appears(page, "issue:43");
+    await settled(page);
+    await page.getByTestId("stage").focus();
+    await page.keyboard.press(key);
+    await expect(card(page, "phase:charter")).toBeFocused();
+    const before = await settled(page);
+    await live.grow(76);
+    await expect(card(page, "deploy:app")).toHaveCount(1);
+    await page.waitForTimeout(300);
+    expect(await settled(page)).toEqual(before);
+  }
+});
+
+test("a card that is moved with Alt stays in sight, although a link chose another one", async ({
+  page,
+}, testInfo) => {
+  await page.goto(linkTo("acceptance:app"));
+  await expectChosen(page, "acceptance:app", testInfo);
+  await page.keyboard.press("g");
+  await expect(card(page, "phase:charter")).toBeFocused();
+  await settled(page);
+  // Beyond the bounds and back in, which changes them although the card is in sight already.
+  for (const key of ["Alt+ArrowUp", "Alt+ArrowUp", "Alt+ArrowDown"]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(700);
+    await settled(page);
+    await expectInSight(page, "phase:charter", isMobile(testInfo));
+  }
+});
+
+test("a move with Alt that needs no other view leaves the view alone", async ({ page }) => {
+  const resize = async (width: number) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.waitForTimeout(700);
+    await settled(page);
+  };
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(linkTo("acceptance:app"));
+  await appears(page, "acceptance:app");
+  await settled(page);
+  await card(page, "deploy:app").focus();
+  for (let press = 0; press < 3; press += 1) await page.keyboard.press("Alt+ArrowUp");
+  // Another layout and back brings the chosen card into sight, with the focus still on this one.
+  await resize(390);
+  await resize(1280);
+  await expect(card(page, "deploy:app")).toBeFocused();
+  await expectInSight(page, "acceptance:app", false);
+  await expectInSight(page, "deploy:app", false);
+  const before = await readView(page);
+  // Further beyond the bounds, so they grow.
+  await page.keyboard.press("Alt+ArrowUp");
+  await page.waitForTimeout(700);
+  expect(await settled(page)).toEqual(before);
+});
+
+test("an address with two slashes at its start still leads to its card", async ({
+  page,
+  baseURL,
+}) => {
+  await page.goto(`${baseURL}/${CANVAS}`);
+  await appears(page, "phase:charter");
+  await settled(page);
+  await choose(page, "issue:43");
+  await expect(inspector(page)).toContainText("issue:43");
+  await expect(page).toHaveURL(linkTo("issue:43"));
+});
+
 test("a link to a node that nobody knows is ignored", async ({ page }) => {
   for (const id of ["issue:999", "constructor", ""]) {
     await page.goto(linkTo(id));
-    await expect(card(page, "phase:charter")).toBeVisible();
+    await appears(page, "phase:charter");
     await settled(page);
     await expect(inspector(page)).toHaveCount(0);
     await expect(page.locator('[data-node][aria-expanded="true"]')).toHaveCount(0);
@@ -1824,7 +1920,7 @@ test("a card that its link came too early for can still be chosen", async ({ pag
   for (const how of ["click", "Enter"]) {
     live.reset(35);
     await page.goto(linkTo("deploy:app"));
-    await expect(card(page, "phase:charter")).toBeVisible();
+    await appears(page, "phase:charter");
     await settled(page);
     await live.grow(76);
     // The link itself stays ignored.
@@ -1843,7 +1939,7 @@ test("the address follows the choice, and back and forward follow the address", 
   page,
 }, testInfo) => {
   await page.goto(`${CANVAS}?from=mail`);
-  await expect(card(page, "phase:charter")).toBeVisible();
+  await appears(page, "phase:charter");
   await settled(page);
   const entries = await page.evaluate(() => history.length);
   await choose(page, "issue:43");
