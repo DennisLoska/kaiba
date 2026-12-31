@@ -92,17 +92,22 @@ Mission control for epics. Prime follows the files that `epic-gate` writes and u
   <a href="docs/assets/prime-dashboard-dark.png">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/prime-dashboard-dark.png">
-      <img src="docs/assets/prime-dashboard-light.png" alt="The Prime dashboard: an epic with its progress, CPU, memory, two GPUs and storage of the host, held leases, free capacity and model quota" width="860">
+      <img src="docs/assets/prime-dashboard-light.png" alt="The Prime dashboard: an epic with its progress, held leases, free capacity, shared services and model quota, and the CPU, memory and GPU of the host in the header" width="860">
     </picture>
   </a>
 </p>
 
 | View | What it shows |
 | --- | --- |
-| **Dashboard** ([light](docs/assets/prime-dashboard-light.png), [dark](docs/assets/prime-dashboard-dark.png)) | Every live, closed and imported epic, the hardware of the host, who holds which lease and for how long, free capacity, `/tmp`, Postgres and model quota |
+| **Dashboard** ([light](docs/assets/prime-dashboard-light.png), [dark](docs/assets/prime-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, free capacity, `/tmp`, Postgres and model quota |
+| [**Resources**](docs/assets/prime-resources.png) | The hardware of the host, live: CPU, memory, every GPU and storage. The header of every page has the short version, on wide screens |
 | [**Canvas**](docs/assets/prime-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/prime-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/prime-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
+
+<p align="center">
+  <a href="docs/assets/prime-resources.png"><img src="docs/assets/prime-resources.png" alt="The resources of the host: CPU, memory, two GPUs and storage, each with its history or usage" width="860"></a>
+</p>
 
 <p align="center">
   <a href="docs/assets/prime-canvas.png"><img src="docs/assets/prime-canvas.png" alt="The canvas during a replay: issue 44 has an open hazard after its first council round" width="860"></a>

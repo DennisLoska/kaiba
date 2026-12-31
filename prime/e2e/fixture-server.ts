@@ -218,7 +218,7 @@ app.get("*", async (c) => {
   // URL parsing has resolved every "..", and an encoded one stays an ordinary file name.
   const file = Bun.file(join(DIST, pathname));
   if (pathname !== "/" && (await file.exists())) return send(file);
-  // Client routes have no extension. A missing script must not look like a page.
+  // Client routes such as /resources have no extension. A missing script must not look like a page.
   if (/\.[a-z0-9]+$/i.test(pathname)) return c.notFound();
   return send(Bun.file(join(DIST, "index.html")));
 });

@@ -7,6 +7,7 @@ import {
   Skeleton,
   ThemeSwitcher,
 } from "@pelen/kit/ui";
+import Cpu from "lucide-solid/icons/cpu";
 import FileText from "lucide-solid/icons/file-text";
 import LayoutDashboard from "lucide-solid/icons/layout-dashboard";
 import ListTree from "lucide-solid/icons/list-tree";
@@ -27,9 +28,12 @@ import { Dynamic } from "solid-js/web";
 import { LiveBadge } from "./LiveBadge.tsx";
 import { LiveProvider } from "./lib/live.tsx";
 import { AppLink, currentPath, navigate } from "./lib/navigation.ts";
-import { type EpicView, epicPath, parseRoute } from "./lib/route.ts";
+import { type EpicView, epicPath, parseRoute, RESOURCES_PATH } from "./lib/route.ts";
+import { HostStrip } from "./resources/HostStrip.tsx";
+import { HostProvider } from "./resources/host.tsx";
 
 const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
+const ResourcesView = lazy(() => import("./resources/ResourcesView.tsx"));
 /** Each view gets a new instance per epic, so `epicId` never changes while it is mounted. */
 const EPIC_VIEW_COMPONENTS = {
   canvas: lazy(() => import("./canvas/CanvasView.tsx")),
@@ -41,12 +45,11 @@ const EPIC_TABS: { view: EpicView; label: string; icon: NavItem["icon"] }[] = [
   { view: "sequence", label: "Sequence", icon: ListTree },
   { view: "summary", label: "Summary", icon: FileText },
 ];
-const DASHBOARD: NavItem = {
-  href: "/",
-  label: "Dashboard",
-  icon: LayoutDashboard,
-  match: "exact",
-};
+/** In the header of every page. The tabs of an epic follow them. */
+const TOP_TABS: NavItem[] = [
+  { href: "/", label: "Dashboard", icon: LayoutDashboard, match: "exact" },
+  { href: RESOURCES_PATH, label: "Resources", icon: Cpu, match: "exact" },
+];
 
 export function App() {
   const route = createMemo(() => parseRoute(currentPath()));
@@ -57,58 +60,67 @@ export function App() {
   const epicId = createMemo(() => epic()?.epicId);
   const nav = createMemo<NavItem[]>(() => {
     const id = epicId();
-    if (id === undefined) return [DASHBOARD];
+    if (id === undefined) return TOP_TABS;
     const tabs = EPIC_TABS.map(({ view, label, icon }) => ({
       href: epicPath(id, view),
       label,
       icon,
       match: "exact" as const,
     }));
-    return [DASHBOARD, ...tabs];
+    return [...TOP_TABS, ...tabs];
   });
 
   createEffect(() => {
     const tab = EPIC_TABS.find(({ view }) => view === epic()?.view);
-    document.title = tab ? `${tab.label} · ${epicId()} · Prime` : "Prime";
+    if (tab) document.title = `${tab.label} · ${epicId()} · Prime`;
+    else document.title = route().name === "resources" ? "Resources · Prime" : "Prime";
   });
 
   return (
     <LiveProvider>
-      <AppShell
-        layout="header"
-        navVariant="tabs"
-        mobileNav="bottom-bar"
-        class="horizon"
-        // The canvas fills the space between the bars. Every other page scrolls.
-        fillViewport={epic()?.view === "canvas"}
-        currentPath={currentPath()}
-        link={AppLink}
-        nav={nav()}
-        brand={<Brand />}
-        headerActions={
-          <>
-            <LiveBadge />
-            <ThemeSwitcher align="end" />
-          </>
-        }
-      >
-        <ErrorBoundary fallback={(error, reset) => <ViewCrashed error={error} reset={reset} />}>
-          <Suspense fallback={<ViewLoading />}>
-            <Switch fallback={<NotFound />}>
-              <Match when={route().name === "dashboard"}>
-                <DashboardView />
-              </Match>
-              <Match when={epicId()} keyed>
-                {(id) => (
-                  <Show when={epic()?.view} keyed>
-                    {(view) => <Dynamic component={EPIC_VIEW_COMPONENTS[view]} epicId={id} />}
-                  </Show>
-                )}
-              </Match>
-            </Switch>
-          </Suspense>
-        </ErrorBoundary>
-      </AppShell>
+      <HostProvider>
+        <AppShell
+          layout="header"
+          navVariant="tabs"
+          mobileNav="bottom-bar"
+          // Five tabs fit into the header of a tablet without their icons.
+          class="horizon max-lg:[&_header_nav_svg]:hidden"
+          // The canvas fills the space between the bars. Every other page scrolls.
+          fillViewport={epic()?.view === "canvas"}
+          currentPath={currentPath()}
+          link={AppLink}
+          nav={nav()}
+          brand={<Brand />}
+          // Only from 1024px on. The tabs of an epic need more room next to it.
+          statusStrip={<HostStrip class={epic() ? "max-xl:hidden" : undefined} />}
+          headerActions={
+            <>
+              <LiveBadge />
+              <ThemeSwitcher align="end" />
+            </>
+          }
+        >
+          <ErrorBoundary fallback={(error, reset) => <ViewCrashed error={error} reset={reset} />}>
+            <Suspense fallback={<ViewLoading />}>
+              <Switch fallback={<NotFound />}>
+                <Match when={route().name === "dashboard"}>
+                  <DashboardView />
+                </Match>
+                <Match when={route().name === "resources"}>
+                  <ResourcesView />
+                </Match>
+                <Match when={epicId()} keyed>
+                  {(id) => (
+                    <Show when={epic()?.view} keyed>
+                      {(view) => <Dynamic component={EPIC_VIEW_COMPONENTS[view]} epicId={id} />}
+                    </Show>
+                  )}
+                </Match>
+              </Switch>
+            </Suspense>
+          </ErrorBoundary>
+        </AppShell>
+      </HostProvider>
     </LiveProvider>
   );
 }

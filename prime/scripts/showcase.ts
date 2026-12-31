@@ -57,13 +57,19 @@ try {
     console.log(`prime-${name}.png`);
   }
 
+  const strip = (page: Page) =>
+    page.getByRole("banner").getByRole("link", { name: /^Resources of the host.*CPU/s }).waitFor();
   const dashboard = async (page: Page) => {
     await page.locator("[data-lease]").first().waitFor();
-    await page.getByText("Example integrated GPU").waitFor();
+    await strip(page);
   };
-  const wide = { width: 1360, height: 1270 };
+  const wide = { width: 1360, height: 1200 };
   await take("dashboard-light", "light", wide, URL, dashboard);
   await take("dashboard-dark", "dark", wide, URL, dashboard);
+  await take("resources", "dark", { width: 1360, height: 730 }, `${URL}/resources`, async (page) => {
+    await page.getByText("Example integrated GPU").waitFor();
+    await strip(page);
+  });
   await take("canvas", "dark", { width: 1440, height: 680 }, `${EPIC}/canvas`, async (page) => {
     await page.locator('[data-node="issue:43"]').waitFor();
     // The moment when the council found that edits could be lost.

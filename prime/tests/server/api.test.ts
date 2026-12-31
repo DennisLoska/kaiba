@@ -331,12 +331,19 @@ describe("REST endpoints, assets isolation, and SPA fallback", () => {
     }
   });
 
-  test("serves SPA index.html for / and /epics/*, static assets with cache headers, and 404 for unknown /api/* or missing asset", async () => {
+  test("serves SPA index.html for /, /resources and /epics/*, static assets with cache headers, and 404 for unknown /api/* or missing asset", async () => {
     const { request, db } = await createTestHarness();
     try {
-      for (const path of ["/", "/epics/example-app-42/canvas", "/epics/example-app-42/summary"]) {
+      for (const path of [
+        "/",
+        "/resources",
+        "/resources/",
+        "/epics/example-app-42/canvas",
+        "/epics/example-app-42/summary",
+      ]) {
         const res = await request(path);
         expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Type")).toContain("text/html");
         expect(await res.text()).toContain("Prime SPA");
       }
 

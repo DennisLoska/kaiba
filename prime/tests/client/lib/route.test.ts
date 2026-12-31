@@ -5,6 +5,9 @@ import { epicPath, parseRoute } from "../../../src/client/lib/route.ts";
 test.each([
   ["/", { name: "dashboard" }],
   ["", { name: "dashboard" }],
+  ["/resources", { name: "resources" }],
+  ["/resources/", { name: "resources" }],
+  ["/resources/gpu", { name: "not-found" }],
   ["/epics/example-app-42/canvas", { name: "epic", epicId: "example-app-42", view: "canvas" }],
   ["/epics/a.b_c-1/sequence/", { name: "epic", epicId: "a.b_c-1", view: "sequence" }],
   ["/epics/example-app-42/summary", { name: "epic", epicId: "example-app-42", view: "summary" }],
