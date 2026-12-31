@@ -23,7 +23,7 @@ import tempfile
 import time
 import urllib.parse
 import uuid
-from typing import Any, Callable, Iterator, NamedTuple, NoReturn, Optional
+from typing import Any, Callable, Dict, Iterator, NamedTuple, NoReturn, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Contract v1 constants and patterns
@@ -1557,7 +1557,9 @@ GLOB_TOKENS = (("**/", "(?:.*/)?"), ("**", ".*"), ("*", "[^/]*"), ("?", "[^/]"))
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile a git-style path glob (supporting **, *, ?) to a regex."""
-    rest = pattern.strip().lstrip("/").removeprefix("./")
+    rest = pattern.strip().lstrip("/")
+    if rest.startswith("./"):
+        rest = rest[2:]
     out = "^"
     while rest:
         for token, regex in GLOB_TOKENS:
@@ -1771,8 +1773,10 @@ def lease_holder(lease: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def parse_lease_dir_name(dirname: str) -> Optional[tuple[str, Optional[str], int]]:
-    cls, sep, rest = dirname.removesuffix(".lock").partition("__")
-    if not dirname.endswith(".lock") or not sep or cls not in LEASE_CLASSES:
+    if not dirname.endswith(".lock"):
+        return None
+    cls, sep, rest = dirname[: -len(".lock")].partition("__")
+    if not sep or cls not in LEASE_CLASSES:
         return None
     scope: Optional[str] = None
     slot_s = rest
@@ -1865,7 +1869,7 @@ def read_lease(dpath: str) -> Optional[dict[str, Any]]:
     return lease if validate_lease_file(lease) else None
 
 
-LeaseDir = tuple[str, dict[str, Any]]
+LeaseDir = Tuple[str, Dict[str, Any]]  # evaluated at runtime: no builtin generics on Python 3.8
 
 
 def scan_agent_world_leases() -> tuple[list[LeaseDir], list[LeaseDir]]:
@@ -2647,9 +2651,11 @@ def find_live_process_in_dir(real_target: str) -> Optional[str]:
 
     def points_inside(link: str) -> bool:
         try:
-            target = os.readlink(link).removesuffix(" (deleted)")
+            target = os.readlink(link)
         except OSError:
             return False
+        if target.endswith(" (deleted)"):
+            target = target[: -len(" (deleted)")]
         return target == real_target or target.startswith(real_target.rstrip("/") + "/")
 
     for pid in entries:
@@ -2736,20 +2742,20 @@ def tmp_root_problem(troot: str, epic_id: str) -> Optional[tuple[str, str, str]]
         return None
     if os.path.islink(epic_tmp) or not os.path.isdir(epic_tmp):
         return "no_symlink_parent", epic_tmp, "symlinked parent directory"
-    if os.path.realpath(epic_tmp) != os.path.join(os.path.realpath(troot), epic_id):
-        return "realpath_check", epic_tmp, "epic tmp directory resolves outside tmp root"
     return None
 
 
-def tmp_keep_reason(troot: str, epic_id: str, issue_key: str) -> Optional[str]:
-    """Return why an issue tmp directory must not be removed, or None when it is safe."""
-    target = os.path.join(troot, epic_id, issue_key)
+def tmp_keep_reason(target: str, real_epic: str, epic_id: str, issue_key: str) -> Optional[str]:
+    """Return why an issue tmp directory must not be removed, or None when it is safe.
+
+    real_epic is the epic directory below the tmp root as resolved once, before any removal.
+    """
     if os.path.islink(target):
         return "target is a symlink"
     if not os.path.isdir(target):
         return "target is not a directory"
     real_target = os.path.realpath(target)
-    if real_target != os.path.join(os.path.realpath(troot), epic_id, issue_key):
+    if real_target != os.path.join(real_epic, issue_key):
         return "realpath escapes tmp root"
     owner_path = os.path.join(target, ".owner.json")
     if os.path.islink(owner_path) or not os.path.isfile(owner_path):
@@ -2775,12 +2781,16 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
     if not os.path.lexists(troot):
         emit_pass(args, "tmp_cleanup", "tmp root absent", outcome)
     unsafe = tmp_root_problem(troot, args.epic)
+    if unsafe is None and not os.path.lexists(epic_tmp):
+        emit_pass(args, "tmp_cleanup", "nothing to clean", outcome)
+    # Resolve the tmp root once: re-resolving it per issue would follow a root swapped mid-run.
+    real_epic = os.path.join(os.path.realpath(troot), args.epic)
+    if unsafe is None and os.path.realpath(epic_tmp) != real_epic:
+        unsafe = ("realpath_check", epic_tmp, "epic tmp directory resolves outside tmp root")
     if unsafe is not None:
         name, path, problem = unsafe
         kept.append({"path": path, "reason": problem})
         raise check_failure(name, problem, outcome)
-    if not os.path.lexists(epic_tmp):
-        emit_pass(args, "tmp_cleanup", "nothing to clean", outcome)
 
     if args.issue is None:
         issue_keys = sorted(os.listdir(epic_tmp))
@@ -2788,7 +2798,7 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
         issue_keys = [args.issue] if os.path.lexists(os.path.join(epic_tmp, args.issue)) else []
     for issue_key in issue_keys:
         target = os.path.join(epic_tmp, issue_key)
-        reason = tmp_keep_reason(troot, args.epic, issue_key)
+        reason = tmp_keep_reason(target, real_epic, args.epic, issue_key)
         if reason is None and not args.dry_run:
             try:
                 remove_tree_no_follow(target)
@@ -3592,14 +3602,16 @@ def main(argv: Optional[list[str]] = None) -> NoReturn:
     parser = build_parser()
     cmd_name = "epic-gate"
     try:
-        args = parser.parse_args(argv)
-        if not hasattr(args, "func"):
-            raise GateError("missing subcommand; run with --help for usage")
-        cmd_name = args.cmd_name
-        args.func(args)
-    except GateError as exc:
-        err_cmd = getattr(exc, "cmd_name", None) or cmd_name
-        emit_json(False, err_cmd, exc.checks, [exc.message], exc.data, exc.code)
+        # Nested so that a GateError stdout cannot encode still ends in one JSON object.
+        try:
+            args = parser.parse_args(argv)
+            if not hasattr(args, "func"):
+                raise GateError("missing subcommand; run with --help for usage")
+            cmd_name = args.cmd_name
+            args.func(args)
+        except GateError as exc:
+            cmd_name = getattr(exc, "cmd_name", None) or cmd_name
+            emit_json(False, cmd_name, exc.checks, [exc.message], exc.data, exc.code)
     except Exception as exc:  # pragma: no cover - defensive JSON boundary
         emit_json(False, cmd_name, errors=[f"unexpected error: {exc}"], exit_code=EXIT_FAIL)
 
