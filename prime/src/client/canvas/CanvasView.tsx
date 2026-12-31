@@ -42,7 +42,7 @@ import {
   zoomAt,
 } from "./camera.ts";
 import { EdgeLine, edgeTone } from "./EdgeLine.tsx";
-import { boundsOf, edgeEnds, layoutEpic, neighborOf, unionOf } from "./layout.ts";
+import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
 import { NodeCard } from "./NodeCard.tsx";
 import { SettingsPanel, type WaveFilter, ZoomButtons } from "./SettingsPanel.tsx";
 import {
@@ -120,12 +120,17 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
   // The layout, of everything that ever existed, so a replay does not move anything
 
-  const direction = () => (isPhone() ? "down" : "right");
+  // Columns suit a wide screen, and rows suit a phone. The user may choose otherwise on both.
+  const orientation = () => settings().orientation ?? (isPhone() ? "vertical" : "horizontal");
   // Memos, so another setting does not count as another layout.
   const mode = createMemo(() => settings().mode);
-  const layoutKey = createMemo((): LayoutKey => `${mode()}-${direction()}`);
+  const direction = createMemo(() => (orientation() === "vertical" ? "down" : "right"));
+  const layoutKey = createMemo((): LayoutKey => {
+    const isWide = direction() === "down" && !isPhone();
+    return `${mode()}-${isWide ? "rows" : direction()}`;
+  });
   const layout = createMemo(() =>
-    layoutEpic(props.timeline.nodes, props.timeline.edges, mode(), direction()),
+    layoutEpic(props.timeline.nodes, props.timeline.edges, mode(), direction(), isPhone()),
   );
   const [placements, setPlacements] = createSignal<Placements>(loadPlacements(store, props.epicId));
   const placement = () => placements()[layoutKey()] ?? {};
@@ -154,6 +159,15 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   });
   const visibleIds = createMemo(() => nodeIds().filter((id) => nodes()[id]));
   const edges = createMemo(() => Object.keys(replay.state()?.edges ?? {}));
+  /** The edges that can run straight down. To the right they never look for a way around. */
+  const clearEdges = createMemo(() => {
+    if (direction() === "right") return new Set<string>();
+    const free = Object.keys(props.timeline.edges).filter((id) => {
+      const ends = edgeEnds(id);
+      return ends && !isBlocked(...ends, target(), layout().size);
+    });
+    return new Set(free);
+  });
 
   // Filters
 
@@ -187,12 +201,18 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const { camera } = live;
   const [viewport, setViewport] = createSignal<Size>({ width: 0, height: 0 });
   const [dockHeight, setDockHeight] = createSignal(0);
+  const [drawerHeight, setDrawerHeight] = createSignal(0);
   const [settingsOpen, setSettingsOpen] = createSignal(window.innerWidth >= 1536);
   const [selected, setSelected] = createSignal<string>();
   const [ready, setReady] = createSignal(false);
   /** The whole epic stays in sight until the user looks somewhere else. */
   let following = true;
   let followsReplay = true;
+  /**
+   * The layout changed while a card was chosen. The sizes of the window and of the drawer arrive only
+   * after that, so the card is brought into sight again with each of them, until the user takes over.
+   */
+  let settling = false;
 
   /** There is no room for a panel at each side. */
   const isTight = () => viewport().width < 1180;
@@ -206,23 +226,31 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   };
   const insets = (): Insets => {
     const home = homeInsets();
-    const sheet = selected() !== undefined && isPhone() ? viewport().height * 0.46 : 0;
+    const sheet = selected() !== undefined && isPhone() ? drawerHeight() : 0;
     return { ...home, right: home.right + coverRight(), bottom: home.bottom + sheet };
   };
-  const fit = () => fitCamera(content(), viewport(), insets());
+  const fit = () => {
+    const free = insets();
+    // On a short phone the drawer leaves nothing, so everything fits behind it.
+    const isCovered = viewport().height - free.top - free.bottom < 80;
+    return fitCamera(content(), viewport(), isCovered ? homeInsets() : free);
+  };
   /** Everything if it can be read then, and otherwise where the work is. */
   const home = (): Camera => {
     const all = fitCamera(content(), viewport(), homeInsets());
     if (all.zoom >= READABLE) return all;
     const { width, height, x, y } = content();
     const free = homeInsets();
-    const across =
-      direction() === "down"
-        ? (viewport().width - free.left - free.right) / width
-        : (viewport().height - free.top - free.bottom) / height;
+    const isDown = direction() === "down";
+    const freeWidth = viewport().width - free.left - free.right;
+    const across = isDown
+      ? freeWidth / width
+      : (viewport().height - free.top - free.bottom) / height;
     const zoom = Math.max(Math.min(across, 0.8), READABLE);
+    // Rows that are narrower than the window are in its middle.
+    const indent = isDown ? Math.max(freeWidth - width * zoom, 0) / 2 : 0;
     const running = visibleIds().find((id) => nodes()[id]?.status === "running");
-    const start: Camera = { x: free.left - x * zoom, y: free.top - y * zoom, zoom };
+    const start: Camera = { x: free.left + indent - x * zoom, y: free.top - y * zoom, zoom };
     const view = running ? revealCamera(start, rectOf(running), viewport(), free) : start;
     return clampCamera(view, content(), viewport(), free);
   };
@@ -235,6 +263,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const takeOver = () => {
     following = false;
     followsReplay = false;
+    settling = false;
   };
   const reveal = (id: string) => {
     live.apply((engine) => {
@@ -252,6 +281,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const actualSize = () => command((engine) => engine.flyTo(zoomAt(engine.camera, 1, middle())));
   const showAll = () => {
     live.apply((engine) => engine.flyTo(fit()));
+    settling = false;
     // From here on, a new node or a new window size fits again.
     following = selected() === undefined && fit().zoom >= READABLE;
   };
@@ -268,18 +298,22 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   });
   let lastLayout = layoutKey();
   createEffect(
-    on([viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0], ([size, , key]) => {
+    on([viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0, drawerHeight], (now) => {
+      const [size, , key] = now;
       if (size.width === 0 || size.height === 0) return;
       // Another layout has other coordinates, so the old view would show an accidental place.
       const isNew = key !== lastLayout;
       lastLayout = key;
       const chosen = selected();
-      if (isNew) following = chosen === undefined;
+      if (isNew) {
+        following = chosen === undefined;
+        settling = !following;
+      }
       live.apply((engine) => {
         engine.setBounds(size, content(), insets());
         if (!ready()) engine.jumpTo(home());
         else if (following) engine.flyTo(home());
-        else if (isNew && chosen !== undefined) {
+        else if (settling && chosen !== undefined) {
           engine.flyTo(revealCamera(home(), rectOf(chosen), size, insets()));
         }
       });
@@ -310,6 +344,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     // Whatever else happens, the card that was chosen stays in sight. This comes first, because
     // closing a panel would otherwise fit everything again.
     following = false;
+    settling = false;
     if (isTight()) setSettingsOpen(false);
     setSelected(id);
     reveal(id);
@@ -484,6 +519,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                   <div
                     class="lane"
                     data-lane={lane.id}
+                    data-header={layout().header}
                     style={{
                       left: `${lane.rect.x}px`,
                       top: `${lane.rect.y}px`,
@@ -527,7 +563,8 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                       to={at(to)}
                       size={layout().size}
                       direction={direction()}
-                      crowded={settings().mode === "compact"}
+                      crowded={mode() === "compact" || direction() === "down"}
+                      clear={clearEdges().has(id)}
                       faded={isFaded(from) || isFaded(to)}
                     />
                   </Show>
@@ -605,6 +642,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       <SettingsPanel
         open={settingsOpen()}
         settings={settings()}
+        orientation={orientation()}
         onChange={change}
         reducedMotion={reduced()}
         counts={counts()}
@@ -649,6 +687,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       <Inspector
         ref={(element) => {
           inspector = element;
+          observe(element, ({ height }) => setDrawerHeight(height));
         }}
         selection={selected() === undefined ? undefined : { node: selected() }}
         timeline={props.timeline}

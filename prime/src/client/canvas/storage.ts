@@ -1,20 +1,30 @@
 import type { Point } from "./camera.ts";
-import type { Direction, LayoutMode } from "./layout.ts";
+import type { Direction, LayoutMode, Orientation } from "./layout.ts";
 
 /** Where the user put nodes, per layout, because each layout has its own coordinates. */
 export type Placement = Record<string, Point>;
-export type LayoutKey = `${LayoutMode}-${Direction}`;
+/** "down" is the two columns of a phone, and "rows" is the vertical layout of a wide screen. */
+export type LayoutKey = `${LayoutMode}-${Direction | "rows"}`;
 export type Placements = Partial<Record<LayoutKey, Placement>>;
 
 export interface CanvasSettings {
   mode: LayoutMode;
+  /** Missing until the user chooses: horizontal, but top to bottom on a phone. */
+  orientation?: Orientation;
   animate: boolean;
   /** Whether nodes stand on the ground of their phase and wave. */
   lanes: boolean;
 }
 export const DEFAULT_SETTINGS: CanvasSettings = { mode: "lanes", animate: true, lanes: true };
 
-const LAYOUT_KEYS: LayoutKey[] = ["lanes-right", "lanes-down", "compact-right", "compact-down"];
+const LAYOUT_KEYS: LayoutKey[] = [
+  "lanes-right",
+  "lanes-down",
+  "lanes-rows",
+  "compact-right",
+  "compact-down",
+  "compact-rows",
+];
 const SETTINGS_KEY = "prime:canvas:settings";
 const placementsKey = (epicId: string) => `prime:canvas:positions:${epicId}`;
 
@@ -54,7 +64,9 @@ export function loadSettings(store: Store | undefined): CanvasSettings {
   const saved = read(store, SETTINGS_KEY);
   const flag = (value: unknown, fallback: boolean) =>
     typeof value === "boolean" ? value : fallback;
+  const { orientation } = saved;
   return {
+    ...(orientation === "horizontal" || orientation === "vertical" ? { orientation } : {}),
     mode: saved.mode === "compact" ? "compact" : "lanes",
     animate: flag(saved.animate, DEFAULT_SETTINGS.animate),
     lanes: flag(saved.lanes, DEFAULT_SETTINGS.lanes),

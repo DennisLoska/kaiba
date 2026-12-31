@@ -1,15 +1,17 @@
 import { Button, cn, Switch } from "@pelen/kit/ui";
+import Columns3 from "lucide-solid/icons/columns-3";
 import LayoutGrid from "lucide-solid/icons/layout-grid";
 import Maximize from "lucide-solid/icons/maximize";
 import Minus from "lucide-solid/icons/minus";
 import Plus from "lucide-solid/icons/plus";
 import RotateCcw from "lucide-solid/icons/rotate-ccw";
+import Rows3 from "lucide-solid/icons/rows-3";
 import Workflow from "lucide-solid/icons/workflow";
 import { For, type JSX, type ParentProps, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { NODE_STATUSES, type NodeStatus } from "../../shared/contracts.ts";
 import { STATUS_LOOKS } from "../inspector/looks.tsx";
-import type { LayoutMode } from "./layout.ts";
+import type { LayoutMode, Orientation } from "./layout.ts";
 import type { CanvasSettings } from "./storage.ts";
 
 /** The wave of an issue. Every other node, and an issue without one, has none. */
@@ -18,6 +20,8 @@ export type WaveFilter = number | "none";
 export interface SettingsPanelProps {
   open: boolean;
   settings: CanvasSettings;
+  /** The one that shows, also when the user chose none. */
+  orientation: Orientation;
   onChange: (change: Partial<CanvasSettings>) => void;
   /** The system asks for less motion, which this page cannot overrule. */
   reducedMotion: boolean;
@@ -36,9 +40,19 @@ export interface SettingsPanelProps {
   onReset: () => void;
 }
 
-const MODES: { mode: LayoutMode; label: string; icon: typeof Workflow }[] = [
-  { mode: "lanes", label: "Phase / wave", icon: Workflow },
-  { mode: "compact", label: "Compact", icon: LayoutGrid },
+interface Option<T> {
+  value: T;
+  label: string;
+  icon: typeof Workflow;
+}
+const MODES: Option<LayoutMode>[] = [
+  { value: "lanes", label: "Phase / wave", icon: Workflow },
+  { value: "compact", label: "Compact", icon: LayoutGrid },
+];
+/** The icons show the lanes: columns side by side, or rows from top to bottom. */
+const ORIENTATIONS: Option<Orientation>[] = [
+  { value: "horizontal", label: "Horizontal", icon: Columns3 },
+  { value: "vertical", label: "Vertical", icon: Rows3 },
 ];
 
 export function SettingsPanel(props: SettingsPanelProps) {
@@ -52,25 +66,18 @@ export function SettingsPanel(props: SettingsPanelProps) {
       class="canvas-settings pelen-scrollbar z-20 space-y-5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
     >
       <Group title="Layout">
-        <div
-          class="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
-          role="group"
-          aria-label="Layout"
-        >
-          <For each={MODES}>
-            {({ mode, label, icon }) => (
-              <button
-                type="button"
-                aria-pressed={props.settings.mode === mode}
-                onClick={() => props.onChange({ mode })}
-                class="press inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm max-md:h-11"
-              >
-                <Dynamic component={icon} class="size-3.5" aria-hidden="true" />
-                {label}
-              </button>
-            )}
-          </For>
-        </div>
+        <Segmented
+          label="Layout"
+          options={MODES}
+          value={props.settings.mode}
+          onChange={(mode) => props.onChange({ mode })}
+        />
+        <Segmented
+          label="Orientation"
+          options={ORIENTATIONS}
+          value={props.orientation}
+          onChange={(orientation) => props.onChange({ orientation })}
+        />
         <div class="space-y-2.5 pt-1 text-sm max-md:space-y-0">
           <Switch
             label="Lanes for phases and waves"
@@ -222,6 +229,36 @@ export function ZoomButtons(props: {
       <button type="button" class={button} aria-label="Zoom in" onClick={() => props.onZoom(0.3)}>
         <Plus class="size-3.5" aria-hidden="true" />
       </button>
+    </div>
+  );
+}
+
+/** One of a few, all in sight. */
+function Segmented<T extends string>(props: {
+  label: string;
+  options: readonly Option<T>[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div
+      class="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
+      role="group"
+      aria-label={props.label}
+    >
+      <For each={props.options}>
+        {({ value, label, icon }) => (
+          <button
+            type="button"
+            aria-pressed={props.value === value}
+            onClick={() => props.onChange(value)}
+            class="press inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm max-md:h-11"
+          >
+            <Dynamic component={icon} class="size-3.5" aria-hidden="true" />
+            {label}
+          </button>
+        )}
+      </For>
     </div>
   );
 }

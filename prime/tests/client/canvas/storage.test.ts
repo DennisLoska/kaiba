@@ -22,7 +22,9 @@ test("positions survive a reload, separately per epic and layout", () => {
   const store = memory();
   const placements = {
     "lanes-right": { "issue:43": { x: 1.5, y: -2 } },
+    "lanes-rows": { "issue:43": { x: 7, y: 8 } },
     "compact-down": { "issue:44": { x: 3, y: 4 } },
+    "compact-rows": { "issue:44": { x: 5, y: 6 } },
   };
   savePlacements(store, "example-app-42", placements);
   expect(loadPlacements(store, "example-app-42")).toEqual(placements);
@@ -78,6 +80,14 @@ test("settings survive a reload, and unknown values become the default", () => {
   const settings = { mode: "compact", animate: false, lanes: false } as const;
   saveSettings(store, settings);
   expect(loadSettings(store)).toEqual(settings);
+  // Without a choice the page decides, so none is stored along with another setting.
+  expect(loadSettings(store).orientation).toBeUndefined();
+  for (const orientation of ["horizontal", "vertical"] as const) {
+    saveSettings(store, { ...settings, orientation });
+    expect(loadSettings(store)).toEqual({ ...settings, orientation });
+  }
+  const askew = memory({ "prime:canvas:settings": '{"orientation":"diagonal"}' });
+  expect(loadSettings(askew)).toEqual(DEFAULT_SETTINGS);
   const odd = memory({ "prime:canvas:settings": '{"mode":"spiral","animate":"no"}' });
   expect(loadSettings(odd)).toEqual(DEFAULT_SETTINGS);
 });

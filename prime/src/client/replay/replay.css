@@ -1,40 +1,101 @@
+/*
+ * Three rows: what happens, where in the history, and the controls. The column may get narrower than
+ * its content. Without that a long summary would widen the dock beyond the window.
+ */
 .replay-dock {
   container-type: inline-size;
   display: grid;
-  gap: 0.5rem;
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.375rem;
   padding: 0.625rem 0.75rem;
 }
 
+/* Both sides are equally wide, so the buttons are in the middle of the dock. */
 .replay-controls {
   display: grid;
-  grid-template: "buttons track position speeds" / auto minmax(0, 1fr) auto auto;
+  grid-template: "moment buttons speeds" / minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.375rem 0.75rem;
 }
 
+.replay-moment {
+  display: flex;
+  grid-area: moment;
+  align-items: baseline;
+  gap: 0.625rem;
+}
 .replay-buttons {
   grid-area: buttons;
-}
-.replay-track {
-  grid-area: track;
-}
-.replay-position {
-  white-space: nowrap;
-  grid-area: position;
+  justify-self: center;
+  gap: 0.25rem;
 }
 .replay-speeds {
   grid-area: speeds;
+  justify-self: end;
+}
+.replay-speed {
+  width: 2.25rem;
 }
 
+/* Every rem counts on a phone. */
+@media (width < 48rem) {
+  .replay-dock {
+    padding-inline: 0.5rem;
+  }
+}
+
+/* A phone, or a narrow window with a panel open. */
 @container (width < 32rem) {
-  .replay-time {
+  .replay-controls {
+    column-gap: 0.25rem;
+  }
+  .replay-moment {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+  .replay-day {
     display: none;
   }
+  .replay-buttons {
+    gap: 0;
+  }
+  .replay-speeds {
+    width: 100%;
+    max-width: 9.25rem;
+    padding: 1px;
+  }
+  .replay-speed {
+    width: auto;
+    min-width: 0;
+    flex: 1 1 0;
+    padding: 0;
+    font-size: 0.6875rem;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+}
+
+/* Smaller buttons leave each speed the 24 px that a finger needs. With a mouse they are small enough. */
+@media (width < 48rem) {
+  @container (width < 22rem) {
+    .replay-buttons > button {
+      width: 2.5rem;
+      height: 2.5rem;
+    }
+  }
+}
+
+/*
+ * A window below 358 px, like that of the smallest phones and of a folded one, has no room for all of
+ * it side by side. There the buttons get a line of their own, still in the middle.
+ */
+@container (width < 20.25rem) {
   .replay-controls {
     grid-template:
-      "track track track"
-      "buttons position speeds" / auto minmax(0, 1fr) auto;
-    gap: 0.25rem 0.375rem;
+      "buttons buttons"
+      "moment speeds" / minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 
@@ -44,12 +105,18 @@
 
   display: block;
   width: 100%;
-  height: 2.25rem;
+  height: 1.75rem;
   margin: 0;
   appearance: none;
   background: none;
   border-radius: 0.375rem;
   touch-action: none;
+}
+
+@media (width < 48rem) {
+  .replay-range {
+    height: 2.25rem;
+  }
 }
 
 /* The thumb shows the focus. A ring around the whole field looks like a text box. */

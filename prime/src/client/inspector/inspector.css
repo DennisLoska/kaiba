@@ -21,8 +21,29 @@
   .inspector {
     inset: auto 0.5rem calc(var(--dock-height, 0px) + 0.5rem);
     width: auto;
-    height: 46%;
+    /* A short screen shows less of the canvas, but always a few lines of what was chosen. */
+    height: min(max(46%, 16.5rem), 100% - var(--dock-height, 0px) - 1rem);
     translate: 0 calc(100% + 1.5rem);
+  }
+}
+
+.inspector-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.inspector-full-title {
+  display: none;
+}
+
+/* A short phone has one line for the title, and all of it is in the overview. */
+@media (width < 48rem) and (height < 45rem) {
+  .inspector-title {
+    -webkit-line-clamp: 1;
+  }
+  .inspector-full-title {
+    display: block;
   }
 }
 
@@ -49,4 +70,32 @@
   gap: 0.375rem 0.75rem;
   font-size: 0.8125rem;
   line-height: 1.25rem;
+}
+
+/* The gap has room for the line of the replay, so that one never moves an event. */
+.event-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.875rem;
+}
+
+/* In the middle of the gap above its event. */
+.replay-divider {
+  position: absolute;
+  z-index: 1;
+  top: calc(-0.4375rem - 1px);
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  translate: 0 -50%;
+}
+.replay-divider::before,
+.replay-divider::after {
+  height: 1px;
+  flex: 1;
+  background: var(--muted-foreground);
+  content: "";
+  opacity: 0.6;
 }
