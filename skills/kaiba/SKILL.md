@@ -137,7 +137,7 @@ These five steps bind every epic, whether it comes from `oneshot` or was started
    ```
 
    - **Running:** give the user the live URL, `http://127.0.0.1:${KAIBA_PORT:-3030}` with the port filled in, so they can watch the epic.
-   - **Not running, interactive:** ask the user whether to start it now or to continue headless. Start it only after a yes: `systemctl --user start kaiba.service` when that user unit is installed, otherwise `bun run start` (after `bun install && bun run build`) or `scripts/deploy-local.sh` from `kaiba/` in a checkout of the harness repository. Then check again.
+   - **Not running, interactive:** ask the user whether to start it now or to continue headless. Start it only after a yes: `systemctl --user start kaiba.service` when that user unit is installed, otherwise `bun run start` (after `bun install && bun run build`) or `scripts/deploy-local.sh` from `kaiba/` in a checkout of the harness repository. Without Tailscale, that script needs `KAIBA_TAILNET_HOST= KAIBA_TAILNET_IP=` in front of it. Then check again.
    - **Not running, `auto-approve: true`:** start it only when the user authorized local service starts. Otherwise note once that Kaiba mission control is offline and continue.
 
    Headless loses nothing while `epic-gate` is installed: it still records the full history on disk, and mission control can replay it later.

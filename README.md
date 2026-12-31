@@ -64,10 +64,14 @@ Follow your epics live in the browser. This needs [Bun](https://bun.sh) 1.3 or n
 cd kaiba && bun install && bun run build && bun run start
 ```
 
-Then open <http://127.0.0.1:3030>. To keep it running in the background instead, install it as a systemd user service. If Tailscale is running, this also offers it to your own tailnet over HTTPS:
+Then open <http://127.0.0.1:3030>. To keep it running in the background instead, install it as a systemd user service:
 
 ```bash
+# With Tailscale running: also offers it to your own tailnet over HTTPS
 ./kaiba/scripts/deploy-local.sh
+
+# Without Tailscale: only on this machine
+KAIBA_TAILNET_HOST= KAIBA_TAILNET_IP= ./kaiba/scripts/deploy-local.sh
 ```
 
 Without mission control, epics run just the same. Their history stays on disk, so you can start it later and replay them.
@@ -226,7 +230,7 @@ bun install
 bun run build:e2e && bun run dev:fixture   # http://127.0.0.1:3030
 ```
 
-The systemd service from `kaiba/scripts/deploy-local.sh` only listens on this machine. When Tailscale is running, the script also offers it to your own tailnet over HTTPS, and never to the public internet.
+The systemd service from `kaiba/scripts/deploy-local.sh` only listens on this machine. The script also offers it to your own tailnet over HTTPS, and never to the public internet. It stops when Tailscale is not running, unless you set `KAIBA_TAILNET_HOST` and `KAIBA_TAILNET_IP` to nothing, as [above](#2-start-mission-control-optional).
 
 ## Risk Tiers
 
