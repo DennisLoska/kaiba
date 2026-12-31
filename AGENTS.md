@@ -60,9 +60,9 @@ Walk each role's rungs in ladder order (`primary -> fallback -> last-resort`; op
 - **Soft cap & reserve:** once a pool's `soft_cap_counts` reaches its `soft-cap`, only `reserve` roles may use it this run.
 - **Seat distinctness (council):** pairwise-distinct active models; demotion may cross families, never onto an active model.
 
-- **Council availability (all runs):** Apply Risk Tiers seating, try configured seats/fallbacks, keep active models distinct. Self-review is allowed; authorship never affects eligibility or captaincy. Record `council_member: <seat> <provider/model> status=<reviewed|skipped> reason=<reason> head=<sha>` and `captain: <seat> <provider>/<model> head=<sha>` (first healthy A->B->C). One reviewer can PASS with real final `reviewer_vote: PASS reviewer=<provider/model> head=<sha>`, zero unresolved accepted findings, green actual checks (regardless of provider count, inside/outside oneshot). Sole reviewer is captain; rulings are fresh.
-- Zero reviewers records `council_verdict: SKIPPED round=<n> mode=unavailable head=<sha>`, never PASS, with configured attempts/skips and reasons; skipped review + green actual checks + matching local/remote HEAD permits merge. No no-tests waiver for single/unavailable. Existing FAIL votes and unresolved accepted findings block until resolved by captain; availability cannot erase them.
-- Single verdict: `council_verdict: PASS|FAIL round=<n> mode=single reviewer=<provider/model> head=<sha>`. Provider counts/audits are not gates. `## Single-provider review` rows are recovery candidates when one provider is reachable under quota/privacy/effort/distinct checks.
+- **Council availability (all runs):** A rate-limited or exhausted council member NEVER blocks the council. Skip it at once, use an eligible fallback, continue with a single reviewer, or record `SKIPPED`; never wait for a quota reset. Apply Risk Tiers seating. Self-review is allowed; authorship never affects eligibility or captaincy. Record `council_member: <seat> <provider/model> status=<reviewed|skipped> reason=<reason> head=<sha>` and `captain: <seat> <provider>/<model> head=<sha>` (first healthy A->B->C). One reviewer can PASS with real final `reviewer_vote: PASS reviewer=<provider/model> head=<sha>`, zero unresolved accepted findings, green actual checks. Sole reviewer is captain; rulings are fresh.
+- Zero reviewers records `council_verdict: SKIPPED round=<n> mode=unavailable head=<sha>`, never PASS, with every attempt/skip reason; skipped review + green actual verification + matching local/remote HEAD permits merge. No no-tests waiver for single/unavailable. Existing FAIL votes and unresolved accepted findings block until resolved by captain; availability cannot erase them.
+- Single verdict: `council_verdict: PASS|FAIL round=<n> mode=single reviewer=<provider/model> head=<sha>`. Provider counts/audits are not gates. With one reachable provider, `## Single-provider review` rows are recovery candidates under quota/privacy/effort/distinct checks.
 
 - **Context-scoped effort ceiling:** Only runtime council seats/rulings may use profile-configured `xhigh`; council alone permits above high (max xhigh). Driver, defaults, advisory/design, task-reviewer, fixing, testing stay <= `high`, even with shared contracts. `max`, `ultra`, `ultrathink`, `ultracode` and equivalents are forbidden everywhere. Verify capabilities; models without `xhigh` use explicit `high`. Unsafe defaults need safe options or unreachable rung; skills never switch driver.
 - **Task review:** configured `task-reviewer` ladders/backups at wave/milestone checkpoints (every 2-4 cohesive tasks or vertical-slice/UI/stateful/contract boundaries) without authorship filters; skip unavailable reviews, proceed with green verification.
@@ -76,7 +76,7 @@ Walk each role's rungs in ladder order (`primary -> fallback -> last-resort`; op
     earliest resume: <timestamp>  -> rerun `oneshot` to resume from state
   ```
   Record `earliest_resume` and `soft_cap_counts` in `oneshot-state.md`; on resume re-read ledger without reopening closed rounds. Include a **Budget** block in PR body and final report.
-- **Degraded council:** 2 healthy = nominal (2 configured), degraded (3 configured); 1 = single; 0 = SKIPPED/unavailable. Availability never budget-stops.
+- **Degraded council:** 2 healthy = nominal (2 configured), degraded (3 configured); 1 = single; 0 = SKIPPED/unavailable, never a wait or budget stop.
 - **Rounds:** max 3 council rounds default (round 3 resolves to PASS or stops); `T1`/`T2` use round 1 unless escalated to `T3`. Only explicit exceptional circumstances (critical unresolved correctness/security/data-loss bug) may extend to max 5 rounds.
 - **Action-name aliases:** agent files carry `bash`/`task` and `shell`/`subagent` to enforce denies.
 
@@ -118,7 +118,7 @@ Walk each role's rungs in ladder order (`primary -> fallback -> last-resort`; op
   | `single` | 1 available configured reviewer final PASS, zero unresolved accepted findings, green actual checks; no `no-tests` |
   | `captain` | captain verdict PASS overriding FAIL votes (all FAIL findings deferred/rejected), zero unresolved accepted findings, green tests (no `no-tests`) |
 
-  Captain mode works in any round with >= 2 healthy seats; single keeps its final reviewer vote after rulings. `unavailable` records SKIPPED with zero reviewers and green actual verification, never PASS.
+  Captain mode works in any round with >= 2 healthy seats; single keeps its final reviewer vote after rulings.
 - **Author metadata:** `author_families`/`author_models` list rungs (`implementer*`, `tester`, `patch`, CI/council fixers) producing branch commits recorded in state. Audit only.
 - Reviewers never fix; fresh each round. Fixers follow council Fixer continuity. The same model may author and review. Verify findings in code.
 
