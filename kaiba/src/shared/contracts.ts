@@ -26,12 +26,14 @@ export type {
   SummaryKpi,
   SummaryPr,
   SummaryShowcase,
+  WorldAgents,
   WorldGpu,
   WorldGpuWorkload,
   WorldLease,
   WorldObserved,
   WorldQuota,
   WorldSnapshot,
+  WorldUsageWindow,
 } from "./schemas.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -163,6 +165,10 @@ export type LeaseClass = (typeof LEASE_CLASSES)[number];
 /** Lease classes whose live process usage is also probed directly on the host. */
 export const OBSERVED_CLASSES = ["emulators"] as const;
 export type ObservedClass = (typeof OBSERVED_CLASSES)[number];
+
+/** Providers whose running agents are counted on the host, named as in `PROVIDERS.md`. */
+export const AGENT_PROVIDERS = ["antigravity", "claudeAgent", "codex", "opencode"] as const;
+export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
 
 export interface HealthResponse {
   ok: boolean;

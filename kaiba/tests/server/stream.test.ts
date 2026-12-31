@@ -8,6 +8,7 @@ import type { EpicEvent, WorldSnapshot } from "../../src/shared/contracts.ts";
 import { loadConfig } from "../../server/config.ts";
 import { startServer } from "../../server/main.ts";
 import { createKaibaSystemService } from "../../server/system.ts";
+import { readWorldSnapshot } from "../../server/world.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../fixtures.ts";
 
 const tempDirs: string[] = [];
@@ -263,6 +264,98 @@ describe("SSE /api/stream with Last-Event-ID resume and heartbeat", () => {
         .filter((f) => f.event === "world")
         .map((f) => (JSON.parse(f.data) as WorldSnapshot).postgres);
       expect(worldStates).toEqual(["accepting"]);
+
+      ac.abort();
+      await reader.cancel().catch(() => {});
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("a busy Codex session does not broadcast the world on every poll", async () => {
+    const root = await makeTempDir();
+    const agentWorldDir = join(root, "agent-world");
+    await mkdir(join(agentWorldDir, "registry"), { recursive: true });
+    const codexHome = join(root, ".codex");
+    const sessionDir = join(codexHome, "sessions", "2026", "12", "31");
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(
+      join(codexHome, "PROVIDERS.md"),
+      "## Quota pools\n| codex | codex | * | 5h | - | - |\n",
+    );
+    let now = Date.parse("2026-12-31T18:00:00.000Z");
+    const writeUsage = (usedPercent: number) =>
+      writeFile(
+        join(sessionDir, "rollout-1.jsonl"),
+        JSON.stringify({
+          timestamp: new Date(now).toISOString(),
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            rate_limits: {
+              primary: {
+                used_percent: usedPercent,
+                window_minutes: 300,
+                resets_at: Date.parse("2026-12-31T20:00:00.000Z") / 1000,
+              },
+            },
+          },
+        }),
+      );
+
+    const config = loadConfig({
+      HOME: root,
+      KAIBA_PORT: "0",
+      KAIBA_AGENT_WORLD_DIR: agentWorldDir,
+      KAIBA_DIST_DIR: join(root, "dist-empty"),
+      KAIBA_PROC_DIR: join(root, "no-proc"),
+      KAIBA_DRM_DIR: join(root, "no-drm"),
+    });
+    const server = startServer({
+      config,
+      system: createKaibaSystemService({
+        baseProbe: { sample: async () => MOCK_SYSTEM },
+        drmDir: config.drmDir,
+      }),
+      getWorld: () =>
+        readWorldSnapshot({
+          ...config,
+          now: () => now,
+          checkPostgres: async () => "unknown",
+          readTmpUsage: async () => null,
+        }),
+      heartbeatMs: 100,
+      startIngestor: false,
+    });
+
+    try {
+      await writeUsage(10);
+      const ac = new AbortController();
+      const res = await fetch(`${server.url}/api/stream`, { signal: ac.signal });
+      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+      const parser = createSseParser();
+      const usedPercents = (frames: readonly { event?: string; data: string }[]) =>
+        frames
+          .filter((frame) => frame.event === "world")
+          .map(({ data }) => (JSON.parse(data) as WorldSnapshot).quota[0]?.usage?.[0]?.used_percent);
+
+      const first = await readSseUntil(reader, parser, (frames) =>
+        frames.some((frame) => frame.event === "world"),
+      );
+      expect(usedPercents(first.frames)).toEqual([10]);
+
+      // 59 polls, one per second, while Codex uses more with each of them.
+      for (let poll = 1; poll < 60; poll += 1) {
+        now += 1_000;
+        await writeUsage(10 + poll);
+        await server.ingestor.pollOnce();
+      }
+      now += 1_000;
+      await server.ingestor.pollOnce();
+      const rest = await readSseUntil(reader, parser, (frames) =>
+        frames.some((frame) => frame.event === "world"),
+      );
+      expect(usedPercents(rest.frames)).toEqual([69]);
 
       ac.abort();
       await reader.cancel().catch(() => {});

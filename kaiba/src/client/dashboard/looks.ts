@@ -25,6 +25,7 @@ export const POSTGRES_LOOKS: Record<WorldSnapshot["postgres"], PillLook> = {
 };
 
 export const QUOTA_LOOKS: Record<WorldQuota["state"], PillLook> = {
+  available: { label: "Available", icon: CircleCheck, tint: TINTS.good },
   exhausted: { label: "Exhausted", icon: Timer, tint: TINTS.warn },
   recovered: { label: "Recovered", icon: CircleCheck, tint: TINTS.good },
 };

@@ -9,14 +9,15 @@ import {
   type WorldGpu,
   type WorldLease,
   type WorldObserved,
-  type WorldQuota,
   type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import { leaseFileSchema, parse, worldSnapshotSchema } from "../src/shared/schemas.ts";
+import { readRunningAgents } from "./agents.ts";
 import { DEFAULT_LEASE_CAPACITIES } from "./config.ts";
-import { listDir, regularDirStat, regularFileStat } from "./fs-util.ts";
+import { listDir, normalizeIsoTimestamp, regularDirStat, regularFileStat } from "./fs-util.ts";
 import { gpuSteps, readGpus } from "./gpu.ts";
 import { readObservedUsage } from "./observed.ts";
+import { discoverQuotaLedgerPaths, readQuota } from "./quota.ts";
 
 const SCOPED_CLASSES: readonly string[] = SCOPED_LEASE_CLASSES;
 const UNSCOPED_CLASSES: readonly string[] = LEASE_CLASSES.filter(
@@ -99,30 +100,6 @@ export async function defaultReadTmpUsage(tmpPath = "/tmp"): Promise<WorldSnapsh
   }
 }
 
-/**
- * Discovers `<host-root>/state/quota-ledger.tsv` files across all supported harness roots
- * (OpenCode, Codex, Claude Code, Antigravity standalone + T3 Code Antigravity instances).
- */
-export async function discoverQuotaLedgerPaths(
-  homeDir: string,
-  env: Readonly<Record<string, string | undefined>> = {},
-): Promise<string[]> {
-  const roots = new Set<string>([
-    env.OPENCODE_CONFIG?.trim() || join(homeDir, ".config", "opencode"),
-    env.CODEX_HOME?.trim() || join(homeDir, ".codex"),
-    env.CLAUDE_CONFIG_DIR?.trim() || join(homeDir, ".claude"),
-    env.ANTIGRAVITY_CONFIG?.trim() || join(homeDir, ".gemini", "config"),
-  ]);
-
-  const t3Userdata = env.T3_USERDATA_DIR?.trim() || join(homeDir, ".t3", "userdata");
-  const agyProvidersDir = join(t3Userdata, "providers", "antigravity");
-  for (const entry of await listDir(agyProvidersDir)) {
-    roots.add(join(agyProvidersDir, entry, "config"));
-  }
-
-  return [...roots].sort().map((root) => join(root, "state", "quota-ledger.tsv"));
-}
-
 export async function readWorldSnapshot(options: WorldReaderOptions): Promise<WorldSnapshot> {
   const nowMs = (options.now ?? Date.now)();
   const ts = new Date(nowMs).toISOString();
@@ -133,26 +110,28 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     options.quotaLedgerPaths ??
     (options.homeDir ? await discoverQuotaLedgerPaths(options.homeDir, options.env) : []);
 
-  const [agentWorldResult, emuLeases, tmp, postgres, quota, observed, gpus] = await Promise.all([
-    readAgentWorldLeases(options.leasesDir, ts),
-    options.emuPoolDir ? readEmuPoolLeases(options.emuPoolDir, ts, isPidAlive) : [],
-    options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(options.tmpPath),
-    (options.checkPostgres ?? defaultCheckPostgres)(),
-    readQuotaLedgers(ledgerPaths, ts),
-    options.readObserved
-      ? options.readObserved()
-      : readObservedUsage({ procDir: options.procDir, now: options.now }),
-    options.readGpus
-      ? options.readGpus()
-      : readGpus({
-          gpuDir: options.gpuDir ?? join(options.leasesDir, "..", "gpu"),
-          procDir: options.procDir ?? "/proc",
-          drmDir: options.drmDir ?? "/sys/class/drm",
-          nvidiaSmi: options.nvidiaSmi ?? null,
-          homeDir: options.homeDir,
-          now: options.now,
-        }),
-  ]);
+  const [agentWorldResult, emuLeases, tmp, postgres, quota, observed, gpus, agents] =
+    await Promise.all([
+      readAgentWorldLeases(options.leasesDir, ts),
+      options.emuPoolDir ? readEmuPoolLeases(options.emuPoolDir, ts, isPidAlive) : [],
+      options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(options.tmpPath),
+      (options.checkPostgres ?? defaultCheckPostgres)(),
+      readQuota({ ledgerPaths, nowMs, homeDir: options.homeDir, env: options.env }),
+      options.readObserved
+        ? options.readObserved()
+        : readObservedUsage({ procDir: options.procDir, now: options.now }),
+      options.readGpus
+        ? options.readGpus()
+        : readGpus({
+            gpuDir: options.gpuDir ?? join(options.leasesDir, "..", "gpu"),
+            procDir: options.procDir ?? "/proc",
+            drmDir: options.drmDir ?? "/sys/class/drm",
+            nvidiaSmi: options.nvidiaSmi ?? null,
+            homeDir: options.homeDir,
+            now: options.now,
+          }),
+      readRunningAgents({ procDir: options.procDir, now: options.now }),
+    ]);
 
   const leases = [...agentWorldResult.leases, ...emuLeases].sort(compareLeases);
 
@@ -180,7 +159,17 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     total: capacities[key.split(":", 1)[0] as LeaseClass],
   }));
 
-  return parse(worldSnapshotSchema, { ts, leases, capacity, gpus, tmp, postgres, quota, observed });
+  return parse(worldSnapshotSchema, {
+    ts,
+    leases,
+    capacity,
+    gpus,
+    tmp,
+    postgres,
+    quota,
+    observed,
+    agents,
+  });
 }
 
 function compareLeases(a: WorldLease, b: WorldLease): number {
@@ -312,64 +301,6 @@ async function readEmuPoolLeases(
 function extractEmuOwner(worktree: unknown): string {
   if (typeof worktree !== "string") return "emu-pool";
   return basename(worktree.trim().replace(/[\\/]+$/, "")).trim() || "emu-pool";
-}
-
-async function readQuotaLedgers(paths: readonly string[], nowIso: string): Promise<WorldQuota[]> {
-  const byPool = new Map<string, WorldQuota>();
-
-  for (const filePath of paths) {
-    if (!(await regularFileStat(filePath))) continue;
-    const text = await readFile(filePath, "utf8").catch(() => "");
-
-    for (const rawLine of text.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("#")) continue;
-      const cols = rawLine.split("\t");
-      if (cols.length < 4) continue;
-      const pool = cols[0]?.trim() ?? "";
-      const provider = cols[1]?.trim() ?? "";
-      if (!pool || !provider) continue;
-      // Skip optional TSV header row.
-      if (pool === "pool" && provider === "provider") continue;
-
-      const exhaustedAt = normalizeIsoTimestamp(cols[2]?.trim());
-      const retryAfter = normalizeIsoTimestamp(cols[3]?.trim());
-      if (exhaustedAt === null || retryAfter === null) continue;
-
-      // Format: pool, provider, exhausted_at, retry_after, source_role, note (or 5-col without role).
-      const note =
-        cols.length >= 6 ? cols.slice(5).join("\t").trim() : (cols[4]?.trim() ?? "");
-
-      const existing = byPool.get(pool);
-      if (!existing || retryAfter > existing.retry_after) {
-        byPool.set(pool, {
-          pool,
-          provider,
-          exhausted_at: exhaustedAt,
-          retry_after: retryAfter,
-          note,
-          state: retryAfter <= nowIso ? "recovered" : "exhausted",
-        });
-      }
-    }
-  }
-
-  return [...byPool.values()].sort((a, b) => a.pool.localeCompare(b.pool));
-}
-
-function normalizeIsoTimestamp(value: unknown): string | null {
-  if (typeof value !== "string" || value.trim().length === 0) return null;
-  const text = value.trim();
-  // Require an explicit UTC indicator or ISO date-time so bare strings never parse as local dates.
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(text)) {
-    return null;
-  }
-  const ms = Date.parse(text);
-  if (Number.isNaN(ms)) return null;
-  // Verify calendar validity (e.g. reject 2026-02-30).
-  const iso = new Date(ms).toISOString();
-  if (text.endsWith("Z") && iso.slice(0, 10) !== text.slice(0, 10)) return null;
-  return iso;
 }
 
 /** Two snapshots with the same key need no new message. Memory of a GPU moves all the time. */

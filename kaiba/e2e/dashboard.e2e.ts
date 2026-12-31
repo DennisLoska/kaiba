@@ -57,7 +57,14 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
   await expect(world(page).getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
   await expect(world(page).getByTestId("postgres")).toContainText("Accepting");
   await expect(page.locator('[data-quota="example-large"]')).toContainText(/Exhausted.*Back in 4h/s);
+  await expect(page.locator('[data-quota="example-large"]')).toContainText("Usage not reported");
   await expect(page.locator('[data-quota="example-small"]')).toContainText("Recovered");
+  const steady = page.locator('[data-quota="example-steady"]');
+  await expect(steady).toContainText(/Available.*5h limit: 42% used.*7d limit: 64% used/s);
+  await expect(steady).not.toContainText("Back");
+  await expect(page.locator('[data-agent="claudeAgent"]')).toContainText(/Claude Code\s*2/);
+  await expect(page.locator('[data-agent="codex"]')).toContainText("None");
+  await expect(page.locator('[data-agent="opencode"]')).toContainText("Unknown");
   await expectNoOverflow(page);
   await shot(page, testInfo, "dashboard-full");
 });
@@ -211,6 +218,7 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
     postgres: "unknown",
     quota: [],
     observed: [{ class: "emulators", names: null }],
+    agents: body.agents.map(({ provider }) => ({ provider, running: null })),
   }));
   await page.goto("/");
   await expect(world(page).getByTestId("tmp")).toContainText("Unavailable");
@@ -220,7 +228,8 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
   await expect(page.locator('[data-capacity="emulators"]')).toContainText("Unknown");
   await expect(page.locator('[data-observed="emulators"]')).toContainText("Use unknown");
   await expect(world(page)).toContainText("Nobody holds a lease.");
-  await expect(world(page)).toContainText("No pool has run out.");
+  await expect(world(page)).toContainText("No pool is known.");
+  await expect(page.locator('[data-agent="codex"]')).toContainText("Unknown");
   await expect(world(page)).not.toContainText(/\b0\b/);
   await expect(world(page).getByRole("progressbar")).toHaveCount(0);
   await shot(page, testInfo, "dashboard-unknown");

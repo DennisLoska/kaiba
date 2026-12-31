@@ -579,9 +579,12 @@ interface WorldSnapshot {
   gpus: WorldGpu[] | null;
   tmp: { total_bytes: number; used_bytes: number; used_percent: number } | null;
   postgres: "accepting" | "rejecting" | "no-response" | "unknown";
-  quota: { pool: string; provider: string; exhausted_at: string; retry_after: string; note: string;
-           state: "exhausted" | "recovered" }[];
+  quota: { pool: string; provider: string; exhausted_at: string | null; retry_after: string | null;
+           note: string; state: "available" | "exhausted" | "recovered";
+           usage?: { used_percent: number; window_minutes: number; resets_at: string }[] }[];
   observed: { class: "emulators"; names: string[] | null }[];
+  agents: { provider: "antigravity" | "claudeAgent" | "codex" | "opencode";
+            running: number | null }[];
 }
 ```
 
@@ -597,8 +600,17 @@ interface WorldSnapshot {
   the probe is unavailable, `[]` means nothing is running, and non-empty arrays hold sorted, deduplicated
   names (1 to 100 characters each, at most 20).
 - `tmp` is the file system of `/tmp`.
-- `quota` comes from `<host-root>/state/quota-ledger.tsv` of every host. When a pool is in several, the
-  latest `retry_after` wins. An entry is `recovered` from `retry_after` on.
+- `quota` holds every pool of the `<host-root>/PROVIDERS.md` of every host (the rows of `## Quota pools`,
+  and `<provider>/<model>` for a rung that no row matches) and of every
+  `<host-root>/state/quota-ledger.tsv`, sorted by name. The ledger can be a symlink to a file with the
+  same name. When a pool is in several ledgers, the latest `retry_after` wins. An entry is `recovered`
+  from `retry_after` on. One hour later it no longer counts, so a configured pool is `available` and any
+  other pool is left out. A pool that is `available` has no times and an empty `note`.
+- `usage` holds the limits that the provider last reported, for windows that have not reset since. It is
+  left out when nothing is reported. Only Codex reports limits: they are the `rate_limits` of its recent
+  rollouts, read at most once per minute.
+- `agents` counts the agent processes on the host by process name, in that order. An agent and its direct
+  child processes of the same name count once. `running` is `null` when the processes cannot be read.
 - Unavailable readings are `null` or `unknown`, never zero.
 
 ### Stream

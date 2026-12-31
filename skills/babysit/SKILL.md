@@ -20,7 +20,7 @@ Operational playbook for taking one or many PRs, threads, releases and deploymen
 1. **Condition-based termination.** Do not hand back or settle until every target in the Exit Condition Matrix is verified. The only early stop is a hard blocker or an exhausted cap, reported with the failing evidence and the remaining targets. Ending a turn to wait for events is not handing back.
 2. **Honor merge authorization explicitly.** When the user said that PRs must get merged once CI is green ("get it merged", "merge when green", "full auto", "babysit through merge"), merge every PR that passes all gates and never default to keeping it open. Without that, or on "don't merge yet", stop at ready-to-merge and hand back. Permission to merge never covers a release or a deployment: each needs its own.
 3. **Actual same-HEAD green CI.** Every applicable check on the exact remote HEAD SHA passes before a merge, or `make-ci-green`'s strict `BLOCKED_EXTERNAL` local-equivalent gate is met. Never force-merge, bypass branch protection, disable workflows, or use `[skip ci]`.
-4. **Never wait blindly for more than 10 minutes.** A 3-5 minute watchdog detects hung reviewers, dropped delegates, rate limits, conflicts and PRs without CI.
+4. **Never wait blindly for more than 10 minutes.** A 3-5 minute watchdog detects hung reviewers, dropped delegates, rate limits, conflicts and PRs without CI. A rate-limited or exhausted council member NEVER blocks the council. Apply the progression in `council` as soon as the limit shows; the 10 minutes are for silent seats, and nobody waits for a quota reset to finish a review.
 5. **Propagate user constraints verbatim** into every child prompt: model rules, council round caps (default max 3; absolute max 5 only for critical correctness, security or data-loss bugs), and restart boundaries.
 6. **No permission tokens.** Authorization is what the user said. Exclusive work is guarded by a lease or lock with one owner.
 7. **Zero emdash (U+2014)** in PR bodies, comments, commit messages and reports.
@@ -103,7 +103,7 @@ With event wakeups, end the turn after arming the watchdog: queued child events 
 3. **Liveness of child threads** (delegated subagents and council seats follow the Dispatch Adapter in `HARNESS.md` instead, which cancels one that has not started after 45s):
    - **Boot warning (45s without a start):** note it and check again on the next tick.
    - **Boot stall (3m without a start):** it never booted or was dropped. Stop it with the host's tool and relaunch once.
-   - **Zero progress (10m without activity, commit, or running check):** inspect now. For a hung or rate-limited reviewer seat, cancel it and finish on healthy seats per the council availability rules. For a silent completion or failure, collect the PR URL, HEAD SHA or error and move on.
+   - **Zero progress (10m without activity, commit, or running check):** inspect now. For a hung reviewer seat, cancel it and finish on healthy seats per the council availability rules. A rate-limited seat never gets these 10 minutes: cancel and re-seat it on the tick that shows the limit. For a silent completion or failure, collect the PR URL, HEAD SHA or error and move on.
    - A long build or test run that still produces output is progress.
 4. **Zero-CI trap:** before watching a PR, verify that the repo has a workflow that applies to it. If none does, unwatch, rely on verified local checks on the exact HEAD, and proceed.
 5. **PR health, for every open PR:** remote HEAD, `mergeable`, `mergeStateStatus`, check runs, review comments. On GraphQL rate limits, use the REST fallback of the reference.
@@ -163,7 +163,7 @@ A merge from a worktree does **not** update the main checkout or a running servi
 
 ## Anti-Patterns
 
-- **Hung-reviewer deadlock:** waiting more than 10 minutes on a dropped or rate-limited seat.
+- **Hung-reviewer deadlock:** waiting more than 10 minutes on a dropped seat, or at all on a rate-limited one.
 - **Zero-CI or conflict sleepwalk:** watching a PR that has no workflow or cannot merge.
 - **Premature handback:** stopping at "PR opened" when the user asked for merged and deployed.
 - **Worktree deploy illusion:** assuming that a merge updated the live service.

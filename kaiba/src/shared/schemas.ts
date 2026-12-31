@@ -1,5 +1,6 @@
 import {
   type Actor,
+  AGENT_PROVIDERS,
   ASSET_NAME_PATTERN,
   CI_STATES,
   EDGE_KINDS,
@@ -512,14 +513,30 @@ const worldLeaseFields = object({
   source: oneOf(["agent-world", "emu-pool"]),
 });
 
+export type WorldUsageWindow = Infer<typeof worldUsageWindow>;
+const worldUsageWindow = object({
+  used_percent: number,
+  window_minutes: positive,
+  resets_at: time,
+});
+
 export type WorldQuota = Infer<typeof worldQuota>;
 const worldQuota = object({
   pool: string,
   provider: string,
-  exhausted_at: time,
-  retry_after: time,
+  /** Both times are null for a pool that is `available`. */
+  exhausted_at: nullable(time),
+  retry_after: nullable(time),
   note: string,
-  state: oneOf(["exhausted", "recovered"]),
+  state: oneOf(["available", "exhausted", "recovered"]),
+  /** Left out when the provider does not report its limits. */
+  usage: optional(array(worldUsageWindow)),
+});
+
+export type WorldAgents = Infer<typeof worldAgents>;
+const worldAgents = object({
+  provider: oneOf(AGENT_PROVIDERS),
+  running: nullable(count),
 });
 
 export type WorldObserved = Infer<typeof worldObserved>;
@@ -563,4 +580,5 @@ export const worldSnapshotSchema = object({
   postgres: oneOf(["accepting", "rejecting", "no-response", "unknown"]),
   quota: array(worldQuota),
   observed: array(worldObserved),
+  agents: array(worldAgents),
 });

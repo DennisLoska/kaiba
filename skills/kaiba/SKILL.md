@@ -179,6 +179,8 @@ Each child, in its own worktree:
 6. Stops its processes, releases its leases and GPU claims, and writes its handoff with `epic-gate handoff write`.
 7. Only then runs `epic-gate tmp cleanup` for its issue, because the handoff input may live there, and emits `child.finished`.
 
+**A rate-limited or exhausted council member NEVER blocks the council.** The child follows the progression in `council` at once and never waits for a quota reset to finish a review. It hands back the resulting verdict with its `council_member:` reasons, and the coordinator does not hold the wave for a missing seat. A review that ends `SKIPPED` is not a PASS and merges only through Exception 1 of Phase 4.
+
 **A moved HEAD voids the evidence.** For any push after the PR is open, including a rebase, the child repeats the whole sequence in this order: `tmp init` if the workspace is gone, verify, push, emit the new `pr.head_sha` in a `child.checkpoint`, CI green, `pre-council`, a fresh council round, a new handoff, `tmp cleanup`.
 
 **A second PR** starts the sequence again on a fresh branch from the updated default branch. The child announces it with `child.checkpoint` when it hands back the first. Its `pr.opened` carries null for `council`, `ci` and `merge_sha`, which clears the evidence of the first PR, and its handoff lists both PRs.
