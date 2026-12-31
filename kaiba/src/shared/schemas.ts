@@ -420,16 +420,17 @@ export const executiveSummarySchema: Schema<ExecutiveSummary> = (value, path) =>
   }
 };
 
-const leaseOwner = check<string>(
+/** Characters, not UTF-16 units, because epic-gate counts them in Python. */
+const shortText = check<string>(
   "a string of 1 to 100 characters",
-  (value) => typeof value === "string" && value.length >= 1 && value.length <= 100,
+  (value) => typeof value === "string" && value.length >= 1 && [...value].length <= 100,
 );
 const baseLeaseFields = {
   class: oneOf(LEASE_CLASSES),
   /** `<owner>/<repo>` for the two repo classes, otherwise null. */
   scope: nullable(string),
   slot: count,
-  owner: leaseOwner,
+  owner: shortText,
   epic_id: nullable(slug),
 };
 
@@ -457,6 +458,51 @@ const leaseFields = object({
 /** `lease.json` in a directory below `agent-world/leases/`. */
 export type LeaseFile = Infer<typeof leaseFields>;
 export const leaseFileSchema = withLeaseScope(leaseFields);
+
+const pciAddress = matching(
+  "a PCI address like 0000:03:00.0",
+  /^(?:[0-9a-f]{4}|[1-9a-f][0-9a-f]{4,7}):[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$/,
+);
+/** Who has a claim: the owner and the epic together, as for leases. */
+const gpuHolderFields = { owner: shortText, epic_id: nullable(slug) };
+const gpuChangeFields = {
+  ...gpuHolderFields,
+  state: oneOf(["pending", "held"]),
+  reason: oneOf(["no-room", "reconfigure", "wedged"]),
+  note: matching("a string that is not blank", /\S/),
+};
+const baseGpuClaimFields = {
+  v: version,
+  pool: pciAddress,
+  /** The name of a workload. */
+  target: shortText,
+  acquired_at: time,
+  renewed_at: time,
+  expires_at: time,
+};
+
+export type GpuUseClaim = Infer<typeof gpuUseClaim>;
+const gpuUseClaim = object({
+  ...baseGpuClaimFields,
+  ...gpuHolderFields,
+  type: oneOf(["use"]),
+  need_bytes: nullable(count),
+  measured_bytes: nullable(count),
+});
+export type GpuChangeClaim = Infer<typeof gpuChangeClaim>;
+const gpuChangeClaim = object({
+  ...baseGpuClaimFields,
+  ...gpuChangeFields,
+  type: oneOf(["change"]),
+});
+const gpuClaimType = object({ type: oneOf(["use", "change"]) });
+/** A file in `agent-world/gpu/`. */
+export type GpuClaim = GpuUseClaim | GpuChangeClaim;
+export const gpuClaimSchema: Schema<GpuClaim> = (value, path) => {
+  gpuClaimType(value, path);
+  const { type } = value as GpuClaim;
+  (type === "use" ? gpuUseClaim : gpuChangeClaim)(value, path);
+};
 
 export type WorldLease = Infer<typeof worldLeaseFields>;
 const worldLeaseFields = object({
@@ -493,16 +539,32 @@ const worldAgents = object({
   running: nullable(count),
 });
 
-const observedName = check<string>(
-  "a string of 1 to 100 characters",
-  (value) => typeof value === "string" && value.length >= 1 && value.length <= 100,
-);
-
 export type WorldObserved = Infer<typeof worldObserved>;
 const worldObserved = object({
   class: oneOf(OBSERVED_CLASSES),
-  device: nullable(observedName),
-  names: nullable(array(observedName, 20)),
+  names: nullable(array(shortText, 20)),
+});
+
+export type WorldGpuWorkload = Infer<typeof worldGpuWorkload>;
+const worldGpuWorkload = object({
+  name: shortText,
+  /** `null` when not measured, and 0 when not loaded. */
+  bytes: nullable(count),
+  reserved_bytes: count,
+  uses: array(object({ ...gpuHolderFields, changed: nullable(oneOf(["gone", "shrunk"])) })),
+  change: nullable(object(gpuChangeFields)),
+});
+
+export type WorldGpu = Infer<typeof worldGpu>;
+const worldGpu = object({
+  id: pciAddress,
+  name: string,
+  total_bytes: nullable(count),
+  used_bytes: nullable(count),
+  reserved_bytes: count,
+  /** False when the memory of single programs is unknown. */
+  measured: boolean,
+  workloads: array(worldGpuWorkload),
 });
 
 /** Unavailable readings are `null` or `unknown`, never zero. */
@@ -512,6 +574,8 @@ export const worldSnapshotSchema = object({
   leases: array(withLeaseScope(worldLeaseFields)),
   /** `class` is `<class>:<scope>` for a lease class with a scope. */
   capacity: array(object({ class: string, used: count, total: count })),
+  /** `null` when this host cannot be read, and empty without a card. */
+  gpus: nullable(array(worldGpu)),
   tmp: nullable(object({ total_bytes: count, used_bytes: count, used_percent: number })),
   postgres: oneOf(["accepting", "rejecting", "no-response", "unknown"]),
   quota: array(worldQuota),

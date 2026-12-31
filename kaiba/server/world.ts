@@ -6,6 +6,7 @@ import {
   type LeaseClass,
   REPO_PATTERN,
   SCOPED_LEASE_CLASSES,
+  type WorldGpu,
   type WorldLease,
   type WorldObserved,
   type WorldSnapshot,
@@ -14,6 +15,7 @@ import { leaseFileSchema, parse, worldSnapshotSchema } from "../src/shared/schem
 import { readRunningAgents } from "./agents.ts";
 import { DEFAULT_LEASE_CAPACITIES } from "./config.ts";
 import { listDir, normalizeIsoTimestamp, regularDirStat, regularFileStat } from "./fs-util.ts";
+import { gpuSteps, readGpus } from "./gpu.ts";
 import { readObservedUsage } from "./observed.ts";
 import { discoverQuotaLedgerPaths, readQuota } from "./quota.ts";
 
@@ -29,6 +31,8 @@ export type PostgresStatus = WorldSnapshot["postgres"];
 
 export interface WorldReaderOptions {
   readonly leasesDir: string;
+  /** `gpu/` next to `leasesDir` by default. */
+  readonly gpuDir?: string;
   readonly emuPoolDir: string | null;
   readonly capacities?: Readonly<Record<LeaseClass, number>>;
   readonly quotaLedgerPaths?: readonly string[] | null;
@@ -36,12 +40,15 @@ export interface WorldReaderOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly procDir?: string;
   readonly drmDir?: string;
+  /** Without it, NVIDIA cards are not measured. */
+  readonly nvidiaSmi?: string | null;
   readonly tmpPath?: string;
   readonly now?: () => number;
   readonly isPidAlive?: (pid: number) => boolean;
   readonly checkPostgres?: () => Promise<PostgresStatus>;
   readonly readTmpUsage?: () => Promise<WorldSnapshot["tmp"]>;
   readonly readObserved?: () => Promise<WorldObserved[]>;
+  readonly readGpus?: () => Promise<WorldGpu[] | null>;
 }
 
 /** Exit 3, a timeout, a missing program and any other failure are "unknown". */
@@ -103,17 +110,28 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     options.quotaLedgerPaths ??
     (options.homeDir ? await discoverQuotaLedgerPaths(options.homeDir, options.env) : []);
 
-  const [agentWorldResult, emuLeases, tmp, postgres, quota, observed, agents] = await Promise.all([
-    readAgentWorldLeases(options.leasesDir, ts),
-    options.emuPoolDir ? readEmuPoolLeases(options.emuPoolDir, ts, isPidAlive) : [],
-    options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(options.tmpPath),
-    (options.checkPostgres ?? defaultCheckPostgres)(),
-    readQuota({ ledgerPaths, nowMs, homeDir: options.homeDir, env: options.env }),
-    options.readObserved
-      ? options.readObserved()
-      : readObservedUsage({ procDir: options.procDir, drmDir: options.drmDir, now: options.now }),
-    readRunningAgents({ procDir: options.procDir, now: options.now }),
-  ]);
+  const [agentWorldResult, emuLeases, tmp, postgres, quota, observed, gpus, agents] =
+    await Promise.all([
+      readAgentWorldLeases(options.leasesDir, ts),
+      options.emuPoolDir ? readEmuPoolLeases(options.emuPoolDir, ts, isPidAlive) : [],
+      options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(options.tmpPath),
+      (options.checkPostgres ?? defaultCheckPostgres)(),
+      readQuota({ ledgerPaths, nowMs, homeDir: options.homeDir, env: options.env }),
+      options.readObserved
+        ? options.readObserved()
+        : readObservedUsage({ procDir: options.procDir, now: options.now }),
+      options.readGpus
+        ? options.readGpus()
+        : readGpus({
+            gpuDir: options.gpuDir ?? join(options.leasesDir, "..", "gpu"),
+            procDir: options.procDir ?? "/proc",
+            drmDir: options.drmDir ?? "/sys/class/drm",
+            nvidiaSmi: options.nvidiaSmi ?? null,
+            homeDir: options.homeDir,
+            now: options.now,
+          }),
+      readRunningAgents({ procDir: options.procDir, now: options.now }),
+    ]);
 
   const leases = [...agentWorldResult.leases, ...emuLeases].sort(compareLeases);
 
@@ -145,6 +163,7 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     ts,
     leases,
     capacity,
+    gpus,
     tmp,
     postgres,
     quota,
@@ -284,7 +303,12 @@ function extractEmuOwner(worktree: unknown): string {
   return basename(worktree.trim().replace(/[\\/]+$/, "")).trim() || "emu-pool";
 }
 
+/** Two snapshots with the same key need no new message. Memory of a GPU moves all the time. */
 export function worldStateKey(snapshot: WorldSnapshot): string {
-  const { ts: _ts, ...rest } = snapshot;
-  return JSON.stringify(rest);
+  const { ts: _ts, gpus, ...rest } = snapshot;
+  // Every number in `gpus` is in bytes.
+  const rounded = JSON.stringify(gpus, (_, value) =>
+    typeof value === "number" ? gpuSteps(value) : value,
+  );
+  return `${JSON.stringify(rest)}${rounded}`;
 }

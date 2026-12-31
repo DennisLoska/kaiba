@@ -27,7 +27,8 @@ import { api } from "../lib/api.ts";
 import { createLiveQuery, createReconciledList, useLive } from "../lib/live.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { epicPath } from "../lib/route.ts";
-import { PanelGroup } from "../ui.tsx";
+import { PanelGroup, Quiet } from "../ui.tsx";
+import { GpuMemory } from "./GpuMemory.tsx";
 import { POSTGRES_LOOKS, QUOTA_LOOKS } from "./looks.ts";
 import { formatCountdown } from "./time.ts";
 import {
@@ -96,12 +97,10 @@ export function WorldPanel(props: {
         <Match when={world()}>
           {(snapshot) => (
             <div class="divide-y divide-border/70 border-t border-border/70">
-              <Leases
-                leases={snapshot().leases}
-                observed={snapshot().observed}
-                now={serverNow()}
-                epicIds={props.epicIds}
-              />
+              <Leases leases={snapshot().leases} now={serverNow()} epicIds={props.epicIds} />
+              <Group title="GPU memory" aside={snapshot().gpus?.length || undefined}>
+                <GpuMemory gpus={snapshot().gpus} />
+              </Group>
               <Capacity capacity={snapshot().capacity} observed={snapshot().observed} />
               <Agents agents={snapshot().agents} />
               <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
@@ -128,11 +127,8 @@ const Group = (props: ParentProps<{ title: string; aside?: JSX.Element }>) => (
   />
 );
 
-const Quiet = (props: ParentProps) => <p class="text-sm text-muted-foreground">{props.children}</p>;
-
 function Leases(props: {
   leases: readonly WorldLease[];
-  observed: readonly WorldObserved[];
   now: number;
   epicIds: ReadonlySet<string>;
 }) {
@@ -145,14 +141,7 @@ function Leases(props: {
       <Show when={rows().length > 0} fallback={<Quiet>Nobody holds a lease.</Quiet>}>
         <ul class="space-y-2">
           <For each={rows()}>
-            {(row) => (
-              <Lease
-                lease={row.lease}
-                observed={props.observed}
-                now={props.now}
-                epicIds={props.epicIds}
-              />
-            )}
+            {(row) => <Lease lease={row.lease} now={props.now} epicIds={props.epicIds} />}
           </For>
         </ul>
       </Show>
@@ -160,12 +149,7 @@ function Leases(props: {
   );
 }
 
-function Lease(props: {
-  lease: WorldLease;
-  observed: readonly WorldObserved[];
-  now: number;
-  epicIds: ReadonlySet<string>;
-}) {
+function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<string> }) {
   const clock = createMemo(() => leaseClock(props.lease, props.now));
   const left = () => formatCountdown(clock().remainingMs);
   return (
@@ -176,7 +160,7 @@ function Lease(props: {
     >
       <div class="flex items-start justify-between gap-2">
         <p class="min-w-0 text-sm leading-5 font-medium">
-          {classLabel(props.lease.class, props.observed)}
+          {classLabel(props.lease.class)}
           <Show when={props.lease.scope}>
             {(scope) => (
               <span class="block truncate text-xs font-normal text-muted-foreground" title={scope()}>
@@ -248,7 +232,7 @@ const Capacity = (props: {
   return (
     <Group title="Capacity">
       <ul class="space-y-3">
-        <Index each={capacityGauges(props.capacity, props.observed)}>
+        <Index each={capacityGauges(props.capacity)}>
           {(gauge) => <CapacityRow gauge={gauge()} observed={observedByClass().get(gauge().key)} />}
         </Index>
       </ul>

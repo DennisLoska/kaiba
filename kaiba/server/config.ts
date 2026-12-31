@@ -16,6 +16,7 @@ export interface Config extends TailnetAddress {
   readonly agentWorldDir: string;
   readonly registryDir: string;
   readonly leasesDir: string;
+  readonly gpuDir: string;
   readonly dbPath: string;
   readonly assetsDir: string;
   readonly emuPoolDir: string | null;
@@ -24,6 +25,8 @@ export interface Config extends TailnetAddress {
   readonly distDir: string;
   readonly drmDir: string;
   readonly procDir: string;
+  /** The program that measures NVIDIA cards, or null to never run one. */
+  readonly nvidiaSmi: string | null;
   readonly quotaLedgerPaths: readonly string[] | null;
   readonly homeDir: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -38,8 +41,6 @@ export const DEFAULT_POLL_MS = 1_000;
 export const DEFAULT_LEASE_CAPACITIES: Readonly<Record<LeaseClass, number>> = {
   emulators: 3,
   "heavy-tmp-db": 2,
-  "gpu-lmstudio": 1,
-  "gpu-nvidia": 1,
   "repo-release": 1,
   "repo-migration": 1,
 };
@@ -86,6 +87,7 @@ export function loadConfig(env: Env = process.env): Config {
   const agentWorldDir = resolvePath(read("KAIBA_AGENT_WORLD_DIR") ?? read("AGENT_WORLD_DIR"), join(stateBase, "agent-world"));
   const registryDir = resolvePath(read("KAIBA_REGISTRY_DIR"), join(agentWorldDir, "registry"));
   const leasesDir = resolvePath(read("KAIBA_LEASES_DIR"), join(agentWorldDir, "leases"));
+  const gpuDir = resolvePath(read("KAIBA_GPU_DIR"), join(agentWorldDir, "gpu"));
   const dbPath = resolvePath(read("KAIBA_DB_PATH"), join(agentWorldDir, "kaiba", "kaiba.sqlite"));
   const assetsDir = resolvePath(read("KAIBA_ASSETS_DIR"), join(agentWorldDir, "kaiba", "assets"));
   const emuPoolRaw = read("AGENT_WORLD_EMU_POOL_DIR");
@@ -93,6 +95,8 @@ export function loadConfig(env: Env = process.env): Config {
   const distDir = resolvePath(read("KAIBA_DIST_DIR"), resolve(import.meta.dirname, "../dist"));
   const drmDir = resolvePath(read("KAIBA_DRM_DIR"), "/sys/class/drm");
   const procDir = resolvePath(read("KAIBA_PROC_DIR"), "/proc");
+  // With another proc directory, the processes of this machine must not get in.
+  const nvidiaSmi = read("KAIBA_NVIDIA_SMI") ?? (procDir === "/proc" ? "nvidia-smi" : null);
 
   const quotaEnv = env.KAIBA_QUOTA_LEDGERS;
   const quotaLedgerPaths =
@@ -113,6 +117,7 @@ export function loadConfig(env: Env = process.env): Config {
     agentWorldDir,
     registryDir,
     leasesDir,
+    gpuDir,
     dbPath,
     assetsDir,
     emuPoolDir,
@@ -121,6 +126,7 @@ export function loadConfig(env: Env = process.env): Config {
     distDir,
     drmDir,
     procDir,
+    nvidiaSmi,
     quotaLedgerPaths,
     homeDir,
     env,

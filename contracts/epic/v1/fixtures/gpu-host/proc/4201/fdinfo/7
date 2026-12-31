@@ -1,0 +1,9 @@
+drm-driver:	amdgpu
+drm-client-id:	71
+drm-pdev:	0000:02:00.0
+drm-total-gtt:	30000000 KiB
+drm-resident-vram:	131072 KiB
+drm-memory-vram:	1 KiB
+drm-resident-gtt:	22912 MiB
+drm-memory-gtt:	1 KiB
+drm-memory-cpu:	999 MiB

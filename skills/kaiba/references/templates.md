@@ -112,7 +112,7 @@ auto-approve: true
 - **Max 2 PRs.** One is normal. Open a second only after the coordinator has merged the first, from the updated default branch. Announce it when you hand back the first: emit `child.checkpoint` with the reason and the remaining scope. Never open a third: hand back a proposed split.
 - **Never merge, release or deploy.** The coordinator owns that.
 - **No permission tokens.** Do not ask for or wait for one. If a capability is missing, report it as a blocker.
-- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before using a shared emulator, database or GPU, and release it right after.
+- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before using a shared emulator or database, follow `verify` for GPU memory claims, and release both right after.
 - **Order:** verify, commit and push, open the PR, CI green, `epic-gate pre-council` on the pushed SHA, council, handoff.
 - **Events to emit** (examples in section 7 of the command reference). The merge gate and closeout read them:
   - `child.checkpoint` at each milestone. Ten minutes without activity count as a stall.
@@ -125,7 +125,7 @@ auto-approve: true
 ### Verification & Handoff
 - Run <exact commands> on the pushed HEAD and list command, exit code and result in the PR's `## Verification evidence` section.
 - The PR body links `Closes #<num>` and `Part of #<epic>` and has a `## Backlog` section.
-- In this order: stop your processes and release your leases, `epic-gate handoff write`, `epic-gate tmp cleanup`, `child.finished`.
+- In this order: stop your processes and release your leases and GPU claims, `epic-gate handoff write`, `epic-gate tmp cleanup`, `child.finished`.
 - End with: PR URL, head SHA, council verdict, test summary, blockers.
 - Zero emdash (U+2014) anywhere.
 ```

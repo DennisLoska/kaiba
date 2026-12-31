@@ -65,6 +65,7 @@ Every command prints one JSON object. Act on the exit code:
 | Risk appears or clears | `epic-gate hazard emit`, and again with `--resolve` |
 | Child workspace opens or closes | `epic-gate tmp init`, `epic-gate tmp cleanup` |
 | Shared resource used | `epic-gate lease acquire`, `epic-gate lease release` |
+| GPU memory used or changed | `epic-gate gpu status`, `epic-gate gpu use`, `epic-gate gpu change`, `epic-gate gpu release`, by the rules in `verify` |
 | Child asks for council | `epic-gate pre-council` |
 | Child hands back | `epic-gate handoff write` |
 | Coordinator merges | `epic-gate lease acquire repo-release`, then `epic-gate pre-merge` |
@@ -171,11 +172,11 @@ Then pass the approval gate of Coordinator Contract Step 2.
 Each child, in its own worktree:
 
 1. Opens its workspace with `epic-gate tmp init` and exports the printed path as `TMPDIR`. A refusal stops it.
-2. Takes a lease before using a shared resource, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `gpu-lmstudio`, `gpu-nvidia`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`. Acquiring again as the same holder renews the lease, which expires after 30 minutes by default.
+2. Takes a lease before using a shared emulator or database, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`. Acquiring again as the same holder renews the lease, which expires after 30 minutes by default. For shared GPU workloads, follow the GPU memory claim rules in `verify` and release claims right after.
 3. Verifies, commits, and opens the PR with a `## Verification evidence` section and a `## Backlog` section. Emits `pr.opened` with the complete `pr` object, then gets CI green. Council comes after CI, because a CI fix moves HEAD and voids a review.
 4. Runs `epic-gate pre-council` on the exact pushed SHA before any reviewer is dispatched.
 5. Emits `council.started` with `"verdict":null`, which clears the verdict of an earlier round, then `council.finished` with verdict and seats. Without that null, an old PASS would stand next to the new SHA.
-6. Stops its processes, releases its leases, and writes its handoff with `epic-gate handoff write`.
+6. Stops its processes, releases its leases and GPU claims, and writes its handoff with `epic-gate handoff write`.
 7. Only then runs `epic-gate tmp cleanup` for its issue, because the handoff input may live there, and emits `child.finished`.
 
 **A rate-limited or exhausted council member NEVER blocks the council.** The child follows the progression in `council` at once and never waits for a quota reset to finish a review. It hands back the resulting verdict with its `council_member:` reasons, and the coordinator does not hold the wave for a missing seat. A review that ends `SKIPPED` is not a PASS and merges only through Exception 1 of Phase 4.

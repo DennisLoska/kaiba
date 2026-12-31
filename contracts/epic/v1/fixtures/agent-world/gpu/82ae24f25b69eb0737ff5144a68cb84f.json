@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "use",
+  "pool": "0000:01:00.0",
+  "target": "example-voice",
+  "owner": "example-batch",
+  "epic_id": null,
+  "need_bytes": null,
+  "measured_bytes": 4294967296,
+  "acquired_at": "2026-01-05T11:08:00.000Z",
+  "renewed_at": "2026-01-05T11:08:00.000Z",
+  "expires_at": "2026-01-05T11:18:00.000Z"
+}

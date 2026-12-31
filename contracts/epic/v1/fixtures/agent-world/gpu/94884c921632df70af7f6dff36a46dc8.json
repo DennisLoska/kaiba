@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "use",
+  "pool": "0000:02:00.0",
+  "target": "Example-Chat-35B",
+  "owner": "child:44",
+  "epic_id": "example-app-42",
+  "need_bytes": null,
+  "measured_bytes": 24159191040,
+  "acquired_at": "2026-01-05T11:09:00.000Z",
+  "renewed_at": "2026-01-05T11:09:00.000Z",
+  "expires_at": "2026-01-05T11:19:00.000Z"
+}

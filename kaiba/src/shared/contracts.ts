@@ -13,6 +13,9 @@ export type {
   EpicNode,
   EpicState,
   ExecutiveSummary,
+  GpuChangeClaim,
+  GpuClaim,
+  GpuUseClaim,
   Handoff,
   HandoffPr,
   Hazard,
@@ -24,6 +27,8 @@ export type {
   SummaryPr,
   SummaryShowcase,
   WorldAgents,
+  WorldGpu,
+  WorldGpuWorkload,
   WorldLease,
   WorldObserved,
   WorldQuota,
@@ -153,14 +158,12 @@ export const SCOPED_LEASE_CLASSES = ["repo-release", "repo-migration"] as const;
 export const LEASE_CLASSES = [
   "emulators",
   "heavy-tmp-db",
-  "gpu-lmstudio",
-  "gpu-nvidia",
   ...SCOPED_LEASE_CLASSES,
 ] as const;
 export type LeaseClass = (typeof LEASE_CLASSES)[number];
 
 /** Lease classes whose live process usage is also probed directly on the host. */
-export const OBSERVED_CLASSES = ["emulators", "gpu-lmstudio", "gpu-nvidia"] as const;
+export const OBSERVED_CLASSES = ["emulators"] as const;
 export type ObservedClass = (typeof OBSERVED_CLASSES)[number];
 
 /** Providers whose running agents are counted on the host, named as in `PROVIDERS.md`. */

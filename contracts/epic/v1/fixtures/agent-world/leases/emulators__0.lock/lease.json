@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "class": "gpu-lmstudio",
+  "class": "emulators",
   "scope": null,
   "slot": 0,
   "owner": "example-batch",

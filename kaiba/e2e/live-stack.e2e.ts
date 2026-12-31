@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 import type { ExecutiveSummary } from "../src/shared/contracts.ts";
-import { GOLDEN } from "../tests/fixtures.ts";
+import { FIXTURES, GOLDEN } from "../tests/fixtures.ts";
 import { expectNoOverflow } from "./pages.ts";
 import { expect, test as base } from "./problems.ts";
 
@@ -28,21 +28,28 @@ interface Stack {
   work: string;
 }
 
+const GPU_HOST = join(FIXTURES, "gpu-host");
+
 const test = base.extend<{ stack: Stack }>({
   stack: async ({ page }, use) => {
     const root = await mkdtemp(join(tmpdir(), "live-"));
-    const [home, repo, work, drm, proc] = ["home", "repo", "work", "drm", "proc"].map((name) =>
-      join(root, name),
-    ) as [string, string, string, string, string];
+    const [home, repo, work] = ["home", "repo", "work"].map((name) => join(root, name)) as [
+      string,
+      string,
+      string,
+    ];
     let server: ChildProcess | undefined;
     try {
-      for (const directory of [home, repo, work, drm, proc]) await mkdir(directory);
+      for (const directory of [home, repo, work]) await mkdir(directory);
       // Only what both programs need, so no epic, lease or quota of this machine gets into the page.
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         HOME: home,
         TMPDIR: work,
         XDG_STATE_HOME: join(root, "state"),
+        AGENT_WORLD_DRM_DIR: join(GPU_HOST, "drm"),
+        AGENT_WORLD_PROC_DIR: join(GPU_HOST, "proc"),
+        AGENT_WORLD_NVIDIA_SMI: join(GPU_HOST, "nvidia-smi"),
       };
       await run("git", ["init", "--quiet", "--initial-branch=main", repo], { env });
       server = spawn("bun", ["run", "server/main.ts"], {
@@ -52,8 +59,9 @@ const test = base.extend<{ stack: Stack }>({
           KAIBA_PORT: "0",
           KAIBA_POLL_MS: "100",
           KAIBA_DIST_DIR: join(KAIBA, ".verify/dist-e2e"),
-          KAIBA_DRM_DIR: drm,
-          KAIBA_PROC_DIR: proc,
+          KAIBA_DRM_DIR: join(GPU_HOST, "drm"),
+          KAIBA_PROC_DIR: join(GPU_HOST, "proc"),
+          KAIBA_NVIDIA_SMI: join(GPU_HOST, "nvidia-smi"),
           KAIBA_QUOTA_LEDGERS: "",
         },
         stdio: ["ignore", "pipe", "inherit"],
@@ -187,13 +195,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
     await expect(gauge).toContainText("0 / 2 leased, 2 free");
     await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
-    await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
-    await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
-    for (const observedClass of ["emulators", "gpu-lmstudio", "gpu-nvidia"]) {
-      await expect(page.locator(`[data-observed="${observedClass}"]`)).toContainText(
-        "Nothing running",
-      );
-    }
+    await expect(page.locator('[data-observed="emulators"]')).toContainText("Nothing running");
     await expect(page.locator("[data-unleased]")).toHaveCount(0);
     await gate("lease", "acquire", ...lease, "--ttl-min", "10");
     await expect(held).toContainText("child:78");
@@ -212,14 +214,41 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
     await expect(gauge).toContainText("0 / 2 leased, 2 free");
     await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
-    await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
-    await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
-    for (const observedClass of ["emulators", "gpu-lmstudio", "gpu-nvidia"]) {
-      await expect(page.locator(`[data-observed="${observedClass}"]`)).toContainText(
-        "Nothing running",
-      );
-    }
+    await expect(page.locator('[data-observed="emulators"]')).toContainText("Nothing running");
     await expect(page.locator("[data-unleased]")).toHaveCount(0);
+  });
+
+  await test.step("a GPU claim reaches the open page, and release removes it", async () => {
+    const workload = page
+      .locator('[data-gpu="0000:01:00.0"]')
+      .locator('[data-workload="example-render"]');
+    await expect(workload).toContainText("No claim");
+    await gate(
+      "gpu",
+      "use",
+      "--pool",
+      "0000:01:00.0",
+      "--target",
+      "example-render",
+      "--owner",
+      "child:78",
+      "--epic",
+      EPIC,
+    );
+    await expect(workload).toContainText(`child:78 (${EPIC})`);
+    await gate(
+      "gpu",
+      "release",
+      "--pool",
+      "0000:01:00.0",
+      "--target",
+      "example-render",
+      "--owner",
+      "child:78",
+      "--epic",
+      EPIC,
+    );
+    await expect(workload).toContainText("No claim");
   });
 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {

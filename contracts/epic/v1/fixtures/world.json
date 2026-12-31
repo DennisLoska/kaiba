@@ -24,7 +24,7 @@
       "source": "agent-world"
     },
     {
-      "class": "gpu-lmstudio",
+      "class": "emulators",
       "scope": null,
       "slot": 0,
       "owner": "example-batch",
@@ -49,7 +49,7 @@
   "capacity": [
     {
       "class": "emulators",
-      "used": 1,
+      "used": 2,
       "total": 3
     },
     {
@@ -58,19 +58,123 @@
       "total": 2
     },
     {
-      "class": "gpu-lmstudio",
-      "used": 1,
-      "total": 1
-    },
-    {
-      "class": "gpu-nvidia",
-      "used": 0,
-      "total": 1
-    },
-    {
       "class": "repo-release:example/app",
       "used": 1,
       "total": 1
+    }
+  ],
+  "gpus": [
+    {
+      "id": "0000:01:00.0",
+      "name": "Example Dedicated GPU",
+      "total_bytes": 34359738368,
+      "used_bytes": 23622320128,
+      "reserved_bytes": 8589934592,
+      "measured": true,
+      "workloads": [
+        {
+          "name": "example-render",
+          "bytes": 17179869184,
+          "reserved_bytes": 0,
+          "uses": [
+            {
+              "owner": "child:43",
+              "epic_id": "example-app-42",
+              "changed": null
+            },
+            {
+              "owner": "example-batch",
+              "epic_id": null,
+              "changed": null
+            }
+          ],
+          "change": null
+        },
+        {
+          "name": "example-voice",
+          "bytes": 1342177280,
+          "reserved_bytes": 0,
+          "uses": [
+            {
+              "owner": "example-batch",
+              "epic_id": null,
+              "changed": "shrunk"
+            }
+          ],
+          "change": null
+        },
+        {
+          "name": "example-train",
+          "bytes": 0,
+          "reserved_bytes": 8589934592,
+          "uses": [
+            {
+              "owner": "child:45",
+              "epic_id": "example-app-42",
+              "changed": null
+            }
+          ],
+          "change": null
+        }
+      ]
+    },
+    {
+      "id": "0000:02:00.0",
+      "name": "Example Integrated GPU",
+      "total_bytes": 116500987904,
+      "used_bytes": 25769803776,
+      "reserved_bytes": 0,
+      "measured": true,
+      "workloads": [
+        {
+          "name": "Example-Chat-35B",
+          "bytes": 24159191040,
+          "reserved_bytes": 0,
+          "uses": [
+            {
+              "owner": "child:44",
+              "epic_id": "example-app-42",
+              "changed": null
+            }
+          ],
+          "change": {
+            "owner": "coordinator",
+            "epic_id": "example-app-42",
+            "state": "pending",
+            "reason": "reconfigure",
+            "note": "Needs a longer context"
+          }
+        },
+        {
+          "name": "example-browser",
+          "bytes": 536870912,
+          "reserved_bytes": 0,
+          "uses": [],
+          "change": null
+        },
+        {
+          "name": "example-music",
+          "bytes": 0,
+          "reserved_bytes": 0,
+          "uses": [
+            {
+              "owner": "child:46",
+              "epic_id": "example-app-42",
+              "changed": "gone"
+            }
+          ],
+          "change": null
+        }
+      ]
+    },
+    {
+      "id": "0000:03:00.0",
+      "name": "GPU 0000:03:00.0",
+      "total_bytes": 8589934592,
+      "used_bytes": 1073741824,
+      "reserved_bytes": 0,
+      "measured": true,
+      "workloads": []
     }
   ],
   "tmp": {
@@ -120,21 +224,8 @@
   "observed": [
     {
       "class": "emulators",
-      "device": null,
       "names": [
         "example-avd"
-      ]
-    },
-    {
-      "class": "gpu-lmstudio",
-      "device": "Example AMD GPU",
-      "names": []
-    },
-    {
-      "class": "gpu-nvidia",
-      "device": "Example NVIDIA GPU",
-      "names": [
-        "example-render"
       ]
     }
   ],

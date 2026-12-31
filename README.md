@@ -179,10 +179,12 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 | --- | --- |
 | [`kaiba`](skills/kaiba/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
-| `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages leases on shared resources |
+| `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims |
 | [Mission control](#kaiba-mission-control) | A read-only web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, and the executive summary |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
+
+A GPU memory claim says that an agent is using what a program has loaded on a graphics card. Many agents can use it at once. Unloading or restarting it needs a claim of its own, which waits until nobody uses it any more. The memory is measured per program. Claims coordinate agents that cooperate and are not a security boundary: they do not stop a program that never asks.
 
 Copy a prompt for either one from [Get started](#3-paste-a-prompt). The files, commands and API are specified in the [epic contract](contracts/epic/v1/README.md).
 
@@ -201,7 +203,7 @@ The read-only web app for epics. It follows the files that `epic-gate` writes an
 
 | View | What it shows |
 | --- | --- |
-| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, leased capacity and live observed GPU/emulator use, `/tmp`, Postgres and model quota |
+| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, leased capacity, measured GPU memory and claims, observed emulators, `/tmp`, Postgres and model quota |
 | [**Resources**](docs/assets/kaiba-resources.png) | The hardware of the host, live: CPU, memory, every GPU and storage. The header of every page has the short version, on wide screens |
 | [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
