@@ -6,7 +6,7 @@ Issue #140, risk tier T3: this page can message and stop live agents.
 
 ## Chosen approaches
 
-- **Default session:** ranked by how well it fits the node, then by state and age. The issue says "newest running session", but a reviewer in the same worktree is often newer than the agent of the node, and the message would go to the reviewer. Between sessions that fit equally well, the newest running one wins.
+- **Default session:** a running session wins over a free one, and among the running ones the agent of the node wins over the newest. The issue says "newest running session", but a reviewer in the same worktree is often newer than the agent of the node, and the message would go to the reviewer. Between sessions that fit equally well, the newest one wins.
 - **Stopping a turn:** Kaiba starts each CLI in its own process group and signals that group, so the tools of the turn end, too. A signal to the direct child alone can leave the agent running behind a wrapper.
 - **Taking a message back:** possible while it waits, through the same route. Otherwise a message that the user regrets could still arrive up to 12 hours later.
 - **Images:** the text is rewritten before it is rendered. The kit has no option for it, and an image would be a request to another host.
