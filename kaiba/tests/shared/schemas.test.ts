@@ -283,6 +283,14 @@ test("worldSnapshotSchema validates gpus, nullability, enums, and non-negative b
   };
   parse(worldSnapshotSchema, { ...base, gpus: [sampleGpu] });
 
+  const [workload] = sampleGpu.workloads;
+  for (const note of ["", " \n"]) {
+    const workloads = [{ ...workload, change: { ...workload?.change, note } }];
+    expect(() => parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, workloads }] })).toThrow(
+      "gpus[0].workloads[0].change.note: ",
+    );
+  }
+
   expect(() =>
     parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, total_bytes: -1 }] }),
   ).toThrow("gpus[0].total_bytes: ");

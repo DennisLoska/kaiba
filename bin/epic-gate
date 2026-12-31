@@ -847,6 +847,12 @@ def gpu_claim_rule(claim_type: str, own_fields: dict[str, Rule]) -> Rule:
     })
 
 
+# A byte order mark is white space in JavaScript, so Kaiba would not accept a note of only that.
+NOTE = pred(
+    "expected a string that is not blank",
+    lambda v: is_text(v) and bool(v.replace("\ufeff", "").strip()),
+)
+
 GPU_CLAIM_RULES = {
     "use": gpu_claim_rule("use", {
         "need_bytes": nullable(NONNEG_INT),
@@ -855,7 +861,7 @@ GPU_CLAIM_RULES = {
     "change": gpu_claim_rule("change", {
         "state": one_of(*CLAIM_STATES),
         "reason": one_of(*CHANGE_REASONS),
-        "note": TEXT,
+        "note": NOTE,
     }),
 }
 
@@ -2153,9 +2159,10 @@ def workload_name(argv: list[str], cwd: Optional[str]) -> str:
             break
     model = re.sub(r"\.gguf\Z", "", model, flags=re.IGNORECASE)
 
-    folder = re.sub(r" \(deleted\)\Z", "", cwd or "")
+    folder = re.sub(r" \(deleted\)\Z", "", cwd or "").rstrip("/")
     home = os.path.expanduser("~")
-    if folder in (home, os.path.realpath(home)) or os.path.dirname(folder) in ("/home", "/Users"):
+    homes = [path.rstrip("/") for path in (home, os.path.realpath(home))]
+    if folder in homes or os.path.dirname(folder) in ("/home", "/Users"):
         folder = ""  # a home directory would name the workload after a person
 
     # Some programs rewrite argv into one string. Only its first word is the program.
@@ -3075,12 +3082,13 @@ def format_holders(claims: list[dict[str, Any]]) -> str:
     )
 
 
-def resolve_pool(text: str, cards: list[dict[str, Any]], claims: list[dict[str, Any]]) -> str:
-    """Find the one card that --pool means, by PCI address or a part of its name."""
-    names = {claim["pool"]: f"GPU {claim['pool']}" for claim in claims}
-    names.update((card["id"], card["name"]) for card in cards)
+def resolve_pool(
+    text: str, cards: list[dict[str, Any]], claims: list[dict[str, Any]], now_dt: dt.datetime
+) -> str:
+    """Find the one card that --pool means: any by PCI address, a shown one by a part of its name."""
+    names = {row["id"]: row["name"] for row in gpu_view(cards, claims, now_dt)}
     card_id = gpu_id(text)
-    if card_id in names:
+    if card_id is not None and (card_id in names or any(c["id"] == card_id for c in cards)):
         return card_id
     wanted = text.strip().lower()
     found = [key for key, name in names.items() if wanted and wanted in name.lower()]
@@ -3105,7 +3113,7 @@ class GpuTurn:
         self.cards = cards
         self.claims = claims
         self.now_dt = now_dt
-        self.pool = resolve_pool(args.pool, cards, claims)
+        self.pool = resolve_pool(args.pool, cards, claims, now_dt)
         self.card = next((c for c in cards if c["id"] == self.pool), new_gpu_card(self.pool))
         self.loaded = workload_bytes(self.card, args.target)
         here = [c for c in claims if (c["pool"], c["target"]) == (self.pool, args.target)]
@@ -3309,7 +3317,7 @@ def cmd_gpu_use(args: argparse.Namespace) -> NoReturn:
 
 
 def cmd_gpu_change(args: argparse.Namespace) -> NoReturn:
-    if not args.note.strip():
+    if not passes(NOTE, args.note):
         raise GateError("--note must say what will be changed and why")
     with gpu_turn(args) as turn:
         mine = turn.my_change

@@ -1979,6 +1979,53 @@ use("new", "a", "--need", "1GiB", pool=S, code=6)
 use("new", "a", "--need", "0", pool=S)
 assert card(S)["measured"] is True and card(S)["total_bytes"] is None
 
+case("pool-names")
+for name in ("vram_total", "vram_used", "gtt_total", "gtt_used"):
+    (host / f"drm/card2/device/mem_info_{name}").unlink()
+(host / "drm/card2/device/product_name").write_text("Example Dedicated Extra\n")
+assert S not in [g["id"] for g in gate("gpu", "status")["gpus"]], "nothing is on it"
+assert use("example-render", "a", pool="dedicated")["claim"]["pool"] == D, "a hidden card is no match"
+use("new", "a", "--need", "0", pool="extra", code=2)
+for text in ("example", "nope"):
+    listing = use("new", "a", "--need", "0", pool=text, code=2)["error"].split("GPUs of this host")[1]
+    assert D in listing and I in listing and S not in listing, listing
+# Its address finds it, and with a claim it is shown and has a name like any other.
+use("new", "a", "--need", "0", pool=S)
+assert S in use("new", "a", "--need", "0", pool="dedicated", code=2)["error"]
+assert use("new", "a", pool="extra")["claim"]["pool"] == S
+
+case("home")
+# kaiba/tests/server/gpu.test.ts has the same table.
+real_home = os.environ["HOME"]
+for folder, home, name in (
+    ("/srv/example-user", "/srv/example-user/", "app"),
+    ("/srv/example-user/", "/srv/example-user", "app"),
+    ("/srv/example-user//", "/srv/example-user//", "app"),
+    ("/srv/example-user/ (deleted)", "/srv/example-user", "app"),
+    ("/home/example/", "/srv/example-user", "app"),
+    ("/home/", "/srv/example-user", "home"),
+    ("/srv/example-render/", "/srv/example-user/", "example-render"),
+    ("/srv/example-render", "/", "example-render"),
+    ("/", "/srv/example-user", "app"),
+    ("/", "/", "app"),
+):
+    os.environ["HOME"] = home
+    got = mod.workload_name(["/usr/bin/app"], folder)
+    assert got == name, (folder, home, got)
+os.environ["HOME"] = real_home
+
+case("notes")
+for note in ("", " \t\n", "\ufeff"):
+    gate("gpu", "change", "--pool", D, "--target", "example-render", "--owner", "a",
+         "--reason", "wedged", "--note", note, code=2)
+assert not claim_files()
+change("example-render", "a")
+path = claim_files()[0]
+doc = json.loads(path.read_text())
+for note, valid in (("", 0), (" \t\n", 0), (None, 0), (" x\n", 1)):
+    path.write_text(json.dumps({**doc, "note": note}))
+    assert len(gate("gpu", "status")["claims"]) == valid, repr(note)
+
 case("sizes")
 for text, size in (("0", 0), ("21474836480", 20 * GIB), ("20GiB", 20 * GIB), ("1.5GiB", 3 * GIB // 2), ("512MiB", 512 * MIB)):
     assert mod.parse_size(text) == size, text

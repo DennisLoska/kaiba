@@ -96,7 +96,7 @@ One file per claim in `agent-world/gpu/`, written atomically under the host-wide
 
 ### `epic-gate gpu`
 
-`--pool` takes the ID of a card, or a part of its name that only one card has (any case). An unknown or ambiguous one exits with 2 and lists the cards. When a card is missing because it could not be measured, a live claim's pool ID still works.
+`--pool` takes the ID of a card, or a part of its name that only one card has (any case). Only cards that `gpu status` shows are found by name, but an ID finds every measured card. An unknown or ambiguous one exits with 2 and lists the shown cards. When a card is missing because it could not be measured, a live claim's pool ID still works.
 
 | Command | |
 | --- | --- |
@@ -166,7 +166,7 @@ interface WorldGpu {
 
 - `gpus` is null when neither the DRM directory nor `nvidia-smi` can be read, and `[]` when there is no card.
 - Cards sort by ID. `uses` sort by owner, then epic. A live claim on a card that is not listed adds the card with name `GPU <id>`, null values and `measured: false`.
-- Claims are read on every tick, the measurement at most every 5 seconds. While a new measurement runs, the last one is served. A claim that was made or renewed after the measurement is never `changed`, because the measurement is older than what it would be compared with.
+- Claims are read on every tick, the measurement at most every 5 seconds. While a new measurement runs, the last one is served if it is younger than 30 seconds. If it is older, or from the future because the clock was set back, readers wait for the new one, and when that fails they get what a failed first measurement gives, never the old one. A claim that was made or renewed after the measurement is never `changed`, because the measurement is older than what it would be compared with.
 - `worldStateKey` rounds every byte value in `gpus` to 256 MiB, so small movements do not push a snapshot to every client. The snapshot itself has exact values.
 - `capacity` has no GPU rows, and `observed` only has `emulators`, without `device`.
 

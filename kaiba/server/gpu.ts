@@ -19,6 +19,8 @@ import {
 export { type GpuOptions, measureGpus, workloadName } from "./gpu-measure.ts";
 
 const MEASUREMENT_TTL_MS = 5_000;
+/** From this age on, a measurement is not shown as the current one any more. */
+const MEASUREMENT_MAX_AGE_MS = 30_000;
 /** Smaller workloads are not worth a row, and smaller movements are not worth a message. */
 const STEP_BYTES = 256 * 1024 ** 2;
 
@@ -171,14 +173,19 @@ const sameHost = (a: GpuOptions, b: GpuOptions) =>
   a.homeDir === b.homeDir &&
   a.exec === b.exec;
 
-/** Measures at most every 5 seconds. Only the first call waits for it, later ones get the last result. */
+/**
+ * Measures at most every 5 seconds, and once at a time. While it measures, callers get the last result
+ * if that is younger than 30 seconds. Otherwise they wait, as after a time in which nobody asked.
+ */
 async function latestMeasurement(options: GpuOptions): Promise<GpuMeasurement> {
   if (!meter || !sameHost(meter.options, options)) meter = { options, last: null, running: null };
   const current = meter;
   const { last } = current;
 
-  const age = (options.now ?? Date.now)() - (last?.at ?? 0);
-  if (last && age >= 0 && age < MEASUREMENT_TTL_MS) return last;
+  const age = last ? (options.now ?? Date.now)() - last.at : Number.POSITIVE_INFINITY;
+  // Below 0, the clock was set back, and nobody knows how old it is.
+  const isYoungerThan = (ms: number) => age >= 0 && age < ms;
+  if (last && isYoungerThan(MEASUREMENT_TTL_MS)) return last;
 
   current.running ??= measureGpus(options)
     .then((measurement) => {
@@ -188,8 +195,8 @@ async function latestMeasurement(options: GpuOptions): Promise<GpuMeasurement> {
     .finally(() => {
       current.running = null;
     });
-  if (!last) return current.running;
-  // The next call tries again, and until then the last measurement stays.
+  if (!last || !isYoungerThan(MEASUREMENT_MAX_AGE_MS)) return current.running;
+  // When it fails, the next call tries again, and the last measurement stays until it is too old.
   current.running.catch(() => {});
   return last;
 }

@@ -469,7 +469,7 @@ const gpuChangeFields = {
   ...gpuHolderFields,
   state: oneOf(["pending", "held"]),
   reason: oneOf(["no-room", "reconfigure", "wedged"]),
-  note: string,
+  note: matching("a string that is not blank", /\S/),
 };
 const baseGpuClaimFields = {
   v: version,

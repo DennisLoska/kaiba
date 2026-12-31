@@ -296,7 +296,7 @@ Each claim is one file in `gpu/`. Only `epic-gate` writes there, atomically and 
 | Change `reason` | `no-room reconfigure wedged`: what is needed does not fit, other settings are needed, or it does not respond |
 
 - `pool` is the ID of the card and `target` the name of the workload, both as measured below. `note` is
-  text for people and not empty.
+  text for people and not blank.
 - The file name is the first 32 hex digits of the SHA-256 of the compact JSON array
   `[type, pool, target, owner, epic_id]` in UTF-8, plus `.json`. Readers take every value from the file.
   They ignore symlinks, names that start with a dot, and files that are not a valid claim.
@@ -448,8 +448,9 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 
 ### GPU claims
 
-- `--pool` is the ID of a card, or a part of its name (any case) that only one card has. Any other exits
-  with 2 and lists the cards. The ID in a live claim works even when the card cannot be read.
+- `--pool` is the ID of a card, or a part of its name (any case) that only one card in `gpu status` has.
+  Any other exits with 2 and lists those cards. The ID of a card that `gpu status` leaves out works too,
+  and that in a live claim even when the card cannot be read.
 - `--target` is the name of a workload as `gpu status` prints it.
 - `SIZE` is an integer in bytes, or a number with `MiB` or `GiB`: `0`, `21474836480`, `20GiB`, `1.5GiB`.
 - `--ttl-min` is 1 to 60.
@@ -594,8 +595,8 @@ interface WorldSnapshot {
   `[]` when there is no card. Cards sort by ID, and `uses` by owner, then epic. `reserved_bytes` of a card
   is the sum over its workloads. A live claim on a card that is not listed adds the card with the name
   `GPU <id>`, null values and `measured: false`.
-- Kaiba may measure less often than it reads claims. A claim that was made or renewed after the
-  measurement is never `changed`.
+- Kaiba may measure less often than it reads claims, but it never answers with a measurement that is 30
+  seconds old or older. A claim that was made or renewed after the measurement is never `changed`.
 - `observed` reports the emulators that run on the host, independently of leases. In `names`, `null` means
   the probe is unavailable, `[]` means nothing is running, and non-empty arrays hold sorted, deduplicated
   names (1 to 100 characters each, at most 20).

@@ -113,6 +113,24 @@ describe("workloadName", () => {
     expect(workloadName(["/usr/bin/app"], "/Users/someone", home)).toBe("app");
   });
 
+  // test/epic-gate.sh has the same table in 16o.
+  test("ignores slashes at the end of the folder and of the home directory", () => {
+    for (const [cwd, homeDir, name] of [
+      ["/srv/example-user", "/srv/example-user/", "app"],
+      ["/srv/example-user/", "/srv/example-user", "app"],
+      ["/srv/example-user//", "/srv/example-user//", "app"],
+      ["/srv/example-user/ (deleted)", "/srv/example-user", "app"],
+      ["/home/example/", "/srv/example-user", "app"],
+      ["/home/", "/srv/example-user", "home"],
+      ["/srv/example-render/", "/srv/example-user/", "example-render"],
+      ["/srv/example-render", "/", "example-render"],
+      ["/", "/srv/example-user", "app"],
+      ["/", "/", "app"],
+    ] as const) {
+      expect([cwd, homeDir, workloadName(["/usr/bin/app"], cwd, homeDir)]).toEqual([cwd, homeDir, name]);
+    }
+  });
+
   test("falls back to argv[0] basename up to first whitespace, then unknown", () => {
     expect(
       workloadName(["/usr/lib/example-browser --flag=secret --dir=/home/user/private"], "/home/user", home),
@@ -588,6 +606,93 @@ describe("measurement cache", () => {
     const fourth = await readGpus(opts);
     expect(fourth?.[0]?.used_bytes).toBe(1024 * MIB);
   });
+
+  /** A host whose only card has `usedMib` in use, read by `read` at `time`. */
+  async function makeMeter() {
+    const root = await makeTempDir();
+    const procDir = join(root, "proc");
+    await mkdir(procDir);
+    const meter = {
+      time: GOLDEN_TIME,
+      usedMib: 1024,
+      measurements: 0,
+      answer: null as (() => Promise<string>) | null,
+      read: () => readGpus(options),
+      usedNow: async () => (await meter.read())?.[0]?.used_bytes,
+    };
+    const options = {
+      gpuDir: join(root, "gpu"),
+      procDir,
+      drmDir: join(root, "drm"),
+      nvidiaSmi: "nvidia-smi",
+      now: () => meter.time,
+      exec: async (_: string, [query]: readonly string[]) => {
+        if (!query?.startsWith("--query-gpu=")) return "";
+        meter.measurements += 1;
+        if (meter.answer) return meter.answer();
+        return `00000000:01:00.0, Example GPU, 32768, ${meter.usedMib}\n`;
+      },
+    };
+    expect(await meter.usedNow()).toBe(1024 * MIB);
+    meter.usedMib = 2048;
+    return meter;
+  }
+
+  test("serves the last measurement during a refresh only while it is younger than 30s", async () => {
+    const recent = await makeMeter();
+    recent.time += 29_999;
+    expect(await recent.usedNow()).toBe(1024 * MIB);
+
+    const idle = await makeMeter();
+    idle.time += 30_000;
+    expect(await idle.usedNow()).toBe(2048 * MIB);
+    expect(idle.measurements).toBe(2);
+  });
+
+  test("readers after an idle time wait for one and the same measurement", async () => {
+    const meter = await makeMeter();
+    const { promise, resolve } = Promise.withResolvers<string>();
+    meter.answer = () => promise;
+    meter.time += 3_600_000;
+    let answered = 0;
+    const reads = [meter.usedNow(), meter.usedNow()];
+    for (const read of reads) read.then(() => (answered += 1));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(answered).toBe(0);
+
+    resolve("00000000:01:00.0, Example GPU, 32768, 4096\n");
+    expect(await Promise.all(reads)).toEqual([4096 * MIB, 4096 * MIB]);
+    expect(meter.measurements).toBe(2);
+  });
+
+  test("waits for a new measurement when the clock was set back", async () => {
+    const meter = await makeMeter();
+    meter.time -= 1;
+    expect(await meter.usedNow()).toBe(2048 * MIB);
+    expect(meter.measurements).toBe(2);
+  });
+
+  test("a failed refresh never brings back a measurement from 30s ago", async () => {
+    const meter = await makeMeter();
+    // Not a text: the measurement itself throws, not only nvidia-smi.
+    meter.answer = async () => ({ split: () => [{ trim: () => "x" }] }) as unknown as string;
+    meter.time += 10_000;
+    expect(await meter.usedNow()).toBe(1024 * MIB);
+    await new Promise((done) => setTimeout(done, 20));
+
+    meter.time += 20_000;
+    await expect(meter.read()).rejects.toThrow(TypeError);
+    await expect(meter.read()).rejects.toThrow(TypeError);
+
+    // Without nvidia-smi and DRM there is nothing to show, as on the first call.
+    meter.answer = () => Promise.reject(new Error("no driver"));
+    expect(await meter.read()).toBeNull();
+    expect(meter.measurements).toBe(5);
+
+    meter.answer = null;
+    meter.time += 30_000;
+    expect(await meter.usedNow()).toBe(2048 * MIB);
+  });
 });
 
 describe("DRM cards and clients", () => {
@@ -775,7 +880,7 @@ describe("DRM cards and clients", () => {
     const root = await makeTempDir();
     const good = useClaim("app", "good");
     const { measured_bytes: _, ...incomplete } = good;
-    const change = { ...good, type: "change", state: "held", reason: "wedged", note: "" };
+    const change = { ...good, type: "change", state: "held", reason: "wedged", note: "x" };
     for (const [file, claim] of Object.entries({
       "good.json": good,
       "change.json": change,
@@ -787,6 +892,8 @@ describe("DRM cards and clients", () => {
       "owner.json": { ...good, owner: "" },
       "state.json": { ...change, state: "waiting" },
       "reason.json": { ...change, reason: "because" },
+      "note-empty.json": { ...change, note: "" },
+      "note-blank.json": { ...change, note: " \t\n" },
       "list.json": [good] as unknown as Record<string, unknown>,
       "good.json.tmp": good,
       ".good.json": good,
