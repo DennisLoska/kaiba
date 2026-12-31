@@ -3099,6 +3099,17 @@ def resolve_pool(
     raise GateError(f"{problem} --pool {text!r}. GPUs of this host: {listing}")
 
 
+def is_one_program(target: str, pool: str, other: str, cards: list[dict[str, Any]]) -> bool:
+    """Whether a workload counts as the same program on two cards, so that a restart hits both.
+
+    A shared process proves it. When neither card shows a process, the program is restarting or
+    cannot be measured, and nobody can tell that there are two of them.
+    """
+    pids = {c["id"]: set(c["workloads"].get(target, {"pids": []})["pids"]) for c in cards}
+    here, there = pids.get(pool, set()), pids.get(other, set())
+    return bool(here & there) or not (here or there)
+
+
 class GpuTurn:
     """One workload as one command sees it: measured and read while holding GpuLock."""
 
@@ -3116,13 +3127,20 @@ class GpuTurn:
         self.pool = resolve_pool(args.pool, cards, claims, now_dt)
         self.card = next((c for c in cards if c["id"] == self.pool), new_gpu_card(self.pool))
         self.loaded = workload_bytes(self.card, args.target)
-        here = [c for c in claims if (c["pool"], c["target"]) == (self.pool, args.target)]
-        self.uses = [c for c in here if c["type"] == "use"]
-        self.other_uses = [c for c in self.uses if not self.is_mine(c)]
-        self.my_use = next((c for c in self.uses if self.is_mine(c)), None)
-        changes = [c for c in here if c["type"] == "change"]
-        self.my_change = next((c for c in changes if self.is_mine(c)), None)
-        self.other_change = next((c for c in changes if not self.is_mine(c)), None)
+        # A change hits the program on all its cards. Memory and own claims are those of this card.
+        self.program_claims = [
+            c for c in claims
+            if c["target"] == args.target and is_one_program(args.target, self.pool, c["pool"], cards)
+        ]
+        self.program_claims.sort(key=lambda c: c["pool"] != self.pool)
+        others = [c for c in self.program_claims if not self.is_mine(c)]
+        self.program_uses = [c for c in others if c["type"] == "use"]
+        self.other_change = next((c for c in others if c["type"] == "change"), None)
+        self.other_uses = [c for c in self.program_uses if c["pool"] == self.pool]
+        mine = {
+            c["type"]: c for c in self.program_claims if self.is_mine(c) and c["pool"] == self.pool
+        }
+        self.my_use, self.my_change = mine.get("use"), mine.get("change")
 
     def is_mine(self, claim: dict[str, Any]) -> bool:
         return (claim["owner"], claim["epic_id"]) == (self.args.owner, self.args.epic)
@@ -3142,7 +3160,7 @@ class GpuTurn:
         data = {
             "holders": [
                 {key: claim[key] for key in ("owner", "epic_id", "expires_at")}
-                for claim in self.other_uses
+                for claim in self.program_uses
             ],
             "change": self.other_change,
             "free_bytes": self.free_bytes(),
@@ -3321,29 +3339,32 @@ def cmd_gpu_change(args: argparse.Namespace) -> NoReturn:
         raise GateError("--note must say what will be changed and why")
     with gpu_turn(args) as turn:
         mine = turn.my_change
-        if turn.other_change is not None:
+        # Its holder may have stopped the program already, so a claim on another card that comes to
+        # count for it does not take this one back.
+        is_held = mine is not None and mine["state"] == "held"
+        if turn.other_change is not None and not is_held:
             raise turn.refusal(
                 f"{format_holders([turn.other_change])} already has a change claim on "
                 f"{args.target}, {turn.other_change['state']}. Ask again later",
                 EXIT_LEASE_BUSY,
             )
-        if turn.loaded == 0 and not turn.uses and mine is None:
+        if turn.loaded == 0 and not turn.program_claims:
             raise turn.refusal(
                 f"no workload is called {args.target}. {turn.workloads_text()}. "
                 "Claim one of these names",
                 EXIT_FAIL,
             )
-        state = "pending" if turn.other_uses else "held"
+        state = "pending" if turn.program_uses and not is_held else "held"
         claim = turn.write("change", mine, state=state, reason=args.reason, note=args.note)
         if state == "pending":
             raise turn.refusal(
-                f"{args.target} is in use by {format_holders(turn.other_uses)}. The request is "
+                f"{args.target} is in use by {format_holders(turn.program_uses)}. The request is "
                 "waiting and lets nobody else start. Ask again every few minutes to keep it",
                 EXIT_LEASE_BUSY,
                 change=claim,
             )
 
-    if mine is None or mine["state"] != "held":
+    if not is_held:
         emit_lease_event("lease.acquired", "Lease acquired", claim, owner_actor(args.owner))
     detail = f"{'renewed' if mine else 'acquired'} {gpu_claim_label(claim)}, now held"
     emit_pass(args, "gpu_change", detail, {"claim": claim, "renewed": mine is not None})

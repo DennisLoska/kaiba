@@ -304,6 +304,9 @@ Each claim is one file in `gpu/`. Only `epic-gate` writes there, atomically and 
 - A claim is over from `expires_at` on, and readers ignore it from then on. Every `gpu use`, `gpu change`
   and `gpu release` removes expired claims, and so does `lease reap`, which also removes files without a
   valid claim once their mtime is 60 seconds old.
+- A program can have memory on several cards. A workload counts as **one program** on two cards when a
+  process is on both, or when neither card shows a process of that name. A change claim on one of them
+  then waits for the use claims on the other and lets no new one in there. Memory stays per card.
 - `need_bytes` is the size that the whole workload has when it is loaded, or null. What is **reserved**
   for a workload is the largest `need_bytes` of its live use claims minus its measured memory (nothing
   when that is unknown), and never below 0. Its users load it once, so it counts once.
@@ -460,7 +463,7 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | Case | Exit |
 | --- | --- |
 | Renewal, and the workload is `gone` or `shrunk`. The claim stays as it is, and `data.changed` says which. Release it and claim again | 1 |
-| New claim, and another holder has a change claim, `pending` or `held` | 3 |
+| New claim, and another holder has a change claim, `pending` or `held`, on this card or on another card of the same program (section 2.6) | 3 |
 | New claim, the workload is not loaded, and another holder's use claim has `need_bytes` above 0: it is being loaded. Without a measurement, it counts as loaded when such a claim has `measured_bytes` | 3 |
 | New claim without `--need`, and a measured card has nothing with this name | 1 |
 | The card is smaller than `--need` | 1 |
@@ -476,13 +479,13 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 
 | Case | Exit |
 | --- | --- |
-| Another holder has a change claim | 3 |
+| Another holder has a change claim, on this card or on another card of the same program, and the caller's own is not `held` yet | 3 |
 | A measured card has nothing with this name, and nobody has a claim on it | 1 |
-| Another holder has a live use claim. Written as `pending`, and asking again renews it | 3 |
+| Another holder has a live use claim, on this card or on another card of the same program, and the caller's own claim is not `held` yet. Written as `pending`, and asking again renews it | 3 |
 | Otherwise written as `held` | 0 |
 
-Each refusal in these tables has `data` with `holders` (the other use claims: `owner`, `epic_id`,
-`expires_at`), `change` (the change claim in the way, or the caller's own `pending` one, or null),
+Each refusal in these tables has `data` with `holders` (the other use claims on the program: `owner`,
+`epic_id`, `expires_at`), `change` (the change claim in the way, or the caller's own `pending` one, or null),
 `free_bytes` (null when unknown) and `gpu`, the card as in `gpu status`. Nothing can force a claim.
 
 ## 4. Kaiba SQLite

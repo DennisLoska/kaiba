@@ -2026,6 +2026,93 @@ for note, valid in (("", 0), (" \t\n", 0), (None, 0), (" x\n", 1)):
     path.write_text(json.dumps({**doc, "note": note}))
     assert len(gate("gpu", "status")["claims"]) == valid, repr(note)
 
+# One program can have memory on two cards. E is a second one that nvidia-smi reports.
+E = "0000:04:00.0"
+
+
+def two_cards(name, *rows):
+    case(name)
+    with (host / "gpus.csv").open("a") as file:
+        file.write("00000000:04:00.0, Example Second GPU, 32768, 8192\n")
+    device = host / "drm/card3/device"
+    device.mkdir(parents=True)
+    (device / "vendor").write_text("0x10de\n")
+    (device / "uevent").write_text(f"PCI_SLOT_NAME={E}\n")
+    shutil.copytree(host / "proc/4101", host / "proc/4105", symlinks=True)  # a second example-render
+    on_cards(*rows)
+
+
+def on_cards(*rows):
+    (host / "apps.csv").write_text("".join(f"00000000:{pool[5:]}, {pid}, 8192\n" for pool, pid in rows))
+
+
+def owners(data):
+    return [holder["owner"] for holder in data["holders"]]
+
+
+two_cards("cards-pending", (D, 4101), (E, 4101))
+use("example-render", "a")
+data = change("example-render", "b", pool=E, code=3)
+assert owners(data) == ["a"] and (data["change"]["pool"], data["change"]["state"]) == (E, "pending"), data
+use("example-render", "c", code=3)
+assert use("example-render", "a")["change"]["owner"] == "b", "the holder is asked to finish"
+release("example-render", "a")
+assert change("example-render", "b", pool=E)["claim"]["state"] == "held"
+
+two_cards("cards-held", (D, 4101), (E, 4101))
+change("example-render", "b", pool=E)
+assert use("example-render", "a", code=3)["change"]["owner"] == "b"
+assert change("example-render", "a", code=3)["change"]["owner"] == "b"
+assert len(claim_files()) == 1, "a refused change on another card is not written"
+on_cards()  # b restarts the program
+use("example-render", "a", "--need", "1GiB", code=3)
+assert change("example-render", "a", code=3)["change"]["owner"] == "b"
+assert change("example-render", "b", pool=E)["claim"]["state"] == "held"
+on_cards((D, 4105), (E, 4105))
+use("example-render", "a", code=3)
+release("example-render", "b", pool=E)
+use("example-render", "a")
+
+two_cards("cards-restart", (D, 4101), (E, 4101))
+use("example-render", "a")
+on_cards()
+assert owners(change("example-render", "b", pool=E, code=3)) == ["a"], "nobody can tell that it is separate"
+
+two_cards("cards-unmeasured", (D, 4101), (E, 4101))
+use("example-render", "a")
+os.environ["AGENT_WORLD_NVIDIA_SMI"] = "/bin/false"
+assert owners(change("example-render", "b", pool=E, code=3)) == ["a"]
+
+two_cards("cards-separate", (D, 4101), (E, 4105))
+use("example-render", "a")
+assert change("example-render", "b", pool=E)["claim"]["state"] == "held"
+use("example-render", "c")
+assert use("example-render", "a")["change"] is None
+on_cards()  # b restarts its own while the other one ends: a and c do not take back what is held
+assert change("example-render", "b", pool=E)["claim"]["state"] == "held"
+on_cards((D, 4101), (E, 4105))
+release("example-render", "a")
+release("example-render", "c")
+change("example-render", "c")
+on_cards()  # both restart theirs at once, and what is held stays held
+assert change("example-render", "b", pool=E)["claim"]["state"] == "held"
+assert change("example-render", "c")["claim"]["state"] == "held"
+
+two_cards("cards-own", (D, 4101), (E, 4101))
+use("example-render", "a")
+assert change("example-render", "a", pool=E)["claim"]["state"] == "held"
+assert use("example-render", "a")["change"] is None
+use("example-render", "a", pool=E)
+on_cards()
+assert change("example-render", "a")["claim"]["state"] == "held"
+assert [c["pool"] for c in release("example-render", "a", pool=E)["released"]] == [E, E]
+assert len(claim_files()) == 2, "a release is for one card"
+
+two_cards("cards-memory")
+use("new", "a", "--need", "2GiB")
+use("new", "b", "--need", "1GiB", pool=E)  # not "is being loaded" on this card
+assert (card(D)["reserved_bytes"], card(E)["reserved_bytes"]) == (2 * GIB, GIB)
+
 case("sizes")
 for text, size in (("0", 0), ("21474836480", 20 * GIB), ("20GiB", 20 * GIB), ("1.5GiB", 3 * GIB // 2), ("512MiB", 512 * MIB)):
     assert mod.parse_size(text) == size, text
