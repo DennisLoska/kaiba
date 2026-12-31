@@ -407,7 +407,7 @@ function TmpSpace(props: { tmp: NonNullable<WorldSnapshot["tmp"]> }) {
       </Show>
       <div
         role="progressbar"
-        aria-label="Used space of /tmp"
+        aria-label="Used temp space"
         aria-valuemin="0"
         aria-valuemax="100"
         aria-valuenow={Math.round(props.tmp.used_percent)}
@@ -428,7 +428,7 @@ const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
     <div class="space-y-3 text-sm">
       <div data-testid="tmp">
         <div class="flex items-baseline justify-between gap-2">
-          <span class="font-mono text-[13px]">/tmp</span>
+          <span>Temp space</span>
           <Show
             when={props.tmp}
             fallback={<span class="text-xs text-muted-foreground">Unavailable</span>}

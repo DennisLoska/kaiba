@@ -75,8 +75,11 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
 
   await expect(page.locator('[data-gpu="0000:03:00.0"]')).toContainText("GPU 0000:03:00.0");
   await expect(world(page).getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
+  // It can be another directory than /tmp, and the snapshot does not say which.
+  await expect(world(page).getByTestId("tmp")).toContainText("Temp space");
+  await expect(world(page).getByTestId("tmp")).not.toContainText("/tmp");
   await expect(world(page).getByTestId("tmp")).toContainText("2.0 GiB reserved");
-  await expect(world(page).getByRole("progressbar", { name: "Used space of /tmp" })).toHaveAttribute(
+  await expect(world(page).getByRole("progressbar", { name: "Used temp space" })).toHaveAttribute(
     "aria-valuetext",
     "75% used, 2.0 GiB reserved",
   );
