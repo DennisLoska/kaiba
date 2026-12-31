@@ -5,6 +5,7 @@ import {
   type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import type { KaibaDb, StoredEventRow } from "./db.ts";
+import { parseBoundedInt } from "./fs-util.ts";
 import { worldStateKey } from "./world.ts";
 
 export const STREAM_HEADERS: Readonly<Record<string, string>> = {
@@ -13,11 +14,8 @@ export const STREAM_HEADERS: Readonly<Record<string, string>> = {
   "X-Accel-Buffering": "no",
 };
 
-interface StreamClient {
-  sendFrame(frame: string): void;
-  sendWorldFrame(frame: string): void;
-  sendEventRow(row: StoredEventRow): void;
-}
+/** Sends a frame to one client. An `epic.event` frame has the ID of its row. */
+type Deliver = (frame: string, rowId?: number) => void;
 
 export interface StreamHub {
   publishEvents(rows: readonly StoredEventRow[]): void;
@@ -45,31 +43,24 @@ export function formatSseFrame<K extends keyof StreamEvents>(
   return `${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-function parseLastEventId(header: string | undefined): number | null {
-  if (header === undefined) return null;
-  const trimmed = header.trim();
-  if (!/^\d{1,15}$/.test(trimmed)) return null;
-  const value = Number(trimmed);
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
+const eventFrame = (row: StoredEventRow) => formatSseFrame("epic.event", row.event, row.id);
 
 const DEFAULT_REPLAY_BATCH_SIZE = 1_000;
 
 export function createStreamHub(): StreamHub {
-  const clients = new Set<StreamClient>();
-  const closers = new Set<() => void>();
+  /** Every open stream with the function that closes it. */
+  const clients = new Map<Deliver, () => void>();
   let lastWorldKey: string | null = null;
   let worldBroadcastVersion = 0;
 
-  const broadcast = (frame: string) => {
-    for (const client of clients) client.sendFrame(frame);
+  const broadcast: Deliver = (frame, rowId) => {
+    for (const deliver of clients.keys()) deliver(frame, rowId);
   };
 
   return {
     publishEvents(rows) {
-      for (const row of rows) {
-        for (const client of clients) client.sendEventRow(row);
-      }
+      if (clients.size === 0) return;
+      for (const row of rows) broadcast(eventFrame(row), row.id);
     },
 
     publishEpicChanged(epicId, lastSeq) {
@@ -83,8 +74,7 @@ export function createStreamHub(): StreamHub {
       if (key === lastWorldKey) return;
       lastWorldKey = key;
       worldBroadcastVersion += 1;
-      const frame = formatSseFrame("world", snapshot);
-      for (const client of clients) client.sendWorldFrame(frame);
+      broadcast(formatSseFrame("world", snapshot));
     },
 
     clientCount() {
@@ -92,7 +82,7 @@ export function createStreamHub(): StreamHub {
     },
 
     closeAll() {
-      for (const close of [...closers]) close();
+      for (const close of [...clients.values()]) close();
     },
 
     createResponse(
@@ -111,7 +101,8 @@ export function createStreamHub(): StreamHub {
       // Disable Bun's default 10s idle timeout on this SSE connection.
       c.env?.server?.timeout(c.req.raw, 0);
 
-      const resumeFrom = parseLastEventId(c.req.header("Last-Event-ID"));
+      const lastEventId = c.req.header("Last-Event-ID")?.trim() ?? "";
+      const resumeFrom = parseBoundedInt(lastEventId, 0, Number.MAX_SAFE_INTEGER);
       const batchSize = Math.max(1, Math.trunc(replayBatchSize));
       const encoder = new TextEncoder();
       let closed = false;
@@ -119,61 +110,37 @@ export function createStreamHub(): StreamHub {
       let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
       let highWaterRowId = resumeFrom ?? db.getLatestEventRowId();
       let ready = false;
-      let receivedBroadcastWorld = false;
-      const pendingFrames: Array<{ rowId?: number; frame: string }> = [];
+      const pendingFrames: Array<Parameters<Deliver>> = [];
 
-      const enqueue = (text: string): boolean => {
-        if (closed || controller === null) return false;
+      const enqueue = (text: string) => {
+        if (closed) return;
         try {
-          controller.enqueue(encoder.encode(text));
-          return true;
+          controller?.enqueue(encoder.encode(text));
         } catch {
           cleanup();
-          return false;
         }
       };
 
-      const client: StreamClient = {
-        sendFrame(frame) {
-          if (closed) return;
-          if (!ready) {
-            pendingFrames.push({ frame });
-            return;
-          }
-          enqueue(frame);
-        },
-        sendWorldFrame(frame) {
-          if (closed) return;
-          receivedBroadcastWorld = true;
-          if (!ready) {
-            pendingFrames.push({ frame });
-            return;
-          }
-          enqueue(frame);
-        },
-        sendEventRow(row) {
-          if (closed) return;
-          if (!ready) {
-            pendingFrames.push({
-              rowId: row.id,
-              frame: formatSseFrame("epic.event", row.event, row.id),
-            });
-            return;
-          }
-          if (row.id <= highWaterRowId) return;
-          highWaterRowId = row.id;
-          enqueue(formatSseFrame("epic.event", row.event, row.id));
-        },
+      /** Sends each row at most once, also when a replay and a broadcast both have it. */
+      const send: Deliver = (frame, rowId) => {
+        if (rowId !== undefined) {
+          if (rowId <= highWaterRowId) return;
+          highWaterRowId = rowId;
+        }
+        enqueue(frame);
+      };
+
+      const deliver: Deliver = (frame, rowId) => {
+        if (closed) return;
+        if (ready) send(frame, rowId);
+        else pendingFrames.push([frame, rowId]);
       };
 
       const cleanup = () => {
         if (closed) return;
         closed = true;
-        clients.delete(client);
-        closers.delete(forceClose);
-        if (clients.size === 0) {
-          lastWorldKey = null;
-        }
+        clients.delete(deliver);
+        if (clients.size === 0) lastWorldKey = null;
         if (heartbeat !== null) {
           clearInterval(heartbeat);
           heartbeat = null;
@@ -198,8 +165,8 @@ export function createStreamHub(): StreamHub {
             return;
           }
 
-          clients.add(client);
-          closers.add(forceClose);
+          const versionBefore = worldBroadcastVersion;
+          clients.set(deliver, forceClose);
           c.req.raw.signal.addEventListener("abort", forceClose, { once: true });
 
           // Replay every missed row in bounded batches before going live.
@@ -208,9 +175,8 @@ export function createStreamHub(): StreamHub {
             while (!closed) {
               const missed = db.getEventsAfterRowId(cursor, batchSize);
               for (const row of missed) {
+                send(eventFrame(row), row.id);
                 if (closed) return;
-                if (row.id > highWaterRowId) highWaterRowId = row.id;
-                if (!enqueue(formatSseFrame("epic.event", row.event, row.id))) return;
                 cursor = row.id;
               }
               if (missed.length < batchSize) break;
@@ -218,15 +184,8 @@ export function createStreamHub(): StreamHub {
           }
 
           ready = true;
-          for (const item of pendingFrames) {
-            if (closed) return;
-            if (item.rowId !== undefined) {
-              if (item.rowId <= highWaterRowId) continue;
-              highWaterRowId = item.rowId;
-            }
-            if (!enqueue(item.frame)) return;
-          }
-          pendingFrames.length = 0;
+          for (const [frame, rowId] of pendingFrames.splice(0)) send(frame, rowId);
+          if (closed) return;
 
           // Keep the connection alive well under proxy and client silence thresholds.
           const interval = Math.max(100, Math.min(heartbeatMs, STREAM_HEARTBEAT_MS));
@@ -235,16 +194,11 @@ export function createStreamHub(): StreamHub {
           }, interval);
 
           // Always read a fresh world snapshot on connect; drop it if a newer broadcast won the race.
-          const versionBefore = worldBroadcastVersion;
           const sendInitialWorld = async () => {
             try {
               const world = await getWorld();
-              if (closed || receivedBroadcastWorld || worldBroadcastVersion !== versionBefore) {
-                return;
-              }
-              if (clients.size > 0 && lastWorldKey === null) {
-                lastWorldKey = worldStateKey(world);
-              }
+              if (closed || worldBroadcastVersion !== versionBefore) return;
+              lastWorldKey ??= worldStateKey(world);
               enqueue(formatSseFrame("world", world));
             } catch {
               // Keep stream open if world snapshot transiently fails.

@@ -34,6 +34,11 @@ describe("world telemetry snapshot", () => {
 
     // Add an orphan lock dir without lease.json: counts in capacity, omitted from leases.
     await mkdir(join(leasesDir, "heavy-tmp-db__1.lock"), { recursive: true });
+    // A repository name can contain the separator of the directory name.
+    await mkdir(join(leasesDir, "repo-migration__example%2Fmy__app__0.lock"));
+    for (const invalid of ["emulators__x", "emulators__a__0", "repo-release__0", "repo-release__%zz__0"]) {
+      await mkdir(join(leasesDir, `${invalid}.lock`));
+    }
 
     // Add an emu-pool lease with a >100-char worktree basename (live) and another with a dead PID (stale).
     const veryLongDirName = "a".repeat(140);
@@ -118,11 +123,13 @@ describe("world telemetry snapshot", () => {
     // - emulators: slot-1 (live) + slot-2 (live) = 2 used (slot-3 dead is stale, excluded); total 4
     // - heavy-tmp-db: slot-0 (valid) + slot-1 (orphan) = 2 used; total 3
     // - gpu-lmstudio: slot-0 (stale agent-world STILL counts!) = 1 used; total 1
+    // - repo-migration:example/my__app: slot-0 (orphan) = 1 used; total 1
     // - repo-release:example/app: slot-0 = 1 used; total 1
     expect(snapshot.capacity).toEqual([
       { class: "emulators", used: 2, total: 4 },
       { class: "heavy-tmp-db", used: 2, total: 3 },
       { class: "gpu-lmstudio", used: 1, total: 1 },
+      { class: "repo-migration:example/my__app", used: 1, total: 1 },
       { class: "repo-release:example/app", used: 1, total: 1 },
     ]);
 

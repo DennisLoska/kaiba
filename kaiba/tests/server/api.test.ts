@@ -268,6 +268,12 @@ describe("REST endpoints, assets isolation, and SPA fallback", () => {
       }
 
       expect((await request("/api/epics/missing")).status).toBe(404);
+      for (const route of ["", "/events?after=abc", "/summary", "/assets/evil.html"]) {
+        const invalidId = await request(`/api/epics/Not-An-Id${route}`);
+        expect(invalidId.status).toBe(404);
+        expect(invalidId.headers.get("Cache-Control")).toBe("no-store");
+        expect(await invalidId.json()).toEqual({ error: "Epic not found" });
+      }
       expect((await request("/api/epics/example-app-42/summary")).status).toBe(200);
       expect((await request("/api/world")).status).toBe(200);
       expect((await request("/api/system")).status).toBe(200);

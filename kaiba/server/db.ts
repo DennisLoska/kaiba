@@ -1,5 +1,5 @@
-import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { chmodSync, existsSync } from "node:fs";
 import { dirname, sep } from "node:path";
 import type {
   EpicDetail,
@@ -13,6 +13,7 @@ import type {
   SummaryAsset,
 } from "../src/shared/contracts.ts";
 import { toListItem } from "../src/shared/epic-list.ts";
+import { ensurePrivateDir, rejectSymlink } from "./fs-util.ts";
 
 export interface IngestCursor {
   readonly path: string;
@@ -32,6 +33,8 @@ export interface StoredAsset {
   readonly bytes: number;
 }
 
+type AssetRecord = StoredAsset & { readonly name: string };
+
 export interface ReingestEpicPayload {
   readonly epicId: string;
   readonly sourceDir: string;
@@ -42,7 +45,6 @@ export interface ReingestEpicPayload {
   readonly summary: { readonly doc: ExecutiveSummary; readonly publishedAt: string } | null;
   readonly preserveExistingSummary?: boolean;
   readonly cursors: readonly IngestCursor[];
-  readonly staleCursorPaths?: readonly string[];
 }
 
 const SCHEMA_SQL = `
@@ -112,34 +114,15 @@ CREATE INDEX IF NOT EXISTS idx_epics_updated_at ON epics (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_epic_hazards_epic_id ON epic_hazards (epic_id);
 `;
 
-function rejectSymlink(filePath: string): void {
-  try {
-    const stat = lstatSync(filePath);
-    if (stat.isSymbolicLink()) {
-      throw new Error(`Refusing symlink at ${filePath}`);
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
-    throw error;
-  }
-}
-
 export class KaibaDb {
   readonly dbPath: string;
   readonly db: Database;
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
-    if (dbPath !== ":memory:") {
-      const parentDir = dirname(dbPath);
-      rejectSymlink(parentDir);
-      mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-      rejectSymlink(parentDir);
-      chmodSync(parentDir, 0o700);
-      rejectSymlink(dbPath);
-      rejectSymlink(`${dbPath}-wal`);
-      rejectSymlink(`${dbPath}-shm`);
-    }
+    const files = dbPath === ":memory:" ? [] : [dbPath, `${dbPath}-wal`, `${dbPath}-shm`];
+    if (files.length > 0) ensurePrivateDir(dirname(dbPath));
+    for (const file of files) rejectSymlink(file);
 
     this.db = new Database(dbPath, { create: true });
     this.db.exec("PRAGMA journal_mode = WAL;");
@@ -148,10 +131,8 @@ export class KaibaDb {
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec(SCHEMA_SQL);
 
-    if (dbPath !== ":memory:") {
-      chmodSync(dbPath, 0o600);
-      if (existsSync(`${dbPath}-wal`)) chmodSync(`${dbPath}-wal`, 0o600);
-      if (existsSync(`${dbPath}-shm`)) chmodSync(`${dbPath}-shm`, 0o600);
+    for (const file of files) {
+      if (existsSync(file)) chmodSync(file, 0o600);
     }
   }
 
@@ -170,12 +151,11 @@ export class KaibaDb {
   }
 
   getCursor(filePath: string): IngestCursor | null {
-    const row = this.db
+    return this.db
       .query<IngestCursor, [string]>(
         "SELECT path, inode, offset, mtime_ms FROM ingest_cursors WHERE path = ?",
       )
       .get(filePath);
-    return row ?? null;
   }
 
   getEpicMeta(epicId: string): { last_seq: number; state: EpicState; source_dir: string } | null {
@@ -185,18 +165,12 @@ export class KaibaDb {
       )
       .get(epicId);
     if (!row) return null;
-    return {
-      last_seq: row.last_seq,
-      state: JSON.parse(row.state_json) as EpicState,
-      source_dir: row.source_dir,
-    };
+    const { state_json, ...meta } = row;
+    return { ...meta, state: JSON.parse(state_json) as EpicState };
   }
 
   hasEpic(epicId: string): boolean {
-    const row = this.db
-      .query<{ found: number }, [string]>("SELECT 1 AS found FROM epics WHERE epic_id = ?")
-      .get(epicId);
-    return row?.found === 1;
+    return this.db.query("SELECT 1 FROM epics WHERE epic_id = ?").get(epicId) !== null;
   }
 
   appendEpicEvents(
@@ -205,129 +179,54 @@ export class KaibaDb {
     events: readonly EpicEvent[],
     cursor: IngestCursor,
   ): StoredEventRow[] {
-    const inserted: StoredEventRow[] = [];
-    const tx = this.db.transaction(() => {
+    return this.write(() => {
       this.upsertEpicRow(sourceDir, state);
-      const insertEvent = this.db.query<{ id: number }, [string, number, string, string, string]>(
-        `INSERT INTO epic_events (epic_id, seq, ts, kind, event_json)
-         VALUES (?, ?, ?, ?, ?)
-         RETURNING id`,
-      );
-      for (const event of events) {
-        const row = insertEvent.get(
-          event.epic_id,
-          event.seq,
-          event.ts,
-          event.kind,
-          JSON.stringify(event),
-        );
-        if (row) inserted.push({ id: row.id, event });
-      }
+      const inserted = this.insertEventRows(events);
       this.upsertCursorRow(cursor);
+      return inserted;
     });
-    tx.immediate();
-    return inserted;
   }
 
-  reingestEpic(payload: ReingestEpicPayload): StoredEventRow[] {
-    const inserted: StoredEventRow[] = [];
-    const tx = this.db.transaction(() => {
-      const previousEpic = this.db
+  /** Replaces everything stored for an epic, in one transaction. */
+  reingestEpic(payload: ReingestEpicPayload): void {
+    const { epicId, sourceDir, summary } = payload;
+    this.write(() => {
+      const previousDir = this.db
         .query<{ source_dir: string }, [string]>("SELECT source_dir FROM epics WHERE epic_id = ?")
-        .get(payload.epicId);
+        .get(epicId)?.source_dir;
+      const preserved =
+        summary === null && payload.preserveExistingSummary
+          ? this.db
+              .query<{ summary_json: string; published_at: string }, [string]>(
+                "SELECT summary_json, published_at FROM executive_summaries WHERE epic_id = ?",
+              )
+              .get(epicId)
+          : null;
+      const preservedAssets = preserved ? this.listAssetRecords(epicId) : [];
 
-      let preservedSummary: { summary_json: string; published_at: string } | null = null;
-      let preservedAssets: Array<{
-        name: string;
-        sha256: string;
-        mime: string;
-        bytes: number;
-      }> = [];
-      if (payload.summary === null && payload.preserveExistingSummary) {
-        preservedSummary =
-          this.db
-            .query<{ summary_json: string; published_at: string }, [string]>(
-              "SELECT summary_json, published_at FROM executive_summaries WHERE epic_id = ?",
-            )
-            .get(payload.epicId) ?? null;
-        if (preservedSummary !== null) {
-          preservedAssets = this.db
-            .query<{ name: string; sha256: string; mime: string; bytes: number }, [string]>(
-              "SELECT name, sha256, mime, bytes FROM summary_assets WHERE epic_id = ?",
-            )
-            .all(payload.epicId);
-        }
-      }
-
-      this.db.query("DELETE FROM epics WHERE epic_id = ?").run(payload.epicId);
+      this.db.query("DELETE FROM epics WHERE epic_id = ?").run(epicId);
 
       // Clear all cursors under previous and current source directories so no stale cursor
       // survives a cascade delete.
-      const dirsToClear = new Set<string>([payload.sourceDir]);
-      if (previousEpic?.source_dir) dirsToClear.add(previousEpic.source_dir);
-      const deleteUnderDir = this.db.query(
-        "DELETE FROM ingest_cursors WHERE substr(path, 1, length(?)) = ?",
-      );
-      for (const dir of dirsToClear) {
+      for (const dir of new Set([sourceDir, previousDir || sourceDir])) {
         const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
-        deleteUnderDir.run(prefix, prefix);
-      }
-
-      if (payload.staleCursorPaths) {
-        const deleteCursor = this.db.query("DELETE FROM ingest_cursors WHERE path = ?");
-        for (const path of payload.staleCursorPaths) deleteCursor.run(path);
-      }
-
-      this.upsertEpicRow(payload.sourceDir, payload.state);
-
-      const insertEvent = this.db.query<{ id: number }, [string, number, string, string, string]>(
-        `INSERT INTO epic_events (epic_id, seq, ts, kind, event_json)
-         VALUES (?, ?, ?, ?, ?)
-         RETURNING id`,
-      );
-      for (const event of payload.events) {
-        const row = insertEvent.get(
-          event.epic_id,
-          event.seq,
-          event.ts,
-          event.kind,
-          JSON.stringify(event),
-        );
-        if (row) inserted.push({ id: row.id, event });
-      }
-
-      for (const hazard of payload.hazards) {
-        this.upsertHazardRow(hazard);
-      }
-
-      for (const handoff of payload.handoffs) {
-        this.upsertHandoffRow(handoff);
-      }
-
-      if (payload.summary) {
-        this.replaceSummaryRows(payload.epicId, payload.summary.doc, payload.summary.publishedAt);
-      } else if (preservedSummary) {
         this.db
-          .query(
-            `INSERT INTO executive_summaries (epic_id, summary_json, published_at)
-             VALUES (?, ?, ?)`,
-          )
-          .run(payload.epicId, preservedSummary.summary_json, preservedSummary.published_at);
-        const insertAsset = this.db.query(
-          `INSERT INTO summary_assets (epic_id, name, sha256, mime, bytes)
-           VALUES (?, ?, ?, ?, ?)`,
-        );
-        for (const asset of preservedAssets) {
-          insertAsset.run(payload.epicId, asset.name, asset.sha256, asset.mime, asset.bytes);
-        }
+          .query("DELETE FROM ingest_cursors WHERE substr(path, 1, length(?)) = ?")
+          .run(prefix, prefix);
       }
 
-      for (const cursor of payload.cursors) {
-        this.upsertCursorRow(cursor);
+      this.upsertEpicRow(sourceDir, payload.state);
+      this.insertEventRows(payload.events);
+      for (const hazard of payload.hazards) this.upsertHazardRow(hazard);
+      for (const handoff of payload.handoffs) this.upsertHandoffRow(handoff);
+      if (summary) {
+        this.replaceSummaryRows(epicId, summary.doc, summary.publishedAt);
+      } else if (preserved) {
+        this.upsertSummaryRow(epicId, preserved.summary_json, preserved.published_at);
+        this.insertAssetRows(epicId, preservedAssets);
       }
+      for (const cursor of payload.cursors) this.upsertCursorRow(cursor);
     });
-    tx.immediate();
-    return inserted;
   }
 
   upsertHazards(
@@ -336,24 +235,20 @@ export class KaibaDb {
     cursor: IngestCursor,
     replaceAll: boolean,
   ): void {
-    const tx = this.db.transaction(() => {
+    this.write(() => {
       if (replaceAll) {
         this.db.query("DELETE FROM epic_hazards WHERE epic_id = ?").run(epicId);
       }
-      for (const hazard of hazards) {
-        this.upsertHazardRow(hazard);
-      }
+      for (const hazard of hazards) this.upsertHazardRow(hazard);
       this.upsertCursorRow(cursor);
     });
-    tx.immediate();
   }
 
   upsertHandoff(handoff: Handoff, cursor: IngestCursor): void {
-    const tx = this.db.transaction(() => {
+    this.write(() => {
       this.upsertHandoffRow(handoff);
       this.upsertCursorRow(cursor);
     });
-    tx.immediate();
   }
 
   upsertSummary(
@@ -362,78 +257,45 @@ export class KaibaDb {
     publishedAt: string,
     cursor: IngestCursor,
   ): void {
-    const tx = this.db.transaction(() => {
+    this.write(() => {
       this.replaceSummaryRows(epicId, summary, publishedAt);
       this.upsertCursorRow(cursor);
     });
-    tx.immediate();
   }
 
   listEpics(): EpicListItem[] {
-    const epicRows = this.db
-      .query<{ epic_id: string; state_json: string; has_summary: number }, []>(
-        `SELECT e.epic_id, e.state_json,
-                CASE WHEN s.epic_id IS NOT NULL THEN 1 ELSE 0 END AS has_summary
-         FROM epics e
-         LEFT JOIN executive_summaries s ON s.epic_id = e.epic_id
-         ORDER BY e.updated_at DESC, e.epic_id ASC`,
-      )
-      .all();
-
-    const hazardRows = this.db
-      .query<{ epic_id: string; hazard_json: string }, []>(
-        "SELECT epic_id, hazard_json FROM epic_hazards ORDER BY rowid ASC",
-      )
-      .all();
-
-    const hazardsByEpic = new Map<string, Hazard[]>();
-    for (const row of hazardRows) {
-      let list = hazardsByEpic.get(row.epic_id);
-      if (!list) {
-        list = [];
-        hazardsByEpic.set(row.epic_id, list);
-      }
-      list.push(JSON.parse(row.hazard_json) as Hazard);
-    }
-
-    return epicRows.map((row) => {
-      const state = JSON.parse(row.state_json) as EpicState;
-      const hazards = hazardsByEpic.get(row.epic_id) ?? [];
-      return toListItem(state, hazards, row.has_summary === 1);
-    });
+    // Grouped by the column, because a hazard keeps the epic that first opened it.
+    const hazards = Map.groupBy(
+      this.db
+        .query<{ epic_id: string; hazard_json: string }, []>(
+          "SELECT epic_id, hazard_json FROM epic_hazards ORDER BY rowid ASC",
+        )
+        .all(),
+      (row) => row.epic_id,
+    );
+    return this.epicRows("ORDER BY e.updated_at DESC, e.epic_id ASC").map((epic) =>
+      toListItem(
+        epic.state,
+        (hazards.get(epic.epicId) ?? []).map((row) => JSON.parse(row.hazard_json) as Hazard),
+        epic.hasSummary,
+      ),
+    );
   }
 
   getEpicDetail(epicId: string): EpicDetail | null {
-    const row = this.db
-      .query<{ state_json: string; has_summary: number }, [string]>(
-        `SELECT e.state_json,
-                CASE WHEN s.epic_id IS NOT NULL THEN 1 ELSE 0 END AS has_summary
-         FROM epics e
-         LEFT JOIN executive_summaries s ON s.epic_id = e.epic_id
-         WHERE e.epic_id = ?`,
-      )
-      .get(epicId);
-    if (!row) return null;
-
-    const hazards = this.db
-      .query<{ hazard_json: string }, [string]>(
-        "SELECT hazard_json FROM epic_hazards WHERE epic_id = ? ORDER BY rowid ASC",
-      )
-      .all(epicId)
-      .map((r) => JSON.parse(r.hazard_json) as Hazard);
-
-    const handoffs = this.db
-      .query<{ handoff_json: string }, [string]>(
-        "SELECT handoff_json FROM epic_handoffs WHERE epic_id = ? ORDER BY issue ASC",
-      )
-      .all(epicId)
-      .map((r) => JSON.parse(r.handoff_json) as Handoff);
-
+    const [epic] = this.epicRows("WHERE e.epic_id = ?", epicId);
+    if (!epic) return null;
     return {
-      state: JSON.parse(row.state_json) as EpicState,
-      hazards,
-      handoffs,
-      has_summary: row.has_summary === 1,
+      state: epic.state,
+      hazards: this.jsonRows<Hazard>(
+        "SELECT hazard_json AS json FROM epic_hazards WHERE epic_id = ? ORDER BY rowid ASC",
+        epicId,
+      ),
+      handoffs: this.jsonRows<Handoff>(
+        "SELECT handoff_json AS json FROM epic_handoffs WHERE epic_id = ? ORDER BY issue ASC",
+        epicId,
+      ),
+      has_summary: epic.hasSummary,
     };
   }
 
@@ -443,45 +305,42 @@ export class KaibaDb {
       .get(epicId);
     if (!epicRow) return null;
 
-    const rows = this.db
-      .query<{ event_json: string }, [string, number, number]>(
-        `SELECT event_json FROM epic_events
-         WHERE epic_id = ? AND seq > ?
-         ORDER BY seq ASC
-         LIMIT ?`,
-      )
-      .all(epicId, after, limit + 1);
-
-    const hasMore = rows.length > limit;
-    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    // One more than the page, to know if there is a next page.
+    const events = this.jsonRows<EpicEvent>(
+      `SELECT event_json AS json FROM epic_events
+       WHERE epic_id = ? AND seq > ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+      epicId,
+      after,
+      limit + 1,
+    );
     return {
-      events: pageRows.map((r) => JSON.parse(r.event_json) as EpicEvent),
+      events: events.slice(0, limit),
       last_seq: epicRow.last_seq,
-      has_more: hasMore,
+      has_more: events.length > limit,
     };
   }
 
   getSummary(epicId: string): ExecutiveSummary | null {
-    const row = this.db
-      .query<{ summary_json: string }, [string]>(
-        "SELECT summary_json FROM executive_summaries WHERE epic_id = ?",
-      )
-      .get(epicId);
-    return row ? (JSON.parse(row.summary_json) as ExecutiveSummary) : null;
+    const [summary] = this.jsonRows<ExecutiveSummary>(
+      "SELECT summary_json AS json FROM executive_summaries WHERE epic_id = ?",
+      epicId,
+    );
+    return summary ?? null;
   }
 
   getAsset(epicId: string, name: string): StoredAsset | null {
-    const row = this.db
+    return this.db
       .query<StoredAsset, [string, string]>(
         "SELECT sha256, mime, bytes FROM summary_assets WHERE epic_id = ? AND name = ?",
       )
       .get(epicId, name);
-    return row ?? null;
   }
 
-  listAssetRecords(epicId: string): Array<StoredAsset & { readonly name: string }> {
+  listAssetRecords(epicId: string): AssetRecord[] {
     return this.db
-      .query<StoredAsset & { readonly name: string }, [string]>(
+      .query<AssetRecord, [string]>(
         "SELECT name, sha256, mime, bytes FROM summary_assets WHERE epic_id = ?",
       )
       .all(epicId);
@@ -493,10 +352,7 @@ export class KaibaDb {
         "SELECT id, event_json FROM epic_events WHERE id > ? ORDER BY id ASC LIMIT ?",
       )
       .all(lastRowId, limit);
-    return rows.map((row) => ({
-      id: row.id,
-      event: JSON.parse(row.event_json) as EpicEvent,
-    }));
+    return rows.map((row) => ({ id: row.id, event: JSON.parse(row.event_json) as EpicEvent }));
   }
 
   getLatestEventRowId(): number {
@@ -504,6 +360,57 @@ export class KaibaDb {
       .query<{ max_id: number | null }, []>("SELECT MAX(id) AS max_id FROM epic_events")
       .get();
     return row?.max_id ?? 0;
+  }
+
+  /** Runs `change` in a transaction that takes the write lock at its start. */
+  private write<T>(change: () => T): T {
+    return this.db.transaction(change).immediate();
+  }
+
+  /** The documents that `sql` selects as `json`. */
+  private jsonRows<T>(sql: string, ...params: SQLQueryBindings[]): T[] {
+    return this.db
+      .query<{ json: string }, SQLQueryBindings[]>(sql)
+      .all(...params)
+      .map((row) => JSON.parse(row.json) as T);
+  }
+
+  private epicRows(clause: string, ...params: string[]) {
+    return this.db
+      .query<{ epic_id: string; state_json: string; has_summary: number }, string[]>(
+        `SELECT e.epic_id, e.state_json, s.epic_id IS NOT NULL AS has_summary
+         FROM epics e
+         LEFT JOIN executive_summaries s ON s.epic_id = e.epic_id
+         ${clause}`,
+      )
+      .all(...params)
+      .map((row) => ({
+        epicId: row.epic_id,
+        state: JSON.parse(row.state_json) as EpicState,
+        hasSummary: row.has_summary === 1,
+      }));
+  }
+
+  private insertEventRows(events: readonly EpicEvent[]): StoredEventRow[] {
+    const insert = this.db.query<{ id: number }, [string, number, string, string, string]>(
+      `INSERT INTO epic_events (epic_id, seq, ts, kind, event_json)
+       VALUES (?, ?, ?, ?, ?)
+       RETURNING id`,
+    );
+    return events.flatMap((event) => {
+      const row = insert.get(event.epic_id, event.seq, event.ts, event.kind, JSON.stringify(event));
+      return row ? [{ id: row.id, event }] : [];
+    });
+  }
+
+  private insertAssetRows(epicId: string, assets: readonly AssetRecord[]): void {
+    const insert = this.db.query(
+      `INSERT INTO summary_assets (epic_id, name, sha256, mime, bytes)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    for (const asset of assets) {
+      insert.run(epicId, asset.name, asset.sha256, asset.mime, asset.bytes);
+    }
   }
 
   private upsertEpicRow(sourceDir: string, state: EpicState): void {
@@ -576,11 +483,13 @@ export class KaibaDb {
       .run(handoff.epic_id, handoff.issue, JSON.stringify(handoff));
   }
 
-  private replaceSummaryRows(
-    epicId: string,
-    summary: ExecutiveSummary,
-    publishedAt: string,
-  ): void {
+  private replaceSummaryRows(epicId: string, summary: ExecutiveSummary, publishedAt: string): void {
+    this.upsertSummaryRow(epicId, JSON.stringify(summary), publishedAt);
+    this.db.query("DELETE FROM summary_assets WHERE epic_id = ?").run(epicId);
+    this.insertAssetRows(epicId, summary.assets);
+  }
+
+  private upsertSummaryRow(epicId: string, summaryJson: string, publishedAt: string): void {
     this.db
       .query(
         `INSERT INTO executive_summaries (epic_id, summary_json, published_at)
@@ -589,16 +498,7 @@ export class KaibaDb {
            summary_json = excluded.summary_json,
            published_at = excluded.published_at`,
       )
-      .run(epicId, JSON.stringify(summary), publishedAt);
-
-    this.db.query("DELETE FROM summary_assets WHERE epic_id = ?").run(epicId);
-    const insertAsset = this.db.query(
-      `INSERT INTO summary_assets (epic_id, name, sha256, mime, bytes)
-       VALUES (?, ?, ?, ?, ?)`,
-    );
-    for (const asset of summary.assets) {
-      insertAsset.run(epicId, asset.name, asset.sha256, asset.mime, asset.bytes);
-    }
+      .run(epicId, summaryJson, publishedAt);
   }
 
   private upsertCursorRow(cursor: IngestCursor): void {

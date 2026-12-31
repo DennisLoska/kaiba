@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { LEASE_CLASSES, type LeaseClass } from "../src/shared/contracts.ts";
+import { parseBoundedInt } from "./fs-util.ts";
 
 export interface TailnetAddress {
   readonly tailnetHost: string | null;
@@ -58,8 +59,13 @@ export function loadConfig(env: Env = process.env): Config {
     throw new Error(`KAIBA_HOST must be loopback (127.0.0.1 or ::1), got "${hostname}"`);
   }
 
-  const port = readInt(read("KAIBA_PORT"), "KAIBA_PORT", DEFAULT_PORT, 0, 65535);
-  const pollMs = readInt(read("KAIBA_POLL_MS"), "KAIBA_POLL_MS", DEFAULT_POLL_MS, 50, 60_000);
+  const readInt = (name: string, fallback: number, min: number, max: number): number => {
+    const value = parseBoundedInt(read(name) ?? String(fallback), min, max, 6);
+    if (value === null) throw new Error(`${name} must be an integer from ${min} to ${max}`);
+    return value;
+  };
+  const port = readInt("KAIBA_PORT", DEFAULT_PORT, 0, 65535);
+  const pollMs = readInt("KAIBA_POLL_MS", DEFAULT_POLL_MS, 50, 60_000);
 
   const tailnetHost = read("KAIBA_TAILNET_HOST")?.toLowerCase() ?? null;
   if (tailnetHost && !HOSTNAME_RE.test(tailnetHost)) {
@@ -87,20 +93,13 @@ export function loadConfig(env: Env = process.env): Config {
 
   const quotaEnv = env.KAIBA_QUOTA_LEDGERS;
   const quotaLedgerPaths =
-    quotaEnv === undefined
-      ? null
-      : quotaEnv
-          .split(":")
-          .map((entry) => entry.trim())
-          .filter(Boolean);
+    quotaEnv?.split(":").map((entry) => entry.trim()).filter(Boolean) ?? null;
 
   const capacities = Object.fromEntries(
-    LEASE_CLASSES.map((leaseClass) => {
-      const envName = leaseCapEnvName(leaseClass);
-      const raw = read(envName);
-      const cap = readInt(raw, envName, DEFAULT_LEASE_CAPACITIES[leaseClass], 1, 10_000);
-      return [leaseClass, cap];
-    }),
+    LEASE_CLASSES.map((leaseClass) => [
+      leaseClass,
+      readInt(leaseCapEnvName(leaseClass), DEFAULT_LEASE_CAPACITIES[leaseClass], 1, 10_000),
+    ]),
   ) as Record<LeaseClass, number>;
 
   return {
@@ -122,24 +121,6 @@ export function loadConfig(env: Env = process.env): Config {
     homeDir,
     env,
   };
-}
-
-function readInt(
-  raw: string | null,
-  name: string,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  const value = raw ?? String(fallback);
-  if (!/^\d{1,6}$/.test(value)) {
-    throw new Error(`${name} must be an integer from ${min} to ${max}`);
-  }
-  const num = Number(value);
-  if (!Number.isInteger(num) || num < min || num > max) {
-    throw new Error(`${name} must be an integer from ${min} to ${max}`);
-  }
-  return num;
 }
 
 function resolvePath(raw: string | null, fallback: string): string {
