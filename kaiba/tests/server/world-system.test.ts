@@ -102,7 +102,9 @@ describe("world telemetry snapshot", () => {
       isPidAlive: (pid) => pid === 4242,
       checkPostgres: async () => "unknown",
       readTmpUsage: async () => null,
-      readObserved: async () => [{ class: "emulators", names: ["example-avd"] }],
+      readEmulators: async () => [
+        { name: "example-avd", serial: "emulator-5554", started_at: "2026-01-05T11:06:00.000Z" },
+      ],
       readGpus: async () => [],
     });
 
@@ -124,17 +126,29 @@ describe("world telemetry snapshot", () => {
 
     // Capacity checks:
     // - emulators: slot-0 (stale agent-world STILL counts!) + slot-1 (live) + slot-2 (live) = 3 used (slot-3 dead is stale, excluded); total 4
-    // - heavy-tmp-db: slot-0 (valid) + slot-1 (orphan) = 2 used; total 3
+    // - heavy-tmp-db: admitted by size, so it has no count
     // - repo-migration:example/my__app: slot-0 (orphan) = 1 used; total 1
     // - repo-release:example/app: slot-0 = 1 used; total 1
     expect(snapshot.capacity).toEqual([
       { class: "emulators", used: 3, total: 4 },
-      { class: "heavy-tmp-db", used: 2, total: 3 },
       { class: "repo-migration:example/my__app", used: 1, total: 1 },
       { class: "repo-release:example/app", used: 1, total: 1 },
     ]);
 
-    expect(snapshot.observed).toEqual([{ class: "emulators", names: ["example-avd"] }]);
+    expect(snapshot.observed).toEqual([
+      {
+        class: "emulators",
+        devices: [
+          {
+            name: "example-avd",
+            serial: "emulator-5554",
+            started_at: "2026-01-05T11:06:00.000Z",
+            holder: { owner: "example-mobile", epic_id: null, source: "emu-pool" },
+            unheld: null,
+          },
+        ],
+      },
+    ]);
     expect(snapshot.gpus).toEqual([]);
 
     // Quota dedup (latest retry_after wins) & exhausted/recovered classification.
@@ -156,6 +170,152 @@ describe("world telemetry snapshot", () => {
         state: "recovered",
       },
     ]);
+  });
+});
+
+describe("temp space and leases", () => {
+  const GIB = 1024 ** 3;
+  const tmpUsage = { total_bytes: 64 * GIB + 3, used_bytes: 8 * GIB, used_percent: 12.5 };
+
+  async function snapshotOf(
+    leases: Record<string, unknown>,
+    more: Partial<Parameters<typeof readWorldSnapshot>[0]> = {},
+  ) {
+    const root = await makeTempDir();
+    for (const [dir, lease] of Object.entries(leases)) {
+      await mkdir(join(root, "leases", dir), { recursive: true });
+      if (lease !== null) {
+        await writeFile(join(root, "leases", dir, "lease.json"), JSON.stringify(lease));
+      }
+    }
+    return readWorldSnapshot({
+      leasesDir: join(root, "leases"),
+      emuPoolDir: null,
+      quotaLedgerPaths: [],
+      procDir: join(root, "proc"),
+      now: () => Date.parse("2026-01-05T11:15:00.000Z"),
+      checkPostgres: async () => "unknown",
+      readTmpUsage: async () => tmpUsage,
+      readEmulators: async () => [],
+      readGpus: async () => [],
+      ...more,
+    });
+  }
+  const lease = (leaseClass: string, slot: number, more: Record<string, unknown> = {}) => ({
+    v: 1,
+    class: leaseClass,
+    scope: null,
+    slot,
+    owner: "child:43",
+    epic_id: null,
+    pid: null,
+    acquired_at: "2026-01-05T11:00:00.000Z",
+    renewed_at: "2026-01-05T11:00:00.000Z",
+    expires_at: "2026-01-05T11:30:00.000Z",
+    ...more,
+  });
+
+  test("reserves what live, stale, old and broken leases need, below 80% of the file system", async () => {
+    const snapshot = await snapshotOf({
+      "heavy-tmp-db__0.lock": lease("heavy-tmp-db", 0, { need_bytes: 5 * GIB }),
+      // Stale, but nobody has reaped it yet.
+      "heavy-tmp-db__1.lock": lease("heavy-tmp-db", 1, {
+        need_bytes: GIB,
+        expires_at: "2026-01-05T11:01:00.000Z",
+      }),
+      // Written by an older version.
+      "heavy-tmp-db__2.lock": lease("heavy-tmp-db", 2),
+      "heavy-tmp-db__3.lock": null,
+      "heavy-tmp-db__4.lock": lease("heavy-tmp-db", 4, { need_bytes: 0 }),
+      "emulators__0.lock": null,
+    });
+    expect(snapshot.tmp).toEqual({
+      ...tmpUsage,
+      // 80% of 64 GiB and 3 bytes, rounded down.
+      limit_bytes: 54_975_581_391,
+      reserved_bytes: (5 + 1 + 2 + 2 + 2) * GIB,
+    });
+    expect(snapshot.leases.map(({ need_bytes }) => need_bytes)).toEqual([5 * GIB, GIB, 2 * GIB]);
+    expect(snapshot.capacity).toEqual([{ class: "emulators", used: 1, total: 3 }]);
+  });
+
+  test("reserves nothing without a lease, and says nothing about a file system it cannot read", async () => {
+    expect((await snapshotOf({})).tmp).toMatchObject({ reserved_bytes: 0 });
+    const lost = await snapshotOf(
+      { "heavy-tmp-db__0.lock": lease("heavy-tmp-db", 0) },
+      { readTmpUsage: async () => null },
+    );
+    expect(lost.tmp).toBeNull();
+  });
+
+  test("measures tmpPath, else AGENT_WORLD_TMP_PATH, else /tmp", async () => {
+    const missing = join(await makeTempDir(), "missing");
+    const measure = async (tmpPath: string | undefined, fromEnv: string | undefined) =>
+      (
+        await snapshotOf(
+          {},
+          { readTmpUsage: undefined, tmpPath, env: { AGENT_WORLD_TMP_PATH: fromEnv } },
+        )
+      ).tmp;
+    expect(await measure(missing, "/tmp")).toBeNull();
+    expect(await measure(undefined, missing)).toBeNull();
+    expect(await measure("/tmp", missing)).not.toBeNull();
+    expect(await measure(undefined, " ")).not.toBeNull();
+    expect(await measure(undefined, undefined)).not.toBeNull();
+  });
+
+  test("a lease names its device, whichever source it is from, and only an emulator has one", async () => {
+    const emuPoolDir = await makeTempDir();
+    const pool = [
+      { serial: "emulator-5560", port: 5554 },
+      { port: 5562 },
+      { serial: "10.0.0.7:5555", port: 5564 },
+      { port: "5566" },
+      { serial: null, port: 99 },
+    ];
+    for (const [slot, fields] of pool.entries()) {
+      const dir = join(emuPoolDir, "leases", `slot-${slot}.lock`);
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, "lease.json"),
+        JSON.stringify({ slot, acquiredAt: "2026-01-05T11:05:00.000Z", ...fields }),
+      );
+    }
+    const { leases } = await snapshotOf(
+      {
+        "emulators__0.lock": lease("emulators", 0, { device: "emulator-5554" }),
+        "emulators__1.lock": lease("emulators", 1),
+        "heavy-tmp-db__0.lock": lease("heavy-tmp-db", 0, { device: "emulator-5554" }),
+      },
+      { emuPoolDir },
+    );
+    const devices = (source: string) =>
+      leases.filter((item) => item.source === source).map(({ device }) => device);
+    expect(devices("agent-world")).toEqual(["emulator-5554", null, null]);
+    expect(devices("emu-pool")).toEqual(["emulator-5560", "emulator-5562", null, null, null]);
+    expect(leases.filter(({ need_bytes }) => need_bytes !== null)).toHaveLength(1);
+  });
+
+  test("the match follows the clock while the probe is cached", async () => {
+    let time = Date.parse("2026-01-05T11:29:59.000Z");
+    const read = () =>
+      snapshotOf(
+        { "emulators__0.lock": lease("emulators", 0, { device: "emulator-5554" }) },
+        {
+          now: () => time,
+          readEmulators: async () => [
+            { name: "a", serial: "emulator-5554", started_at: "2026-01-05T11:00:01.000Z" },
+          ],
+        },
+      );
+    expect((await read()).observed[0]?.devices?.[0]).toMatchObject({ unheld: null });
+    time += 1_000;
+    expect((await read()).observed[0]?.devices?.[0]).toMatchObject({ holder: null, unheld: "expired" });
+  });
+
+  test("an unavailable probe stays null", async () => {
+    const { observed } = await snapshotOf({}, { readEmulators: async () => null });
+    expect(observed).toEqual([{ class: "emulators", devices: null }]);
   });
 });
 
@@ -351,7 +511,14 @@ describe("readWorldSnapshot procDir, drmDir, and gpuDir isolation", () => {
       readTmpUsage: async () => null,
     });
 
-    expect(snapshot.observed).toEqual([{ class: "emulators", names: ["fixture_avd"] }]);
+    expect(snapshot.observed).toEqual([
+      {
+        class: "emulators",
+        devices: [
+          { name: "fixture_avd", serial: null, started_at: null, holder: null, unheld: "no-lease" },
+        ],
+      },
+    ]);
     expect(snapshot.gpus).toEqual([]);
     expect(snapshot.agents).toEqual([
       { provider: "antigravity", running: 0 },
@@ -366,7 +533,7 @@ describe("worldStateKey reflects observed and GPU changes", () => {
   const mib = 1024 * 1024;
   const gib = 1024 * mib;
 
-  test("changes when observed emulator names change", async () => {
+  test("changes when an emulator appears", async () => {
     const root = await makeTempDir();
     const base = {
       leasesDir: join(root, "leases"),
@@ -379,11 +546,11 @@ describe("worldStateKey reflects observed and GPU changes", () => {
     };
     const a = await readWorldSnapshot({
       ...base,
-      readObserved: async () => [{ class: "emulators", names: [] }],
+      readEmulators: async () => [],
     });
     const b = await readWorldSnapshot({
       ...base,
-      readObserved: async () => [{ class: "emulators", names: ["example-avd"] }],
+      readEmulators: async () => [{ name: "example-avd", serial: null, started_at: null }],
     });
     expect(worldStateKey(a)).not.toBe(worldStateKey(b));
   });
@@ -397,7 +564,7 @@ describe("worldStateKey reflects observed and GPU changes", () => {
       now: () => Date.parse("2026-01-05T11:15:00.000Z"),
       checkPostgres: async () => "unknown" as const,
       readTmpUsage: async () => null,
-      readObserved: async () => [{ class: "emulators" as const, names: [] }],
+      readEmulators: async () => [],
     };
     const makeGpu = (
       usedBytes: number,
@@ -416,6 +583,7 @@ describe("worldStateKey reflects observed and GPU changes", () => {
             name: "example-render",
             bytes: 16 * gib,
             reserved_bytes: 0,
+            activity: "idle" as const,
             uses: [{ owner, epic_id: null, changed: null }],
             change: {
               owner: "coordinator",
@@ -458,5 +626,9 @@ describe("worldStateKey reflects observed and GPU changes", () => {
     expect(worldStateKey(a)).not.toBe(worldStateKey(bigMove));
     expect(worldStateKey(a)).not.toBe(worldStateKey(newOwner));
     expect(worldStateKey(a)).not.toBe(worldStateKey(newState));
+
+    const active = structuredClone(a);
+    for (const workload of active.gpus?.[0]?.workloads ?? []) workload.activity = "active";
+    expect(worldStateKey(a)).not.toBe(worldStateKey(active));
   });
 });

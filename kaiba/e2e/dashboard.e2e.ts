@@ -31,7 +31,26 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
   await expect(page.locator('[data-lease="emulators"]').first()).toContainText("Stale");
   await expect(page.locator('[data-lease="emulators"]').nth(1)).toContainText("emu-pool");
   await expect(page.locator('[data-capacity="emulators"]')).toContainText("2 / 3 leased, 1 free");
-  await expect(page.locator('[data-observed="emulators"]')).toContainText("Running: example-avd");
+  await expect(page.locator('[data-lease="emulators"]').first()).toContainText("emulator-5556");
+  await expect(page.locator('[data-lease="emulators"]').nth(1)).toContainText("emulator-5554");
+  await expect(page.locator('[data-lease="heavy-tmp-db"]')).toContainText("2.0 GiB");
+  // Temp databases go by the free space, so there is nothing to count.
+  await expect(page.locator('[data-capacity="heavy-tmp-db"]')).toHaveCount(0);
+
+  const observed = page.locator('[data-observed="emulators"]');
+  await expect(observed.locator("[data-emulator]")).toHaveCount(2);
+  const held = observed.locator('[data-emulator="example-avd"]');
+  await expect(held).toContainText(/emulator-5554 · held by example-mobile/);
+  await expect(held).toContainText(/up (9|1\d)m \d\ds/);
+  await expect(held).not.toHaveAttribute("data-unleased");
+  await expect(held).not.toContainText("Nobody holds it");
+  const expired = observed.locator('[data-emulator="example-old-avd"]');
+  await expect(expired).toHaveAttribute("data-unheld", "expired");
+  await expect(expired).toHaveAttribute("data-unleased", "");
+  await expect(expired).toContainText("up 9d 2h");
+  await expect(expired).toContainText("Nobody holds it");
+  await expect(expired).toContainText("Its lease expired while it kept running.");
+  await expect(observed.locator("[data-unleased]")).toHaveCount(1);
   await expect(page.locator('[data-capacity="repo-migration"]')).toContainText("No repo holds it");
 
   // GPU memory group shows the golden cards, workloads, claims, and changes.
@@ -50,11 +69,20 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
   await expect(integrated.locator('[data-workload="Example-Chat-35B"] [data-change="pending"]')).toContainText(
     "Change requested by coordinator (example-app-42): other settings",
   );
-  await expect(integrated.locator('[data-workload="example-browser"]')).toContainText("No claim");
+  await expect(integrated.locator('[data-workload="example-browser"]')).toContainText("Loaded and idle");
+  await expect(world(page).locator("[data-unclaimed]")).toHaveCount(0);
   await expect(integrated.locator('[data-workload="example-music"] [data-changed="gone"]')).toContainText("Changed: gone");
 
   await expect(page.locator('[data-gpu="0000:03:00.0"]')).toContainText("GPU 0000:03:00.0");
   await expect(world(page).getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
+  // It can be another directory than /tmp, and the snapshot does not say which.
+  await expect(world(page).getByTestId("tmp")).toContainText("Temp space");
+  await expect(world(page).getByTestId("tmp")).not.toContainText("/tmp");
+  await expect(world(page).getByTestId("tmp")).toContainText("2.0 GiB reserved");
+  await expect(world(page).getByRole("progressbar", { name: "Used temp space" })).toHaveAttribute(
+    "aria-valuetext",
+    "75% used, 2.0 GiB reserved",
+  );
   await expect(world(page).getByTestId("postgres")).toContainText("Accepting");
   await expect(page.locator('[data-quota="example-large"]')).toContainText(/Exhausted.*Back in 4h/s);
   await expect(page.locator('[data-quota="example-large"]')).toContainText("Usage not reported");
@@ -217,7 +245,7 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
     tmp: null,
     postgres: "unknown",
     quota: [],
-    observed: [{ class: "emulators", names: null }],
+    observed: [{ class: "emulators", devices: null }],
     agents: body.agents.map(({ provider }) => ({ provider, running: null })),
   }));
   await page.goto("/");
@@ -260,6 +288,7 @@ test("empty GPU list and unknown GPU memory values never show 0", async ({ page 
             name: "example-mystery",
             bytes: null,
             reserved_bytes: 0,
+            activity: null,
             uses: [{ owner: "child:1", epic_id: null, changed: null }],
             change: null,
           },
@@ -280,13 +309,29 @@ test("long observed and GPU names wrap inside the world panel without horizontal
   await muteStream(page);
   await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
     ...body,
-    capacity: body.capacity.map((entry) =>
-      entry.class === "emulators" ? { ...entry, used: 0 } : entry,
-    ),
     observed: [
       {
         class: "emulators",
-        names: ["example_emulator_2", "example_emulator_3", "example_emulator_1"],
+        devices: [
+          {
+            name: "example_emulator_with_a_very_long_name_that_has_no_spaces_and_goes_on_and_on",
+            serial: "emulator-5554",
+            started_at: "2025-12-27T09:00:00.000Z",
+            holder: null,
+            unheld: "no-lease",
+          },
+          {
+            name: "example_emulator_2",
+            serial: "emulator-5556",
+            started_at: "2025-12-27T09:00:00.000Z",
+            holder: {
+              owner: "child-with-a-very-long-owner-identifier-example-1234567890-1234567890",
+              epic_id: "example-epic-with-a-long-id-that-goes-on-and-on",
+              source: "agent-world",
+            },
+            unheld: null,
+          },
+        ],
       },
     ],
     gpus: [
@@ -302,6 +347,7 @@ test("long observed and GPU names wrap inside the world panel without horizontal
             name: "example-extremely-long-quantized-model-name-that-has-no-spaces",
             bytes: 16 * 1024 ** 3,
             reserved_bytes: 0,
+            activity: "active",
             uses: [
               {
                 owner: "child-with-a-very-long-owner-identifier-example-1234567890",
@@ -324,10 +370,9 @@ test("long observed and GPU names wrap inside the world panel without horizontal
   await page.goto("/");
 
   const emuObserved = page.locator('[data-observed="emulators"]');
-  await expect(emuObserved).toContainText(
-    "Running without a lease: example_emulator_2, example_emulator_3, example_emulator_1",
-  );
-  await expect(emuObserved).toHaveAttribute("data-unleased", "");
+  await expect(emuObserved.locator("[data-unleased]")).toHaveCount(1);
+  await expect(emuObserved.locator('[data-unheld="no-lease"]')).toContainText("Nobody holds it");
+  await expect(emuObserved).toContainText("child-with-a-very-long-owner-identifier");
   await expect(page.locator('[data-gpu="0000:01:00.0"] [data-change="held"]')).toContainText(
     "Being changed by coordinator-with-a-long-owner-name",
   );
@@ -342,17 +387,98 @@ test("long observed and GPU names wrap inside the world panel without horizontal
   expect(emuBox.x + emuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
   expect(gpuBox.x + gpuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
 
-  const clipped = await emuObserved.evaluate((el) => {
-    const span = el.querySelector("span");
-    return (
-      el.scrollWidth > el.clientWidth || (span !== null && span.scrollWidth > span.clientWidth)
-    );
-  });
-  expect(clipped).toBe(false);
+  const clipped = await emuObserved.evaluate((el) =>
+    [el, ...el.querySelectorAll("li, div, p")]
+      .filter((part) => part.scrollWidth > part.clientWidth)
+      .map((part) => part.textContent),
+  );
+  expect(clipped).toEqual([]);
 
   // Bottom-nav on mobile (and top-nav on desktop) must stay clickable without <main> intercepting.
   await page.getByRole("navigation").getByRole("link", { name: "Resources", exact: true }).click();
   await expect(page).toHaveURL("/resources");
+});
+
+test("an emulator without a holder says why, and only warns when it is sure", async ({
+  page,
+}, testInfo) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => {
+    const device = (name: string, unheld: string | null, more = {}) => ({
+      name,
+      serial: "emulator-5554",
+      started_at: "2026-01-05T09:00:00.000Z",
+      holder: unheld ? null : { owner: "child:43", epic_id: "example-app-42", source: "agent-world" },
+      unheld,
+      ...more,
+    });
+    const devices = [
+      device("held", null),
+      device("late", "expired"),
+      device("left", "holder-gone"),
+      device("outside", "no-lease"),
+      device("maybe", "unclear", { serial: null, started_at: null }),
+    ];
+    return { ...body, observed: [{ class: "emulators", devices }] };
+  });
+  await page.goto("/");
+  const row = (name: string) => page.locator(`[data-emulator="${name}"]`);
+  await expect(row("held")).toContainText("held by child:43 (example-app-42)");
+  await expect(row("held")).toContainText(/up 2h 15m/);
+  for (const [name, reason, text] of [
+    ["late", "expired", "Its lease expired while it kept running."],
+    ["left", "holder-gone", "Left behind: the process that held it is gone."],
+    ["outside", "no-lease", "No lease names it. It was started outside the gate"],
+  ] as const) {
+    await expect(row(name)).toHaveAttribute("data-unheld", reason);
+    await expect(row(name)).toContainText("Nobody holds it");
+    await expect(row(name)).toContainText(text);
+    // A color alone would not tell everybody.
+    await expect(row(name).locator("svg")).toHaveCount(1);
+  }
+  await expect(row("maybe")).toContainText("serial unknown");
+  await expect(row("maybe")).toContainText("age unknown");
+  await expect(row("maybe")).toContainText(
+    "Holder unclear. A lease is held that does not say for which device.",
+  );
+  await expect(row("maybe").locator("svg")).toHaveCount(0);
+  await expect(page.locator("[data-unleased]")).toHaveCount(3);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "dashboard-emulators");
+});
+
+test("a workload without a claim is a warning only while it works", async ({ page }, testInfo) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => {
+    const workload = (name: string, activity: string | null, more = {}) => ({
+      name,
+      bytes: 4 * 1024 ** 3,
+      reserved_bytes: 0,
+      activity,
+      uses: [],
+      change: null,
+      ...more,
+    });
+    const uses = [{ owner: "child:43", epic_id: null, changed: null }];
+    const workloads = [
+      workload("works", "active"),
+      workload("rests", "idle"),
+      workload("unknown", null),
+      workload("claimed", "active", { uses }),
+    ];
+    return { ...body, gpus: body.gpus?.slice(0, 1).map((gpu) => ({ ...gpu, workloads })) };
+  });
+  await page.goto("/");
+  const row = (name: string) => page.locator(`[data-workload="${name}"]`);
+  await expect(row("works").locator('[data-unclaimed="active"]')).toHaveText("In use without a claim");
+  await expect(row("works").locator("svg")).toHaveCount(1);
+  await expect(row("rests")).toContainText("Loaded and idle");
+  await expect(row("unknown")).toContainText("No claim");
+  await expect(row("claimed")).toContainText("child:43");
+  await expect(page.locator("[data-unclaimed]")).toHaveCount(1);
+  await expect(page.locator("[data-workload] svg")).toHaveCount(1);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "dashboard-gpu-activity");
 });
 
 test("a lease of an epic that Kaiba does not know has no link", async ({ page }) => {

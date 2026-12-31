@@ -31,6 +31,7 @@ export type {
   WorldGpuWorkload,
   WorldLease,
   WorldObserved,
+  WorldObservedDevice,
   WorldQuota,
   WorldSnapshot,
   WorldUsageWindow,
@@ -161,6 +162,12 @@ export const LEASE_CLASSES = [
   ...SCOPED_LEASE_CLASSES,
 ] as const;
 export type LeaseClass = (typeof LEASE_CLASSES)[number];
+/** The classes that allow a number of leases. Temp databases go by the free space instead. */
+export const COUNTED_LEASE_CLASSES: readonly LeaseClass[] = LEASE_CLASSES.filter(
+  (leaseClass) => leaseClass !== "heavy-tmp-db",
+);
+/** The serial that `adb devices` shows for an emulator. */
+export const EMULATOR_SERIAL_PATTERN = /^emulator-[0-9]{4,5}$/;
 
 /** Lease classes whose live process usage is also probed directly on the host. */
 export const OBSERVED_CLASSES = ["emulators"] as const;

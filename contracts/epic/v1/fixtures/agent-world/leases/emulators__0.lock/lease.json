@@ -8,5 +8,6 @@
   "pid": null,
   "acquired_at": "2026-01-05T10:20:00.000Z",
   "renewed_at": "2026-01-05T10:20:00.000Z",
-  "expires_at": "2026-01-05T10:50:00.000Z"
+  "expires_at": "2026-01-05T10:50:00.000Z",
+  "device": "emulator-5556"
 }

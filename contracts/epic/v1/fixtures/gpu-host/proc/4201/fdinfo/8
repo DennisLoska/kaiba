@@ -7,3 +7,6 @@ drm-memory-vram:	1 KiB
 drm-resident-gtt:	22912 MiB
 drm-memory-gtt:	1 KiB
 drm-memory-cpu:	999 MiB
+drm-engine-gfx:	1000000 ns
+drm-engine-compute:	7000000000 ns
+drm-engine-capacity-compute:	4

@@ -71,16 +71,26 @@ async function makeProc(
 }
 
 describe("golden host and claims", () => {
-  test("readGpus over golden host and claims equals world.json gpus", async () => {
+  test("the second measurement of the golden host equals world.json gpus", async () => {
     const world = (await readJson(`${FIXTURES}/world.json`)) as WorldSnapshot;
-    const gpus = await readGpus({
+    let time = GOLDEN_TIME - 40_000;
+    const options = {
       gpuDir: GOLDEN_CLAIMS,
       procDir: join(GOLDEN_HOST, "proc"),
       drmDir: join(GOLDEN_HOST, "drm"),
       nvidiaSmi: join(GOLDEN_HOST, "nvidia-smi"),
       homeDir: "/home/user",
-      now: () => GOLDEN_TIME,
-    });
+      now: () => time,
+    };
+    const activity = (gpus: WorldGpu[] | null, id: string) =>
+      gpus?.find((gpu) => gpu.id === id)?.workloads.map((workload) => workload.activity);
+    const first = await readGpus(options);
+    // Counters say nothing on their own, but nvidia-smi knows what happens right now.
+    expect(activity(first, "0000:01:00.0")).toEqual(["active", "idle", null]);
+    expect(activity(first, "0000:02:00.0")).toEqual([null, null, null]);
+
+    time = GOLDEN_TIME;
+    const gpus = await readGpus(options);
     expect(gpus).toEqual(world.gpus);
     expect(JSON.stringify(gpus)).not.toContain("example-secret");
     expect(JSON.stringify(gpus)).not.toContain("private");
@@ -214,6 +224,7 @@ describe("measureGpus", () => {
             name: "example-worker",
             bytes: 1024 * MIB,
             reserved_bytes: 0,
+            activity: null,
             uses: [],
             change: null,
           },
@@ -528,6 +539,7 @@ describe("claims and merging", () => {
           name: "example-missing",
           bytes: null,
           reserved_bytes: 2 * GIB,
+          activity: null,
           uses: [{ owner: "child:3", epic_id: null, changed: null }],
           change: null,
         },
@@ -570,7 +582,7 @@ describe("measurement cache", () => {
     };
 
     const first = await readGpus(opts);
-    expect(execCount).toBe(2);
+    expect(execCount).toBe(3);
     expect(first?.[0]?.workloads.find((w) => w.name === "example-render")?.uses).toEqual([]);
 
     // New claim appears 2s later: measurement is cached, but claim is visible immediately.
@@ -589,7 +601,7 @@ describe("measurement cache", () => {
       expires_at: "2026-01-05T11:25:01.000Z",
     });
     const second = await readGpus(opts);
-    expect(execCount).toBe(2);
+    expect(execCount).toBe(3);
     expect(second?.[0]?.workloads.find((w) => w.name === "example-render")?.uses).toEqual([
       { owner: "child:99", epic_id: null, changed: null },
     ]);
@@ -599,7 +611,7 @@ describe("measurement cache", () => {
     currentTime += 4_000;
     const third = await readGpus(opts);
     expect(third?.[0]?.used_bytes).toBe(22528 * MIB);
-    expect(execCount).toBe(3);
+    expect(execCount).toBe(4);
 
     pendingRefresh.resolve("00000000:01:00.0, Example Dedicated GPU, 32768, 1024\n");
     await new Promise((resolve) => setTimeout(resolve, 20));

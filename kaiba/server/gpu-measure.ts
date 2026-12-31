@@ -20,6 +20,21 @@ export interface GpuOptions {
   readonly now?: () => number;
 }
 
+/** What one DRM client has done so far. That only says something next to an earlier measurement. */
+export interface ClientWork {
+  readonly workload: string;
+  readonly pid: number;
+  /** The time that all engines together worked for it, or null when it does not say. */
+  readonly engineNs: number | null;
+  /** True when it can work without its counters showing it. */
+  readonly hidesWork: boolean;
+}
+
+/** How a card tells whether its workloads work: right now, or by counters. */
+export type MeasuredWork =
+  | { readonly kind: "now"; readonly busy: ReadonlyMap<string, boolean | null> }
+  | { readonly kind: "counters"; readonly clients: ReadonlyMap<string, ClientWork> };
+
 export interface MeasuredCard {
   readonly id: string;
   readonly name: string;
@@ -31,17 +46,22 @@ export interface MeasuredCard {
   readonly optional: boolean;
   /** Memory per workload name, also of the small ones. */
   readonly workloads: ReadonlyMap<string, number>;
+  readonly work: MeasuredWork;
 }
 
 export interface GpuMeasurement {
   /** When it began. What changed after that may not be in it. */
   readonly at: number;
+  /** When it read the counters, on a clock that nobody sets. Only good for a difference. */
+  readonly steadyAt: number;
+  /** The processes whose clients could not all be read. */
+  readonly unread: ReadonlySet<number>;
   /** False when neither the DRM directory nor nvidia-smi could be read. */
   readonly available: boolean;
   readonly cards: readonly MeasuredCard[];
 }
 
-type Card = Omit<MeasuredCard, "measured" | "workloads">;
+type Card = Omit<MeasuredCard, "measured" | "workloads" | "work">;
 interface DrmCard extends Card {
   readonly nvidia: boolean;
   readonly countsGtt: boolean;
@@ -51,15 +71,31 @@ interface ProcessMemory {
   readonly pid: number;
   readonly bytes: number;
 }
+interface NvidiaProcess extends ProcessMemory {
+  readonly busy: boolean | null;
+}
+interface DrmProcess extends ProcessMemory, Omit<ClientWork, "workload"> {
+  readonly client: string;
+}
 interface DrmClient {
   readonly card: string;
   readonly client: string;
   readonly regions: ReadonlyMap<string, number>;
+  readonly engineNs: number | null;
+}
+interface ProcessClients {
+  readonly clients: readonly DrmClient[];
+  /** False when one of them could not be read. */
+  readonly complete: boolean;
+  /** Compute work that goes through `/dev/kfd` is not in the counters of its clients. */
+  readonly usesKfd: boolean;
 }
 
 const NVIDIA_SMI_TIMEOUT_MS = 5_000;
 const NVIDIA_PCI_VENDOR = "0x10de";
 const MAX_NAME_LENGTH = 100;
+/** From this many percent on, a process uses the card and does not only keep it open. */
+const MIN_BUSY_PERCENT = 10;
 /** More are not faster, and their results arrive in bursts that hold up everything else. */
 const PARALLEL_READS = 4;
 const MIB = 1024 ** 2;
@@ -80,10 +116,13 @@ export async function measureGpus(options: GpuOptions): Promise<GpuMeasurement> 
   const drmCards = new Map(
     (drm ?? []).filter((card) => !card.nvidia && !nvidia?.ids.has(card.id)).map((card) => [card.id, card]),
   );
-  const processes = [
-    ...(nvidia?.processes ?? []),
-    ...(drmCards.size > 0 ? await readDrmMemory(options.procDir, pids ?? [], drmCards) : []),
-  ];
+  const steadyAt = (options.now ?? (() => performance.now()))();
+  const { processes: drmProcesses, unread } =
+    drmCards.size > 0
+      ? await readDrmProcesses(options.procDir, pids ?? [], drmCards)
+      : { processes: [], unread: new Set<number>() };
+  const nvidiaProcesses = nvidia?.processes ?? [];
+  const processes: ProcessMemory[] = [...nvidiaProcesses, ...drmProcesses];
 
   // A working directory is always a real path, and the home directory can be a link.
   const home = options.homeDir ?? null;
@@ -92,16 +131,36 @@ export async function measureGpus(options: GpuOptions): Promise<GpuMeasurement> 
   await eachLimited([...new Set(processes.map(({ pid }) => pid))], async (pid) => {
     names.set(pid, await processName(join(options.procDir, String(pid)), realHome));
   });
+  const nameOf = (pid: number) => names.get(pid) ?? "unknown";
   const workloads = new Map<string, Map<string, number>>();
   for (const { card, pid, bytes } of processes) {
     const byName = workloads.get(card) ?? new Map<string, number>();
-    const name = names.get(pid) ?? "unknown";
-    byName.set(name, (byName.get(name) ?? 0) + bytes);
+    byName.set(nameOf(pid), (byName.get(nameOf(pid)) ?? 0) + bytes);
     workloads.set(card, byName);
   }
+  const busyOn = (id: string) => {
+    const busy = new Map<string, boolean | null>();
+    for (const process of nvidiaProcesses) {
+      if (process.card !== id) continue;
+      const name = nameOf(process.pid);
+      busy.set(name, busy.has(name) ? eitherBusy(busy.get(name) ?? null, process.busy) : process.busy);
+    }
+    return busy;
+  };
+  const clientsOn = (id: string) =>
+    new Map(
+      drmProcesses
+        .filter(({ card }) => card === id)
+        .map(({ client, pid, engineNs, hidesWork }) => [
+          client,
+          { workload: nameOf(pid), pid, engineNs, hidesWork },
+        ]),
+    );
 
   return {
     at,
+    steadyAt,
+    unread,
     available: nvidia !== null || drm !== null,
     cards: [...cards.values()].map(({ id, name, total_bytes, used_bytes, optional }) => ({
       id,
@@ -111,9 +170,16 @@ export async function measureGpus(options: GpuOptions): Promise<GpuMeasurement> 
       optional,
       measured: pids !== null && (drmCards.has(id) || nvidia?.measured.has(id) === true),
       workloads: workloads.get(id) ?? new Map(),
+      work: drmCards.has(id)
+        ? { kind: "counters", clients: clientsOn(id) }
+        : { kind: "now", busy: busyOn(id) },
     })),
   };
 }
+
+/** One that is busy is enough, but they are only idle when that is known of all of them. */
+const eitherBusy = (a: boolean | null, b: boolean | null): boolean | null =>
+  a || b ? true : a === null || b === null ? null : false;
 
 /** The name of a process. Its arguments can hold secrets, so only the value of `--model` is ever used. */
 export function workloadName(
@@ -176,22 +242,24 @@ function parseMib(raw: string | undefined): number | null {
 /** The cards of nvidia-smi and the memory of their processes, or null when it cannot tell. */
 async function readNvidia({ nvidiaSmi, exec = runLimited }: GpuOptions) {
   if (nvidiaSmi === null) return null;
-  const query = async (fields: string) => {
+  const ask = async (...args: string[]) => {
     try {
-      const text = await exec(nvidiaSmi, [fields, "--format=csv,noheader,nounits"]);
-      return text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+      return (await exec(nvidiaSmi, args)).split(/\r?\n/).filter((line) => line.trim().length > 0);
     } catch {
       return null;
     }
   };
+  const query = (fields: string) => ask(fields, "--format=csv,noheader,nounits");
 
   const gpuLines = await query("--query-gpu=pci.bus_id,name,memory.total,memory.used");
   if (gpuLines === null) return null;
   const cards: Card[] = [];
-  for (const line of gpuLines) {
+  const indexes = new Map<string, number>();
+  for (const [index, line] of gpuLines.entries()) {
     const cells = line.split(",");
     const id = pciAddress(cells[0] ?? "");
     if (id === null || cells.length < 4) continue;
+    indexes.set(id, index);
     cards.push({
       id,
       name: cleanName(cells.slice(1, -2).join(",")) || `GPU ${id}`,
@@ -204,17 +272,50 @@ async function readNvidia({ nvidiaSmi, exec = runLimited }: GpuOptions) {
   const ids: ReadonlySet<string> = new Set(cards.map(({ id }) => id));
   const appLines = await query("--query-compute-apps=gpu_bus_id,pid,used_memory");
   const measured = new Set(appLines === null ? [] : ids);
-  const processes: ProcessMemory[] = [];
+  const memory: ProcessMemory[] = [];
   for (const line of appLines ?? []) {
-    const [bus = "", pidText = "", memory] = line.split(",");
+    const [bus = "", pidText = "", used] = line.split(",");
     const card = pciAddress(bus);
     if (card === null) continue;
     const pid = parseCount(pidText);
-    const bytes = parseMib(memory);
+    const bytes = parseMib(used);
     if (pid === null || bytes === null) measured.delete(card);
-    else processes.push({ card, pid, bytes });
+    else memory.push({ card, pid, bytes });
   }
+
+  // Not at the same time as the last one: a driver that hangs must not hold two programs.
+  const busy = parsePmon(memory.length > 0 ? await ask("pmon", "-c", "1", "-s", "u") : null);
+  const processes = memory.map(
+    (process): NvidiaProcess => ({
+      ...process,
+      busy: busy.get(`${indexes.get(process.card)} ${process.pid}`) ?? null,
+    }),
+  );
   return { cards, ids, measured, processes };
+}
+
+function isBusyShare(cell: string | undefined): boolean | null {
+  const percent = cell === "-" ? 0 : parseCount(cell ?? "");
+  return percent === null ? null : percent >= MIN_BUSY_PERCENT;
+}
+
+/** Whether a process uses a card right now, by `<index of the card> <PID>`. */
+function parsePmon(lines: readonly string[] | null): ReadonlyMap<string, boolean | null> {
+  const busy = new Map<string, boolean | null>();
+  const header = lines?.find((line) => /^# gpu\s/.test(line));
+  if (!lines || !header) return busy;
+  const names = header.slice(1).trim().split(/\s+/);
+  const [gpu, pid, ...engines] = ["gpu", "pid", "sm", "enc", "dec"].map((name) => names.indexOf(name));
+  if (gpu === undefined || pid === undefined || [gpu, pid, ...engines].includes(-1)) return busy;
+
+  for (const line of lines) {
+    if (line.startsWith("#")) continue;
+    const cells = line.trim().split(/\s+/);
+    const key = `${cells[gpu]} ${cells[pid]}`;
+    const used = engines.map((column) => isBusyShare(cells[column])).reduce(eitherBusy);
+    busy.set(key, busy.has(key) ? eitherBusy(busy.get(key) ?? null, used) : used);
+  }
+  return busy;
 }
 
 /** A program that waits for a broken driver does not even die from SIGKILL. Never start a second one. */
@@ -301,22 +402,25 @@ async function listPids(procDir: string): Promise<number[] | null> {
   return entries.filter((entry) => /^\d+$/.test(entry)).map(Number).sort((a, b) => a - b);
 }
 
-async function readDrmMemory(
+async function readDrmProcesses(
   procDir: string,
   pids: readonly number[],
   cards: ReadonlyMap<string, DrmCard>,
-): Promise<ProcessMemory[]> {
-  const clients = new Map<number, DrmClient[]>();
+): Promise<{ processes: DrmProcess[]; unread: ReadonlySet<number> }> {
+  const found = new Map<number, ProcessClients>();
+  const unread = new Set<number>();
   await eachLimited(pids, async (pid) => {
-    const found = await readDrmClients(join(procDir, String(pid)));
-    if (found.length > 0) clients.set(pid, found);
+    const clients = await readDrmClients(join(procDir, String(pid)));
+    found.set(pid, clients);
+    if (!clients.complete) unread.add(pid);
   });
 
   // Descriptors can be shared and inherited, so a client counts once, for the lowest PID.
   const seen = new Set<string>();
-  const processes: ProcessMemory[] = [];
+  const processes: DrmProcess[] = [];
   for (const pid of pids) {
-    for (const { card: id, client, regions } of clients.get(pid) ?? []) {
+    const { clients = [], complete, usesKfd } = found.get(pid) ?? {};
+    for (const { card: id, client, regions, engineNs } of clients) {
       const card = cards.get(id);
       const key = `${id} ${client}`;
       if (!card || seen.has(key)) continue;
@@ -325,23 +429,28 @@ async function readDrmMemory(
       for (const [region, size] of regions) {
         if (/^(?:vram|local)\d*$/.test(region) || (card.countsGtt && region === "gtt")) bytes += size;
       }
-      processes.push({ card: id, pid, bytes });
+      processes.push({ card: id, pid, bytes, client, engineNs, hidesWork: !complete || usesKfd === true });
     }
   }
-  return processes;
+  return { processes, unread };
 }
 
 /** Skips what cannot be read, such as the processes of other users. */
-async function readDrmClients(processDir: string): Promise<DrmClient[]> {
-  const descriptors = await readdir(join(processDir, "fd")).catch(() => []);
+async function readDrmClients(processDir: string): Promise<ProcessClients> {
+  const descriptors = await readdir(join(processDir, "fd")).catch(() => null);
   const clients: DrmClient[] = [];
-  for (const fd of descriptors) {
+  let complete = descriptors !== null;
+  let usesKfd = false;
+  for (const fd of descriptors ?? []) {
     const target = await readlink(join(processDir, "fd", fd)).catch(() => "");
+    if (target === "/dev/kfd") usesKfd = true;
     if (!target.startsWith("/dev/dri/")) continue;
-    const client = parseDrmClient((await readText(join(processDir, "fdinfo", fd))) ?? "");
+    const fdinfo = await readText(join(processDir, "fdinfo", fd));
+    if (fdinfo === null) complete = false;
+    const client = parseDrmClient(fdinfo ?? "");
     if (client) clients.push(client);
   }
-  return clients;
+  return { clients, complete, usesKfd };
 }
 
 function parseDrmClient(fdinfo: string): DrmClient | null {
@@ -362,7 +471,19 @@ function parseDrmClient(fdinfo: string): DrmClient | null {
       if (bytes !== null) regions.set(key.slice(prefix.length), bytes);
     }
   }
-  return { card, client, regions };
+  return { card, client, regions, engineNs: engineTime(fields) };
+}
+
+/** Null when the client does not say it. Only amdgpu leaves out an engine because it was never used. */
+function engineTime(fields: ReadonlyMap<string, string>): number | null {
+  const times = [...fields]
+    .filter(([key]) => /^drm-engine-(?!capacity-)/.test(key))
+    .map(([, value]) => /^(\d+) ns$/.exec(value)?.[1]);
+  if (times.length === 0) return fields.get("drm-driver") === "amdgpu" ? 0 : null;
+  return times.reduce<number | null>(
+    (sum, digits) => (sum === null || digits === undefined ? null : sum + Number(digits)),
+    0,
+  );
 }
 
 function parseSize(text: string): number | null {

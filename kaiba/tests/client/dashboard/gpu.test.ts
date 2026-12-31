@@ -4,6 +4,7 @@ import {
   changeLabel,
   holderLabel,
   reservedLabel,
+  unclaimedState,
   usedShare,
   workloadSize,
 } from "../../../src/client/dashboard/gpu.ts";
@@ -88,5 +89,28 @@ describe("changeLabel", () => {
         note: "not answering",
       }),
     ).toBe("Change requested by child:44 (example-app-42): not responding");
+  });
+});
+
+describe("unclaimedState", () => {
+  const use = { owner: "child:43", epic_id: null, changed: null };
+  const change = (state: "pending" | "held") =>
+    ({ owner: "child:44", epic_id: null, state, reason: "no-room", note: "x" }) as const;
+
+  test("warns only about work without a claim", () => {
+    const free = { uses: [], change: null };
+    expect(unclaimedState({ ...free, activity: "active" })).toBe("active");
+    expect(unclaimedState({ ...free, activity: "idle" })).toBe("idle");
+    expect(unclaimedState({ ...free, activity: null })).toBe("unknown");
+    for (const activity of ["active", "idle", null] as const) {
+      expect(unclaimedState({ activity, uses: [use], change: null })).toBeNull();
+      expect(unclaimedState({ activity, uses: [], change: change("held") })).toBeNull();
+    }
+  });
+
+  test("a change that is only requested does not explain the work", () => {
+    expect(unclaimedState({ activity: "active", uses: [], change: change("pending") })).toBe("active");
+    expect(unclaimedState({ activity: "idle", uses: [], change: change("pending") })).toBeNull();
+    expect(unclaimedState({ activity: null, uses: [], change: change("pending") })).toBeNull();
   });
 });

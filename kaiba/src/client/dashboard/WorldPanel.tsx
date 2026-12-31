@@ -18,6 +18,7 @@ import type {
   WorldAgents,
   WorldLease,
   WorldObserved,
+  WorldObservedDevice,
   WorldQuota,
   WorldSnapshot,
 } from "../../shared/contracts.ts";
@@ -29,19 +30,22 @@ import { AppLink } from "../lib/navigation.ts";
 import { epicPath } from "../lib/route.ts";
 import { PanelGroup, Quiet } from "../ui.tsx";
 import { GpuMemory } from "./GpuMemory.tsx";
+import { holderLabel, reservedLabel, usedShare } from "./gpu.ts";
 import { POSTGRES_LOOKS, QUOTA_LOOKS } from "./looks.ts";
 import { formatCountdown } from "./time.ts";
 import {
   AGENT_LABELS,
   capacityGauges,
   classLabel,
-  formatObserved,
+  deviceAge,
   type Gauge,
   latestWorld,
   leaseClock,
   leaseKey,
+  leaseSubject,
   quotaState,
   serverTime,
+  UNHELD_TEXTS,
   usageLines,
 } from "./world.ts";
 
@@ -101,7 +105,11 @@ export function WorldPanel(props: {
               <Group title="GPU memory" aside={snapshot().gpus?.length || undefined}>
                 <GpuMemory gpus={snapshot().gpus} />
               </Group>
-              <Capacity capacity={snapshot().capacity} observed={snapshot().observed} />
+              <Capacity
+                capacity={snapshot().capacity}
+                observed={snapshot().observed}
+                now={serverNow()}
+              />
               <Agents agents={snapshot().agents} />
               <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
               <Quota quota={snapshot().quota} now={serverNow()} />
@@ -210,6 +218,14 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
         </Show>
         <span aria-hidden="true">·</span>
         <span class="tabular-nums">slot {props.lease.slot}</span>
+        <Show when={leaseSubject(props.lease)}>
+          {(subject) => (
+            <>
+              <span aria-hidden="true">·</span>
+              <span class="tabular-nums">{subject()}</span>
+            </>
+          )}
+        </Show>
       </p>
       <Show when={!clock().stale}>
         <span
@@ -225,6 +241,7 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
 const Capacity = (props: {
   capacity: WorldSnapshot["capacity"];
   observed: readonly WorldObserved[];
+  now: number;
 }) => {
   const observedByClass = createMemo(
     () => new Map<string, WorldObserved>(props.observed.map((entry) => [entry.class, entry])),
@@ -233,7 +250,13 @@ const Capacity = (props: {
     <Group title="Capacity">
       <ul class="space-y-3">
         <Index each={capacityGauges(props.capacity)}>
-          {(gauge) => <CapacityRow gauge={gauge()} observed={observedByClass().get(gauge().key)} />}
+          {(gauge) => (
+            <CapacityRow
+              gauge={gauge()}
+              observed={observedByClass().get(gauge().key)}
+              now={props.now}
+            />
+          )}
         </Index>
       </ul>
     </Group>
@@ -243,7 +266,7 @@ const Capacity = (props: {
 /** Beyond this, single slots are too small to count. */
 const MAX_SLOTS = 12;
 
-function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved }) {
+function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved; now: number }) {
   const known = () => (props.gauge.state === "known" ? props.gauge : undefined);
   const full = () => known()?.free === 0;
   const slots = () => Array.from({ length: Math.min(known()?.total ?? 0, MAX_SLOTS) });
@@ -251,9 +274,6 @@ function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved }) {
     const { used = 0, total = 1 } = known() ?? {};
     return index < Math.round((Math.min(used, total) / total) * slots().length);
   };
-  const observedLine = createMemo(() =>
-    props.observed ? formatObserved(props.observed, known()?.used ?? null) : undefined,
-  );
   return (
     <li data-capacity={props.gauge.key}>
       <div class="flex items-baseline justify-between gap-2 text-sm">
@@ -290,26 +310,116 @@ function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved }) {
           </For>
         </div>
       </Show>
-      <Show when={observedLine()}>
-        {(line) => (
-          <p
-            data-observed={props.gauge.key}
-            data-unleased={line().unleased ? "" : undefined}
-            class={
-              line().unleased
-                ? "mt-1.5 flex items-start gap-1.5 rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-xs font-medium text-warning"
-                : "mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-            }
-            title={line().text}
-          >
-            <Show when={line().unleased}>
-              <IconAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <Show when={props.observed}>
+        {(observed) => (
+          <div data-observed={props.gauge.key} class="mt-1.5 text-xs text-muted-foreground">
+            <Show
+              when={observed().devices?.length}
+              fallback={observed().devices ? "Nothing running" : "Use unknown"}
+            >
+              <ul class="divide-y divide-border/70 border-t border-border/70">
+                <Index each={observed().devices}>
+                  {(device) => <Emulator device={device()} now={props.now} />}
+                </Index>
+              </ul>
             </Show>
-            <span class="min-w-0 [overflow-wrap:anywhere]">{line().text}</span>
-          </p>
+          </div>
         )}
       </Show>
     </li>
+  );
+}
+
+/** An emulator that runs, and who holds it. One that nobody holds is only reported. */
+function Emulator(props: { device: WorldObservedDevice; now: number }) {
+  /** The reason, if it is one to warn about. */
+  const warning = () => (props.device.unheld === "unclear" ? null : props.device.unheld);
+  return (
+    <li
+      data-emulator={props.device.name}
+      data-unleased={warning() ? "" : undefined}
+      data-unheld={warning() ?? undefined}
+      class="py-2 last:pb-0"
+    >
+      <div class="flex items-baseline justify-between gap-2">
+        <span class="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
+          {props.device.name}
+        </span>
+        <span
+          class="shrink-0 tabular-nums"
+          title={props.device.started_at ? `Started at ${props.device.started_at}` : undefined}
+        >
+          {deviceAge(props.device.started_at, props.now)}
+        </span>
+      </div>
+      <p class="mt-0.5 [overflow-wrap:anywhere]">
+        <span class="font-mono">{props.device.serial ?? "serial unknown"}</span>
+        <Show when={props.device.holder}>
+          {(holder) => (
+            <>
+              <span aria-hidden="true"> · </span>
+              held by <span class="text-foreground">{holderLabel(holder())}</span>
+            </>
+          )}
+        </Show>
+      </p>
+      <Switch>
+        <Match when={warning()}>
+          {(reason) => (
+            <div class="mt-1.5 flex items-start gap-1.5 rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-warning">
+              <IconAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              <p class="min-w-0 [overflow-wrap:anywhere]">
+                <span class="font-medium">Nobody holds it</span>
+                <span class="block">{UNHELD_TEXTS[reason()]}</span>
+              </p>
+            </div>
+          )}
+        </Match>
+        <Match when={props.device.unheld === "unclear"}>
+          <p class="mt-1">{UNHELD_TEXTS.unclear}</p>
+        </Match>
+      </Switch>
+    </li>
+  );
+}
+
+/** The used part of the bar, and the reserved part in a lighter shade of it. */
+function tmpColors(usedPercent: number): { used: string; reserved: string } {
+  if (usedPercent >= 90) return { used: "bg-destructive", reserved: "bg-destructive/40" };
+  if (usedPercent >= 75) return { used: "bg-warning", reserved: "bg-warning/40" };
+  return { used: "bg-primary", reserved: "bg-primary/40" };
+}
+
+function TmpSpace(props: { tmp: NonNullable<WorldSnapshot["tmp"]> }) {
+  const colors = () => tmpColors(props.tmp.used_percent);
+  const used = () => Math.min(100, props.tmp.used_percent);
+  const reserved = () =>
+    Math.min(
+      100 - used(),
+      (usedShare(props.tmp.reserved_bytes, props.tmp.total_bytes) ?? 0) * 100,
+    );
+  const reservedText = () =>
+    props.tmp.reserved_bytes > 0 ? reservedLabel(props.tmp.reserved_bytes) : null;
+  return (
+    <>
+      <Show when={reservedText()}>
+        {(text) => <p class="text-right text-xs text-muted-foreground tabular-nums">{text()}</p>}
+      </Show>
+      <div
+        role="progressbar"
+        aria-label="Used temp space"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={Math.round(props.tmp.used_percent)}
+        aria-valuetext={[`${Math.round(props.tmp.used_percent)}% used`, reservedText()]
+          .filter(Boolean)
+          .join(", ")}
+        class="mt-1.5 flex h-2 overflow-hidden rounded-full bg-muted-foreground/20"
+      >
+        <div class={`h-full ${colors().used}`} style={{ width: `${used()}%` }} />
+        <div class={`h-full ${colors().reserved}`} style={{ width: `${reserved()}%` }} />
+      </div>
+    </>
   );
 }
 
@@ -318,7 +428,7 @@ const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
     <div class="space-y-3 text-sm">
       <div data-testid="tmp">
         <div class="flex items-baseline justify-between gap-2">
-          <span class="font-mono text-[13px]">/tmp</span>
+          <span>Temp space</span>
           <Show
             when={props.tmp}
             fallback={<span class="text-xs text-muted-foreground">Unavailable</span>}
@@ -331,23 +441,7 @@ const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
             )}
           </Show>
         </div>
-        <Show when={props.tmp}>
-          {(tmp) => (
-            <div
-              role="progressbar"
-              aria-label="Used space of /tmp"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              aria-valuenow={Math.round(tmp().used_percent)}
-              class="mt-1.5 h-2 overflow-hidden rounded-full bg-muted-foreground/20"
-            >
-              <div
-                class={`h-full rounded-full ${tmp().used_percent >= 90 ? "bg-destructive" : tmp().used_percent >= 75 ? "bg-warning" : "bg-primary"}`}
-                style={{ width: `${Math.min(100, tmp().used_percent)}%` }}
-              />
-            </div>
-          )}
-        </Show>
+        <Show when={props.tmp}>{(tmp) => <TmpSpace tmp={tmp()} />}</Show>
       </div>
       <div class="flex items-center justify-between gap-2" data-testid="postgres">
         <span class="inline-flex items-center gap-1.5">

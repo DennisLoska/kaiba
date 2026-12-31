@@ -223,18 +223,24 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
 | Class | Scope | Capacity |
 | --- | --- | --- |
 | `emulators` | null | 3 |
-| `heavy-tmp-db` | null | 2 |
+| `heavy-tmp-db` | null | by size, see below |
 | `repo-release` | a repo, required | 1 per repo |
 | `repo-migration` | a repo, required | 1 per repo |
 
 - There are no other classes. GPU memory is claimed per workload, see section 2.6. `<class>:<scope>` is
   the short form for text and for `capacity`.
-- `slot` counts from 0 to the capacity minus 1.
+- `slot` counts from 0 to the capacity minus 1. For `heavy-tmp-db` it is the lowest free number.
+- `device?: string | null` is only in leases of `emulators`: `emulator-<port>`, the serial that
+  `adb devices` shows. It is null or absent when the holder did not name the device. A holder has one
+  lease per device, and at most one live lease in total names a device.
+- `need_bytes?: number` is only in leases of `heavy-tmp-db`: the size that the database will have. Without
+  it, a lease counts as 2 GiB.
 - The directory name has the scope percent-encoded, as by `urllib.parse.quote(scope, safe="")`:
   `repo-release__example%2Fapp__0.lock`. Readers take every value from `lease.json`. The name only
   counts when there is no valid one, see below.
 - `AGENT_WORLD_CAP_<CLASS>` overrides a capacity with an integer from 1. The class is in uppercase with
-  `_` for `-`: `AGENT_WORLD_CAP_HEAVY_TMP_DB`. For a class with a scope it applies to each scope.
+  `_` for `-`: `AGENT_WORLD_CAP_REPO_RELEASE`. For a class with a scope it applies to each scope, and for
+  `heavy-tmp-db` it has no effect.
 - A lease is stale from `expires_at` on. `pid` is only a hint and never makes a lease stale: agents call
   the CLI from short-lived shells.
 - A stale lease keeps its slot and counts as used until it is reaped. When no slot is free,
@@ -246,6 +252,13 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
   made by a newer one. Readers ignore it. `lease reap` removes it once the `expires_at` in its own
   `lease.json` has passed, and never before.
 - `owner` is any string of 1 to 100 characters, usually an actor of section 2.1.
+- **A lease of `heavy-tmp-db` reserves space, not a slot.** The temp directory is `AGENT_WORLD_TMP_PATH`,
+  else `/tmp`. Its **limit** is 80% of the size of that file system, rounded down, because systemd lets one
+  user fill no more. **Reserved** is the sum of `need_bytes` of all leases of the class, also stale ones,
+  and 2 GiB for each directory without a valid `lease.json`. A new lease is admitted when its size fits
+  into limit minus used minus reserved. A database that is filled already counts in both, which can refuse
+  too early but never too late. There was a fixed count of 2 before. It did not measure what it was there
+  to prevent, which is a full temp file system.
 - **The holder is `owner` and `epic_id` together.** Leases are shared by the whole host, and every epic
   has a `coordinator`. Renewing, releasing and the lease check of `pre-merge` compare both, and without
   `--epic` the `epic_id` is null. An owner without an epic must be unique on the host, such as a thread
@@ -261,11 +274,16 @@ of its leases is a `leases/slot-<n>.lock/lease.json` with `slot`, `worktree`, `h
 | `slot` | `slot`, which counts from 1 there |
 | `owner` | The last path segment of `worktree`, or `emu-pool` without one |
 | `scope`, `epic_id` | null |
+| `device` | `serial`, else `emulator-<port>`, else null |
 | `acquired_at` | `acquiredAt` |
 | `expires_at` | `lastHeartbeatAt` (or `acquiredAt`) plus `ttlMs` (or 30 minutes) |
 | `stale` | Expired, or `holderPid` is set and that process is gone |
 
 Live `emu-pool` leases count as used `emulators`. Stale ones do not, because that pool reaps them itself.
+
+**An emulator can run without a lease** when it was started outside the gate, when its lease expired or was
+released too early, or when its holder is gone. Leases do not stop that, and nothing here ever stops an
+emulator. Kaiba shows it, see `observed` in section 5.
 
 ### 2.6 GPU claim
 
@@ -398,8 +416,8 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `pre-council --repo-dir P --head SHA [--epic E --issue N]` | Clean tree, exact HEAD, not on the default branch, no U+2014 in added lines |
 | `pre-merge --repo R --pr N --head SHA --owner O [--epic E --issue N] [--allow-zero-ci]` | Remote HEAD matches, all paginated checks are green, mergeable, evidence section present, live `repo-release` lease held by `O`. With `--epic`, also a council PASS on that SHA |
 | `closeout --epic E` | All nodes terminal, no open PRs, a handoff for every `issue` node that is not `skipped`, no lease or GPU claim with this `epic_id`, not even a stale one, no open critical hazards, valid summary. A pass emits `epic.closed` |
-| `lease acquire CLASS [--scope S] --owner O [--epic E --ttl-min 30 --pid N]` | Atomic `mkdir`. The same holder re-acquiring renews the lease |
-| `lease release CLASS [--scope S] --owner O [--epic E]` | Exits with 1 when this holder has no such lease |
+| `lease acquire CLASS [--scope S --device D --need SIZE] --owner O [--epic E --ttl-min 30 --pid N]` | Atomic `mkdir`. The same holder re-acquiring renews the lease. `--device` is only for `emulators`, `--need` only for `heavy-tmp-db`, see below |
+| `lease release CLASS [--scope S --device D] --owner O [--epic E]` | Exits with 1 when this holder has no such lease |
 | `lease list` | Lists every lease of the host with a valid `lease.json`, those of `emu-pool` too |
 | `lease reap [--dry-run]` | Reaps the stale leases of every class. Verifies the expiry again just before removal. Also reaps expired GPU claims |
 | `gpu status` | Measures the GPUs and lists the live claims. Takes no lock and writes nothing |
@@ -442,6 +460,14 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 - **`--allow-zero-ci`** only passes when the API confirms that the repo has no applicable workflow.
 - **Leases** follow section 2.5. `lease acquire` and `lease release` of a class that starts with `gpu`
   exit with 2 and point to the `gpu` commands.
+- **`--device`** is `emulator-<port>`. Acquiring renews the lease of this holder for that device, or names
+  the one it has without a device, or else takes another slot. It exits with 3 when a live lease of another
+  holder names the device, that of `emu-pool` too. Without `--device`, a holder with several emulator
+  leases gets exit 2, for both commands.
+- **`--need`** is a size as for `gpu use`, 2 GiB by default. More than the limit exits with 1, more than
+  what is free with 3, and an unreadable file system with 6. The refusal has `need_bytes`, `used_bytes`,
+  `reserved_bytes` and `limit_bytes` in `data`. A renewal keeps the size, and with a larger `--need` the
+  difference has to fit, otherwise the lease stays as it was.
 - **One merge lock:** `repo-release` covers both merging and releasing.
 - **`tmp init`** refuses paths over 80 characters, because longer ones can break Unix sockets.
   Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Kaiba's
@@ -561,6 +587,7 @@ interface EpicListItem {
 interface WorldLease {
   class: string; scope: string | null; slot: number; owner: string; epic_id: string | null;
   acquired_at: string; expires_at: string; stale: boolean; source: "agent-world" | "emu-pool";
+  device: string | null; need_bytes: number | null;
 }
 
 interface WorldGpu {
@@ -571,6 +598,7 @@ interface WorldGpu {
     name: string;
     bytes: number | null;          // null when not measured, 0 when not loaded
     reserved_bytes: number;
+    activity: "active" | "idle" | null; // null when unknown or not loaded
     uses: { owner: string; epic_id: string | null; changed: "gone" | "shrunk" | null }[];
     change: { owner: string; epic_id: string | null; state: "pending" | "held";
               reason: "no-room" | "reconfigure" | "wedged"; note: string } | null;
@@ -582,29 +610,48 @@ interface WorldSnapshot {
   leases: WorldLease[];
   capacity: { class: string; used: number; total: number }[]; // "repo-release:example/app" with a scope
   gpus: WorldGpu[] | null;
-  tmp: { total_bytes: number; used_bytes: number; used_percent: number } | null;
+  tmp: { total_bytes: number; used_bytes: number; used_percent: number;
+         limit_bytes: number; reserved_bytes: number } | null;
   postgres: "accepting" | "rejecting" | "no-response" | "unknown";
   quota: { pool: string; provider: string; exhausted_at: string | null; retry_after: string | null;
            note: string; state: "available" | "exhausted" | "recovered";
            usage?: { used_percent: number; window_minutes: number; resets_at: string }[] }[];
-  observed: { class: "emulators"; names: string[] | null }[];
+  observed: { class: "emulators"; devices: {
+    name: string; serial: string | null; started_at: string | null;
+    holder: { owner: string; epic_id: string | null; source: "agent-world" | "emu-pool" } | null;
+    unheld: "no-lease" | "expired" | "holder-gone" | "unclear" | null;
+  }[] | null }[];
   agents: { provider: "antigravity" | "claudeAgent" | "codex" | "opencode";
             running: number | null }[];
 }
 ```
 
 - `leases` and `used` follow section 2.5. `capacity` holds every class without a scope, and each class
-  with one for every scope that has a lease. GPUs have no capacity.
+  with one for every scope that has a lease. GPUs and `heavy-tmp-db` have no capacity.
 - `gpus` follows section 2.6. It is null when neither the DRM directory nor `nvidia-smi` can be read, and
   `[]` when there is no card. Cards sort by ID, and `uses` by owner, then epic. `reserved_bytes` of a card
   is the sum over its workloads. A live claim on a card that is not listed adds the card with the name
   `GPU <id>`, null values and `measured: false`.
 - Kaiba may measure less often than it reads claims, but it never answers with a measurement that is 30
   seconds old or older. A claim that was made or renewed after the measurement is never `changed`.
-- `observed` reports the emulators that run on the host, independently of leases. In `names`, `null` means
-  the probe is unavailable, `[]` means nothing is running, and non-empty arrays hold sorted, deduplicated
-  names (1 to 100 characters each, at most 20).
-- `tmp` is the file system of `/tmp`.
+- `activity` is `active` when a process of the workload used the card in the last 60 seconds, and `idle` when
+  none did. Only Kaiba reports it, because it needs more than one measurement. A process is busy from 10% on:
+  on NVIDIA by the larger of `sm`, `enc` and `dec` of `nvidia-smi pmon -c 1 -s u`, elsewhere by how much the
+  `drm-engine-<name>` times in `fdinfo` grew since the last measurement. Loaded and idle without a claim is
+  normal. Active without a claim is not, and Kaiba warns about it.
+- `observed` reports the emulators that run on the host, at most 20, sorted by name and serial. `devices` is
+  `null` when the probe is unavailable and `[]` when nothing is running. `name` is the AVD, with 1 to 100
+  characters. `serial` and `started_at` are null when unknown.
+- `holder` is that of the live lease that names the serial. `unheld` is null exactly when there is one, and
+  otherwise says why there is none:
+
+  | `unheld` | Meaning |
+  | --- | --- |
+  | `expired` | A lease names it, but has expired. One that ended before the emulator started does not count |
+  | `holder-gone` | As before, but the lease is stale because its process is gone |
+  | `unclear` | A live lease could be the one, but it names no device, or the serial of this emulator is unknown |
+  | `no-lease` | No lease names it: started outside the gate, or left running after its lease was released or reaped |
+- `tmp` is the temp file system of section 2.5, with its limit and what is reserved there.
 - `quota` holds every pool of the `<host-root>/PROVIDERS.md` of every host (the rows of `## Quota pools`,
   and `<provider>/<model>` for a rung that no row matches) and of every
   `<host-root>/state/quota-ledger.tsv`, sorted by name. The ledger can be a symlink to a file with the
@@ -674,8 +721,8 @@ Everything here is synthetic. Never add data from a real repo, person or host.
 | `fixtures/example-app-42/` | A complete, closed epic in the layout of section 1. It contains every event kind |
 | `fixtures/example-app-42/state.json` | The expected result of `fold(events.jsonl)` |
 | `fixtures/agent-world/`, `fixtures/emu-pool/` | Lease and GPU claim files in the layout of sections 1, 2.5 and 2.6 |
-| `fixtures/gpu-host/` | A host with three cards for section 2.6: `proc/`, `drm/`, and an `nvidia-smi` that prints `gpus.csv` and `apps.csv` |
-| `fixtures/world.json` | The `WorldSnapshot` at its `ts`, with exactly those leases, claims and cards |
+| `fixtures/gpu-host/` | A host with three cards for section 2.6: `proc/`, `drm/`, and an `nvidia-smi` that prints `gpus.csv`, `apps.csv` and `pmon.txt` |
+| `fixtures/world.json` | The `WorldSnapshot` at its `ts`, with exactly those leases, claims and cards. `activity` is that of a second measurement |
 | `fixtures/merge-patch.json` | The test cases of RFC 7386, Appendix A, and a few more |
 
 An implementation of the fold passes when it reproduces every `result` in `merge-patch.json` and the

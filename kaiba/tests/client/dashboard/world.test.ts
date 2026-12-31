@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import {
   capacityGauges,
   classLabel,
-  formatObserved,
+  deviceAge,
   latestWorld,
   leaseClock,
   leaseKey,
+  leaseSubject,
   quotaState,
   serverTime,
+  UNHELD_TEXTS,
   usageLines,
 } from "../../../src/client/dashboard/world.ts";
 import type { WorldLease, WorldSnapshot } from "../../../src/shared/contracts.ts";
@@ -47,11 +49,10 @@ describe("leases", () => {
 });
 
 describe("capacity", () => {
-  test("has a gauge for every non-GPU class without an observed parameter", () => {
+  test("has a gauge for every class that is counted, so none for temp databases", () => {
     expect(classLabel("emulators")).toBe("Android emulators");
     expect(capacityGauges(world.capacity)).toEqual([
       gauge("emulators", "Android emulators", null, 2, 3),
-      gauge("heavy-tmp-db", "Heavy temp databases", null, 1, 2),
       gauge("repo-release:example/app", "Release lock", "example/app", 1, 1),
       { key: "repo-migration", label: "Migration lock", scope: null, state: "idle" },
     ]);
@@ -60,7 +61,6 @@ describe("capacity", () => {
   test("a class that the server did not report is unknown, not zero", () => {
     expect(capacityGauges([]).map(({ key, state }) => [key, state])).toEqual([
       ["emulators", "unknown"],
-      ["heavy-tmp-db", "unknown"],
       ["repo-release", "idle"],
       ["repo-migration", "idle"],
     ]);
@@ -76,34 +76,34 @@ describe("capacity", () => {
   }
 });
 
-describe("observed usage formatting", () => {
-  test("distinguishes unknown, empty, running with lease, and running without a lease", () => {
-    expect(formatObserved({ class: "emulators", names: null }, 0)).toEqual({
-      text: "Use unknown",
-      unleased: false,
-    });
-    expect(formatObserved({ class: "emulators", names: [] }, 0)).toEqual({
-      text: "Nothing running",
-      unleased: false,
-    });
-    expect(
-      formatObserved({ class: "emulators", names: ["example-avd-1", "example-avd-2"] }, 1),
-    ).toEqual({
-      text: "Running: example-avd-1, example-avd-2",
-      unleased: false,
-    });
-    expect(
-      formatObserved({ class: "emulators", names: ["example-avd-1", "example-avd-2"] }, 0),
-    ).toEqual({
-      text: "Running without a lease: example-avd-1, example-avd-2",
-      unleased: true,
-    });
+describe("what a lease is for", () => {
+  test("is the device of an emulator and the size of a temp database", () => {
+    expect(leaseSubject(lease("emulators"))).toBe("emulator-5556");
+    expect(leaseSubject(lease("heavy-tmp-db"))).toBe("2.0 GiB");
+    expect(leaseSubject(lease("repo-release"))).toBeNull();
+    expect(leaseSubject({ ...lease("emulators"), device: null })).toBeNull();
+  });
+});
+
+describe("running emulators", () => {
+  const started = "2026-01-05T11:06:00.000Z";
+  const after = (ms: number) => deviceAge(started, Date.parse(started) + ms);
+
+  test("show how long they have been up, on the clock of the server", () => {
+    expect(after(9 * 60_000)).toBe("up 9m 00s");
+    expect(after((9 * 24 + 2) * 3_600_000 + 15 * 60_000)).toBe("up 9d 2h");
+    // The clock of the server can be behind the start by a moment.
+    expect(after(-1_000)).toBe("up 0m 00s");
+    expect(deviceAge(null, now)).toBe("age unknown");
   });
 
-  test("does not mark running workloads unleased when capacity is unknown", () => {
-    expect(formatObserved({ class: "emulators", names: ["example-avd"] }, null)).toEqual({
-      text: "Running: example-avd",
-      unleased: false,
+  test("say why nobody holds them", () => {
+    expect(UNHELD_TEXTS).toEqual({
+      "no-lease":
+        "No lease names it. It was started outside the gate, or left running after its lease was released or reaped.",
+      expired: "Its lease expired while it kept running.",
+      "holder-gone": "Left behind: the process that held it is gone.",
+      unclear: "Holder unclear. A lease is held that does not say for which device.",
     });
   });
 });

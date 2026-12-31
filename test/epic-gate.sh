@@ -374,14 +374,30 @@ pass "6: pre-council checks HEAD, clean tree, branch, U+2014, owned_paths, and s
 # ---------------------------------------------------------------------------
 # 7. lease acquire/release/list/reap, 20 parallel acquires, emu-pool projection, unregistered release
 # ---------------------------------------------------------------------------
-# 20 parallel lease acquire on capacity-1 class -> exactly 1 winner, 19 exit 3
+# heavy-tmp-db reserves room on a real file system. Take the emptiest one, and sizes from its room, so
+# that neither a full disk nor other programs that write during the test decide about it.
+read -r AGENT_WORLD_TMP_PATH ROOM <<<"$(python3 - "$TMPROOT" /tmp /dev/shm <<'PY'
+import os, sys
+rooms = []
+for path in filter(os.path.isdir, sys.argv[1:]):
+    fs = os.statvfs(path)
+    rooms.append((fs.f_frsize * (fs.f_blocks * 4 // 5 - (fs.f_blocks - fs.f_bfree)), path))
+room, path = max(rooms)
+print(path, room)
+PY
+)"
+export AGENT_WORLD_TMP_PATH
+[ "$ROOM" -ge $((4 << 30)) ] || fail "7: this test needs a file system with 4 GiB below 80% use (got $ROOM bytes)"
+MOST=$((ROOM * 6 / 10)) # fits once, never twice
+
+# 20 parallel lease acquire where only one fits -> exactly 1 winner, 19 exit 3
 LPAR="$TMPROOT/par-leases"
 mkdir -p "$LPAR"
 pids=()
 for i in $(seq 1 20); do
   (
     rc_i=0
-    AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner "worker-$i" >"$LPAR/$i.out" 2>"$LPAR/$i.err" || rc_i=$?
+    "$GATE" lease acquire heavy-tmp-db --need "$MOST" --owner "worker-$i" >"$LPAR/$i.out" 2>"$LPAR/$i.err" || rc_i=$?
     printf '%d\n' "$rc_i" >"$LPAR/$i.rc"
   ) &
   pids+=("$!")
@@ -417,7 +433,7 @@ for i in range(1, 21):
 ' "$LPAR")"
 
 # Same holder re-acquiring renews
-out="$(AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner "$WINNER")"
+out="$("$GATE" lease acquire heavy-tmp-db --need "$MOST" --owner "$WINNER")"
 assert_json_ok "$out" "7b: same holder renews lease"
 python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["renewed"] is True' "$out" || fail "7b: renewed=true"
 
@@ -446,7 +462,7 @@ assert_json_ok "$out" "7f: lease release succeeds even when epic is unregistered
 mv "$TMPROOT/reg-backup.json" "$REG_FILE"
 
 # Stale lease reaping (dry-run + real reap + acquire auto-reap)
-out="$(AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner stale-holder --epic example-app-99)"
+out="$("$GATE" lease acquire heavy-tmp-db --need "$MOST" --owner stale-holder --epic example-app-99)"
 assert_json_ok "$out" "7g: acquire lease to expire"
 # Force expires_at into the past
 python3 - "$XDG_STATE_HOME/agent-world/leases/heavy-tmp-db__0.lock/lease.json" <<'PY'
@@ -462,9 +478,10 @@ assert_json_ok "$out" "7g: lease reap --dry-run"
 python3 -c 'import json,sys; assert len(json.loads(sys.argv[1])["data"]["reaped"]) == 1' "$out" || fail "7g: dry-run reports 1"
 [ -d "$XDG_STATE_HOME/agent-world/leases/heavy-tmp-db__0.lock" ] || fail "7g: dry-run keeps lease dir"
 
-# Acquiring heavy-tmp-db auto-reaps stale lease and succeeds
-out="$(AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner fresh-holder)"
+# Acquiring heavy-tmp-db needs the room of the stale lease, so it reaps that and succeeds
+out="$("$GATE" lease acquire heavy-tmp-db --need "$MOST" --owner fresh-holder)"
 assert_json_ok "$out" "7h: lease acquire auto-reaps stale lease"
+[ ! -e "$XDG_STATE_HOME/agent-world/leases/heavy-tmp-db__1.lock" ] || fail "7h: the stale lease made room"
 "$GATE" lease release heavy-tmp-db --owner fresh-holder >/dev/null
 
 # emu-pool read-only projection + capacity accounting
@@ -502,6 +519,320 @@ EMU_AFTER="$(find "$EMU_COPY" -type f -exec cksum {} + | sort)"
 [ "$EMU_BEFORE" = "$EMU_AFTER" ] || fail "7j: emu-pool directory was never modified"
 
 pass "7: 20-way parallel lease acquire, renewal, stale reap, unregistered release, and read-only emu-pool"
+
+# 7k. Device names, declared sizes and room, in one process with a file system of a known size
+python3 - "$GATE" "$FIXTURES" "$TMPROOT/7k" <<'PY' || fail "7k: emulator devices and temp space reservations"
+import contextlib, importlib.machinery, importlib.util, io, json, os, shutil, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+
+gate_path, fixtures, root = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+loader = importlib.machinery.SourceFileLoader("epic_gate", gate_path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("epic_gate", loader))
+loader.exec_module(mod)
+
+GIB = 1024 ** 3
+SOON, PAST = "2099-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z"
+real_statvfs = os.statvfs
+state = pool = None
+
+
+def case(name):
+    global state, pool
+    state, pool = root / name / "state", root / name / "emu-pool"
+    state.mkdir(parents=True)
+    os.environ.update(XDG_STATE_HOME=str(state), AGENT_WORLD_EMU_POOL_DIR=str(pool),
+                      AGENT_WORLD_TMP_PATH=str(root))
+    disk(100, 0)
+
+
+def disk(total, used):
+    """A file system of so many GiB, with more reserved for root than bavail would show."""
+    block, frag = 1 << 20, 4096
+    sizes = SimpleNamespace(f_bsize=block, f_frsize=frag, f_blocks=int(total * GIB) // frag,
+                            f_bfree=int((total - used) * GIB) // frag, f_bavail=0)
+    os.statvfs = lambda path: sizes if str(path) == str(root) else real_statvfs(path)
+
+
+def gate(*argv, code=0):
+    """The data of a command, or its message when a refusal has no data."""
+    out, got = io.StringIO(), None
+    try:
+        with contextlib.redirect_stdout(out):
+            mod.main([str(a) for a in argv])
+    except SystemExit as exc:
+        got = exc.code
+    doc = json.loads(out.getvalue())
+    assert got == code, f"{argv}: exit {got}, expected {code}: {doc}"
+    assert doc["ok"] is (code == 0), doc
+    return {**doc["data"], "error": " ".join(doc["errors"])}
+
+
+def emu(owner, device=None, *more, code=0, verb="acquire"):
+    named = ("--device", device) if device is not None else ()
+    return gate("lease", verb, "emulators", "--owner", owner, *named, *more, code=code)
+
+
+def db(owner, need=None, *more, code=0):
+    size = ("--need", need) if need is not None else ()
+    return gate("lease", "acquire", "heavy-tmp-db", "--owner", owner, *size, *more, code=code)
+
+
+def listed():
+    return gate("lease", "list")["leases"]
+
+
+def path_of(cls, slot):
+    return state / f"agent-world/leases/{cls}__{slot}.lock/lease.json"
+
+
+def edit(cls, slot, **values):
+    path = path_of(cls, slot)
+    doc = {k: v for k, v in {**json.loads(path.read_text()), **values}.items() if v != "absent"}
+    path.write_text(json.dumps(doc))
+
+
+def pool_lease(slot, live=True, **values):
+    path = pool / f"leases/slot-{slot}.lock/lease.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = json.loads((fixtures / "emu-pool/leases/slot-1.lock/lease.json").read_text())
+    doc.update(slot=slot, lastHeartbeatAt=SOON if live else PAST, **values)
+    path.write_text(json.dumps({k: v for k, v in doc.items() if v != "absent"}))
+
+
+case("device-of-one-holder")
+first = emu("a")
+assert first["lease"]["device"] is None and "need_bytes" not in first["lease"], first
+named = emu("a", "emulator-5554")
+assert named["renewed"] and (named["lease"]["slot"], named["lease"]["device"]) == (0, "emulator-5554"), named
+assert emu("a", "emulator-5554")["renewed"]
+again = emu("a", None, "--pid", "7")
+assert again["renewed"] and again["lease"]["device"] == "emulator-5554" and again["lease"]["pid"] == 7, again
+second = emu("a", "emulator-5556")
+assert not second["renewed"] and second["lease"]["slot"] == 1, second
+for verb in ("acquire", "release"):
+    error = emu("a", code=2, verb=verb)["error"]
+    assert "emulator-5554" in error and "emulator-5556" in error and "--device" in error, error
+assert [x["device"] for x in listed()] == ["emulator-5554", "emulator-5556"], listed()
+emu("a", "emulator-5558", code=1, verb="release")
+assert emu("a", "emulator-5554", verb="release")["lease"]["slot"] == 0
+assert emu("a", verb="release")["lease"]["device"] == "emulator-5556"
+emu("a", code=1, verb="release")
+emu("a")
+emu("a", "emulator-5554", code=1, verb="release")
+assert len(listed()) == 1, "a release that names a device leaves a lease without one"
+
+case("device-of-another-holder")
+emu("a", "emulator-5554")
+error = emu("b", "emulator-5554", code=3)["error"]
+assert "a (until " in error and "emulator-5554" in error, error
+emu("a", "emulator-5554", "--epic", "example-app-7", code=3)
+emu("b")
+emu("b", "emulator-5554", code=3)
+assert [x["device"] for x in listed()] == ["emulator-5554", None], listed()
+edit("emulators", 0, expires_at=PAST)
+taken = emu("b", "emulator-5554")
+assert taken["renewed"] and taken["lease"]["slot"] == 1, taken
+# The first holder comes back late: its own lease names a device that is now held by another.
+emu("a", "emulator-5554", code=3)
+emu("a", code=3)
+assert json.loads(path_of("emulators", 0).read_text())["expires_at"] == PAST
+
+case("device-in-emu-pool")
+pool_lease(1)
+assert "example-mobile (until " in emu("a", "emulator-5554", code=3)["error"]
+emu("example-mobile", "emulator-5554", code=3)
+pool_lease(1, live=False)
+emu("a", "emulator-5554")
+wanted = {
+    2: ({"serial": "absent", "port": 5580}, "emulator-5580"),
+    3: ({"serial": None, "port": 5582}, "emulator-5582"),
+    4: ({"serial": "emulator-5584", "port": 5586}, "emulator-5584"),
+    5: ({"serial": "192.0.2.1:5555", "port": 5588}, None),
+    6: ({"serial": "absent", "port": "5590"}, None),
+    7: ({"serial": "absent", "port": 80}, None),
+    8: ({"serial": "absent", "port": True}, None),
+    9: ({"serial": "absent"}, None),
+    10: ({"serial": ["emulator-5592"]}, None),
+}
+for slot, (values, _) in wanted.items():
+    pool_lease(slot, **values)
+got = {x["slot"]: x for x in listed() if x["source"] == "emu-pool"}
+assert {s: got[s]["device"] for s in wanted} == {s: device for s, (_, device) in wanted.items()}, got
+assert all(x["need_bytes"] is None for x in got.values()), got
+
+case("capacity-counts-leases")
+for port in (5554, 5556, 5558):
+    emu("a", f"emulator-{port}")
+assert "capacity 3" in emu("a", "emulator-5560", code=3)["error"]
+assert emu("a", "emulator-5558")["renewed"]
+edit("emulators", 1, expires_at=PAST)
+assert emu("b", "emulator-5560")["lease"]["slot"] == 1
+
+case("failed-renewal")
+emu("a", "emulator-5554")
+write, mod.write_json_atomic = mod.write_json_atomic, lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+assert "disk full" in emu("a", "emulator-5554", code=1)["error"]
+mod.write_json_atomic = write
+assert len(listed()) == 1, "it must not end in a second lease"
+
+case("fields-of-the-class")
+for device in ("5554", "emulator-555", "emulator-555444", "emulator-5554\n", "", "emulator-\u0665554"):
+    emu("a", device, code=2)
+    emu("a", device, code=2, verb="release")
+for verb in ("acquire", "release"):
+    assert "--device" in gate("lease", verb, "heavy-tmp-db", "--owner", "a", "--device", "emulator-5554", code=2)["error"]
+assert "--need" in gate("lease", "acquire", "emulators", "--owner", "a", "--need", "1GiB", code=2)["error"]
+gate("lease", "acquire", "repo-release", "--scope", "example/app", "--owner", "a", "--need", "1GiB", code=2)
+gate("lease", "release", "heavy-tmp-db", "--owner", "a", "--need", "1GiB", code=2)
+for need in ("0", "0GiB", "-1", "2GB", ""):
+    assert "--need" in db("a", need, code=2)["error"]
+assert listed() == []
+
+case("files-of-older-versions")
+emu("a")
+db("a")
+edit("emulators", 0, device="absent")
+edit("heavy-tmp-db", 0, need_bytes="absent")
+assert [(x["device"], x["need_bytes"]) for x in listed()] == [(None, None)] * 2, listed()
+assert db("b", "79GiB", code=3)["reserved_bytes"] == 2 * GIB, "2 GiB for a lease that does not say"
+assert db("a")["renewed"] and emu("a")["renewed"]
+edit("emulators", 0, device=None)
+edit("heavy-tmp-db", 0, need_bytes=None)
+assert len(listed()) == 2, listed()
+for cls, bad in (("emulators", {"device": "x"}), ("heavy-tmp-db", {"need_bytes": 0})):
+    edit(cls, 0, **bad)
+    assert cls not in [x["class"] for x in listed()], listed()
+
+case("golden-files")
+shutil.copytree(fixtures / "agent-world/leases", state / "agent-world/leases")
+shutil.copytree(fixtures / "emu-pool", pool)
+golden = json.loads((fixtures / "world.json").read_text())["leases"]
+timeless = lambda rows: sorted(({k: v for k, v in x.items() if k != "stale"} for x in rows),
+                               key=lambda x: (x["class"], x["slot"]))
+assert timeless(listed()) == timeless(golden), listed()
+
+case("room")
+assert db("a")["lease"]["need_bytes"] == 2 * GIB and "device" not in db("a")["lease"]
+disk(100, 70)
+refused = db("b", "8.5GiB", code=3)
+assert {k: v for k, v in refused.items() if k != "error"} == {
+    "need_bytes": 17 * GIB // 2, "used_bytes": 70 * GIB, "reserved_bytes": 2 * GIB, "limit_bytes": 80 * GIB}, refused
+for text in ("8.5 GiB", "8.0 GiB", "2.0 GiB", "80.0 GiB"):
+    assert text in refused["error"], refused["error"]
+assert db("b", "8GiB")["lease"]["slot"] == 1, "exactly the room fits"
+assert [x["need_bytes"] for x in listed()] == [2 * GIB, 8 * GIB], listed()
+db("c", "1", code=3)
+disk(100, 0)
+too_big = db("c", 80 * GIB + 1, code=1)
+assert (too_big["need_bytes"], too_big["limit_bytes"]) == (80 * GIB + 1, 80 * GIB), too_big
+disk(100, 90)
+assert db("c", "1GiB", code=3)["used_bytes"] == 90 * GIB
+assert db("a")["renewed"], "a renewal needs no room"
+# The limit is rounded down to a byte.
+os.statvfs = lambda path: SimpleNamespace(f_bsize=1, f_frsize=1, f_blocks=9, f_bfree=9, f_bavail=9)
+assert db("c", "8", code=1)["limit_bytes"] == 7
+
+case("many-small-ones")
+os.environ["AGENT_WORLD_CAP_HEAVY_TMP_DB"] = "1"
+assert [db(f"o{i}", "1MiB")["lease"]["slot"] for i in range(6)] == list(range(6))
+gate("lease", "release", "heavy-tmp-db", "--owner", "o3")
+assert db("again", "1MiB")["lease"]["slot"] == 3, "the lowest free slot"
+os.environ["AGENT_WORLD_CAP_HEAVY_TMP_DB"] = "none"
+db("o9", "1MiB")
+del os.environ["AGENT_WORLD_CAP_HEAVY_TMP_DB"]
+
+case("directories-without-a-lease")
+orphan = state / "agent-world/leases/heavy-tmp-db__0.lock"
+orphan.mkdir(parents=True)
+assert db("a", "79GiB", code=3)["reserved_bytes"] == 2 * GIB
+assert db("a", "78GiB")["lease"]["slot"] == 1
+gate("lease", "release", "heavy-tmp-db", "--owner", "a")
+os.utime(orphan, (time.time() - 90,) * 2)
+assert db("a", "79GiB")["lease"]["slot"] == 0, "an abandoned directory is reaped to make room"
+
+case("stale-ones")
+db("a", "50GiB")
+edit("heavy-tmp-db", 0, expires_at=PAST)
+emu("a")
+edit("emulators", 0, expires_at=PAST)
+assert db("b", "30GiB")["lease"]["slot"] == 1, "it fits next to the stale one"
+assert db("c", "50GiB")["lease"]["slot"] == 0, "it needs the space of the stale one"
+assert [(x["class"], x["owner"]) for x in listed()] == [
+    ("emulators", "a"), ("heavy-tmp-db", "c"), ("heavy-tmp-db", "b")], listed()
+
+case("larger-renewal")
+db("a", "10GiB")
+db("b", "10GiB")
+before = path_of("heavy-tmp-db", 0).read_text()
+refused = db("a", "71GiB", code=3)
+assert refused["need_bytes"] == 71 * GIB and refused["reserved_bytes"] == 20 * GIB, refused
+db("a", "81GiB", code=1)
+assert path_of("heavy-tmp-db", 0).read_text() == before, "a refused renewal changes nothing"
+grown = db("a", "70GiB")
+assert grown["renewed"] and grown["lease"]["need_bytes"] == 70 * GIB, grown
+assert db("a")["lease"]["need_bytes"] == 70 * GIB
+assert db("a", "1GiB")["lease"]["need_bytes"] == GIB
+# Its own lease has expired. It is not reaped to make room for itself, but that of b is.
+edit("heavy-tmp-db", 0, expires_at=PAST)
+before = path_of("heavy-tmp-db", 0).read_text()
+disk(100, 60)
+db("a", "22GiB", code=3)
+assert path_of("heavy-tmp-db", 0).read_text() == before and len(listed()) == 2, listed()
+edit("heavy-tmp-db", 1, expires_at=PAST)
+assert db("a", "20GiB")["renewed"] and len(listed()) == 1, listed()
+disk(50, 45)
+assert db("a", "20GiB")["renewed"], "one that is not larger is written, whatever the disk says"
+
+case("one-decision-at-a-time")
+# Each worker takes its time between seeing that there is room and taking it.
+mkdir = os.mkdir
+os.mkdir = lambda *args, **kwargs: (time.sleep(0.2), mkdir(*args, **kwargs))[1]
+workers = []
+for i in range(6):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            db(f"w{i}", "50GiB")
+        except BaseException:
+            os._exit(3)
+        os._exit(0)
+    workers.append(pid)
+os.mkdir = mkdir
+codes = [os.WEXITSTATUS(os.waitpid(pid, 0)[1]) for pid in workers]
+assert sorted(codes) == [0, 3, 3, 3, 3, 3] and len(listed()) == 1, (codes, listed())
+
+case("unreadable")
+db("a")
+os.statvfs = real_statvfs
+os.environ["AGENT_WORLD_TMP_PATH"] = str(root / "missing")
+error = db("b", code=6)["error"]
+assert str(root / "missing") in error, error
+db("a", "3GiB", code=6)
+assert db("a")["renewed"] and [x["need_bytes"] for x in listed()] == [2 * GIB], listed()
+seen = []
+os.statvfs = lambda path: seen.append(path) or SimpleNamespace(f_frsize=GIB, f_blocks=9, f_bfree=9)
+del os.environ["AGENT_WORLD_TMP_PATH"]
+db("b", "1")
+assert set(seen) == {"/tmp"}, seen
+
+case("events-of-reaped-leases")
+repo = root / "events/repo"
+os.system(f"git init -q '{repo}'")
+gate("event", "emit", "--epic", "example-app-7", "--kind", "epic.started", "--actor", "coordinator",
+     "--summary", "s", "--repo-dir", repo, "--patch", json.dumps({"epic": {
+         "title": "T", "repo": "example/app", "issue": 7, "url": "https://example.com/7",
+         "status": "active", "phase": "charter", "provenance": "live"}}))
+db("child:1", "50GiB", "--epic", "example-app-7")
+edit("heavy-tmp-db", 0, expires_at=PAST)
+disk(100, 60)
+db("child:2", "30GiB", code=3)
+lines = (repo / ".git/info/epics/example-app-7/events.jsonl").read_text().splitlines()
+events = [(e["kind"], e["data"]) for e in map(json.loads, lines)][1:]
+assert [kind for kind, _ in events] == ["lease.acquired", "lease.reaped"], events
+assert set(events[1][1]) == {"class", "scope", "slot", "owner"}, events
+PY
+pass "7k: emulator leases name their device, heavy-tmp-db leases reserve space"
 
 # ---------------------------------------------------------------------------
 # 8. pre-merge (paginated CI, --allow-zero-ci, evidence, lease, council, standalone)
@@ -1407,7 +1738,7 @@ pass "15: Refactor R1 regression checks (JSON boundary, pinned tmp root, Python 
 GPU_XDG="$SHORT_TMP/g"
 mkdir -p "$GPU_XDG"
 
-# 16a. gpu status with golden claims matches world.json gpus (minus pids) and leaks no secrets
+# 16a. gpu status with golden claims matches world.json gpus (minus pids and activity) and leaks no secrets
 G16A="$GPU_XDG/16a"
 mkdir -p "$G16A/agent-world/gpu"
 python3 - "$FIXTURES/agent-world/gpu" "$G16A/agent-world/gpu" <<'PY' || fail "16a: copy golden claims"
@@ -1439,6 +1770,10 @@ for g in gpus:
         assert isinstance(w["pids"], list), w
         w.pop("pids")
 golden = json.load(open(sys.argv[2], encoding="utf-8"))["gpus"]
+for g in golden:
+    for w in g["workloads"]:
+        assert "activity" in w, w
+        w.pop("activity")  # one measurement cannot tell: only Kaiba reports it
 assert gpus == golden, f"gpus mismatch:\nGOT: {json.dumps(gpus, indent=2)}\nEXP: {json.dumps(golden, indent=2)}"
 assert len(data["claims"]) == 7, f"expected 7 live claims, got {len(data['claims'])}"
 PY
