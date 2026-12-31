@@ -1,4 +1,5 @@
 import {
+  type AgentProvider,
   LEASE_CLASSES,
   type LeaseClass,
   SCOPED_LEASE_CLASSES,
@@ -8,6 +9,7 @@ import {
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
 import type { ReceivedWorld } from "../lib/live.tsx";
+import { formatCountdown } from "./time.ts";
 
 export const CLASS_LABELS: Record<LeaseClass, string> = {
   emulators: "Android emulators",
@@ -16,6 +18,13 @@ export const CLASS_LABELS: Record<LeaseClass, string> = {
   "gpu-nvidia": "NVIDIA GPU",
   "repo-release": "Release lock",
   "repo-migration": "Migration lock",
+};
+
+export const AGENT_LABELS: Record<AgentProvider, string> = {
+  antigravity: "Antigravity",
+  claudeAgent: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
 };
 
 /** Display label for a lease class, preferring the observed hardware device name when known. */
@@ -104,8 +113,26 @@ export function formatObserved(entry: WorldObserved, leasedCount: number | null)
 }
 
 /** An exhausted pool is back from `retry_after` on, before the server says so. */
-export const hasRecovered = (pool: WorldQuota, now: number) =>
-  pool.state === "recovered" || Date.parse(pool.retry_after) <= now;
+export const quotaState = (pool: WorldQuota, now: number): WorldQuota["state"] =>
+  pool.state === "exhausted" && pool.retry_after !== null && Date.parse(pool.retry_after) <= now
+    ? "recovered"
+    : pool.state;
+
+/** One line per limit. A window that has reset since says nothing about the current one. */
+export function usageLines(pool: WorldQuota, now: number): string[] {
+  const lines = (pool.usage ?? []).flatMap(({ used_percent, window_minutes, resets_at }) => {
+    const left = Date.parse(resets_at) - now;
+    if (left <= 0) return [];
+    return `${formatWindow(window_minutes)} limit: ${Math.round(used_percent)}% used, resets in ${formatCountdown(left)}`;
+  });
+  return lines.length > 0 ? lines : ["Usage not reported"];
+}
+
+function formatWindow(minutes: number): string {
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
 
 /**
  * The newest of the two, as the stream and the REST answer can arrive in any order. The same snapshot
