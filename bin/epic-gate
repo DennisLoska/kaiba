@@ -179,6 +179,50 @@ def emit_json(
     sys.exit(exit_code)
 
 
+class CheckLog:
+    """Ordered gate checks, plus the problem text of every failed one."""
+
+    def __init__(self) -> None:
+        self.checks: list[dict[str, str]] = []
+        self.errors: list[str] = []
+
+    def _add(self, name: str, status: str, detail: str) -> None:
+        self.checks.append({"name": name, "status": status, "detail": detail})
+
+    def pass_(self, name: str, detail: str) -> None:
+        self._add(name, "pass", detail)
+
+    def skip(self, name: str, detail: str) -> None:
+        self._add(name, "skip", detail)
+
+    def fail(self, name: str, problem: str) -> None:
+        self._add(name, "fail", problem)
+        self.errors.append(problem)
+
+    def check(self, name: str, problem: Optional[str], detail: str) -> None:
+        """Fail with problem when there is one, otherwise pass with detail."""
+        if problem is None:
+            self.pass_(name, detail)
+        else:
+            self.fail(name, problem)
+
+
+def emit_pass(args: argparse.Namespace, name: str, detail: str, data: dict[str, Any]) -> NoReturn:
+    """Finish a command whose outcome is one passed check."""
+    log = CheckLog()
+    log.pass_(name, detail)
+    emit_json(True, args.cmd_name, checks=log.checks, data=data)
+
+
+def check_failure(
+    name: str, problem: str, data: Optional[dict[str, Any]] = None, code: int = EXIT_FAIL
+) -> GateError:
+    """Build the error that finishes a command on one failed check (reported by main)."""
+    log = CheckLog()
+    log.fail(name, problem)
+    return GateError(problem, code, checks=log.checks, data=data)
+
+
 def reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"invalid JSON constant: {value}")
 
@@ -198,69 +242,78 @@ def loads_strict(text: str) -> Any:
     )
 
 
+def read_json(path: str) -> Any:
+    """Parse a JSON file strictly. Raises OSError or ValueError."""
+    with open(path, "r", encoding="utf-8") as fh:
+        return loads_strict(fh.read())
+
+
+def read_json_or(path: str, default: Any = None) -> Any:
+    try:
+        return read_json(path)
+    except (OSError, ValueError):
+        return default
+
+
 def load_json_file(path: str) -> Any:
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return loads_strict(fh.read())
+        return read_json(path)
     except (OSError, ValueError) as exc:
-        raise GateError(f"cannot read valid JSON from {path}: {exc}", EXIT_USAGE) from exc
+        raise GateError(f"cannot read valid JSON from {path}: {exc}") from exc
+
+
+def parse_json_obj_arg(text: Optional[str], flag: str) -> Optional[dict[str, Any]]:
+    """Parse an optional JSON object given on the command line."""
+    if text is None:
+        return None
+    try:
+        parsed = loads_strict(text)
+    except ValueError as exc:
+        raise GateError(f"invalid {flag} JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise GateError(f"{flag} must be a JSON object")
+    return parsed
+
+
+def write_atomic_bytes(
+    path: str, data: bytes, mode: int = 0o644, *, create_parent: bool = True, suffix: str = ".bin"
+) -> None:
+    """Write to a fsynced sibling temp file, then rename it over path."""
+    parent = os.path.dirname(os.path.abspath(path))
+    if create_parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp.", suffix=suffix, dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fd, mode)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def write_atomic_text(
     path: str, content: str, mode: int = 0o644, *, create_parent: bool = True
 ) -> None:
-    parent = os.path.dirname(os.path.abspath(path))
-    if create_parent:
-        os.makedirs(parent, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp.", suffix=".json", dir=parent)
-    closed = False
-    try:
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            closed = True
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-        tmp = ""
-    finally:
-        if not closed:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+    data = content.encode("utf-8")
+    write_atomic_bytes(path, data, mode, create_parent=create_parent, suffix=".json")
 
 
-def write_atomic_bytes(path: str, data: bytes, mode: int = 0o644) -> None:
-    parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp.", suffix=".bin", dir=parent)
-    closed = False
-    try:
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "wb") as fh:
-            closed = True
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-        tmp = ""
-    finally:
-        if not closed:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+def write_json_atomic(
+    path: str, value: Any, mode: int = 0o644, *, create_parent: bool = True
+) -> None:
+    text = json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    write_atomic_text(path, text, mode, create_parent=create_parent)
+
+
+def utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
 
 
 def format_iso(when: dt.datetime) -> str:
@@ -270,7 +323,7 @@ def format_iso(when: dt.datetime) -> str:
 
 
 def now_iso() -> str:
-    return format_iso(dt.datetime.now(dt.timezone.utc))
+    return format_iso(utc_now())
 
 
 def parse_iso_strict(text: str) -> dt.datetime:
@@ -830,6 +883,34 @@ def fold_events(events: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# Shared command argument checks
+# ---------------------------------------------------------------------------
+
+
+def require_match(regex: re.Pattern[str], value: Optional[str], label: str) -> None:
+    """Reject a malformed argument; an omitted optional one (None) is fine."""
+    if value is not None and not regex.match(value):
+        raise GateError(f"invalid {label}: {value!r}")
+
+
+def require_owner(owner: str) -> None:
+    if not (1 <= len(owner) <= 100):
+        raise GateError("invalid --owner: expected 1..100 characters")
+
+
+def resolve_actor(args: argparse.Namespace) -> str:
+    actor = args.actor or "coordinator"
+    if not is_actor(actor):
+        raise GateError(f"invalid actor: {actor!r}")
+    return actor
+
+
+def owner_actor(owner: str) -> str:
+    """Event actor for a lease owner, which is free text."""
+    return owner if is_actor(owner) else "coordinator"
+
+
+# ---------------------------------------------------------------------------
 # Registry & Epic File Operations
 # ---------------------------------------------------------------------------
 
@@ -839,91 +920,163 @@ def registry_path(epic_id: str) -> str:
 
 
 def read_registry(epic_id: str) -> Optional[dict[str, Any]]:
-    if not EPIC_ID_RE.match(epic_id):
-        raise GateError(f"invalid epic ID: {epic_id!r}", EXIT_USAGE)
+    require_match(EPIC_ID_RE, epic_id, "epic ID")
     rpath = registry_path(epic_id)
-    if not os.path.isfile(rpath):
-        return None
-    try:
-        with open(rpath, "r", encoding="utf-8") as fh:
-            data = loads_strict(fh.read())
-    except (OSError, ValueError):
-        return None
+    data = read_json_or(rpath) if os.path.isfile(rpath) else None
     if not isinstance(data, dict) or not isinstance(data.get("dir"), str):
         return None
     return data
 
 
-def require_registry(epic_id: str) -> dict[str, Any]:
+def require_epic_dir(epic_id: str) -> str:
+    """Return the existing directory of a registered epic."""
     reg = read_registry(epic_id)
     if reg is None:
-        raise GateError(f"epic {epic_id!r} is not registered", EXIT_USAGE)
+        raise GateError(f"epic {epic_id!r} is not registered")
     epic_dir = reg["dir"]
     if not os.path.isdir(epic_dir):
-        raise GateError(
-            f"registered directory for epic {epic_id!r} does not exist: {epic_dir}",
-            EXIT_USAGE,
-        )
-    return reg
+        raise GateError(f"registered directory for epic {epic_id!r} does not exist: {epic_dir}")
+    return epic_dir
 
 
 def write_registry(epic_id: str, epic_dir: str, repo: str) -> None:
     os.makedirs(registry_dir(), exist_ok=True)
-    rpath = registry_path(epic_id)
-    existing = read_registry(epic_id)
-    registered_at = (
-        existing["registered_at"]
-        if existing and isinstance(existing.get("registered_at"), str)
-        else now_iso()
-    )
+    existing = read_registry(epic_id) or {}
+    registered_at = existing.get("registered_at")
     entry = {
         "v": 1,
         "epic_id": epic_id,
         "dir": os.path.abspath(epic_dir),
         "repo": repo.lower(),
-        "registered_at": registered_at,
+        "registered_at": registered_at if isinstance(registered_at, str) else now_iso(),
     }
-    write_atomic_text(rpath, json.dumps(entry, indent=2, ensure_ascii=False) + "\n")
+    write_json_atomic(registry_path(epic_id), entry)
 
 
-class EpicLock:
-    def __init__(self, epic_dir: str) -> None:
-        self.lock_path = os.path.join(epic_dir, ".lock")
-        self.fh: Optional[Any] = None
+class FileLock:
+    """Exclusive flock on lock_path, held for the duration of the with block."""
 
-    def __enter__(self) -> "EpicLock":
+    def __init__(self, lock_path: str) -> None:
+        self.lock_path = lock_path
+
+    def __enter__(self) -> "FileLock":
         os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
         self.fh = open(self.lock_path, "a+", encoding="utf-8")
         fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if self.fh is not None:
-            try:
-                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
-            finally:
-                self.fh.close()
-                self.fh = None
+        try:
+            fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.fh.close()
+
+
+class EpicLock(FileLock):
+    def __init__(self, epic_dir: str) -> None:
+        super().__init__(os.path.join(epic_dir, ".lock"))
+
+
+class LeasesLock(FileLock):
+    """Host-wide flock outside leases/ serializing renewal, reap, release, and capacity checks."""
+
+    def __init__(self) -> None:
+        super().__init__(os.path.join(agent_world_root(), ".leases.lock"))
+
+
+def read_jsonl(epic_dir: str, filename: str) -> list[dict[str, Any]]:
+    path = os.path.join(epic_dir, filename)
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return [loads_strict(line.strip()) for line in fh if line.strip()]
+    except (OSError, ValueError) as exc:
+        raise GateError(f"corrupt {filename} in {epic_dir}: {exc}") from exc
 
 
 def read_events_unlocked(epic_dir: str) -> list[dict[str, Any]]:
-    epath = os.path.join(epic_dir, "events.jsonl")
-    if not os.path.exists(epath):
-        return []
-    events: list[dict[str, Any]] = []
+    return read_jsonl(epic_dir, "events.jsonl")
+
+
+def read_hazards_unlocked(epic_dir: str) -> list[dict[str, Any]]:
+    return read_jsonl(epic_dir, "hazards.jsonl")
+
+
+def jsonl_line(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
+
+
+def truncate_rollback(path: str, prev_size: int) -> None:
+    """Best-effort removal of everything appended after prev_size."""
     try:
-        with open(epath, "r", encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, 1):
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                ev = loads_strict(stripped)
-                events.append(ev)
-    except (OSError, ValueError) as exc:
-        raise GateError(
-            f"corrupt events.jsonl in {epic_dir}: {exc}", EXIT_USAGE
-        ) from exc
-    return events
+        if os.path.exists(path):
+            os.truncate(path, prev_size)
+    except OSError:
+        pass
+
+
+def append_jsonl_line(path: str, value: Any) -> int:
+    """Append one fsynced line and return the previous size, for truncate_rollback."""
+    line = jsonl_line(value)
+    prev_size = os.path.getsize(path) if os.path.exists(path) else 0
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        truncate_rollback(path, prev_size)
+        raise
+    return prev_size
+
+
+def monotonic_now(events: list[dict[str, Any]]) -> str:
+    """Current time, never before the last event."""
+    ts = now_iso()
+    return events[-1]["ts"] if events and ts < events[-1]["ts"] else ts
+
+
+def make_event(
+    epic_id: str,
+    seq: int,
+    ts: str,
+    kind: str,
+    actor: str,
+    summary: str,
+    *,
+    event_id: Optional[str] = None,
+    target: Optional[str] = None,
+    node: Optional[str] = None,
+    severity: str = "info",
+    provenance: str = "live",
+    patch: Optional[dict[str, Any]] = None,
+    data: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Build an event envelope. Key order is part of the bytes written to events.jsonl."""
+    refs = {"target": target, "node": node}
+    return {
+        "v": 1,
+        "id": event_id or str(uuid.uuid4()),
+        "epic_id": epic_id,
+        "seq": seq,
+        "ts": ts,
+        "kind": kind,
+        "actor": actor,
+        **{key: ref for key, ref in refs.items() if ref is not None},
+        "severity": severity,
+        "summary": summary,
+        "provenance": provenance,
+        "patch": patch or {},
+        "data": data or {},
+    }
+
+
+def check_ts_arg(ts: str) -> None:
+    try:
+        parse_iso_strict(ts)
+    except ValueError as exc:
+        raise GateError(f"invalid --ts: {exc}") from exc
 
 
 def append_event_locked(
@@ -933,164 +1086,77 @@ def append_event_locked(
     actor: str,
     summary: str,
     *,
-    target: Optional[str] = None,
-    node: Optional[str] = None,
-    severity: str = "info",
-    patch: Optional[dict[str, Any]] = None,
-    data: Optional[dict[str, Any]] = None,
     ts_override: Optional[str] = None,
     provenance_override: Optional[str] = None,
+    **details: Any,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Must be called while holding EpicLock(epic_dir)."""
+    """Must be called while holding EpicLock(epic_dir). details are make_event keywords."""
     events = read_events_unlocked(epic_dir)
     if kind == "epic.started":
         if events:
-            raise GateError(
-                f"epic {epic_id!r} already has events; epic.started must be seq 1",
-                EXIT_USAGE,
-            )
+            raise GateError(f"epic {epic_id!r} already has events; epic.started must be seq 1")
         seq = 1
-        base_state = None
     else:
         if not events:
-            raise GateError(
-                f"epic {epic_id!r} has no events; emit epic.started first", EXIT_USAGE
-            )
+            raise GateError(f"epic {epic_id!r} has no events; emit epic.started first")
         seq = events[-1]["seq"] + 1
-        # Always fold from events.jsonl so missing/truncated/behind state.json self-repairs.
-        base_state = fold_events(events)
+    # Always fold from events.jsonl so missing/truncated/behind state.json self-repairs.
+    base_state = fold_events(events)
 
     if ts_override is not None:
-        try:
-            parse_iso_strict(ts_override)
-        except ValueError as exc:
-            raise GateError(f"invalid --ts: {exc}", EXIT_USAGE) from exc
+        check_ts_arg(ts_override)
         ts = ts_override
         provenance = provenance_override or "backfill"
-        if events:
-            if ts < events[-1]["ts"]:
-                raise GateError(
-                    f"timestamp {ts} precedes last event timestamp {events[-1]['ts']}",
-                    EXIT_USAGE,
-                )
-            if provenance == "backfill" and any(
-                e.get("provenance") == "live" for e in events
-            ):
-                raise GateError(
-                    "backfilled events must precede the first live event", EXIT_USAGE
-                )
-    else:
-        ts = now_iso()
         if events and ts < events[-1]["ts"]:
-            ts = events[-1]["ts"]
+            raise GateError(f"timestamp {ts} precedes last event timestamp {events[-1]['ts']}")
+        if provenance == "backfill" and any(e.get("provenance") == "live" for e in events):
+            raise GateError("backfilled events must precede the first live event")
+    else:
+        ts = monotonic_now(events)
         provenance = provenance_override or "live"
 
-    ev: dict[str, Any] = {
-        "v": 1,
-        "id": str(uuid.uuid4()),
-        "epic_id": epic_id,
-        "seq": seq,
-        "ts": ts,
-        "kind": kind,
-        "actor": actor,
-    }
-    if target is not None:
-        ev["target"] = target
-    if node is not None:
-        ev["node"] = node
-    ev["severity"] = severity
-    ev["summary"] = summary
-    ev["provenance"] = provenance
-    ev["patch"] = patch if patch is not None else {}
-    ev["data"] = data if data is not None else {}
-
+    ev = make_event(epic_id, seq, ts, kind, actor, summary, provenance=provenance, **details)
     validate_event(ev)
     next_state = apply_event(base_state, ev)
     validate_state(next_state)
 
-    epath = os.path.join(epic_dir, "events.jsonl")
-    line = json.dumps(ev, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
-    prev_size = os.path.getsize(epath) if os.path.exists(epath) else 0
-    try:
-        with open(epath, "a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except OSError:
-        try:
-            if os.path.exists(epath):
-                os.truncate(epath, prev_size)
-        except OSError:
-            pass
-        raise
-
-    spath = os.path.join(epic_dir, "state.json")
-    write_atomic_text(
-        spath,
-        json.dumps(next_state, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-    )
+    append_jsonl_line(os.path.join(epic_dir, "events.jsonl"), ev)
+    write_json_atomic(os.path.join(epic_dir, "state.json"), next_state)
     return ev, next_state
 
 
-def emit_event_if_registered(
-    epic_id: Optional[str],
-    kind: str,
+def load_epic_state(epic_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    """Return (epic_dir, folded state), or (None, None) in standalone mode."""
+    if epic_id is None:
+        return None, None
+    epic_dir = require_epic_dir(epic_id)
+    with EpicLock(epic_dir):
+        return epic_dir, fold_events(read_events_unlocked(epic_dir))
+
+
+def emit_gate_event(
+    args: argparse.Namespace,
+    epic_dir: Optional[str],
+    ok: bool,
     actor: str,
-    summary: str,
-    *,
-    target: Optional[str] = None,
-    node: Optional[str] = None,
-    severity: str = "info",
-    patch: Optional[dict[str, Any]] = None,
-    data: Optional[dict[str, Any]] = None,
-    best_effort: bool = False,
-) -> Optional[dict[str, Any]]:
-    if not epic_id:
-        return None
-    reg = read_registry(epic_id)
-    if reg is None:
-        return None
-    epic_dir = reg["dir"]
-    if not os.path.isdir(epic_dir):
-        return None
-    try:
-        with EpicLock(epic_dir):
-            ev, _ = append_event_locked(
-                epic_dir,
-                epic_id,
-                kind,
-                actor,
-                summary,
-                target=target,
-                node=node,
-                severity=severity,
-                patch=patch,
-                data=data,
-            )
-            return ev
-    except (GateError, OSError):
-        if best_effort:
-            return None
-        raise
-
-
-def read_hazards_unlocked(epic_dir: str) -> list[dict[str, Any]]:
-    hpath = os.path.join(epic_dir, "hazards.jsonl")
-    if not os.path.exists(hpath):
-        return []
-    out: list[dict[str, Any]] = []
-    try:
-        with open(hpath, "r", encoding="utf-8") as fh:
-            for line in fh:
-                s = line.strip()
-                if not s:
-                    continue
-                out.append(loads_strict(s))
-    except (OSError, ValueError) as exc:
-        raise GateError(
-            f"corrupt hazards.jsonl in {epic_dir}: {exc}", EXIT_USAGE
-        ) from exc
-    return out
+    subject: str,
+    **refs: Any,
+) -> None:
+    """Record a gate verdict on the epic; a standalone run records nothing."""
+    if epic_dir is None:
+        return
+    verdict = "passed" if ok else "failed"
+    with EpicLock(epic_dir):
+        append_event_locked(
+            epic_dir,
+            args.epic,
+            f"gate.{verdict}",
+            actor,
+            f"{args.cmd_name} {verdict} {subject}",
+            severity="info" if ok else "warn",
+            data={"gate": args.cmd_name, "head_sha": args.head},
+            **refs,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1098,37 +1164,29 @@ def read_hazards_unlocked(epic_dir: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def run_cmd(
-    argv: list[str], cwd: Optional[str] = None, binary: bool = False
-) -> subprocess.CompletedProcess[Any]:
+def run_cmd(argv: list[str], binary: bool = False) -> subprocess.CompletedProcess[Any]:
     try:
-        return subprocess.run(
-            argv,
-            cwd=cwd,
-            capture_output=True,
-            text=not binary,
-            check=False,
-        )
+        return subprocess.run(argv, capture_output=True, text=not binary, check=False)
     except FileNotFoundError as exc:
         raise GateError(
             f"required executable not found: {argv[0]}", EXIT_EXT_UNAVAILABLE
         ) from exc
     except OSError as exc:
-        raise GateError(
-            f"failed to run {argv[0]}: {exc}", EXIT_EXT_UNAVAILABLE
-        ) from exc
+        raise GateError(f"failed to run {argv[0]}: {exc}", EXIT_EXT_UNAVAILABLE) from exc
+
+
+def run_git(
+    repo_dir: str, *argv: str, binary: bool = False
+) -> subprocess.CompletedProcess[Any]:
+    return run_cmd(["git", "-C", repo_dir, *argv], binary=binary)
 
 
 def git_common_dir(repo_dir: str) -> str:
     if not os.path.isdir(repo_dir):
-        raise GateError(f"repo directory does not exist: {repo_dir}", EXIT_USAGE)
-    res = run_cmd(
-        ["git", "-C", repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]
-    )
+        raise GateError(f"repo directory does not exist: {repo_dir}")
+    res = run_git(repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if res.returncode != 0:
-        raise GateError(
-            f"not a git repository: {repo_dir} ({res.stderr.strip()})", EXIT_USAGE
-        )
+        raise GateError(f"not a git repository: {repo_dir} ({res.stderr.strip()})")
     return res.stdout.strip()
 
 
@@ -1171,147 +1229,102 @@ def gh_api_json(
 # ---------------------------------------------------------------------------
 
 
-def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
-    command = "event emit"
+def build_emit_patch(args: argparse.Namespace) -> dict[str, Any]:
+    """Combine --patch with the --status shorthand."""
+    patch = parse_json_obj_arg(args.patch, "--patch") or {}
+    validate_patch(patch)
+    if args.status is None:
+        return patch
+    if args.node is None:
+        raise GateError("--status requires --node")
+    if args.status not in NODE_STATUSES:
+        raise GateError(f"invalid node status: {args.status!r}")
+    nodes_patch = patch.get("nodes", {})
+    if args.node in nodes_patch and nodes_patch[args.node] is None:
+        raise GateError(f"cannot combine --status with null deletion of {args.node}")
+    return merge_patch(patch, {"nodes": {args.node: {"status": args.status}}})
+
+
+def start_epic(args: argparse.Namespace, details: dict[str, Any]) -> dict[str, Any]:
+    """Create and register the epic directory, then write (or recover) event 1."""
     epic_id = args.epic
-    if not EPIC_ID_RE.match(epic_id):
-        raise GateError(f"invalid epic ID: {epic_id!r}", EXIT_USAGE)
-    if args.kind not in EVENT_KINDS:
-        raise GateError(f"invalid event kind: {args.kind!r}", EXIT_USAGE)
-    if not is_actor(args.actor):
-        raise GateError(f"invalid actor: {args.actor!r}", EXIT_USAGE)
-    if args.target is not None and not is_actor(args.target):
-        raise GateError(f"invalid target: {args.target!r}", EXIT_USAGE)
-    if args.node is not None and not NODE_ID_RE.match(args.node):
-        raise GateError(f"invalid node ID: {args.node!r}", EXIT_USAGE)
-    if args.severity not in SEVERITIES:
-        raise GateError(f"invalid severity: {args.severity!r}", EXIT_USAGE)
+    epic_dir = os.path.join(git_common_dir(args.repo_dir or "."), "info", "epics", epic_id)
+    existing_reg = read_registry(epic_id)
+    if existing_reg is not None and (
+        os.path.realpath(existing_reg["dir"]) != os.path.realpath(epic_dir)
+    ):
+        raise GateError(f"epic {epic_id!r} is already registered at {existing_reg['dir']}")
 
-    patch: dict[str, Any] = {}
-    if args.patch is not None:
-        try:
-            parsed_patch = loads_strict(args.patch)
-        except ValueError as exc:
-            raise GateError(f"invalid --patch JSON: {exc}", EXIT_USAGE) from exc
-        if not isinstance(parsed_patch, dict):
-            raise GateError("--patch must be a JSON object", EXIT_USAGE)
-        validate_patch(parsed_patch)
-        patch = parsed_patch
+    # Pre-validate event and folded state BEFORE creating epic_dir or .lock.
+    if args.ts is not None:
+        check_ts_arg(args.ts)
+    preview_ts = args.ts if args.ts is not None else now_iso()
+    preview = make_event(epic_id, 1, preview_ts, args.kind, args.actor, args.summary, **details)
+    validate_event(preview)
+    validate_state(apply_event(None, preview))
 
-    if args.status is not None:
-        if args.node is None:
-            raise GateError("--status requires --node", EXIT_USAGE)
-        if args.status not in NODE_STATUSES:
-            raise GateError(f"invalid node status: {args.status!r}", EXIT_USAGE)
-        nodes_patch = patch.get("nodes")
-        if isinstance(nodes_patch, dict) and args.node in nodes_patch and nodes_patch[args.node] is None:
-            raise GateError(
-                f"cannot combine --status with null deletion of {args.node}", EXIT_USAGE
-            )
-        patch = merge_patch(patch, {"nodes": {args.node: {"status": args.status}}})
-
-    data: dict[str, Any] = {}
-    if args.data is not None:
-        try:
-            parsed_data = loads_strict(args.data)
-        except ValueError as exc:
-            raise GateError(f"invalid --data JSON: {exc}", EXIT_USAGE) from exc
-        if not isinstance(parsed_data, dict):
-            raise GateError("--data must be a JSON object", EXIT_USAGE)
-        data = parsed_data
-
-    if args.kind == "epic.started":
-        repo_dir = args.repo_dir or "."
-        gdir = git_common_dir(repo_dir)
-        epic_dir = os.path.join(gdir, "info", "epics", epic_id)
-        existing_reg = read_registry(epic_id)
-        if existing_reg is not None and os.path.realpath(existing_reg["dir"]) != os.path.realpath(epic_dir):
-            raise GateError(
-                f"epic {epic_id!r} is already registered at {existing_reg['dir']}",
-                EXIT_USAGE,
-            )
-        # Pre-validate event and folded state BEFORE creating epic_dir or .lock.
-        preview_ts = args.ts if args.ts is not None else now_iso()
-        if args.ts is not None:
-            try:
-                parse_iso_strict(args.ts)
-            except ValueError as exc:
-                raise GateError(f"invalid --ts: {exc}", EXIT_USAGE) from exc
-        preview_ev: dict[str, Any] = {
-            "v": 1,
-            "id": str(uuid.uuid4()),
-            "epic_id": epic_id,
-            "seq": 1,
-            "ts": preview_ts,
-            "kind": args.kind,
-            "actor": args.actor,
-            "severity": args.severity,
-            "summary": args.summary,
-            "provenance": "backfill" if args.ts is not None else "live",
-            "patch": patch,
-            "data": data,
-        }
-        if args.target is not None:
-            preview_ev["target"] = args.target
-        if args.node is not None:
-            preview_ev["node"] = args.node
-        validate_event(preview_ev)
-        validate_state(apply_event(None, preview_ev))
-
-        os.makedirs(epic_dir, exist_ok=True)
-        with EpicLock(epic_dir):
-            existing_events = read_events_unlocked(epic_dir)
-            if (
-                existing_events
-                and existing_reg is None
-                and existing_events[0].get("kind") == "epic.started"
-                and existing_events[0].get("epic_id") == epic_id
-            ):
-                # Recover a missing registry entry if a prior write_registry failed after seq 1.
-                recovered_state = fold_events(existing_events)
-                assert recovered_state is not None
-                validate_state(recovered_state)
-                write_registry(epic_id, epic_dir, recovered_state["epic"]["repo"])
-                ev = existing_events[0]
-            else:
-                ev, next_state = append_event_locked(
-                    epic_dir,
-                    epic_id,
-                    args.kind,
-                    args.actor,
-                    args.summary,
-                    target=args.target,
-                    node=args.node,
-                    severity=args.severity,
-                    patch=patch,
-                    data=data,
-                    ts_override=args.ts,
-                )
-                write_registry(epic_id, epic_dir, next_state["epic"]["repo"])
-    else:
-        reg = require_registry(epic_id)
-        epic_dir = reg["dir"]
-        with EpicLock(epic_dir):
-            ev, _ = append_event_locked(
+    os.makedirs(epic_dir, exist_ok=True)
+    with EpicLock(epic_dir):
+        events = read_events_unlocked(epic_dir)
+        if (
+            events
+            and existing_reg is None
+            and events[0].get("kind") == "epic.started"
+            and events[0].get("epic_id") == epic_id
+        ):
+            # Recover a missing registry entry if a prior write_registry failed after seq 1.
+            ev = events[0]
+            state = fold_events(events)
+            assert state is not None
+            validate_state(state)
+        else:
+            ev, state = append_event_locked(
                 epic_dir,
                 epic_id,
                 args.kind,
                 args.actor,
                 args.summary,
-                target=args.target,
-                node=args.node,
-                severity=args.severity,
-                patch=patch,
-                data=data,
                 ts_override=args.ts,
+                **details,
             )
+        write_registry(epic_id, epic_dir, state["epic"]["repo"])
+    return ev
 
-    emit_json(
-        True,
-        command,
-        checks=[{"name": "event_emit", "status": "pass", "detail": f"seq {ev['seq']}"}],
-        data={"id": ev["id"], "seq": ev["seq"]},
-    )
+
+def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
+    require_match(EPIC_ID_RE, args.epic, "epic ID")
+    if args.kind not in EVENT_KINDS:
+        raise GateError(f"invalid event kind: {args.kind!r}")
+    if not is_actor(args.actor):
+        raise GateError(f"invalid actor: {args.actor!r}")
+    if args.target is not None and not is_actor(args.target):
+        raise GateError(f"invalid target: {args.target!r}")
+    require_match(NODE_ID_RE, args.node, "node ID")
+    if args.severity not in SEVERITIES:
+        raise GateError(f"invalid severity: {args.severity!r}")
+    details = {
+        "target": args.target,
+        "node": args.node,
+        "severity": args.severity,
+        "patch": build_emit_patch(args),
+        "data": parse_json_obj_arg(args.data, "--data"),
+    }
+
+    if args.kind == "epic.started":
+        ev = start_epic(args, details)
+    else:
+        epic_dir = require_epic_dir(args.epic)
+        with EpicLock(epic_dir):
+            ev, _ = append_event_locked(
+                epic_dir,
+                args.epic,
+                args.kind,
+                args.actor,
+                args.summary,
+                ts_override=args.ts,
+                **details,
+            )
+    emit_pass(args, "event_emit", f"seq {ev['seq']}", {"id": ev["id"], "seq": ev["seq"]})
 
 
 # ---------------------------------------------------------------------------
@@ -1319,140 +1332,85 @@ def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
 # ---------------------------------------------------------------------------
 
 
-def cmd_hazard_emit(args: argparse.Namespace) -> NoReturn:
-    command = "hazard emit"
-    reg = require_registry(args.epic)
-    epic_dir = reg["dir"]
-    actor = args.actor or "coordinator"
-    if not is_actor(actor):
-        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
+def resolved_hazard_fields(
+    args: argparse.Namespace, epic_dir: str, evidence: Optional[dict[str, Any]]
+) -> dict[str, Any]:
+    """Carry the open hazard forward, overriding only what the caller restated."""
+    if args.category is not None or args.severity is not None:
+        raise GateError("--resolve cannot be combined with --category or --severity")
+    require_match(UUID_RE, args.resolve, "--resolve UUID")
+    lines = [h for h in read_hazards_unlocked(epic_dir) if h.get("hazard_id") == args.resolve]
+    if not lines:
+        raise GateError(f"hazard {args.resolve!r} not found in epic {args.epic!r}")
+    prev = lines[-1]
+    return {
+        "category": prev["category"],
+        "severity": prev["severity"],
+        "status": "resolved",
+        "node": prev.get("node"),
+        "summary": args.summary if args.summary is not None else prev["summary"],
+        "evidence": evidence if evidence is not None else prev["evidence"],
+        "mitigation": args.mitigation if args.mitigation is not None else prev.get("mitigation"),
+    }
 
-    evidence_override: Optional[dict[str, Any]] = None
-    if args.evidence is not None:
-        try:
-            parsed_ev = loads_strict(args.evidence)
-        except ValueError as exc:
-            raise GateError(f"invalid --evidence JSON: {exc}", EXIT_USAGE) from exc
-        if not isinstance(parsed_ev, dict):
-            raise GateError("--evidence must be a JSON object", EXIT_USAGE)
-        evidence_override = parsed_ev
+
+def opened_hazard_fields(
+    args: argparse.Namespace, evidence: Optional[dict[str, Any]]
+) -> dict[str, Any]:
+    if not args.category or not args.severity or args.summary is None:
+        raise GateError("opening a hazard requires --category, --severity, and --summary")
+    return {
+        "category": args.category,
+        "severity": args.severity,
+        "status": "open",
+        "node": args.node,
+        "summary": args.summary,
+        "evidence": evidence or {},
+        "mitigation": args.mitigation,
+    }
+
+
+def cmd_hazard_emit(args: argparse.Namespace) -> NoReturn:
+    epic_dir = require_epic_dir(args.epic)
+    actor = resolve_actor(args)
+    evidence = parse_json_obj_arg(args.evidence, "--evidence")
 
     with EpicLock(epic_dir):
         events = read_events_unlocked(epic_dir)
         if not events:
-            raise GateError(
-                f"epic {args.epic!r} has no events; emit epic.started first", EXIT_USAGE
-            )
-        ts = now_iso()
-        if ts < events[-1]["ts"]:
-            ts = events[-1]["ts"]
-
+            raise GateError(f"epic {args.epic!r} has no events; emit epic.started first")
+        ts = monotonic_now(events)
         if args.resolve is not None:
-            if args.category is not None or args.severity is not None:
-                raise GateError(
-                    "--resolve cannot be combined with --category or --severity",
-                    EXIT_USAGE,
-                )
-            if not UUID_RE.match(args.resolve):
-                raise GateError(f"invalid --resolve UUID: {args.resolve!r}", EXIT_USAGE)
-            hazards = read_hazards_unlocked(epic_dir)
-            prev: Optional[dict[str, Any]] = None
-            for h in hazards:
-                if h.get("hazard_id") == args.resolve:
-                    prev = h
-            if prev is None:
-                raise GateError(
-                    f"hazard {args.resolve!r} not found in epic {args.epic!r}",
-                    EXIT_USAGE,
-                )
-            hazard: dict[str, Any] = {
-                "v": 1,
-                "hazard_id": args.resolve,
-                "epic_id": args.epic,
-                "ts": ts,
-                "category": prev["category"],
-                "severity": prev["severity"],
-                "status": "resolved",
-                "node": prev.get("node"),
-                "summary": args.summary if args.summary is not None else prev["summary"],
-                "evidence": (
-                    evidence_override
-                    if evidence_override is not None
-                    else copy.deepcopy(prev["evidence"])
-                ),
-                "mitigation": (
-                    args.mitigation
-                    if args.mitigation is not None
-                    else prev.get("mitigation")
-                ),
-            }
-            validate_hazard(hazard)
-            ev_kind = "hazard.resolved"
-            ev_severity = "info"
+            kind, hazard_id = "hazard.resolved", args.resolve
+            fields = resolved_hazard_fields(args, epic_dir, evidence)
         else:
-            if not args.category or not args.severity or args.summary is None:
-                raise GateError(
-                    "opening a hazard requires --category, --severity, and --summary",
-                    EXIT_USAGE,
-                )
-            hazard = {
-                "v": 1,
-                "hazard_id": str(uuid.uuid4()),
-                "epic_id": args.epic,
-                "ts": ts,
-                "category": args.category,
-                "severity": args.severity,
-                "status": "open",
-                "node": args.node,
-                "summary": args.summary,
-                "evidence": evidence_override if evidence_override is not None else {},
-                "mitigation": args.mitigation,
-            }
-            validate_hazard(hazard)
-            ev_kind = "hazard.opened"
-            ev_severity = hazard["severity"]
+            kind, hazard_id = "hazard.opened", str(uuid.uuid4())
+            fields = opened_hazard_fields(args, evidence)
+        hazard = {"v": 1, "hazard_id": hazard_id, "epic_id": args.epic, "ts": ts, **fields}
+        validate_hazard(hazard)
 
-        hpath = os.path.join(epic_dir, "hazards.jsonl")
-        hline = json.dumps(hazard, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
-        prev_hsize = os.path.getsize(hpath) if os.path.exists(hpath) else 0
+        hazards_path = os.path.join(epic_dir, "hazards.jsonl")
+        prev_size = append_jsonl_line(hazards_path, hazard)
         try:
-            with open(hpath, "a", encoding="utf-8") as fh:
-                fh.write(hline)
-                fh.flush()
-                os.fsync(fh.fileno())
             ev, _ = append_event_locked(
                 epic_dir,
                 args.epic,
-                ev_kind,
+                kind,
                 actor,
                 hazard["summary"],
                 node=hazard["node"],
-                severity=ev_severity,
-                patch={},
-                data={"hazard_id": hazard["hazard_id"]},
+                severity="info" if args.resolve is not None else hazard["severity"],
+                data={"hazard_id": hazard_id},
                 ts_override=ts,
                 provenance_override="live",
             )
         except Exception:
-            try:
-                if os.path.exists(hpath):
-                    os.truncate(hpath, prev_hsize)
-            except OSError:
-                pass
+            # A hazard line without its event must never survive.
+            truncate_rollback(hazards_path, prev_size)
             raise
 
-    emit_json(
-        True,
-        command,
-        checks=[
-            {
-                "name": "hazard_emit",
-                "status": "pass",
-                "detail": f"{ev_kind} {hazard['hazard_id']}",
-            }
-        ],
-        data={"hazard_id": hazard["hazard_id"], "seq": ev["seq"]},
-    )
+    data = {"hazard_id": hazard_id, "seq": ev["seq"]}
+    emit_pass(args, "hazard_emit", f"{kind} {hazard_id}", data)
 
 
 # ---------------------------------------------------------------------------
@@ -1461,36 +1419,24 @@ def cmd_hazard_emit(args: argparse.Namespace) -> NoReturn:
 
 
 def cmd_handoff_write(args: argparse.Namespace) -> NoReturn:
-    command = "handoff write"
-    reg = require_registry(args.epic)
-    epic_dir = reg["dir"]
-    if not EPIC_ID_RE.match(args.issue):
-        raise GateError(f"invalid issue key: {args.issue!r}", EXIT_USAGE)
-    actor = args.actor or "coordinator"
-    if not is_actor(actor):
-        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
+    epic_dir = require_epic_dir(args.epic)
+    require_match(EPIC_ID_RE, args.issue, "issue key")
+    actor = resolve_actor(args)
 
     handoff = load_json_file(args.input)
     validate_handoff(handoff)
-    if handoff["epic_id"] != args.epic:
-        raise GateError(
-            f"handoff epic_id {handoff['epic_id']!r} does not match --epic {args.epic!r}",
-            EXIT_USAGE,
-        )
-    if handoff["issue"] != args.issue:
-        raise GateError(
-            f"handoff issue {handoff['issue']!r} does not match --issue {args.issue!r}",
-            EXIT_USAGE,
-        )
+    expectations = (("epic_id", "--epic", args.epic), ("issue", "--issue", args.issue))
+    for field, flag, expected in expectations:
+        if handoff[field] != expected:
+            raise GateError(
+                f"handoff {field} {handoff[field]!r} does not match {flag} {expected!r}"
+            )
 
-    handoff_out = canonical_handoff(handoff)
     handoffs_dir = os.path.join(epic_dir, "handoffs")
     dest_path = os.path.join(handoffs_dir, f"{args.issue}.json")
     with EpicLock(epic_dir):
         os.makedirs(handoffs_dir, exist_ok=True)
-        write_atomic_text(
-            dest_path, json.dumps(handoff_out, indent=2, ensure_ascii=False) + "\n"
-        )
+        write_json_atomic(dest_path, canonical_handoff(handoff))
         ev, _ = append_event_locked(
             epic_dir,
             args.epic,
@@ -1499,19 +1445,11 @@ def cmd_handoff_write(args: argparse.Namespace) -> NoReturn:
             f"Handoff written for issue {args.issue}",
             target="coordinator" if actor != "coordinator" else None,
             node=f"issue:{args.issue}",
-            severity="info",
-            patch={},
             data={"status": handoff["status"]},
         )
 
-    emit_json(
-        True,
-        command,
-        checks=[
-            {"name": "handoff_schema", "status": "pass", "detail": f"prs={len(handoff['prs'])}"}
-        ],
-        data={"path": dest_path, "seq": ev["seq"]},
-    )
+    data = {"path": dest_path, "seq": ev["seq"]}
+    emit_pass(args, "handoff_schema", f"prs={len(handoff['prs'])}", data)
 
 
 # ---------------------------------------------------------------------------
@@ -1519,213 +1457,162 @@ def cmd_handoff_write(args: argparse.Namespace) -> NoReturn:
 # ---------------------------------------------------------------------------
 
 
+GLOB_TOKENS = (("**/", "(?:.*/)?"), ("**", ".*"), ("*", "[^/]*"), ("?", "[^/]"))
+
+
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile a git-style path glob (supporting **, *, ?) to a regex."""
-    pat = pattern.strip().lstrip("/")
-    if pat.startswith("./"):
-        pat = pat[2:]
-    out: list[str] = ["^"]
-    i = 0
-    n = len(pat)
-    while i < n:
-        if pat[i : i + 3] == "**/":
-            out.append("(?:.*/)?")
-            i += 3
-        elif pat[i : i + 2] == "**":
-            out.append(".*")
-            i += 2
-        elif pat[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif pat[i] == "?":
-            out.append("[^/]")
-            i += 1
+    rest = pattern.strip().lstrip("/").removeprefix("./")
+    out = "^"
+    while rest:
+        for token, regex in GLOB_TOKENS:
+            if rest.startswith(token):
+                break
         else:
-            out.append(re.escape(pat[i]))
-            i += 1
-    out.append("$")
-    return re.compile("".join(out))
+            token, regex = rest[0], re.escape(rest[0])
+        out += regex
+        rest = rest[len(token) :]
+    return re.compile(out + "$")
+
+
+def epic_default_branch(
+    state: Optional[dict[str, Any]], issue_key: Optional[str]
+) -> Optional[str]:
+    """Default branch recorded on the epic, unless the issue lives in another repo."""
+    state = state or {}
+    epic = state.get("epic", {})
+    if not isinstance(epic.get("default_branch"), str):
+        return None
+    if issue_key:
+        node_repo = state.get("nodes", {}).get(f"issue:{issue_key}", {}).get("repo")
+        epic_repo = epic.get("repo")
+        if isinstance(node_repo, str) and isinstance(epic_repo, str) and node_repo != epic_repo:
+            return None
+    return epic["default_branch"]
 
 
 def detect_default_branch(
     repo_dir: str, state: Optional[dict[str, Any]], issue_key: Optional[str] = None
 ) -> Optional[str]:
     # Always prefer the target repo's own origin/HEAD first (safe for cross-repo children).
-    res = run_cmd(
-        ["git", "-C", repo_dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]
-    )
-    if res.returncode == 0:
-        ref = res.stdout.strip()
-        prefix = "refs/remotes/origin/"
-        if ref.startswith(prefix):
-            return ref[len(prefix) :]
+    prefix = "refs/remotes/origin/"
+    res = run_git(repo_dir, "symbolic-ref", "--quiet", f"{prefix}HEAD")
+    if res.returncode == 0 and res.stdout.strip().startswith(prefix):
+        return res.stdout.strip()[len(prefix) :]
 
-    # Fall back to state.epic.default_branch only when targeting the parent repo and the branch exists locally/remotely.
-    if state and isinstance(state.get("epic", {}).get("default_branch"), str):
-        epic_repo = state.get("epic", {}).get("repo")
-        use_epic_default = True
-        if issue_key:
-            node = state.get("nodes", {}).get(f"issue:{issue_key}", {})
-            node_repo = node.get("repo")
-            if isinstance(node_repo, str) and isinstance(epic_repo, str) and node_repo != epic_repo:
-                use_epic_default = False
-        if use_epic_default:
-            cand_db = state["epic"]["default_branch"]
-            for ref_cand in (f"refs/remotes/origin/{cand_db}", f"refs/heads/{cand_db}"):
-                r = run_cmd(["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", ref_cand])
-                if r.returncode == 0:
-                    return cand_db
-
-    for cand in ("main", "master"):
-        r = run_cmd(
-            ["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{cand}"]
-        )
-        if r.returncode == 0:
-            return cand
+    # Fall back to the epic's default branch (parent repo only), then to the usual names.
+    candidates = [("main", "refs/heads/main"), ("master", "refs/heads/master")]
+    epic_branch = epic_default_branch(state, issue_key)
+    if epic_branch is not None:
+        refs = (f"{prefix}{epic_branch}", f"refs/heads/{epic_branch}")
+        candidates = [(epic_branch, ref) for ref in refs] + candidates
+    for branch, ref in candidates:
+        if run_git(repo_dir, "show-ref", "--verify", "--quiet", ref).returncode == 0:
+            return branch
     return None
 
 
 def find_diff_base(repo_dir: str, default_branch: Optional[str]) -> str:
-    candidates: list[str] = []
+    candidates = ["origin/main", "origin/master", "main", "master"]
     if default_branch:
-        candidates.extend([f"origin/{default_branch}", default_branch])
-    else:
-        candidates.extend(["origin/main", "origin/master", "main", "master"])
+        candidates = [f"origin/{default_branch}", default_branch]
     for ref in candidates:
-        chk = run_cmd(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", ref])
-        if chk.returncode == 0:
-            mb = run_cmd(["git", "-C", repo_dir, "merge-base", ref, "HEAD"])
-            if mb.returncode == 0 and mb.stdout.strip():
-                return mb.stdout.strip()
+        if run_git(repo_dir, "rev-parse", "--verify", "--quiet", ref).returncode == 0:
+            base = run_git(repo_dir, "merge-base", ref, "HEAD")
+            if base.returncode == 0 and base.stdout.strip():
+                return base.stdout.strip()
     return EMPTY_TREE_SHA
 
 
-def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
-    command = "pre-council"
-    if not SHA_RE.match(args.head):
-        raise GateError(f"invalid --head SHA: {args.head!r}", EXIT_USAGE)
-    if args.issue is not None and not EPIC_ID_RE.match(args.issue):
-        raise GateError(f"invalid --issue key: {args.issue!r}", EXIT_USAGE)
+def files_adding_emdash(diff: bytes) -> list[str]:
+    """Files of a --unified=0 diff whose added lines contain U+2014, ignoring binary (NUL) ones."""
+    offending: list[str] = []
+    for section in re.split(rb"(?m)^diff --git ", diff):
+        header, _, hunks = section.partition(b"\n@@ ")
+        # The rest of the first @@ line and every later @@ line are not file content.
+        lines = [ln for ln in hunks.split(b"\n")[1:] if not ln.startswith(b"@@ ")]
+        if any(b"\x00" in ln for ln in lines):
+            continue
+        if not any(ln.startswith(b"+") and EMDASH_BYTES in ln for ln in lines):
+            continue
+        targets = [ln for ln in header.split(b"\n") if ln.startswith(b"+++ ")]
+        name = "<unknown>"
+        if targets and targets[-1].startswith(b"+++ b/"):
+            name = targets[-1][6:].decode("utf-8", errors="replace")
+        if name not in offending:
+            offending.append(name)
+    return offending
 
+
+def check_added_lines(log: CheckLog, repo_dir: str, diff_range: str) -> None:
+    flags = ("--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--text")
+    res = run_git(repo_dir, "diff", *flags, diff_range, binary=True)
+    problem = None
+    if res.returncode != 0:
+        problem = "failed to compute git diff for U+2014 scan"
+    else:
+        offending = files_adding_emdash(res.stdout)
+        if offending:
+            problem = f"U+2014 found in added lines of: {', '.join(offending)}"
+    log.check("no_emdash", problem, "zero U+2014 in added lines")
+
+
+def check_owned_paths(
+    log: CheckLog, repo_dir: str, diff_range: str, owned_patterns: list[str]
+) -> None:
+    if not owned_patterns:
+        log.skip("owned_paths", "no owned_paths configured")
+        return
+    res = run_git(repo_dir, "diff", "--name-only", "--no-renames", "-z", diff_range, binary=True)
+    if res.returncode != 0:
+        log.fail("owned_paths", "failed to compute changed file list for owned_paths")
+        return
+    changed = [p.decode("utf-8", errors="surrogateescape") for p in res.stdout.split(b"\0") if p]
+    compiled = [glob_to_regex(p) for p in owned_patterns]
+    outside = [f for f in changed if not any(rx.match(f) for rx in compiled)]
+    log.check(
+        "owned_paths",
+        f"files outside owned_paths: {', '.join(outside)}" if outside else None,
+        f"{len(changed)} changed file(s) within owned_paths",
+    )
+
+
+def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
+    require_match(SHA_RE, args.head, "--head SHA")
+    require_match(EPIC_ID_RE, args.issue, "--issue key")
     repo_dir = args.repo_dir
     git_common_dir(repo_dir)  # validates git repo and git binary
-
-    epic_state: Optional[dict[str, Any]] = None
-    epic_dir: Optional[str] = None
-    if args.epic is not None:
-        reg = require_registry(args.epic)
-        epic_dir = reg["dir"]
-        with EpicLock(epic_dir):
-            events = read_events_unlocked(epic_dir)
-            epic_state = fold_events(events)
-
-    checks: list[dict[str, str]] = []
-    errors: list[str] = []
-    head_mismatch = False
+    epic_dir, epic_state = load_epic_state(args.epic)
+    log = CheckLog()
 
     # 1. Exact HEAD
-    head_res = run_cmd(["git", "-C", repo_dir, "rev-parse", "HEAD"])
+    head_res = run_git(repo_dir, "rev-parse", "HEAD")
     actual_head = head_res.stdout.strip() if head_res.returncode == 0 else ""
-    if actual_head == args.head:
-        checks.append({"name": "head_match", "status": "pass", "detail": actual_head})
-    else:
-        head_mismatch = True
-        msg = f"HEAD is {actual_head or '<none>'}, expected {args.head}"
-        checks.append({"name": "head_match", "status": "fail", "detail": msg})
-        errors.append(msg)
+    head_mismatch = actual_head != args.head
+    problem = f"HEAD is {actual_head or '<none>'}, expected {args.head}" if head_mismatch else None
+    log.check("head_match", problem, actual_head)
 
     # 2. Clean working tree
-    st_res = run_cmd(["git", "-C", repo_dir, "status", "--porcelain"])
-    if st_res.returncode == 0 and not st_res.stdout.strip():
-        checks.append({"name": "clean_tree", "status": "pass", "detail": "working tree clean"})
-    else:
-        dirty_count = len([ln for ln in st_res.stdout.splitlines() if ln.strip()])
-        msg = f"working tree is dirty ({dirty_count} entry/entries)"
-        checks.append({"name": "clean_tree", "status": "fail", "detail": msg})
-        errors.append(msg)
+    st_res = run_git(repo_dir, "status", "--porcelain")
+    dirty_count = len([ln for ln in st_res.stdout.splitlines() if ln.strip()])
+    clean = st_res.returncode == 0 and not st_res.stdout.strip()
+    problem = None if clean else f"working tree is dirty ({dirty_count} entry/entries)"
+    log.check("clean_tree", problem, "working tree clean")
 
     # 3. Not on default branch
     default_branch = detect_default_branch(repo_dir, epic_state, args.issue)
-    br_res = run_cmd(["git", "-C", repo_dir, "symbolic-ref", "--short", "HEAD"])
+    br_res = run_git(repo_dir, "symbolic-ref", "--short", "HEAD")
     current_branch = br_res.stdout.strip() if br_res.returncode == 0 else ""
-    forbidden = {default_branch} if default_branch else {"main", "master"}
+    problem = None
     if not current_branch:
-        msg = "detached HEAD; expected a feature branch"
-        checks.append({"name": "non_default_branch", "status": "fail", "detail": msg})
-        errors.append(msg)
-    elif current_branch in forbidden:
-        msg = f"on default branch {current_branch!r}"
-        checks.append({"name": "non_default_branch", "status": "fail", "detail": msg})
-        errors.append(msg)
-    else:
-        checks.append(
-            {"name": "non_default_branch", "status": "pass", "detail": current_branch}
-        )
-
-    base = find_diff_base(repo_dir, default_branch)
+        problem = "detached HEAD; expected a feature branch"
+    elif current_branch in ({default_branch} if default_branch else {"main", "master"}):
+        problem = f"on default branch {current_branch!r}"
+    log.check("non_default_branch", problem, current_branch)
 
     # 4. Zero U+2014 (emdash) in added lines
-    diff_res = run_cmd(
-        [
-            "git",
-            "-C",
-            repo_dir,
-            "diff",
-            "--unified=0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--text",
-            f"{base}..HEAD",
-        ],
-        binary=True,
-    )
-    if diff_res.returncode != 0:
-        msg = "failed to compute git diff for U+2014 scan"
-        checks.append({"name": "no_emdash", "status": "fail", "detail": msg})
-        errors.append(msg)
-    else:
-        offending: list[str] = []
-        current_file = "<unknown>"
-        in_hunk = False
-        file_added_lines: list[bytes] = []
-        file_has_nul = False
-
-        def flush_file_scan() -> None:
-            if not file_has_nul:
-                for added_payload in file_added_lines:
-                    if EMDASH_BYTES in added_payload:
-                        if current_file not in offending:
-                            offending.append(current_file)
-                        break
-
-        for raw_line in diff_res.stdout.split(b"\n"):
-            if raw_line.startswith(b"diff --git "):
-                flush_file_scan()
-                file_added_lines = []
-                file_has_nul = False
-                in_hunk = False
-                current_file = "<unknown>"
-            elif not in_hunk and raw_line.startswith(b"+++ b/"):
-                current_file = raw_line[6:].decode("utf-8", errors="replace")
-            elif not in_hunk and raw_line.startswith(b"+++ "):
-                current_file = "<unknown>"
-            elif raw_line.startswith(b"@@ "):
-                in_hunk = True
-            elif in_hunk:
-                if b"\x00" in raw_line:
-                    file_has_nul = True
-                if raw_line.startswith(b"+"):
-                    file_added_lines.append(raw_line[1:])
-        flush_file_scan()
-        if not offending:
-            checks.append(
-                {"name": "no_emdash", "status": "pass", "detail": "zero U+2014 in added lines"}
-            )
-        else:
-            msg = f"U+2014 found in added lines of: {', '.join(offending)}"
-            checks.append({"name": "no_emdash", "status": "fail", "detail": msg})
-            errors.append(msg)
+    diff_range = f"{find_diff_base(repo_dir, default_branch)}..HEAD"
+    check_added_lines(log, repo_dir, diff_range)
 
     # 5. Optional owned-paths check
     owned_patterns: list[str] = []
@@ -1735,80 +1622,13 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
         node = epic_state.get("nodes", {}).get(f"issue:{args.issue}", {})
         if isinstance(node.get("owned_paths"), list):
             owned_patterns = [str(p) for p in node["owned_paths"]]
+    check_owned_paths(log, repo_dir, diff_range, owned_patterns)
 
-    if not owned_patterns:
-        checks.append(
-            {
-                "name": "owned_paths",
-                "status": "skip",
-                "detail": "no owned_paths configured",
-            }
-        )
-    else:
-        names_res = run_cmd(
-            [
-                "git",
-                "-C",
-                repo_dir,
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                f"{base}..HEAD",
-            ],
-            binary=True,
-        )
-        if names_res.returncode != 0:
-            msg = "failed to compute changed file list for owned_paths"
-            checks.append({"name": "owned_paths", "status": "fail", "detail": msg})
-            errors.append(msg)
-        else:
-            changed = [
-                p.decode("utf-8", errors="surrogateescape")
-                for p in names_res.stdout.split(b"\x00")
-                if p
-            ]
-            compiled = [glob_to_regex(p) for p in owned_patterns]
-            outside = [f for f in changed if not any(rx.match(f) for rx in compiled)]
-            if not outside:
-                checks.append(
-                    {
-                        "name": "owned_paths",
-                        "status": "pass",
-                        "detail": f"{len(changed)} changed file(s) within owned_paths",
-                    }
-                )
-            else:
-                msg = f"files outside owned_paths: {', '.join(outside)}"
-                checks.append({"name": "owned_paths", "status": "fail", "detail": msg})
-                errors.append(msg)
-
-    ok = len(errors) == 0
-    if args.epic is not None and epic_dir is not None:
-        ev_kind = "gate.passed" if ok else "gate.failed"
-        with EpicLock(epic_dir):
-            append_event_locked(
-                epic_dir,
-                args.epic,
-                ev_kind,
-                "coordinator",
-                f"pre-council {'passed' if ok else 'failed'} on {args.head[:8]}",
-                target=f"child:{args.issue}" if args.issue else None,
-                node=f"issue:{args.issue}" if args.issue else None,
-                severity="info" if ok else "warn",
-                patch={},
-                data={"gate": "pre-council", "head_sha": args.head},
-            )
-
+    ok = not log.errors
+    refs = {"target": f"child:{args.issue}", "node": f"issue:{args.issue}"} if args.issue else {}
+    emit_gate_event(args, epic_dir, ok, "coordinator", f"on {args.head[:8]}", **refs)
     exit_code = EXIT_OK if ok else (EXIT_HEAD_MISMATCH if head_mismatch else EXIT_FAIL)
-    emit_json(
-        ok,
-        command,
-        checks=checks,
-        errors=errors,
-        data={"head_sha": args.head},
-        exit_code=exit_code,
-    )
+    emit_json(ok, args.cmd_name, log.checks, log.errors, {"head_sha": args.head}, exit_code)
 
 
 # ---------------------------------------------------------------------------
@@ -1817,23 +1637,18 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
 
 
 def lease_capacity(cls: str) -> int:
-    if cls not in LEASE_CLASSES:
-        raise GateError(f"unknown lease class: {cls!r}", EXIT_USAGE)
     env_name = "AGENT_WORLD_CAP_" + cls.upper().replace("-", "_")
     raw = os.environ.get(env_name)
-    if raw is not None and raw != "":
-        try:
-            val = int(raw)
-        except ValueError as exc:
-            raise GateError(
-                f"invalid {env_name}={raw!r}: expected integer >= 1", EXIT_USAGE
-            ) from exc
-        if val < 1:
-            raise GateError(
-                f"invalid {env_name}={raw!r}: expected integer >= 1", EXIT_USAGE
-            )
-        return val
-    return LEASE_CLASSES[cls][1]
+    if not raw:
+        return LEASE_CLASSES[cls][1]
+    problem = f"invalid {env_name}={raw!r}: expected integer >= 1"
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise GateError(problem) from exc
+    if val < 1:
+        raise GateError(problem)
+    return val
 
 
 def lease_label(cls: str, scope: Optional[str]) -> str:
@@ -1847,68 +1662,82 @@ def lease_dir_name(cls: str, scope: Optional[str], slot: int) -> str:
     return f"{cls}__{slot}.lock"
 
 
-class LeasesLock:
-    """Host-wide flock outside leases/ serializing renewal, reap, release, and capacity checks."""
+LEASE_RECORD_FIELDS = ("class", "scope", "slot", "owner", "epic_id")
 
-    def __init__(self) -> None:
-        self.lock_path = os.path.join(agent_world_root(), ".leases.lock")
-        self.fh: Optional[Any] = None
 
-    def __enter__(self) -> "LeasesLock":
-        os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
-        self.fh = open(self.lock_path, "a+", encoding="utf-8")
-        fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
-        return self
+def lease_record(lease: dict[str, Any], *extra: str) -> dict[str, Any]:
+    """Public projection of a lease. Incomplete lease dirs have no owner or epic_id."""
+    return {key: lease.get(key) for key in (*LEASE_RECORD_FIELDS, *extra)}
 
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if self.fh is not None:
-            try:
-                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
-            finally:
-                self.fh.close()
-                self.fh = None
+
+def lease_holder(lease: dict[str, Any]) -> tuple[Any, ...]:
+    """Identity under which a lease is renewed, released and checked."""
+    return lease["class"], lease["scope"], lease["owner"], lease["epic_id"]
 
 
 def parse_lease_dir_name(dirname: str) -> Optional[tuple[str, Optional[str], int]]:
-    if not dirname.endswith(".lock"):
+    cls, sep, rest = dirname.removesuffix(".lock").partition("__")
+    if not dirname.endswith(".lock") or not sep or cls not in LEASE_CLASSES:
         return None
-    stem = dirname[: -len(".lock")]
-    if "__" not in stem:
-        return None
-    cls, rest = stem.split("__", 1)
-    if cls not in LEASE_CLASSES:
-        return None
-    scope_req, _ = LEASE_CLASSES[cls]
-    if scope_req:
-        if "__" not in rest:
+    scope: Optional[str] = None
+    slot_s = rest
+    if LEASE_CLASSES[cls][0]:
+        enc_scope, _, slot_s = rest.rpartition("__")
+        scope = urllib.parse.unquote(enc_scope)
+        if not REPO_RE.match(scope):
             return None
-        enc_scope, slot_s = rest.rsplit("__", 1)
-        scope: Optional[str] = urllib.parse.unquote(enc_scope)
-        if not scope or not REPO_RE.match(scope):
-            return None
-    else:
-        if "__" in rest:
-            return None
-        scope = None
-        slot_s = rest
     if not (slot_s.isascii() and slot_s.isdigit()):
         return None
-    slot = int(slot_s)
-    if slot < 0:
-        return None
-    return cls, scope, slot
+    return cls, scope, int(slot_s)
 
 
 def is_pid_gone(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-        return False
     except ProcessLookupError:
         return True
-    except PermissionError:
-        return False
     except OSError:
         return False
+    return False
+
+
+def project_emu_pool_lease(raw: Any, now_dt: dt.datetime) -> Optional[dict[str, Any]]:
+    """Map one emu-pool lease.json to our lease shape, or None when it is malformed."""
+    if not isinstance(raw, dict):
+        return None
+    slot = raw.get("slot")
+    acquired_raw = raw.get("acquiredAt")
+    if not (is_int(slot) and slot >= 0) or not isinstance(acquired_raw, str):
+        return None
+    try:
+        acquired = parse_iso_flexible(acquired_raw)
+    except ValueError:
+        return None
+    try:
+        last_seen = parse_iso_flexible(raw.get("lastHeartbeatAt"))
+    except ValueError:
+        last_seen = acquired
+    ttl_ms = raw.get("ttlMs")
+    if ttl_ms is None:
+        ttl_ms = 30 * 60 * 1000
+    if not (is_num(ttl_ms) and ttl_ms >= 0):
+        return None
+    expires = last_seen + dt.timedelta(milliseconds=float(ttl_ms))
+    worktree = raw.get("worktree")
+    owner = os.path.basename(worktree.rstrip("/")) if isinstance(worktree, str) else ""
+    pid = raw.get("holderPid")
+    pid_gone = is_int(pid) and pid > 0 and is_pid_gone(pid)
+    return {
+        "class": "emulators",
+        "scope": None,
+        "slot": slot,
+        "owner": owner[:100] or "emu-pool",
+        "epic_id": None,
+        "acquired_at": format_iso(acquired),
+        "expires_at": format_iso(expires),
+        "stale": now_dt >= expires or pid_gone,
+        "source": "emu-pool",
+    }
 
 
 def read_emu_pool_leases(now_dt: dt.datetime) -> list[dict[str, Any]]:
@@ -1917,127 +1746,72 @@ def read_emu_pool_leases(now_dt: dt.datetime) -> list[dict[str, Any]]:
     if not emu_dir:
         return []
     ldir = os.path.join(emu_dir, "leases")
-    if not os.path.isdir(ldir):
-        return []
-    results: list[dict[str, Any]] = []
     try:
         entries = sorted(os.listdir(ldir))
     except OSError:
         return []
+    results: list[dict[str, Any]] = []
     for name in entries:
-        if not (name.startswith("slot-") and name.endswith(".lock")):
-            continue
         lpath = os.path.join(ldir, name, "lease.json")
-        if not os.path.isfile(lpath):
-            continue
-        try:
-            with open(lpath, "r", encoding="utf-8") as fh:
-                raw = loads_strict(fh.read())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(raw, dict):
-            continue
-        slot = raw.get("slot")
-        if not (is_int(slot) and slot >= 0):
-            continue
-        acq_raw = raw.get("acquiredAt")
-        if not isinstance(acq_raw, str):
-            continue
-        try:
-            acq_dt = parse_iso_flexible(acq_raw)
-        except ValueError:
-            continue
-        hb_raw = raw.get("lastHeartbeatAt")
-        if isinstance(hb_raw, str) and hb_raw:
-            try:
-                base_dt = parse_iso_flexible(hb_raw)
-            except ValueError:
-                base_dt = acq_dt
-        else:
-            base_dt = acq_dt
-        ttl_ms = raw.get("ttlMs")
-        if ttl_ms is None:
-            ttl_ms = 30 * 60 * 1000
-        if not (is_num(ttl_ms) and ttl_ms >= 0):
-            continue
-        exp_dt = base_dt + dt.timedelta(milliseconds=float(ttl_ms))
-        worktree = raw.get("worktree")
-        owner = "emu-pool"
-        if isinstance(worktree, str) and worktree.strip("/"):
-            seg = os.path.basename(worktree.rstrip("/"))
-            if seg:
-                owner = seg[:100]
-        holder_pid = raw.get("holderPid")
-        pid_gone = False
-        if is_int(holder_pid) and holder_pid > 0:
-            pid_gone = is_pid_gone(holder_pid)
-        stale = (now_dt >= exp_dt) or pid_gone
-        results.append(
-            {
-                "class": "emulators",
-                "scope": None,
-                "slot": slot,
-                "owner": owner,
-                "epic_id": None,
-                "acquired_at": format_iso(acq_dt),
-                "expires_at": format_iso(exp_dt),
-                "stale": stale,
-                "source": "emu-pool",
-            }
-        )
+        if name.startswith("slot-") and name.endswith(".lock") and os.path.isfile(lpath):
+            lease = project_emu_pool_lease(read_json_or(lpath), now_dt)
+            if lease is not None:
+                results.append(lease)
     return results
 
 
-def scan_agent_world_leases(
-    now_dt: dt.datetime,
-) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, str, Optional[str], int, float]]]:
-    """Return (valid_leases, incomplete_dirs).
+def lease_json_path(dpath: str) -> str:
+    return os.path.join(dpath, "lease.json")
 
-    valid_leases: list of (dir_path, lease_dict)
-    incomplete_dirs: list of (dir_path, cls, scope, slot, mtime)
+
+def read_lease(dpath: str) -> Optional[dict[str, Any]]:
+    """Return the valid lease stored in a lease directory, else None."""
+    lease = read_json_or(lease_json_path(dpath))
+    return lease if validate_lease_file(lease) else None
+
+
+LeaseDir = tuple[str, dict[str, Any]]
+
+
+def scan_agent_world_leases() -> tuple[list[LeaseDir], list[LeaseDir]]:
+    """Return (valid, incomplete) lists of (dir_path, lease).
+
+    An incomplete lease has only the class, scope and slot parsed from its directory name, plus
+    the directory mtime.
     """
     lroot = leases_root()
-    if not os.path.isdir(lroot):
-        return [], []
-    valid: list[tuple[str, dict[str, Any]]] = []
-    incomplete: list[tuple[str, str, Optional[str], int, float]] = []
+    valid: list[LeaseDir] = []
+    incomplete: list[LeaseDir] = []
     try:
         entries = sorted(os.listdir(lroot))
     except OSError:
-        return [], []
+        return valid, incomplete
     for name in entries:
-        if not name.endswith(".lock"):
-            continue
         dpath = os.path.join(lroot, name)
-        if os.path.islink(dpath) or not os.path.isdir(dpath):
+        if not name.endswith(".lock") or os.path.islink(dpath) or not os.path.isdir(dpath):
             continue
-        jpath = os.path.join(dpath, "lease.json")
-        loaded: Optional[dict[str, Any]] = None
+        jpath = lease_json_path(dpath)
+        lease = None
         if os.path.isfile(jpath) and not os.path.islink(jpath):
-            try:
-                with open(jpath, "r", encoding="utf-8") as fh:
-                    cand = loads_strict(fh.read())
-                if validate_lease_file(cand):
-                    loaded = cand
-            except (OSError, ValueError):
-                loaded = None
-        if loaded is not None:
-            valid.append((dpath, loaded))
-        else:
-            parsed = parse_lease_dir_name(name)
-            if parsed is not None:
-                try:
-                    mtime = os.stat(dpath).st_mtime
-                except OSError:
-                    continue
-                incomplete.append((dpath, parsed[0], parsed[1], parsed[2], mtime))
+            lease = read_lease(dpath)
+        if lease is not None:
+            valid.append((dpath, lease))
+            continue
+        parsed = parse_lease_dir_name(name)
+        if parsed is None:
+            continue
+        cls, scope, slot = parsed
+        try:
+            mtime = os.stat(dpath).st_mtime
+        except OSError:
+            continue
+        incomplete.append((dpath, {"class": cls, "scope": scope, "slot": slot, "mtime": mtime}))
     return valid, incomplete
 
 
 def remove_lease_dir_safely(dpath: str) -> bool:
     """Atomically claim and remove a lease directory. Returns False if already gone."""
-    parent = os.path.dirname(dpath)
-    base = os.path.basename(dpath)
+    parent, base = os.path.split(dpath)
     reaping = os.path.join(parent, f".reaping.{base}.{os.getpid()}.{secrets.token_hex(4)}")
     try:
         os.rename(dpath, reaping)
@@ -2045,9 +1819,8 @@ def remove_lease_dir_safely(dpath: str) -> bool:
         return False
     try:
         for entry in os.listdir(reaping):
-            ep = os.path.join(reaping, entry)
             try:
-                os.unlink(ep)
+                os.unlink(os.path.join(reaping, entry))
             except OSError:
                 pass
         os.rmdir(reaping)
@@ -2056,146 +1829,87 @@ def remove_lease_dir_safely(dpath: str) -> bool:
     return True
 
 
-def is_lease_stale_now(lease_obj: dict[str, Any], now_dt: Optional[dt.datetime] = None) -> bool:
-    ref = now_dt if now_dt is not None else dt.datetime.now(dt.timezone.utc)
-    return ref >= parse_iso_strict(lease_obj["expires_at"])
+def is_lease_stale(lease: dict[str, Any], now_dt: dt.datetime) -> bool:
+    return now_dt >= parse_iso_strict(lease["expires_at"])
 
 
-def _reap_stale_leases_locked(
-    *,
-    filter_class: Optional[str] = None,
-    filter_scope: Optional[str] = None,
-    dry_run: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Scan and reap stale leases while holding LeasesLock.
+def is_abandoned_lease_dir(dpath: str) -> bool:
+    """True if a lease directory still has no valid lease.json and is at least 60s old."""
+    if os.path.isfile(lease_json_path(dpath)) and read_lease(dpath) is not None:
+        return False
+    try:
+        return time.time() - os.stat(dpath).st_mtime >= 60.0
+    except OSError:
+        return False
 
-    Returns (reaped_records, pending_events_to_emit_after_unlock).
+
+def reap_stale_leases_locked(
+    only: Optional[tuple[str, Optional[str]]] = None, dry_run: bool = False
+) -> list[dict[str, Any]]:
+    """Scan and reap stale leases, optionally of one (class, scope), while holding LeasesLock.
+
+    Returns the reaped records. Pass them to emit_reaped_events once the lock is released.
     """
-    now_dt = dt.datetime.now(dt.timezone.utc)
+    now_dt = utc_now()
     now_epoch = time.time()
-    valid, incomplete = scan_agent_world_leases(now_dt)
+    valid, incomplete = scan_agent_world_leases()
     reaped: list[dict[str, Any]] = []
-    pending_events: list[dict[str, Any]] = []
+
+    def selected(lease: dict[str, Any]) -> bool:
+        return only is None or (lease["class"], lease["scope"]) == only
 
     for dpath, lease in valid:
-        if filter_class is not None and (
-            lease["class"] != filter_class or lease["scope"] != filter_scope
-        ):
+        if not selected(lease) or not is_lease_stale(lease, now_dt):
             continue
-        if not is_lease_stale_now(lease, now_dt):
-            continue
-        if dry_run:
-            reaped.append(
-                {
-                    "class": lease["class"],
-                    "scope": lease["scope"],
-                    "slot": lease["slot"],
-                    "owner": lease["owner"],
-                    "epic_id": lease["epic_id"],
-                }
-            )
-            continue
-        # Re-verify expiry right before removal.
-        jpath = os.path.join(dpath, "lease.json")
-        try:
-            with open(jpath, "r", encoding="utf-8") as fh:
-                fresh = loads_strict(fh.read())
-        except (OSError, ValueError):
-            continue
-        if not validate_lease_file(fresh) or not is_lease_stale_now(fresh):
-            continue
-        if not remove_lease_dir_safely(dpath):
-            continue
-        rec = {
-            "class": fresh["class"],
-            "scope": fresh["scope"],
-            "slot": fresh["slot"],
-            "owner": fresh["owner"],
-            "epic_id": fresh["epic_id"],
-        }
-        reaped.append(rec)
-        if fresh["epic_id"]:
-            pending_events.append(rec)
+        if not dry_run:
+            # Re-verify expiry right before removal.
+            fresh = read_lease(dpath)
+            if fresh is None or not is_lease_stale(fresh, utc_now()):
+                continue
+            if not remove_lease_dir_safely(dpath):
+                continue
+            lease = fresh
+        reaped.append(lease_record(lease))
 
-    for dpath, cls, scope, slot, mtime in incomplete:
-        if filter_class is not None and (cls != filter_class or scope != filter_scope):
-            continue
-        if now_epoch - mtime < 60.0:
-            continue
-        if dry_run:
-            reaped.append(
-                {
-                    "class": cls,
-                    "scope": scope,
-                    "slot": slot,
-                    "owner": None,
-                    "epic_id": None,
-                }
-            )
+    for dpath, lease in incomplete:
+        if not selected(lease) or now_epoch - lease["mtime"] < 60.0:
             continue
         # Re-verify still incomplete and >= 60s old right before removal.
-        jpath = os.path.join(dpath, "lease.json")
-        if os.path.isfile(jpath):
-            try:
-                with open(jpath, "r", encoding="utf-8") as fh:
-                    if validate_lease_file(loads_strict(fh.read())):
-                        continue
-            except (OSError, ValueError):
-                pass
-        try:
-            fresh_mtime = os.stat(dpath).st_mtime
-        except OSError:
-            continue
-        if time.time() - fresh_mtime < 60.0:
-            continue
-        if not remove_lease_dir_safely(dpath):
-            continue
-        reaped.append(
-            {
-                "class": cls,
-                "scope": scope,
-                "slot": slot,
-                "owner": None,
-                "epic_id": None,
-            }
-        )
-
-    return reaped, pending_events
-
-
-def emit_reaped_events(pending_events: list[dict[str, Any]]) -> None:
-    for rec in pending_events:
-        emit_event_if_registered(
-            rec["epic_id"],
-            "lease.reaped",
-            "coordinator",
-            f"Expired lease reaped: {lease_label(rec['class'], rec['scope'])} slot {rec['slot']}",
-            target="host",
-            severity="warn",
-            patch={},
-            data={
-                "class": rec["class"],
-                "scope": rec["scope"],
-                "slot": rec["slot"],
-                "owner": rec["owner"],
-            },
-            best_effort=True,
-        )
-
-
-def reap_stale_leases(
-    *,
-    filter_class: Optional[str] = None,
-    filter_scope: Optional[str] = None,
-    dry_run: bool = False,
-) -> list[dict[str, Any]]:
-    with LeasesLock():
-        reaped, pending_events = _reap_stale_leases_locked(
-            filter_class=filter_class, filter_scope=filter_scope, dry_run=dry_run
-        )
-    if not dry_run:
-        emit_reaped_events(pending_events)
+        if dry_run or (is_abandoned_lease_dir(dpath) and remove_lease_dir_safely(dpath)):
+            reaped.append(lease_record(lease))
     return reaped
+
+
+def emit_lease_event(
+    kind: str, title: str, lease: dict[str, Any], actor: str, severity: str = "info"
+) -> None:
+    """Best-effort event on the lease's epic. Skipped cleanly if the epic is unregistered.
+
+    Never call this while holding LeasesLock.
+    """
+    epic_id = lease["epic_id"]
+    reg = read_registry(epic_id) if epic_id else None
+    if reg is None or not os.path.isdir(reg["dir"]):
+        return
+    try:
+        with EpicLock(reg["dir"]):
+            append_event_locked(
+                reg["dir"],
+                epic_id,
+                kind,
+                actor,
+                f"{title}: {lease_label(lease['class'], lease['scope'])} slot {lease['slot']}",
+                target="host",
+                severity=severity,
+                data={key: lease[key] for key in ("class", "scope", "slot", "owner")},
+            )
+    except (GateError, OSError):
+        pass
+
+
+def emit_reaped_events(reaped: list[dict[str, Any]]) -> None:
+    for lease in reaped:
+        emit_lease_event("lease.reaped", "Expired lease reaped", lease, "coordinator", "warn")
 
 
 # ---------------------------------------------------------------------------
@@ -2204,128 +1918,113 @@ def reap_stale_leases(
 
 
 def has_evidence_section(body: str) -> bool:
-    if not body:
-        return False
-    lines = body.splitlines()
+    lines = [line.strip() for line in body.splitlines()]
     heading_re = re.compile(r"^(#{1,6})\s+(.+)$")
     evidence_re = re.compile(r"(?:evidence|verification|test\s+plan)", re.IGNORECASE)
     for idx, line in enumerate(lines):
-        m = heading_re.match(line.strip())
-        if m and evidence_re.search(m.group(2)):
-            level = len(m.group(1))
-            for sub in lines[idx + 1 :]:
-                sm = heading_re.match(sub.strip())
-                if sm and len(sm.group(1)) <= level:
-                    break
-                if sub.strip():
-                    return True
+        m = heading_re.match(line)
+        if not m or not evidence_re.search(m.group(2)):
+            continue
+        for sub in lines[idx + 1 :]:
+            sm = heading_re.match(sub)
+            if sm and len(sm.group(1)) <= len(m.group(1)):
+                break
+            if sub:
+                return True
     return False
 
 
-def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
-    command = "pre-merge"
-    repo = args.repo.lower()
-    if not REPO_RE.match(repo):
-        raise GateError(f"invalid --repo: {args.repo!r}", EXIT_USAGE)
-    if args.pr < 1:
-        raise GateError(f"invalid --pr: {args.pr}", EXIT_USAGE)
-    if not SHA_RE.match(args.head):
-        raise GateError(f"invalid --head SHA: {args.head!r}", EXIT_USAGE)
-    if not (1 <= len(args.owner) <= 100):
-        raise GateError("invalid --owner: expected 1..100 characters", EXIT_USAGE)
-    if args.issue is not None and not EPIC_ID_RE.match(args.issue):
-        raise GateError(f"invalid --issue key: {args.issue!r}", EXIT_USAGE)
-
-    epic_state: Optional[dict[str, Any]] = None
-    epic_dir: Optional[str] = None
-    if args.epic is not None:
-        reg = require_registry(args.epic)
-        epic_dir = reg["dir"]
-        with EpicLock(epic_dir):
-            events = read_events_unlocked(epic_dir)
-            epic_state = fold_events(events)
-
-    pr_data = gh_api_json(f"repos/{repo}/pulls/{args.pr}")
+def fetch_pull_request(repo: str, number: int) -> dict[str, Any]:
+    endpoint = f"repos/{repo}/pulls/{number}"
+    pr_data = gh_api_json(endpoint)
     if not isinstance(pr_data, dict):
         raise GateError("unexpected PR payload from GitHub API", EXIT_EXT_UNAVAILABLE)
-
     # GitHub returns mergeable=null while computing; poll briefly before failing with exit 6.
-    if (
-        pr_data.get("state") == "open"
-        and not pr_data.get("draft")
-        and pr_data.get("mergeable") is None
-    ):
+    if pr_data.get("state") == "open" and not pr_data.get("draft"):
         for _ in range(2):
+            if pr_data.get("mergeable") is not None:
+                break
             time.sleep(0.5)
-            polled = gh_api_json(f"repos/{repo}/pulls/{args.pr}")
+            polled = gh_api_json(endpoint)
             if isinstance(polled, dict):
                 pr_data = polled
-                if pr_data.get("mergeable") is not None:
-                    break
+    return pr_data
 
-    checks: list[dict[str, str]] = []
-    errors: list[str] = []
-    head_mismatch = False
-    mergeable_unknown = False
+
+def find_pr_node(
+    state: dict[str, Any], repo: str, number: int, issue: Optional[str]
+) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    """Return (node_id, node) for --issue, or for the node that records this PR."""
+    nodes = state.get("nodes", {})
+    if issue:
+        return f"issue:{issue}", nodes.get(f"issue:{issue}")
+    epic_repo = state.get("epic", {}).get("repo")
+    for nid, node in nodes.items():
+        pr = node.get("pr")
+        if isinstance(pr, dict) and pr.get("number") == number:
+            if node.get("repo", epic_repo) == repo:
+                return nid, node
+    return None, None
+
+
+def council_problem(node: Optional[dict[str, Any]], pr_label: str, head: str) -> Optional[str]:
+    if node is None:
+        return f"no epic node found for PR {pr_label}"
+    council = node.get("council")
+    verdict = council.get("verdict") if isinstance(council, dict) else None
+    council_sha = council.get("head_sha") if isinstance(council, dict) else None
+    if verdict == "PASS" and council_sha == head:
+        return None
+    return f"council verdict is {verdict!r} on {council_sha!r}, expected PASS on {head}"
+
+
+def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
+    repo = args.repo.lower()
+    if not REPO_RE.match(repo):
+        raise GateError(f"invalid --repo: {args.repo!r}")
+    if args.pr < 1:
+        raise GateError(f"invalid --pr: {args.pr}")
+    require_match(SHA_RE, args.head, "--head SHA")
+    require_owner(args.owner)
+    require_match(EPIC_ID_RE, args.issue, "--issue key")
+    epic_dir, epic_state = load_epic_state(args.epic)
+    pr_data = fetch_pull_request(repo, args.pr)
+    log = CheckLog()
 
     # 1. Remote HEAD matches
     remote_sha = (pr_data.get("head") or {}).get("sha", "")
-    if remote_sha == args.head:
-        checks.append(
-            {"name": "remote_head_match", "status": "pass", "detail": remote_sha}
-        )
-    else:
-        head_mismatch = True
-        msg = f"remote PR head is {remote_sha or '<none>'}, expected {args.head}"
-        checks.append({"name": "remote_head_match", "status": "fail", "detail": msg})
-        errors.append(msg)
+    head_mismatch = remote_sha != args.head
+    problem = None
+    if head_mismatch:
+        problem = f"remote PR head is {remote_sha or '<none>'}, expected {args.head}"
+    log.check("remote_head_match", problem, remote_sha)
 
     # 2. Mergeable
     pr_state = pr_data.get("state")
-    draft = bool(pr_data.get("draft"))
     mergeable = pr_data.get("mergeable")
     mergeable_state = pr_data.get("mergeable_state")
+    mergeable_unknown = False
+    problem = None
     if pr_state != "open":
-        msg = f"PR #{args.pr} is not open (state={pr_state})"
-        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
-        errors.append(msg)
-    elif draft:
-        msg = f"PR #{args.pr} is a draft"
-        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
-        errors.append(msg)
+        problem = f"is not open (state={pr_state})"
+    elif pr_data.get("draft"):
+        problem = "is a draft"
     elif mergeable is None:
         mergeable_unknown = True
-        msg = f"PR #{args.pr} mergeability is still being computed by GitHub (mergeable=null)"
-        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
-        errors.append(msg)
-    elif mergeable is True and mergeable_state not in ("dirty", "blocked", "behind"):
-        checks.append(
-            {
-                "name": "mergeable",
-                "status": "pass",
-                "detail": f"mergeable=true ({mergeable_state or 'ok'})",
-            }
-        )
-    else:
-        msg = f"PR #{args.pr} is not mergeable (mergeable={mergeable}, state={mergeable_state})"
-        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
-        errors.append(msg)
+        problem = "mergeability is still being computed by GitHub (mergeable=null)"
+    elif mergeable is not True or mergeable_state in ("dirty", "blocked", "behind"):
+        problem = f"is not mergeable (mergeable={mergeable}, state={mergeable_state})"
+    if problem is not None:
+        problem = f"PR #{args.pr} {problem}"
+    log.check("mergeable", problem, f"mergeable=true ({mergeable_state or 'ok'})")
 
     # 3. Evidence section present in PR body
-    body = pr_data.get("body") or ""
-    if has_evidence_section(body):
-        checks.append(
-            {
-                "name": "evidence_section",
-                "status": "pass",
-                "detail": "verification/evidence section present",
-            }
-        )
-    else:
-        msg = f"PR #{args.pr} body is missing a non-empty Verification/Evidence section"
-        checks.append({"name": "evidence_section", "status": "fail", "detail": msg})
-        errors.append(msg)
+    problem = None
+    if not has_evidence_section(pr_data.get("body") or ""):
+        problem = f"PR #{args.pr} body is missing a non-empty Verification/Evidence section"
+    log.check("evidence_section", problem, "verification/evidence section present")
 
+    checks, errors = log.checks, log.errors
     # 4. Paginated CI check-runs and commit statuses
     if head_mismatch:
         # Do not query commit-SHA endpoints for an unpushed/mismatched SHA (avoids 422 -> exit 6).
@@ -2422,116 +2121,39 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
                 errors.append(msg)
 
     # 5. Live repo-release lease held by composite holder (owner, epic_id)
-    now_dt = dt.datetime.now(dt.timezone.utc)
-    valid_leases, _ = scan_agent_world_leases(now_dt)
-    held = False
-    for _, lease in valid_leases:
-        if (
-            lease["class"] == "repo-release"
-            and lease["scope"] == repo
-            and lease["owner"] == args.owner
-            and lease["epic_id"] == args.epic
-            and not is_lease_stale_now(lease, now_dt)
-        ):
-            held = True
-            break
-    if held:
-        checks.append(
-            {
-                "name": "repo_release_lease",
-                "status": "pass",
-                "detail": f"held by ({args.owner}, {args.epic})",
-            }
-        )
-    else:
-        msg = f"live repo-release:{repo} lease not held by ({args.owner}, {args.epic})"
-        checks.append({"name": "repo_release_lease", "status": "fail", "detail": msg})
-        errors.append(msg)
+    holder = ("repo-release", repo, args.owner, args.epic)
+    now_dt = utc_now()
+    held = any(
+        lease_holder(lease) == holder and not is_lease_stale(lease, now_dt)
+        for _, lease in scan_agent_world_leases()[0]
+    )
+    problem = None
+    if not held:
+        problem = f"live repo-release:{repo} lease not held by ({args.owner}, {args.epic})"
+    log.check("repo_release_lease", problem, f"held by ({args.owner}, {args.epic})")
 
     # 6. Council PASS on exact HEAD SHA (epic-only)
-    resolved_node_id: Optional[str] = f"issue:{args.issue}" if args.issue else None
+    node_id = None
     if args.epic is None:
-        checks.append(
-            {
-                "name": "council_pass",
-                "status": "skip",
-                "detail": "standalone mode (no --epic)",
-            }
-        )
+        log.skip("council_pass", "standalone mode (no --epic)")
     else:
-        nodes = (epic_state or {}).get("nodes", {})
-        target_node: Optional[dict[str, Any]] = None
-        if resolved_node_id is not None:
-            target_node = nodes.get(resolved_node_id)
-        else:
-            epic_repo = (epic_state or {}).get("epic", {}).get("repo")
-            for nid, nd in nodes.items():
-                pr_info = nd.get("pr")
-                if not isinstance(pr_info, dict):
-                    continue
-                nd_repo = nd.get("repo", epic_repo)
-                if pr_info.get("number") == args.pr and nd_repo == repo:
-                    resolved_node_id = nid
-                    target_node = nd
-                    break
-        if target_node is None:
-            msg = f"no epic node found for PR {repo}#{args.pr}"
-            checks.append({"name": "council_pass", "status": "fail", "detail": msg})
-            errors.append(msg)
-        else:
-            council = target_node.get("council")
-            if (
-                isinstance(council, dict)
-                and council.get("verdict") == "PASS"
-                and council.get("head_sha") == args.head
-            ):
-                checks.append(
-                    {
-                        "name": "council_pass",
-                        "status": "pass",
-                        "detail": f"round {council.get('round')} PASS on {args.head[:8]}",
-                    }
-                )
-            else:
-                verdict = council.get("verdict") if isinstance(council, dict) else None
-                csha = council.get("head_sha") if isinstance(council, dict) else None
-                msg = f"council verdict is {verdict!r} on {csha!r}, expected PASS on {args.head}"
-                checks.append({"name": "council_pass", "status": "fail", "detail": msg})
-                errors.append(msg)
+        node_id, node = find_pr_node(epic_state or {}, repo, args.pr, args.issue)
+        problem = council_problem(node, f"{repo}#{args.pr}", args.head)
+        council_round = node["council"].get("round") if node and problem is None else None
+        log.check("council_pass", problem, f"round {council_round} PASS on {args.head[:8]}")
 
-    ok = len(errors) == 0
-    if args.epic is not None and epic_dir is not None:
-        ev_kind = "gate.passed" if ok else "gate.failed"
-        actor = args.owner if is_actor(args.owner) else "coordinator"
-        with EpicLock(epic_dir):
-            append_event_locked(
-                epic_dir,
-                args.epic,
-                ev_kind,
-                actor,
-                f"pre-merge {'passed' if ok else 'failed'} for {repo}#{args.pr}",
-                node=resolved_node_id,
-                severity="info" if ok else "warn",
-                patch={},
-                data={"gate": "pre-merge", "head_sha": args.head},
-            )
-
+    ok = not log.errors
+    actor = owner_actor(args.owner)
+    emit_gate_event(args, epic_dir, ok, actor, f"for {repo}#{args.pr}", node=node_id)
     if ok:
         exit_code = EXIT_OK
     elif head_mismatch:
         exit_code = EXIT_HEAD_MISMATCH
-    elif mergeable_unknown and len(errors) == 1:
+    elif mergeable_unknown and len(log.errors) == 1:
         exit_code = EXIT_EXT_UNAVAILABLE
     else:
         exit_code = EXIT_FAIL
-    emit_json(
-        ok,
-        command,
-        checks=checks,
-        errors=errors,
-        data={"head_sha": args.head},
-        exit_code=exit_code,
-    )
+    emit_json(ok, args.cmd_name, log.checks, log.errors, {"head_sha": args.head}, exit_code)
 
 
 # ---------------------------------------------------------------------------
@@ -2539,194 +2161,133 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
 # ---------------------------------------------------------------------------
 
 
+def asset_facts(path: str) -> tuple[bytes, dict[str, Any]]:
+    """Read an asset whose name is already validated and derive its published metadata."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    return raw, {
+        "mime": MIME_BY_EXT[path.rsplit(".", 1)[1]],
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "bytes": len(raw),
+    }
+
+
+def handoff_problem(epic_dir: str, epic_id: str, issue_key: str) -> Optional[str]:
+    path = os.path.join(epic_dir, "handoffs", f"{issue_key}.json")
+    if not os.path.isfile(path):
+        return "missing"
+    try:
+        handoff = load_json_file(path)
+        validate_handoff(handoff)
+    except GateError as exc:
+        return exc.message
+    if handoff["epic_id"] != epic_id or handoff["issue"] != issue_key:
+        return "id mismatch"
+    return None
+
+
+def published_summary_problem(epic_dir: str, epic_id: str) -> Optional[str]:
+    """Check the published executive summary and that its assets are intact."""
+    path = os.path.join(epic_dir, "summary", "executive-summary.json")
+    if not os.path.isfile(path):
+        return "executive-summary.json missing"
+    try:
+        summary = load_json_file(path)
+        validate_executive_summary(summary)
+    except GateError as exc:
+        return exc.message
+    if summary["epic_id"] != epic_id:
+        return "summary epic_id mismatch"
+    for asset in summary["assets"]:
+        asset_path = os.path.join(epic_dir, "summary", "assets", asset["name"])
+        if not os.path.isfile(asset_path) or os.path.islink(asset_path):
+            return f"missing asset file: {asset['name']}"
+        _, facts = asset_facts(asset_path)
+        if facts["bytes"] != asset["bytes"]:
+            return f"asset size mismatch: {asset['name']}"
+        if facts["sha256"] != asset["sha256"]:
+            return f"asset sha256 mismatch: {asset['name']}"
+    return None
+
+
+def run_closeout_checks(epic_dir: str, epic_id: str, nodes: dict[str, Any]) -> CheckLog:
+    log = CheckLog()
+
+    def none_left(name: str, leftovers: list[str], problem: str, detail: str) -> None:
+        log.check(name, f"{problem}: {', '.join(leftovers)}" if leftovers else None, detail)
+
+    # 1. All nodes terminal
+    non_terminal = [
+        f"{nid}({node['status']})"
+        for nid, node in nodes.items()
+        if node["status"] not in TERMINAL_NODE_STATUSES
+    ]
+    detail = f"all {len(nodes)} node(s) terminal"
+    none_left("nodes_terminal", non_terminal, "non-terminal nodes", detail)
+
+    # 2. Zero open PRs
+    open_prs = [
+        f"{nid}#{node['pr']['number']}"
+        for nid, node in nodes.items()
+        if "pr" in node and node["pr"]["state"] == "open"
+    ]
+    none_left("no_open_prs", open_prs, "open PRs remain", "zero open PRs")
+
+    # 3. Handoff for every non-skipped issue node
+    bad_handoffs: list[str] = []
+    for nid, node in nodes.items():
+        if node["type"] != "issue" or node["status"] == "skipped":
+            continue
+        issue_key = nid.split(":", 1)[1]
+        problem = handoff_problem(epic_dir, epic_id, issue_key)
+        if problem is not None:
+            bad_handoffs.append(f"{issue_key}({problem})")
+    detail = "all required handoffs present and valid"
+    none_left("handoffs_present", bad_handoffs, "invalid/missing handoffs", detail)
+
+    # 4. Zero held leases with this epic_id (even stale)
+    held = [
+        f"{lease_label(lease['class'], lease['scope'])}[{lease['slot']}]"
+        for _, lease in scan_agent_world_leases()[0]
+        if lease["epic_id"] == epic_id
+    ]
+    none_left("no_held_leases", held, "leases still present for epic", "zero leases held for epic")
+
+    # 5. Zero open critical hazards (last-line-wins)
+    hazards = read_hazards_unlocked(epic_dir)
+    latest = {h["hazard_id"]: h for h in hazards if isinstance(h.get("hazard_id"), str)}
+    critical = [
+        hazard_id
+        for hazard_id, h in latest.items()
+        if h.get("status") == "open" and h.get("severity") == "critical"
+    ]
+    detail = "zero open critical hazards"
+    none_left("no_open_critical_hazards", critical, "open critical hazards", detail)
+
+    # 6. Valid published executive summary + intact assets
+    problem = published_summary_problem(epic_dir, epic_id)
+    log.check("valid_summary", problem, "executive summary and assets valid")
+    return log
+
+
 def cmd_closeout(args: argparse.Namespace) -> NoReturn:
-    command = "closeout"
-    reg = require_registry(args.epic)
-    epic_dir = reg["dir"]
-    actor = args.actor or "coordinator"
-    if not is_actor(actor):
-        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
-
-    checks: list[dict[str, str]] = []
-    errors: list[str] = []
-
+    epic_dir = require_epic_dir(args.epic)
+    actor = resolve_actor(args)
     with EpicLock(epic_dir):
         events = read_events_unlocked(epic_dir)
         if not events:
-            raise GateError(f"epic {args.epic!r} has no events", EXIT_USAGE)
+            raise GateError(f"epic {args.epic!r} has no events")
         state = fold_events(events)
         assert state is not None
         validate_state(state)
         if state["epic"]["status"] == "closed":
-            msg = f"epic {args.epic!r} is already closed"
-            emit_json(
-                False,
-                command,
-                checks=[{"name": "not_already_closed", "status": "fail", "detail": msg}],
-                errors=[msg],
-                data={},
-                exit_code=EXIT_FAIL,
-            )
-        nodes = state["nodes"]
+            raise check_failure("not_already_closed", f"epic {args.epic!r} is already closed")
 
-        # 1. All nodes terminal
-        non_term = [
-            f"{nid}({nd['status']})"
-            for nid, nd in nodes.items()
-            if nd["status"] not in TERMINAL_NODE_STATUSES
-        ]
-        if not non_term:
-            checks.append(
-                {
-                    "name": "nodes_terminal",
-                    "status": "pass",
-                    "detail": f"all {len(nodes)} node(s) terminal",
-                }
-            )
-        else:
-            msg = f"non-terminal nodes: {', '.join(non_term)}"
-            checks.append({"name": "nodes_terminal", "status": "fail", "detail": msg})
-            errors.append(msg)
+        log = run_closeout_checks(epic_dir, args.epic, state["nodes"])
+        if log.errors:
+            emit_json(False, args.cmd_name, log.checks, log.errors, exit_code=EXIT_FAIL)
 
-        # 2. Zero open PRs
-        open_prs = [
-            f"{nid}#{nd['pr']['number']}"
-            for nid, nd in nodes.items()
-            if isinstance(nd.get("pr"), dict) and nd["pr"].get("state") == "open"
-        ]
-        if not open_prs:
-            checks.append(
-                {"name": "no_open_prs", "status": "pass", "detail": "zero open PRs"}
-            )
-        else:
-            msg = f"open PRs remain: {', '.join(open_prs)}"
-            checks.append({"name": "no_open_prs", "status": "fail", "detail": msg})
-            errors.append(msg)
-
-        # 3. Handoff for every non-skipped issue node
-        missing_hf: list[str] = []
-        for nid, nd in nodes.items():
-            if nd["type"] != "issue" or nd["status"] == "skipped":
-                continue
-            issue_key = nid.split(":", 1)[1]
-            hf_path = os.path.join(epic_dir, "handoffs", f"{issue_key}.json")
-            if not os.path.isfile(hf_path):
-                missing_hf.append(f"{issue_key}(missing)")
-                continue
-            try:
-                hf = load_json_file(hf_path)
-                validate_handoff(hf)
-                if hf["epic_id"] != args.epic or hf["issue"] != issue_key:
-                    missing_hf.append(f"{issue_key}(id mismatch)")
-            except GateError as exc:
-                missing_hf.append(f"{issue_key}({exc.message})")
-        if not missing_hf:
-            checks.append(
-                {
-                    "name": "handoffs_present",
-                    "status": "pass",
-                    "detail": "all required handoffs present and valid",
-                }
-            )
-        else:
-            msg = f"invalid/missing handoffs: {', '.join(missing_hf)}"
-            checks.append({"name": "handoffs_present", "status": "fail", "detail": msg})
-            errors.append(msg)
-
-        # 4. Zero held leases with this epic_id (even stale)
-        now_dt = dt.datetime.now(dt.timezone.utc)
-        valid_leases, _ = scan_agent_world_leases(now_dt)
-        epic_leases = [
-            f"{lease_label(l['class'], l['scope'])}[{l['slot']}]"
-            for _, l in valid_leases
-            if l["epic_id"] == args.epic
-        ]
-        if not epic_leases:
-            checks.append(
-                {
-                    "name": "no_held_leases",
-                    "status": "pass",
-                    "detail": "zero leases held for epic",
-                }
-            )
-        else:
-            msg = f"leases still present for epic: {', '.join(epic_leases)}"
-            checks.append({"name": "no_held_leases", "status": "fail", "detail": msg})
-            errors.append(msg)
-
-        # 5. Zero open critical hazards (last-line-wins)
-        hazards = read_hazards_unlocked(epic_dir)
-        latest_hazards: dict[str, dict[str, Any]] = {}
-        for h in hazards:
-            hid = h.get("hazard_id")
-            if isinstance(hid, str):
-                latest_hazards[hid] = h
-        open_crit = [
-            hid
-            for hid, h in latest_hazards.items()
-            if h.get("status") == "open" and h.get("severity") == "critical"
-        ]
-        if not open_crit:
-            checks.append(
-                {
-                    "name": "no_open_critical_hazards",
-                    "status": "pass",
-                    "detail": "zero open critical hazards",
-                }
-            )
-        else:
-            msg = f"open critical hazards: {', '.join(open_crit)}"
-            checks.append(
-                {"name": "no_open_critical_hazards", "status": "fail", "detail": msg}
-            )
-            errors.append(msg)
-
-        # 6. Valid published executive summary + intact assets
-        sm_path = os.path.join(epic_dir, "summary", "executive-summary.json")
-        if not os.path.isfile(sm_path):
-            msg = "executive-summary.json missing"
-            checks.append({"name": "valid_summary", "status": "fail", "detail": msg})
-            errors.append(msg)
-        else:
-            try:
-                sm = load_json_file(sm_path)
-                validate_executive_summary(sm)
-                if sm["epic_id"] != args.epic:
-                    raise GateError("summary epic_id mismatch", EXIT_USAGE)
-                assets_root = os.path.join(epic_dir, "summary", "assets")
-                for asset in sm["assets"]:
-                    ap = os.path.join(assets_root, asset["name"])
-                    if not os.path.isfile(ap) or os.path.islink(ap):
-                        raise GateError(f"missing asset file: {asset['name']}", EXIT_FAIL)
-                    with open(ap, "rb") as afh:
-                        raw = afh.read()
-                    if len(raw) != asset["bytes"]:
-                        raise GateError(
-                            f"asset size mismatch: {asset['name']}", EXIT_FAIL
-                        )
-                    if hashlib.sha256(raw).hexdigest() != asset["sha256"]:
-                        raise GateError(
-                            f"asset sha256 mismatch: {asset['name']}", EXIT_FAIL
-                        )
-                checks.append(
-                    {
-                        "name": "valid_summary",
-                        "status": "pass",
-                        "detail": "executive summary and assets valid",
-                    }
-                )
-            except GateError as exc:
-                checks.append(
-                    {"name": "valid_summary", "status": "fail", "detail": exc.message}
-                )
-                errors.append(exc.message)
-
-        if errors:
-            emit_json(False, command, checks=checks, errors=errors, data={}, exit_code=EXIT_FAIL)
-
-        ts = now_iso()
-        if ts < events[-1]["ts"]:
-            ts = events[-1]["ts"]
+        ts = monotonic_now(events)
         ev, _ = append_event_locked(
             epic_dir,
             args.epic,
@@ -2734,19 +2295,11 @@ def cmd_closeout(args: argparse.Namespace) -> NoReturn:
             actor,
             "Epic closed",
             target="user",
-            severity="info",
             patch={"epic": {"status": "closed", "phase": "closeout", "closed_at": ts}},
-            data={},
             ts_override=ts,
             provenance_override="live",
         )
-
-    emit_json(
-        True,
-        command,
-        checks=checks,
-        data={"seq": ev["seq"]},
-    )
+    emit_json(True, args.cmd_name, log.checks, data={"seq": ev["seq"]})
 
 
 # ---------------------------------------------------------------------------
@@ -2756,344 +2309,183 @@ def cmd_closeout(args: argparse.Namespace) -> NoReturn:
 
 def validate_lease_args(cls: str, scope: Optional[str]) -> Optional[str]:
     if cls not in LEASE_CLASSES:
-        raise GateError(f"unknown lease class: {cls!r}", EXIT_USAGE)
-    scope_req, _ = LEASE_CLASSES[cls]
-    if scope_req:
-        if not scope:
-            raise GateError(f"lease class {cls!r} requires --scope", EXIT_USAGE)
-        norm_scope = scope.lower()
-        if not REPO_RE.match(norm_scope):
-            raise GateError(f"invalid --scope: {scope!r}", EXIT_USAGE)
-        return norm_scope
-    if scope is not None:
-        raise GateError(f"lease class {cls!r} does not take --scope", EXIT_USAGE)
+        raise GateError(f"unknown lease class: {cls!r}")
+    scope_required, _ = LEASE_CLASSES[cls]
+    if not scope_required:
+        if scope is not None:
+            raise GateError(f"lease class {cls!r} does not take --scope")
+        return None
+    if not scope:
+        raise GateError(f"lease class {cls!r} requires --scope")
+    if not REPO_RE.match(scope.lower()):
+        raise GateError(f"invalid --scope: {scope!r}")
+    return scope.lower()
+
+
+def holder_from_args(args: argparse.Namespace) -> tuple[Any, ...]:
+    """Validate the lease arguments and return them in lease_holder shape."""
+    scope = validate_lease_args(args.lease_class, args.scope)
+    require_owner(args.owner)
+    require_match(EPIC_ID_RE, args.epic, "--epic")
+    return args.lease_class, scope, args.owner, args.epic
+
+
+def lease_expiry(start: dt.datetime, ttl_min: int) -> dt.datetime:
+    try:
+        return start + dt.timedelta(minutes=ttl_min)
+    except OverflowError as exc:
+        raise GateError(f"--ttl-min {ttl_min} overflows timestamp range") from exc
+
+
+def renew_held_lease(
+    holder: tuple[Any, ...], ttl_min: int, pid: Optional[int]
+) -> Optional[dict[str, Any]]:
+    """Extend the lease this holder already has. Call while holding LeasesLock."""
+    for dpath, existing in scan_agent_world_leases()[0]:
+        if lease_holder(existing) != holder:
+            continue
+        lease = read_lease(dpath)
+        if lease is None or lease_holder(lease) != holder:
+            continue
+        if lease["acquired_at"] != existing["acquired_at"]:
+            continue
+        now_dt = utc_now()
+        expires = lease_expiry(now_dt, ttl_min)
+        lease.update(renewed_at=format_iso(now_dt), expires_at=format_iso(expires))
+        if pid is not None:
+            lease["pid"] = pid
+        try:
+            write_json_atomic(lease_json_path(dpath), lease, create_parent=False)
+        except OSError:
+            return None
+        return lease
+    return None
+
+
+def emulators_in_use() -> int:
+    """Emulator slots taken by live emu-pool leases plus every agent-world lease directory."""
+    emu_live = sum(1 for lease in read_emu_pool_leases(utc_now()) if not lease["stale"])
+    valid, incomplete = scan_agent_world_leases()
+    return emu_live + sum(1 for _, lease in valid + incomplete if lease["class"] == "emulators")
+
+
+def acquire_free_slot(
+    holder: tuple[Any, ...], capacity: int, ttl_min: int, pid: Optional[int]
+) -> Optional[dict[str, Any]]:
+    """Claim the first free slot with an atomic mkdir. Call while holding LeasesLock."""
+    cls, scope, owner, epic_id = holder
+    if cls == "emulators" and emulators_in_use() >= capacity:
+        return None
+    for slot in range(capacity):
+        dpath = os.path.join(leases_root(), lease_dir_name(cls, scope, slot))
+        now_dt = utc_now()
+        lease = {
+            "v": 1,
+            "class": cls,
+            "scope": scope,
+            "slot": slot,
+            "owner": owner,
+            "epic_id": epic_id,
+            "pid": pid,
+            "acquired_at": format_iso(now_dt),
+            "renewed_at": format_iso(now_dt),
+            "expires_at": format_iso(lease_expiry(now_dt, ttl_min)),
+        }
+        try:
+            os.mkdir(dpath)
+        except FileExistsError:
+            continue
+        try:
+            write_json_atomic(lease_json_path(dpath), lease, create_parent=False)
+        except Exception:
+            remove_lease_dir_safely(dpath)
+            raise
+        return lease
     return None
 
 
 def cmd_lease_acquire(args: argparse.Namespace) -> NoReturn:
-    command = "lease acquire"
-    cls = args.lease_class
-    scope = validate_lease_args(cls, args.scope)
-    owner = args.owner
-    if not (1 <= len(owner) <= 100):
-        raise GateError("invalid --owner: expected 1..100 characters", EXIT_USAGE)
-    epic_id = args.epic
-    if epic_id is not None and not EPIC_ID_RE.match(epic_id):
-        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
-    ttl_min = args.ttl_min
-    if not (is_int(ttl_min) and ttl_min >= 1):
-        raise GateError("--ttl-min must be an integer >= 1", EXIT_USAGE)
-    pid = args.pid
-    if pid is not None and not (is_int(pid) and pid >= 1):
-        raise GateError("--pid must be an integer >= 1", EXIT_USAGE)
-
+    holder = holder_from_args(args)
+    cls, scope, owner, _ = holder
+    if args.ttl_min < 1:
+        raise GateError("--ttl-min must be an integer >= 1")
+    if args.pid is not None and args.pid < 1:
+        raise GateError("--pid must be an integer >= 1")
     # Validate ttl_min range before touching disk (reject overflow cleanly with exit 2).
-    try:
-        _ = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=ttl_min)
-    except OverflowError as exc:
-        raise GateError(f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE) from exc
+    lease_expiry(utc_now(), args.ttl_min)
+    capacity = lease_capacity(cls)
+    os.makedirs(leases_root(), exist_ok=True)
 
-    cap = lease_capacity(cls)
-    lroot = leases_root()
-    os.makedirs(lroot, exist_ok=True)
-
-    pending_reaped_events: list[dict[str, Any]] = []
-    renewed_lease: Optional[dict[str, Any]] = None
+    reaped: list[dict[str, Any]] = []
     acquired: Optional[dict[str, Any]] = None
-
     with LeasesLock():
-        # 1. Check same-holder renewal first under host-wide LeasesLock.
-        now_dt = dt.datetime.now(dt.timezone.utc)
-        valid_leases, _ = scan_agent_world_leases(now_dt)
-        for dpath, existing in valid_leases:
-            if (
-                existing["class"] == cls
-                and existing["scope"] == scope
-                and existing["owner"] == owner
-                and existing["epic_id"] == epic_id
-            ):
-                jpath = os.path.join(dpath, "lease.json")
-                try:
-                    with open(jpath, "r", encoding="utf-8") as fh:
-                        cur = loads_strict(fh.read())
-                except (OSError, ValueError):
-                    continue
-                if not (
-                    validate_lease_file(cur)
-                    and cur["class"] == cls
-                    and cur["scope"] == scope
-                    and cur["owner"] == owner
-                    and cur["epic_id"] == epic_id
-                    and cur["acquired_at"] == existing["acquired_at"]
-                ):
-                    continue
-                renew_dt = dt.datetime.now(dt.timezone.utc)
-                try:
-                    exp_dt = renew_dt + dt.timedelta(minutes=ttl_min)
-                except OverflowError as exc:
-                    raise GateError(
-                        f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE
-                    ) from exc
-                renewed = dict(cur)
-                renewed["renewed_at"] = format_iso(renew_dt)
-                renewed["expires_at"] = format_iso(exp_dt)
-                if pid is not None:
-                    renewed["pid"] = pid
-                try:
-                    write_atomic_text(
-                        jpath,
-                        json.dumps(renewed, indent=2, ensure_ascii=False) + "\n",
-                        create_parent=False,
-                    )
-                    renewed_lease = renewed
-                    break
-                except OSError:
-                    break
-
-        if renewed_lease is None:
-            def try_acquire_slot_locked() -> Optional[dict[str, Any]]:
-                if cls == "emulators":
-                    check_now = dt.datetime.now(dt.timezone.utc)
-                    emu_live = sum(
-                        1 for e in read_emu_pool_leases(check_now) if not e["stale"]
-                    )
-                    aw_valid, aw_inc = scan_agent_world_leases(check_now)
-                    aw_used = sum(
-                        1 for _, l in aw_valid if l["class"] == "emulators"
-                    ) + sum(1 for _, c, _, _, _ in aw_inc if c == "emulators")
-                    if aw_used + emu_live >= cap:
-                        return None
-
-                for slot in range(cap):
-                    dpath = os.path.join(lroot, lease_dir_name(cls, scope, slot))
-                    acq_dt = dt.datetime.now(dt.timezone.utc)
-                    try:
-                        exp_dt = acq_dt + dt.timedelta(minutes=ttl_min)
-                    except OverflowError as exc:
-                        raise GateError(
-                            f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE
-                        ) from exc
-                    lease_obj = {
-                        "v": 1,
-                        "class": cls,
-                        "scope": scope,
-                        "slot": slot,
-                        "owner": owner,
-                        "epic_id": epic_id,
-                        "pid": pid,
-                        "acquired_at": format_iso(acq_dt),
-                        "renewed_at": format_iso(acq_dt),
-                        "expires_at": format_iso(exp_dt),
-                    }
-                    try:
-                        os.mkdir(dpath)
-                    except FileExistsError:
-                        continue
-                    try:
-                        write_atomic_text(
-                            os.path.join(dpath, "lease.json"),
-                            json.dumps(lease_obj, indent=2, ensure_ascii=False) + "\n",
-                            create_parent=False,
-                        )
-                    except Exception:
-                        remove_lease_dir_safely(dpath)
-                        raise
-                    return lease_obj
-                return None
-
-            acquired = try_acquire_slot_locked()
+        # Same-holder renewal comes first, under the host-wide lock.
+        renewed = renew_held_lease(holder, args.ttl_min, args.pid)
+        if renewed is None:
+            acquired = acquire_free_slot(holder, capacity, args.ttl_min, args.pid)
             if acquired is None:
                 # Reap stale leases of our own class and scope, then retry once.
-                reaped, pending_reaped_events = _reap_stale_leases_locked(
-                    filter_class=cls, filter_scope=scope, dry_run=False
-                )
+                reaped = reap_stale_leases_locked(only=(cls, scope))
                 if reaped:
-                    acquired = try_acquire_slot_locked()
+                    acquired = acquire_free_slot(holder, capacity, args.ttl_min, args.pid)
 
-    if renewed_lease is not None:
-        emit_json(
-            True,
-            command,
-            checks=[
-                {
-                    "name": "lease_acquire",
-                    "status": "pass",
-                    "detail": f"renewed {lease_label(cls, scope)} slot {renewed_lease['slot']}",
-                }
-            ],
-            data={"lease": renewed_lease, "renewed": True},
-        )
+    label = lease_label(cls, scope)
+    if renewed is not None:
+        detail = f"renewed {label} slot {renewed['slot']}"
+        emit_pass(args, "lease_acquire", detail, {"lease": renewed, "renewed": True})
 
-    if pending_reaped_events:
-        emit_reaped_events(pending_reaped_events)
-
+    emit_reaped_events(reaped)
     if acquired is None:
-        msg = f"no free slot for {lease_label(cls, scope)} (capacity {cap})"
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "lease_acquire", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={},
-            exit_code=EXIT_LEASE_BUSY,
-        )
+        problem = f"no free slot for {label} (capacity {capacity})"
+        raise check_failure("lease_acquire", problem, code=EXIT_LEASE_BUSY)
 
-    actor = owner if is_actor(owner) else "coordinator"
-    emit_event_if_registered(
-        epic_id,
-        "lease.acquired",
-        actor,
-        f"Lease acquired: {lease_label(cls, scope)} slot {acquired['slot']}",
-        target="host",
-        severity="info",
-        patch={},
-        data={
-            "class": cls,
-            "scope": scope,
-            "slot": acquired["slot"],
-            "owner": owner,
-        },
-        best_effort=True,
-    )
-    emit_json(
-        True,
-        command,
-        checks=[
-            {
-                "name": "lease_acquire",
-                "status": "pass",
-                "detail": f"acquired {lease_label(cls, scope)} slot {acquired['slot']}",
-            }
-        ],
-        data={"lease": acquired, "renewed": False},
-    )
+    emit_lease_event("lease.acquired", "Lease acquired", acquired, owner_actor(owner))
+    detail = f"acquired {label} slot {acquired['slot']}"
+    emit_pass(args, "lease_acquire", detail, {"lease": acquired, "renewed": False})
 
 
 def cmd_lease_release(args: argparse.Namespace) -> NoReturn:
-    command = "lease release"
-    cls = args.lease_class
-    scope = validate_lease_args(cls, args.scope)
-    owner = args.owner
-    if not (1 <= len(owner) <= 100):
-        raise GateError("invalid --owner: expected 1..100 characters", EXIT_USAGE)
-    epic_id = args.epic
-    if epic_id is not None and not EPIC_ID_RE.match(epic_id):
-        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
-
-    released_lease: Optional[dict[str, Any]] = None
+    holder = holder_from_args(args)
+    cls, scope, owner, epic_id = holder
+    released: Optional[dict[str, Any]] = None
     with LeasesLock():
-        now_dt = dt.datetime.now(dt.timezone.utc)
-        valid_leases, _ = scan_agent_world_leases(now_dt)
-        for dpath, lease in valid_leases:
-            if (
-                lease["class"] == cls
-                and lease["scope"] == scope
-                and lease["owner"] == owner
-                and lease["epic_id"] == epic_id
-            ):
+        for dpath, lease in scan_agent_world_leases()[0]:
+            if lease_holder(lease) == holder:
                 if remove_lease_dir_safely(dpath):
-                    released_lease = lease
+                    released = lease
                 break
 
-    if released_lease is None:
-        msg = f"no matching {lease_label(cls, scope)} lease held by ({owner}, {epic_id})"
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "lease_release", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={},
-            exit_code=EXIT_FAIL,
-        )
-
-    # S1 Handoff Note 1: skip emitting event cleanly if epic_id is unregistered.
-    actor = owner if is_actor(owner) else "coordinator"
-    emit_event_if_registered(
-        epic_id,
-        "lease.released",
-        actor,
-        f"Lease released: {lease_label(cls, scope)} slot {released_lease['slot']}",
-        target="host",
-        severity="info",
-        patch={},
-        data={
-            "class": cls,
-            "scope": scope,
-            "slot": released_lease["slot"],
-            "owner": owner,
-        },
-        best_effort=True,
-    )
-    emit_json(
-        True,
-        command,
-        checks=[
-            {
-                "name": "lease_release",
-                "status": "pass",
-                "detail": f"released {lease_label(cls, scope)} slot {released_lease['slot']}",
-            }
-        ],
-        data={"lease": released_lease},
-    )
+    label = lease_label(cls, scope)
+    if released is None:
+        problem = f"no matching {label} lease held by ({owner}, {epic_id})"
+        raise check_failure("lease_release", problem)
+    emit_lease_event("lease.released", "Lease released", released, owner_actor(owner))
+    detail = f"released {label} slot {released['slot']}"
+    emit_pass(args, "lease_release", detail, {"lease": released})
 
 
 def cmd_lease_list(args: argparse.Namespace) -> NoReturn:
-    command = "lease list"
-    now_dt = dt.datetime.now(dt.timezone.utc)
-    valid_leases, _ = scan_agent_world_leases(now_dt)
-    world_leases: list[dict[str, Any]] = []
-    for _, l in valid_leases:
-        world_leases.append(
-            {
-                "class": l["class"],
-                "scope": l["scope"],
-                "slot": l["slot"],
-                "owner": l["owner"],
-                "epic_id": l["epic_id"],
-                "acquired_at": l["acquired_at"],
-                "expires_at": l["expires_at"],
-                "stale": is_lease_stale_now(l, now_dt),
-                "source": "agent-world",
-            }
-        )
-    world_leases.extend(read_emu_pool_leases(now_dt))
-    world_leases.sort(
-        key=lambda x: (x["class"], x["scope"] or "", x["slot"], x["source"])
-    )
-    emit_json(
-        True,
-        command,
-        checks=[
-            {
-                "name": "lease_list",
-                "status": "pass",
-                "detail": f"{len(world_leases)} lease(s)",
-            }
-        ],
-        data={"leases": world_leases},
-    )
+    now_dt = utc_now()
+    leases = [
+        {
+            **lease_record(lease, "acquired_at", "expires_at"),
+            "stale": is_lease_stale(lease, now_dt),
+            "source": "agent-world",
+        }
+        for _, lease in scan_agent_world_leases()[0]
+    ]
+    leases.extend(read_emu_pool_leases(now_dt))
+    leases.sort(key=lambda x: (x["class"], x["scope"] or "", x["slot"], x["source"]))
+    emit_pass(args, "lease_list", f"{len(leases)} lease(s)", {"leases": leases})
 
 
 def cmd_lease_reap(args: argparse.Namespace) -> NoReturn:
-    command = "lease reap"
-    reaped = reap_stale_leases(dry_run=bool(args.dry_run))
-    emit_json(
-        True,
-        command,
-        checks=[
-            {
-                "name": "lease_reap",
-                "status": "pass",
-                "detail": (
-                    f"would reap {len(reaped)} lease(s)"
-                    if args.dry_run
-                    else f"reaped {len(reaped)} lease(s)"
-                ),
-            }
-        ],
-        data={"reaped": reaped},
-    )
+    with LeasesLock():
+        reaped = reap_stale_leases_locked(dry_run=args.dry_run)
+    if not args.dry_run:
+        emit_reaped_events(reaped)
+    verb = "would reap" if args.dry_run else "reaped"
+    emit_pass(args, "lease_reap", f"{verb} {len(reaped)} lease(s)", {"reaped": reaped})
 
 
 # ---------------------------------------------------------------------------
@@ -3101,137 +2493,90 @@ def cmd_lease_reap(args: argparse.Namespace) -> NoReturn:
 # ---------------------------------------------------------------------------
 
 
+def require_asset_name(name: Any, path: str) -> str:
+    """ASSET_NAME_RE admits no path separator and no '..'."""
+    if not isinstance(name, str) or not ASSET_NAME_RE.match(name):
+        raise GateError(f"{path}: invalid or unsafe asset name {name!r}")
+    return name
+
+
+def fill_asset_facts(item: dict[str, Any], path: str, facts: dict[str, Any]) -> None:
+    """Fill absent asset metadata from the file itself and reject contradicting values."""
+    for field, actual in facts.items():
+        given = item.get(field)
+        if given is None or (field == "sha256" and given == ""):
+            item[field] = actual
+        elif given != actual:
+            if field == "mime":
+                raise GateError(f"{path}.mime: expected {actual}")
+            raise GateError(f"{path}.{field} mismatch for {item['name']!r}")
+    item.setdefault("width", None)
+    item.setdefault("height", None)
+
+
+def stage_assets(assets: list[Any], assets_dir: str) -> list[tuple[str, bytes]]:
+    """Read every listed asset from assets_dir and complete its summary entry in place."""
+    if not os.path.isdir(assets_dir):
+        raise GateError(f"--assets-dir does not exist: {assets_dir}")
+    real_dir = os.path.realpath(assets_dir)
+    staged: dict[str, bytes] = {}
+    for i, item in enumerate(assets):
+        path = f"summary.assets[{i}]"
+        OBJECT.check(item, path)
+        name = require_asset_name(item.get("name"), f"{path}.name")
+        if name in staged:
+            raise GateError(f"{path}.name: duplicate asset {name!r}")
+        src_path = os.path.join(assets_dir, name)
+        if os.path.islink(src_path):
+            raise GateError(f"refusing symlinked asset: {src_path}")
+        if os.path.commonpath([real_dir, os.path.realpath(src_path)]) != real_dir:
+            raise GateError(f"asset path escapes assets directory: {name!r}")
+        if not os.path.isfile(src_path):
+            raise GateError(f"asset file not found: {src_path}")
+        staged[name], facts = asset_facts(src_path)
+        fill_asset_facts(item, path, facts)
+    return list(staged.items())
+
+
 def cmd_summary_publish(args: argparse.Namespace) -> NoReturn:
-    command = "summary publish"
-    reg = require_registry(args.epic)
-    epic_dir = reg["dir"]
-    actor = args.actor or "coordinator"
-    if not is_actor(actor):
-        raise GateError(f"invalid actor: {actor!r}", EXIT_USAGE)
+    epic_dir = require_epic_dir(args.epic)
+    actor = resolve_actor(args)
 
     summary = load_json_file(args.input)
     if not isinstance(summary, dict):
-        raise GateError("summary input must be a JSON object", EXIT_USAGE)
+        raise GateError("summary input must be a JSON object")
     if summary.get("epic_id") != args.epic:
         raise GateError(
-            f"summary epic_id {summary.get('epic_id')!r} does not match --epic {args.epic!r}",
-            EXIT_USAGE,
+            f"summary epic_id {summary.get('epic_id')!r} does not match --epic {args.epic!r}"
         )
-
-    assets = summary.get("assets")
+    assets, showcase = summary.get("assets"), summary.get("showcase")
     if not isinstance(assets, list):
-        raise GateError("summary.assets: expected array", EXIT_USAGE)
-
+        raise GateError("summary.assets: expected array")
     # Check showcase names for path traversal immediately.
-    showcase = summary.get("showcase")
     if not isinstance(showcase, list):
-        raise GateError("summary.showcase: expected array", EXIT_USAGE)
+        raise GateError("summary.showcase: expected array")
     for i, item in enumerate(showcase):
-        if not isinstance(item, dict):
-            raise GateError(f"summary.showcase[{i}]: expected object", EXIT_USAGE)
-        aname = item.get("asset")
-        if not isinstance(aname, str) or not ASSET_NAME_RE.match(aname):
-            raise GateError(
-                f"summary.showcase[{i}].asset: invalid or unsafe asset name {aname!r}",
-                EXIT_USAGE,
-            )
+        OBJECT.check(item, f"summary.showcase[{i}]")
+        require_asset_name(item.get("asset"), f"summary.showcase[{i}].asset")
 
-    assets_dir: Optional[str] = args.assets_dir
-    if assets and assets_dir is None:
-        fallback_dir = os.path.join(os.path.dirname(os.path.abspath(args.input)), "assets")
-        if os.path.isdir(fallback_dir):
-            assets_dir = fallback_dir
-        else:
-            raise GateError(
-                "summary lists assets but --assets-dir was not provided", EXIT_USAGE
-            )
-
-    staged_assets: list[tuple[str, bytes]] = []
+    staged: list[tuple[str, bytes]] = []
     if assets:
-        assert assets_dir is not None
-        if not os.path.isdir(assets_dir):
-            raise GateError(f"--assets-dir does not exist: {assets_dir}", EXIT_USAGE)
-        real_assets_dir = os.path.realpath(assets_dir)
-        seen_names: set[str] = set()
-        for i, item in enumerate(assets):
-            if not isinstance(item, dict):
-                raise GateError(f"summary.assets[{i}]: expected object", EXIT_USAGE)
-            name = item.get("name")
-            if (
-                not isinstance(name, str)
-                or "/" in name
-                or "\\" in name
-                or ".." in name
-                or not ASSET_NAME_RE.match(name)
-            ):
-                raise GateError(
-                    f"summary.assets[{i}].name: invalid or unsafe asset name {name!r}",
-                    EXIT_USAGE,
-                )
-            if name in seen_names:
-                raise GateError(
-                    f"summary.assets[{i}].name: duplicate asset {name!r}", EXIT_USAGE
-                )
-            seen_names.add(name)
-            src_path = os.path.join(assets_dir, name)
-            if os.path.islink(src_path):
-                raise GateError(
-                    f"refusing symlinked asset: {src_path}", EXIT_USAGE
-                )
-            real_src = os.path.realpath(src_path)
-            if os.path.commonpath([real_assets_dir, real_src]) != real_assets_dir:
-                raise GateError(
-                    f"asset path escapes assets directory: {name!r}", EXIT_USAGE
-                )
-            if not os.path.isfile(src_path):
-                raise GateError(f"asset file not found: {src_path}", EXIT_USAGE)
-            with open(src_path, "rb") as afh:
-                raw = afh.read()
-            computed_sha = hashlib.sha256(raw).hexdigest()
-            computed_bytes = len(raw)
-            ext = name.rsplit(".", 1)[1]
-            expected_mime = MIME_BY_EXT[ext]
-
-            if item.get("mime") is None:
-                item["mime"] = expected_mime
-            elif item["mime"] != expected_mime:
-                raise GateError(
-                    f"summary.assets[{i}].mime: expected {expected_mime}", EXIT_USAGE
-                )
-
-            if item.get("sha256") in (None, ""):
-                item["sha256"] = computed_sha
-            elif item["sha256"] != computed_sha:
-                raise GateError(
-                    f"summary.assets[{i}].sha256 mismatch for {name!r}", EXIT_USAGE
-                )
-
-            if item.get("bytes") is None:
-                item["bytes"] = computed_bytes
-            elif item["bytes"] != computed_bytes:
-                raise GateError(
-                    f"summary.assets[{i}].bytes mismatch for {name!r}", EXIT_USAGE
-                )
-
-            item.setdefault("width", None)
-            item.setdefault("height", None)
-            staged_assets.append((name, raw))
-
+        assets_dir = args.assets_dir
+        if assets_dir is None:
+            assets_dir = os.path.join(os.path.dirname(os.path.abspath(args.input)), "assets")
+            if not os.path.isdir(assets_dir):
+                raise GateError("summary lists assets but --assets-dir was not provided")
+        staged = stage_assets(assets, assets_dir)
     validate_executive_summary(summary)
-    summary_out = canonical_summary(summary)
 
     summary_dir = os.path.join(epic_dir, "summary")
     dest_assets_dir = os.path.join(summary_dir, "assets")
     summary_path = os.path.join(summary_dir, "executive-summary.json")
-
     with EpicLock(epic_dir):
         os.makedirs(dest_assets_dir, exist_ok=True)
-        for name, raw in staged_assets:
-            dest_asset = os.path.join(dest_assets_dir, name)
-            write_atomic_bytes(dest_asset, raw)
-        write_atomic_text(
-            summary_path, json.dumps(summary_out, indent=2, ensure_ascii=False) + "\n"
-        )
+        for name, raw in staged:
+            write_atomic_bytes(os.path.join(dest_assets_dir, name), raw)
+        write_json_atomic(summary_path, canonical_summary(summary))
         ev, _ = append_event_locked(
             epic_dir,
             args.epic,
@@ -3239,23 +2584,11 @@ def cmd_summary_publish(args: argparse.Namespace) -> NoReturn:
             actor,
             "Executive summary published",
             target="user",
-            severity="info",
             patch={"epic": {"phase": "closeout"}},
-            data={},
         )
 
-    emit_json(
-        True,
-        command,
-        checks=[
-            {
-                "name": "summary_publish",
-                "status": "pass",
-                "detail": f"published summary with {len(staged_assets)} asset(s)",
-            }
-        ],
-        data={"path": summary_path, "seq": ev["seq"]},
-    )
+    detail = f"published summary with {len(staged)} asset(s)"
+    emit_pass(args, "summary_publish", detail, {"path": summary_path, "seq": ev["seq"]})
 
 
 # ---------------------------------------------------------------------------
@@ -3267,50 +2600,41 @@ def has_symlink_ancestor(path: str, stop_at: str) -> bool:
     """Return True if path or any ancestor down to stop_at is a symlink."""
     cur = os.path.abspath(path)
     stop = os.path.abspath(stop_at)
-    while True:
-        if os.path.islink(cur):
-            return True
+    while not os.path.islink(cur):
         if cur == stop or os.path.dirname(cur) == cur:
-            break
+            return False
         cur = os.path.dirname(cur)
-    return False
+    return True
 
 
 def find_live_process_in_dir(real_target: str) -> Optional[str]:
-    """Return a non-empty busy/error reason if a live process uses real_target or /proc is unavailable, else None."""
-    prefix = real_target.rstrip("/") + "/"
+    """Return why real_target may be in use (live process or unreadable /proc), else None."""
     if not os.path.isdir("/proc"):
         return "cannot verify active processes (/proc unavailable)"
     try:
         entries = os.listdir("/proc")
     except OSError:
         return "cannot verify active processes (/proc unreadable)"
-    for entry in entries:
-        if not entry.isdigit():
-            continue
-        pid = int(entry)
-        # Check cwd
+
+    def points_inside(link: str) -> bool:
         try:
-            cwd = os.readlink(f"/proc/{pid}/cwd")
-            clean_cwd = cwd[:-10] if cwd.endswith(" (deleted)") else cwd
-            if clean_cwd == real_target or clean_cwd.startswith(prefix):
-                return f"busy directory (live process pid {pid})"
+            target = os.readlink(link).removesuffix(" (deleted)")
         except OSError:
-            pass
-        # Check open file descriptors
+            return False
+        return target == real_target or target.startswith(real_target.rstrip("/") + "/")
+
+    for pid in entries:
+        if not pid.isdigit():
+            continue
         fd_dir = f"/proc/{pid}/fd"
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for fd in fds:
+        busy = points_inside(f"/proc/{pid}/cwd")
+        if not busy:
             try:
-                target = os.readlink(f"{fd_dir}/{fd}")
+                busy = any(points_inside(f"{fd_dir}/{fd}") for fd in os.listdir(fd_dir))
             except OSError:
                 continue
-            clean = target[:-10] if target.endswith(" (deleted)") else target
-            if clean == real_target or clean.startswith(prefix):
-                return f"busy directory (live process pid {pid})"
+        if busy:
+            return f"busy directory (live process pid {pid})"
     return None
 
 
@@ -3328,255 +2652,136 @@ def remove_tree_no_follow(root: str) -> None:
     os.rmdir(root)
 
 
+def owns_tmp_dir(owner: Any, epic_id: str, issue_key: str) -> bool:
+    return (
+        isinstance(owner, dict)
+        and owner.get("epic_id") == epic_id
+        and owner.get("issue") == issue_key
+    )
+
+
 def cmd_tmp_init(args: argparse.Namespace) -> NoReturn:
-    command = "tmp init"
-    epic_id = args.epic
-    issue_key = args.issue
-    if not EPIC_ID_RE.match(epic_id):
-        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
-    if not EPIC_ID_RE.match(issue_key):
-        raise GateError(f"invalid --issue: {issue_key!r}", EXIT_USAGE)
-
-    aw_root = agent_world_root()
-    troot = tmp_root_dir()
-    epic_tmp = os.path.join(troot, epic_id)
-    issue_tmp = os.path.join(epic_tmp, issue_key)
-
-    if len(issue_tmp) > 80:
-        msg = f"tmp path length {len(issue_tmp)} exceeds 80-char limit: {issue_tmp}"
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "path_length", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={},
-            exit_code=EXIT_FAIL,
-        )
-
-    if has_symlink_ancestor(issue_tmp, aw_root):
-        msg = f"refusing symlinked tmp path: {issue_tmp}"
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "no_symlink", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={},
-            exit_code=EXIT_FAIL,
-        )
+    require_match(EPIC_ID_RE, args.epic, "--epic")
+    require_match(EPIC_ID_RE, args.issue, "--issue")
+    issue_tmp = os.path.join(tmp_root_dir(), args.epic, args.issue)
+    length = len(issue_tmp)
+    if length > 80:
+        problem = f"tmp path length {length} exceeds 80-char limit: {issue_tmp}"
+        raise check_failure("path_length", problem)
+    if has_symlink_ancestor(issue_tmp, agent_world_root()):
+        raise check_failure("no_symlink", f"refusing symlinked tmp path: {issue_tmp}")
 
     os.makedirs(issue_tmp, mode=0o700, exist_ok=True)
     owner_path = os.path.join(issue_tmp, ".owner.json")
     if os.path.islink(owner_path):
-        msg = f"refusing symlinked .owner.json: {owner_path}"
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "owner_file", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={},
-            exit_code=EXIT_FAIL,
-        )
+        raise check_failure("owner_file", f"refusing symlinked .owner.json: {owner_path}")
     if os.path.isfile(owner_path):
-        existing = load_json_file(owner_path)
-        if (
-            not isinstance(existing, dict)
-            or existing.get("epic_id") != epic_id
-            or existing.get("issue") != issue_key
-        ):
-            msg = f"existing .owner.json belongs to a different owner: {owner_path}"
-            emit_json(
-                False,
-                command,
-                checks=[{"name": "owner_file", "status": "fail", "detail": msg}],
-                errors=[msg],
-                data={},
-                exit_code=EXIT_FAIL,
-            )
+        if not owns_tmp_dir(load_json_file(owner_path), args.epic, args.issue):
+            problem = f"existing .owner.json belongs to a different owner: {owner_path}"
+            raise check_failure("owner_file", problem)
     else:
         if os.listdir(issue_tmp):
-            msg = f"refusing to adopt non-empty unowned directory: {issue_tmp}"
-            emit_json(
-                False,
-                command,
-                checks=[{"name": "owner_file", "status": "fail", "detail": msg}],
-                errors=[msg],
-                data={},
-                exit_code=EXIT_FAIL,
-            )
-        owner_meta = {
+            problem = f"refusing to adopt non-empty unowned directory: {issue_tmp}"
+            raise check_failure("owner_file", problem)
+        owner = {
             "v": 1,
-            "epic_id": epic_id,
-            "issue": issue_key,
+            "epic_id": args.epic,
+            "issue": args.issue,
             "created_at": now_iso(),
             "pid": os.getpid(),
         }
-        write_atomic_text(
-            owner_path, json.dumps(owner_meta, indent=2, ensure_ascii=False) + "\n", 0o600
-        )
+        write_json_atomic(owner_path, owner, 0o600)
 
-    detail = f"length={len(issue_tmp)} (<=80)"
-    if len(issue_tmp) > 62:
+    detail = f"length={length} (<=80)"
+    if length > 62:
         detail += "; note: >62 chars may exceed Chromium socket path limit"
-    emit_json(
-        True,
-        command,
-        checks=[{"name": "tmp_init", "status": "pass", "detail": detail}],
-        data={"path": issue_tmp},
-    )
+    emit_pass(args, "tmp_init", detail, {"path": issue_tmp})
+
+
+def tmp_root_problem(troot: str, epic_id: str) -> Optional[tuple[str, str, str]]:
+    """Return (check name, path, problem) when the epic tmp directory is unsafe to clean."""
+    epic_tmp = os.path.join(troot, epic_id)
+    if os.path.islink(troot) or not os.path.isdir(troot):
+        return "tmp_root", troot, "tmp root is a symlink or not a directory"
+    if not os.path.lexists(epic_tmp):
+        return None
+    if os.path.islink(epic_tmp) or not os.path.isdir(epic_tmp):
+        return "no_symlink_parent", epic_tmp, "symlinked parent directory"
+    if os.path.realpath(epic_tmp) != os.path.join(os.path.realpath(troot), epic_id):
+        return "realpath_check", epic_tmp, "epic tmp directory resolves outside tmp root"
+    return None
+
+
+def tmp_keep_reason(troot: str, epic_id: str, issue_key: str) -> Optional[str]:
+    """Return why an issue tmp directory must not be removed, or None when it is safe."""
+    target = os.path.join(troot, epic_id, issue_key)
+    if os.path.islink(target):
+        return "target is a symlink"
+    if not os.path.isdir(target):
+        return "target is not a directory"
+    real_target = os.path.realpath(target)
+    if real_target != os.path.join(os.path.realpath(troot), epic_id, issue_key):
+        return "realpath escapes tmp root"
+    owner_path = os.path.join(target, ".owner.json")
+    if os.path.islink(owner_path) or not os.path.isfile(owner_path):
+        return "missing or symlinked .owner.json"
+    try:
+        owner = read_json(owner_path)
+    except (OSError, ValueError):
+        return "unreadable .owner.json"
+    if not owns_tmp_dir(owner, epic_id, issue_key) or owner.get("v") != 1:
+        return "foreign .owner.json"
+    return find_live_process_in_dir(real_target)
 
 
 def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
-    command = "tmp cleanup"
-    epic_id = args.epic
-    if not EPIC_ID_RE.match(epic_id):
-        raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
-    if args.issue is not None and not EPIC_ID_RE.match(args.issue):
-        raise GateError(f"invalid --issue: {args.issue!r}", EXIT_USAGE)
-
+    require_match(EPIC_ID_RE, args.epic, "--epic")
+    require_match(EPIC_ID_RE, args.issue, "--issue")
     troot = tmp_root_dir()
+    epic_tmp = os.path.join(troot, args.epic)
     removed: list[str] = []
     kept: list[dict[str, str]] = []
-    checks: list[dict[str, str]] = []
+    outcome = {"removed": removed, "kept": kept}
 
     if not os.path.lexists(troot):
-        emit_json(
-            True,
-            command,
-            checks=[{"name": "tmp_cleanup", "status": "pass", "detail": "tmp root absent"}],
-            data={"removed": [], "kept": []},
-        )
-
-    if os.path.islink(troot) or not os.path.isdir(troot):
-        msg = "tmp root is a symlink or not a directory"
-        kept.append({"path": troot, "reason": msg})
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "tmp_root", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={"removed": removed, "kept": kept},
-            exit_code=EXIT_FAIL,
-        )
-
-    epic_tmp = os.path.join(troot, epic_id)
+        emit_pass(args, "tmp_cleanup", "tmp root absent", outcome)
+    unsafe = tmp_root_problem(troot, args.epic)
+    if unsafe is not None:
+        name, path, problem = unsafe
+        kept.append({"path": path, "reason": problem})
+        raise check_failure(name, problem, outcome)
     if not os.path.lexists(epic_tmp):
-        emit_json(
-            True,
-            command,
-            checks=[{"name": "tmp_cleanup", "status": "pass", "detail": "nothing to clean"}],
-            data={"removed": [], "kept": []},
-        )
+        emit_pass(args, "tmp_cleanup", "nothing to clean", outcome)
 
-    if os.path.islink(epic_tmp) or not os.path.isdir(epic_tmp):
-        msg = "symlinked parent directory"
-        kept.append({"path": epic_tmp, "reason": msg})
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "no_symlink_parent", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={"removed": removed, "kept": kept},
-            exit_code=EXIT_FAIL,
-        )
-
-    real_troot = os.path.realpath(troot)
-    real_epic = os.path.realpath(epic_tmp)
-    if (
-        os.path.commonpath([real_troot, real_epic]) != real_troot
-        or real_epic != os.path.join(real_troot, epic_id)
-    ):
-        msg = "epic tmp directory resolves outside tmp root"
-        kept.append({"path": epic_tmp, "reason": msg})
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "realpath_check", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={"removed": removed, "kept": kept},
-            exit_code=EXIT_FAIL,
-        )
-
-    candidates: list[tuple[str, str]] = []
-    if args.issue is not None:
-        cand_path = os.path.join(epic_tmp, args.issue)
-        if os.path.lexists(cand_path):
-            candidates.append((args.issue, cand_path))
+    if args.issue is None:
+        issue_keys = sorted(os.listdir(epic_tmp))
     else:
-        for name in sorted(os.listdir(epic_tmp)):
-            candidates.append((name, os.path.join(epic_tmp, name)))
-
-    for issue_key, target_path in candidates:
-        if os.path.islink(target_path):
-            kept.append({"path": target_path, "reason": "target is a symlink"})
-            continue
-        if not os.path.isdir(target_path):
-            kept.append({"path": target_path, "reason": "target is not a directory"})
-            continue
-        real_target = os.path.realpath(target_path)
-        expected_real = os.path.join(real_troot, epic_id, issue_key)
-        if (
-            os.path.commonpath([real_troot, real_target]) != real_troot
-            or real_target != expected_real
-        ):
-            kept.append({"path": target_path, "reason": "realpath escapes tmp root"})
-            continue
-
-        owner_path = os.path.join(target_path, ".owner.json")
-        if os.path.islink(owner_path) or not os.path.isfile(owner_path):
-            kept.append({"path": target_path, "reason": "missing or symlinked .owner.json"})
-            continue
-        try:
-            with open(owner_path, "r", encoding="utf-8") as fh:
-                owner_data = loads_strict(fh.read())
-        except (OSError, ValueError):
-            kept.append({"path": target_path, "reason": "unreadable .owner.json"})
-            continue
-        if (
-            not isinstance(owner_data, dict)
-            or owner_data.get("v") != 1
-            or owner_data.get("epic_id") != epic_id
-            or owner_data.get("issue") != issue_key
-        ):
-            kept.append({"path": target_path, "reason": "foreign .owner.json"})
-            continue
-
-        busy_reason = find_live_process_in_dir(real_target)
-        if busy_reason is not None:
-            kept.append({"path": target_path, "reason": busy_reason})
-            continue
-
-        if not args.dry_run:
+        issue_keys = [args.issue] if os.path.lexists(os.path.join(epic_tmp, args.issue)) else []
+    for issue_key in issue_keys:
+        target = os.path.join(epic_tmp, issue_key)
+        reason = tmp_keep_reason(troot, args.epic, issue_key)
+        if reason is None and not args.dry_run:
             try:
-                remove_tree_no_follow(target_path)
+                remove_tree_no_follow(target)
             except OSError as exc:
-                kept.append({"path": target_path, "reason": f"removal failed: {exc}"})
-                continue
-        removed.append(target_path)
+                reason = f"removal failed: {exc}"
+        if reason is None:
+            removed.append(target)
+        else:
+            kept.append({"path": target, "reason": reason})
 
     if args.issue is None and not args.dry_run and not kept:
         try:
-            if not os.listdir(epic_tmp):
-                os.rmdir(epic_tmp)
+            os.rmdir(epic_tmp)
         except OSError:
             pass
 
-    ok = len(kept) == 0
+    ok = not kept
+    log = CheckLog()
+    detail = f"removed={len(removed)}, kept={len(kept)}"
+    (log.pass_ if ok else log.fail)("tmp_cleanup", detail)
     errors = [f"{k['path']}: {k['reason']}" for k in kept]
-    checks.append(
-        {
-            "name": "tmp_cleanup",
-            "status": "pass" if ok else "fail",
-            "detail": f"removed={len(removed)}, kept={len(kept)}",
-        }
-    )
-    emit_json(
-        ok,
-        command,
-        checks=checks,
-        errors=errors,
-        data={"removed": removed, "kept": kept},
-        exit_code=EXIT_OK if ok else EXIT_FAIL,
-    )
+    emit_json(ok, args.cmd_name, log.checks, errors, outcome, EXIT_OK if ok else EXIT_FAIL)
 
 
 # ---------------------------------------------------------------------------
@@ -4475,146 +3680,105 @@ class JsonArgumentParser(argparse.ArgumentParser):
         raise err
 
     def print_help(self, file: Any = None) -> None:
-        emit_json(
-            True,
-            "help",
-            checks=[],
-            errors=[],
-            data={"usage": self.format_help()},
-            exit_code=EXIT_OK,
-        )
+        emit_json(True, "help", data={"usage": self.format_help()})
+
+
+REQUIRED = {"required": True}
+FLAG = {"action": "store_true"}
+
+# (command words, handler, add_argument options by name in usage order)
+COMMANDS: tuple[tuple[str, Callable[..., NoReturn], dict[str, dict[str, Any]]], ...] = (
+    ("event emit", cmd_event_emit, {
+        "--epic": REQUIRED,
+        "--kind": REQUIRED,
+        "--actor": REQUIRED,
+        "--summary": REQUIRED,
+        "--target": {},
+        "--node": {},
+        "--status": {},
+        "--severity": {"default": "info"},
+        "--patch": {},
+        "--data": {},
+        "--ts": {},
+        "--repo-dir": {},
+    }),
+    ("hazard emit", cmd_hazard_emit, {
+        "--epic": REQUIRED,
+        "--category": {},
+        "--severity": {},
+        "--summary": {},
+        "--node": {},
+        "--actor": {},
+        "--evidence": {},
+        "--mitigation": {},
+        "--resolve": {},
+    }),
+    ("handoff write", cmd_handoff_write, {
+        "--epic": REQUIRED,
+        "--issue": REQUIRED,
+        "--input": REQUIRED,
+        "--actor": {},
+    }),
+    ("pre-council", cmd_pre_council, {
+        "--repo-dir": REQUIRED,
+        "--head": REQUIRED,
+        "--epic": {},
+        "--issue": {},
+        "--owned-paths": {},
+    }),
+    ("pre-merge", cmd_pre_merge, {
+        "--repo": REQUIRED,
+        "--pr": {"required": True, "type": int},
+        "--head": REQUIRED,
+        "--owner": REQUIRED,
+        "--epic": {},
+        "--issue": {},
+        "--allow-zero-ci": FLAG,
+    }),
+    ("closeout", cmd_closeout, {"--epic": REQUIRED, "--actor": {}}),
+    ("lease acquire", cmd_lease_acquire, {
+        "lease_class": {},
+        "--scope": {},
+        "--owner": REQUIRED,
+        "--epic": {},
+        "--ttl-min": {"type": int, "default": 30},
+        "--pid": {"type": int},
+    }),
+    ("lease release", cmd_lease_release, {
+        "lease_class": {},
+        "--scope": {},
+        "--owner": REQUIRED,
+        "--epic": {},
+    }),
+    ("lease list", cmd_lease_list, {}),
+    ("lease reap", cmd_lease_reap, {"--dry-run": FLAG}),
+    ("summary publish", cmd_summary_publish, {
+        "--epic": REQUIRED,
+        "--input": REQUIRED,
+        "--assets-dir": {},
+        "--actor": {},
+    }),
+    ("tmp init", cmd_tmp_init, {"--epic": REQUIRED, "--issue": REQUIRED}),
+    ("tmp cleanup", cmd_tmp_cleanup, {"--epic": REQUIRED, "--issue": {}, "--dry-run": FLAG}),
+    ("import-github", cmd_import_github, {
+        "--repo": REQUIRED,
+        "--issue": {"required": True, "type": int},
+    }),
+)
 
 
 def build_parser() -> JsonArgumentParser:
     parser = JsonArgumentParser(prog="epic-gate", add_help=True)
-    sub = parser.add_subparsers(dest="group")
-
-    # event
-    p_event = sub.add_parser("event")
-    sub_event = p_event.add_subparsers(dest="action")
-    p_ev_emit = sub_event.add_parser("emit")
-    p_ev_emit.add_argument("--epic", required=True)
-    p_ev_emit.add_argument("--kind", required=True)
-    p_ev_emit.add_argument("--actor", required=True)
-    p_ev_emit.add_argument("--summary", required=True)
-    p_ev_emit.add_argument("--target")
-    p_ev_emit.add_argument("--node")
-    p_ev_emit.add_argument("--status")
-    p_ev_emit.add_argument("--severity", default="info")
-    p_ev_emit.add_argument("--patch")
-    p_ev_emit.add_argument("--data")
-    p_ev_emit.add_argument("--ts")
-    p_ev_emit.add_argument("--repo-dir")
-    p_ev_emit.set_defaults(func=cmd_event_emit, cmd_name="event emit")
-
-    # hazard
-    p_hazard = sub.add_parser("hazard")
-    sub_hazard = p_hazard.add_subparsers(dest="action")
-    p_hz_emit = sub_hazard.add_parser("emit")
-    p_hz_emit.add_argument("--epic", required=True)
-    p_hz_emit.add_argument("--category")
-    p_hz_emit.add_argument("--severity")
-    p_hz_emit.add_argument("--summary")
-    p_hz_emit.add_argument("--node")
-    p_hz_emit.add_argument("--actor")
-    p_hz_emit.add_argument("--evidence")
-    p_hz_emit.add_argument("--mitigation")
-    p_hz_emit.add_argument("--resolve")
-    p_hz_emit.set_defaults(func=cmd_hazard_emit, cmd_name="hazard emit")
-
-    # handoff
-    p_handoff = sub.add_parser("handoff")
-    sub_handoff = p_handoff.add_subparsers(dest="action")
-    p_hf_write = sub_handoff.add_parser("write")
-    p_hf_write.add_argument("--epic", required=True)
-    p_hf_write.add_argument("--issue", required=True)
-    p_hf_write.add_argument("--input", required=True)
-    p_hf_write.add_argument("--actor")
-    p_hf_write.set_defaults(func=cmd_handoff_write, cmd_name="handoff write")
-
-    # pre-council
-    p_pc = sub.add_parser("pre-council")
-    p_pc.add_argument("--repo-dir", required=True)
-    p_pc.add_argument("--head", required=True)
-    p_pc.add_argument("--epic")
-    p_pc.add_argument("--issue")
-    p_pc.add_argument("--owned-paths")
-    p_pc.set_defaults(func=cmd_pre_council, cmd_name="pre-council")
-
-    # pre-merge
-    p_pm = sub.add_parser("pre-merge")
-    p_pm.add_argument("--repo", required=True)
-    p_pm.add_argument("--pr", required=True, type=int)
-    p_pm.add_argument("--head", required=True)
-    p_pm.add_argument("--owner", required=True)
-    p_pm.add_argument("--epic")
-    p_pm.add_argument("--issue")
-    p_pm.add_argument("--allow-zero-ci", action="store_true")
-    p_pm.set_defaults(func=cmd_pre_merge, cmd_name="pre-merge")
-
-    # closeout
-    p_co = sub.add_parser("closeout")
-    p_co.add_argument("--epic", required=True)
-    p_co.add_argument("--actor")
-    p_co.set_defaults(func=cmd_closeout, cmd_name="closeout")
-
-    # lease
-    p_lease = sub.add_parser("lease")
-    sub_lease = p_lease.add_subparsers(dest="action")
-
-    p_la = sub_lease.add_parser("acquire")
-    p_la.add_argument("lease_class")
-    p_la.add_argument("--scope")
-    p_la.add_argument("--owner", required=True)
-    p_la.add_argument("--epic")
-    p_la.add_argument("--ttl-min", type=int, default=30)
-    p_la.add_argument("--pid", type=int)
-    p_la.set_defaults(func=cmd_lease_acquire, cmd_name="lease acquire")
-
-    p_lr = sub_lease.add_parser("release")
-    p_lr.add_argument("lease_class")
-    p_lr.add_argument("--scope")
-    p_lr.add_argument("--owner", required=True)
-    p_lr.add_argument("--epic")
-    p_lr.set_defaults(func=cmd_lease_release, cmd_name="lease release")
-
-    p_ll = sub_lease.add_parser("list")
-    p_ll.set_defaults(func=cmd_lease_list, cmd_name="lease list")
-
-    p_lreap = sub_lease.add_parser("reap")
-    p_lreap.add_argument("--dry-run", action="store_true")
-    p_lreap.set_defaults(func=cmd_lease_reap, cmd_name="lease reap")
-
-    # summary
-    p_summary = sub.add_parser("summary")
-    sub_summary = p_summary.add_subparsers(dest="action")
-    p_sp = sub_summary.add_parser("publish")
-    p_sp.add_argument("--epic", required=True)
-    p_sp.add_argument("--input", required=True)
-    p_sp.add_argument("--assets-dir")
-    p_sp.add_argument("--actor")
-    p_sp.set_defaults(func=cmd_summary_publish, cmd_name="summary publish")
-
-    # tmp
-    p_tmp = sub.add_parser("tmp")
-    sub_tmp = p_tmp.add_subparsers(dest="action")
-    p_ti = sub_tmp.add_parser("init")
-    p_ti.add_argument("--epic", required=True)
-    p_ti.add_argument("--issue", required=True)
-    p_ti.set_defaults(func=cmd_tmp_init, cmd_name="tmp init")
-
-    p_tc = sub_tmp.add_parser("cleanup")
-    p_tc.add_argument("--epic", required=True)
-    p_tc.add_argument("--issue")
-    p_tc.add_argument("--dry-run", action="store_true")
-    p_tc.set_defaults(func=cmd_tmp_cleanup, cmd_name="tmp cleanup")
-
-    # import-github
-    p_ig = sub.add_parser("import-github")
-    p_ig.add_argument("--repo", required=True)
-    p_ig.add_argument("--issue", required=True, type=int)
-    p_ig.set_defaults(func=cmd_import_github, cmd_name="import-github")
-
+    top = parser.add_subparsers(dest="group")
+    groups: dict[str, Any] = {}
+    for name, handler, arguments in COMMANDS:
+        group, _, action = name.partition(" ")
+        if action and group not in groups:
+            groups[group] = top.add_parser(group).add_subparsers(dest="action")
+        command = groups[group].add_parser(action) if action else top.add_parser(group)
+        for argument, options in arguments.items():
+            command.add_argument(argument, **options)
+        command.set_defaults(func=handler, cmd_name=name)
     return parser
 
 
@@ -4624,28 +3788,14 @@ def main(argv: Optional[list[str]] = None) -> NoReturn:
     try:
         args = parser.parse_args(argv)
         if not hasattr(args, "func"):
-            raise GateError("missing subcommand; run with --help for usage", EXIT_USAGE)
-        cmd_name = getattr(args, "cmd_name", "epic-gate")
+            raise GateError("missing subcommand; run with --help for usage")
+        cmd_name = args.cmd_name
         args.func(args)
     except GateError as exc:
         err_cmd = getattr(exc, "cmd_name", None) or cmd_name
-        emit_json(
-            False,
-            err_cmd,
-            checks=exc.checks,
-            errors=[exc.message],
-            data=exc.data,
-            exit_code=exc.code,
-        )
+        emit_json(False, err_cmd, exc.checks, [exc.message], exc.data, exc.code)
     except Exception as exc:  # pragma: no cover - defensive JSON boundary
-        emit_json(
-            False,
-            cmd_name,
-            checks=[],
-            errors=[f"unexpected error: {exc}"],
-            data={},
-            exit_code=EXIT_FAIL,
-        )
+        emit_json(False, cmd_name, errors=[f"unexpected error: {exc}"], exit_code=EXIT_FAIL)
 
 
 if __name__ == "__main__":
