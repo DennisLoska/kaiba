@@ -1,0 +1,31 @@
+# Template for the Prime systemd user unit. Do not install it by hand: scripts/deploy-local.sh
+# fills in the {{PLACEHOLDERS}}, checks the rendered unit with systemd-analyze, and installs it
+# as ~/.config/systemd/user/prime.service.
+#
+# Tailnet names and addresses belong only on the host machine and must never be committed here.
+
+[Unit]
+Description=Prime read-only epic mission control (http://{{PRIME_HOST}}:{{PRIME_PORT}})
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory={{PRIME_ROOT}}
+Environment="PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PRIME_HOST={{PRIME_HOST}}"
+Environment="PRIME_PORT={{PRIME_PORT}}"
+Environment="PRIME_TAILNET_HOST={{PRIME_TAILNET_HOST}}"
+Environment="PRIME_TAILNET_IP={{PRIME_TAILNET_IP}}"
+# Optional per-host overrides (such as AGENT_WORLD_EMU_POOL_DIR or AGENT_WORLD_CAP_*).
+# Owned by the user (chmod 600) and never modified by deploy-local.sh.
+EnvironmentFile=-%h/.config/prime/prime.env
+# --no-env-file prevents a local development .env from leaking into the service.
+ExecStart={{BUN_BIN}} --no-env-file server/main.ts
+Restart=on-failure
+RestartSec=3
+# No systemd sandbox options here: in a user unit they imply NoNewPrivileges, which prevents
+# nvidia-smi from creating missing device nodes through its setuid helper after reboot.
+
+[Install]
+WantedBy=default.target
