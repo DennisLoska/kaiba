@@ -113,8 +113,8 @@ One file per claim in `agent-world/gpu/`, written atomically under the host-wide
 | --- | --- |
 | Renewal, and the workload is `gone` or `shrunk`. The claim stays as it is. The holder releases it and claims again. `data.changed` says which | 1 |
 | New claim, and another holder has a change claim, pending or held | 3 |
+| New claim, the workload is not loaded, and another holder's use claim has `need_bytes` above 0. It is being loaded: wait, with or without `--need` | 3 |
 | New claim without `--need`, and nothing with this name is on a measured card | 1 |
-| New claim, the workload is not loaded, and another holder's use claim has `need_bytes` above 0 | 3 |
 | `--need` is larger than the card | 1 |
 | `--need` reserves more than before, and total, used or per-process memory is unknown | 6 |
 | `--need` reserves more than before, and more than total minus used minus everything reserved | 3 |

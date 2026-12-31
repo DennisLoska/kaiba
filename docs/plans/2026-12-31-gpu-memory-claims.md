@@ -96,7 +96,7 @@ export AGENT_WORLD_NVIDIA_SMI="$FIXTURES/gpu-host/nvidia-smi"
   1. `gpu status` with the golden claims (copied, live ones with `expires_at` in 2099) returns exactly `world.json`'s `gpus` after removing `pids`. The output never contains `example-secret` or `private`.
   2. `use` by A and by B on `example-render` both exit 0. A again gives `renewed: true` and still one file for A.
   3. `use` without `--need` on `nope` exits 1. With `--pool nope` exits 2. `--pool dedicated` finds the card, `--pool example` is ambiguous and exits 2.
-  4. `use --need 8GiB` on `new-a` by A exits 0. Then B with `--need 8GiB` on `new-b` exits 3 (2 GiB left) and `data.free_bytes` is 2147483648. B on `new-a` exits 3 (somebody loads it). `--need 40GiB` exits 1.
+  4. `use --need 8GiB` on `new-a` by A exits 0. Then B with `--need 8GiB` on `new-b` exits 3 (2 GiB left) and `data.free_bytes` is 2147483648. B on `new-a` exits 3 with and without `--need` (somebody loads it). `--need 40GiB` exits 1.
   5. Twenty parallel `use --need 6GiB` with different targets and owners: exactly one exits 0, nineteen exit 3.
   6. With `AGENT_WORLD_NVIDIA_SMI=/bin/false`: `use --need 1GiB` on the card's ID exits 6, a claim of a live holder renews with exit 0, `status` shows `measured: false` and null bytes.
   7. Drain: A uses. B's `change` exits 3, `pending`, `data.holders` names A. C's `use` exits 3. A's renewal exits 0 and `data.change.owner` is B. A releases. C's `use` still exits 3. B's `change` exits 0, `held`. C's `change` exits 3. B releases, C's `use` exits 0.
