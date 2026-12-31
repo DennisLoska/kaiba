@@ -76,6 +76,7 @@ def run_install(home, *args):
     )
 
 oneshot = read("skills/oneshot/SKILL.md")
+epic_orchestrate = read("skills/epic-orchestrate/SKILL.md")
 land = read("skills/land/SKILL.md")
 agents = read("AGENTS.md")
 readme = read("README.md")
@@ -109,14 +110,27 @@ def test_phase0():
 
 check("oneshot Phase 0 intake sizing & routing", test_phase0)
 
+# The canonical Epic Mode text lives in epic-orchestrate. oneshot keeps sizing, delegation,
+# the delegation-tool transport rule and a standalone fallback.
+def epic_contract():
+    return section(epic_orchestrate, "## Coordinator Contract")
+
 # 2. Epic Mode
 def test_epic_mode():
-    epic = section(oneshot, "## Epic Mode")
-    contains_all(epic, (
+    transport = section(oneshot, "## Epic Mode")
+    contains_all(transport, (
         "coordinator",
         "t3_thread_launch",
         "workspaceStrategy",
         "delegate_task",
+        "childThreadId",
+        "../epic-orchestrate/SKILL.md",
+    ), "oneshot Epic Mode transport and delegation")
+    epic = epic_contract()
+    contains_all(epic, (
+        "coordinator",
+        "t3_thread_launch",
+        "workspaceStrategy",
         "childThreadId",
         "epic_ticket:",
         "epic_child:",
@@ -310,7 +324,7 @@ def test_f1_tiny_council_exemption():
 
 def test_f2_tiny_epic_state_lifecycle():
     p0 = section(oneshot, "## Phase 0: INTAKE SIZING & ROUTING")
-    epic = section(oneshot, "## Epic Mode")
+    epic = epic_contract()
     state = section(oneshot, "## State Artifact")
 
     for name, block in (("Phase 0", p0), ("State Artifact", state)):
@@ -347,7 +361,7 @@ def test_f2_tiny_epic_state_lifecycle():
                 "Epic Mode completion state & handle removal (F2)")
 
 def test_f3_epic_child_merge_ownership_and_gates():
-    epic = section(oneshot, "## Epic Mode")
+    epic = epic_contract()
     contains_all(epic, (
         "coordinator-owned",
         "auto-approve",
@@ -363,7 +377,7 @@ def test_f3_epic_child_merge_ownership_and_gates():
                 "Epic Mode child handback evidence (F3)")
 
 def test_f4_epic_coordinator_merge_deploy_guardrail():
-    epic = section(oneshot, "## Epic Mode")
+    epic = epic_contract()
     contains_re(epic, r"Gate\s*3.*merge\s+authorization|explicit\s+user\s+merge\s+authorization",
                 "Epic Mode coordinator Gate 3 / explicit merge authorization (F4)")
     contains_re(epic, r"(deployment|rollout).*(authorization|authorized)|gate.*(merge|deployment|rollout)",
@@ -382,7 +396,7 @@ check("F4: Epic Mode coordinator merge and deployment authorization guardrail", 
 
 # 8. Council Round 2 regression checks (F1-F3)
 def test_r2_f1_epic_gate3_wait_vs_auto_approve_cleanup():
-    epic = section(oneshot, "## Epic Mode")
+    epic = epic_contract()
     require("or before Gate 3 confirmation" not in epic,
             "Epic Mode Step 5 must not lump Gate 3 wait into auto-approve state removal")
     contains_re(
@@ -404,7 +418,7 @@ def test_r2_f1_epic_gate3_wait_vs_auto_approve_cleanup():
     )
 
 def test_r2_f2_epic_child_backlog_pr_lifecycle_and_thread():
-    epic = section(oneshot, "## Epic Mode")
+    epic = epic_contract()
     state = section(oneshot, "## State Artifact")
     contains_re(
         epic,
@@ -439,7 +453,7 @@ def test_r2_f2_epic_child_backlog_pr_lifecycle_and_thread():
     )
 
 def test_r2_f3_epic_coordinator_plan_approval_gate():
-    epic = section(oneshot, "## Epic Mode")
+    epic = epic_contract()
     step2_match = re.search(r"^2\.\s.*?(?=^3\.\s)", epic, re.MULTILINE | re.DOTALL)
     require(step2_match is not None, "Epic Mode missing Step 2 block")
     step2 = step2_match.group(0)
@@ -463,6 +477,50 @@ def test_r2_f3_epic_coordinator_plan_approval_gate():
         "Epic Mode Step 3 propagates Gate 1/2 after Step 2 approval and locks Gate 3 (R2 F3)",
     )
 
+# Issue 97: approved sizing=oneshot children need the literal trigger in interactive epics too.
+def test_issue_97_auto_approve_trigger():
+    for name, text in (
+        ("epic-orchestrate Coordinator Contract", epic_contract()),
+        ("oneshot Epic Mode fallback", section(oneshot, "## Epic Mode")),
+    ):
+        contains_re(text, r"approved\s+`sizing=oneshot`\s+child\s+prompt[^\n]*`auto-approve: true`"
+                          r"|`auto-approve: true`[^\n]*approved\s+`sizing=oneshot`\s+child\s+prompt",
+                    f"{name} literal trigger (issue 97)")
+        contains_re(text, r"in\s+interactive\s+epics\s+too", f"{name} interactive epics (issue 97)")
+        contains_re(text, r"never\s+authorizes\s+a\s+merge\s+or\s+deployment",
+                    f"{name} trigger is not merge authority (issue 97)")
+        contains_re(text, r"Gate\s*3[^\n]*locked\s+to\s+Keep\s+PR\s+open",
+                    f"{name} child Gate 3 stays locked (issue 97)")
+    # The prompt template holds "## " lines of its own, so cut by the numbered headings.
+    templates = read("skills/epic-orchestrate/references/templates.md")
+    prompt = templates.split("\n## 4. Child Worktree Thread Prompt Contract\n")[1].split("\n## 5. ")[0]
+    require("\nauto-approve: true\n" in prompt, "child prompt template misses the literal trigger line")
+
+# The standalone fallback in oneshot keeps the same guardrails in short form.
+def test_standalone_fallback_guardrails():
+    fallback = oneshot.split("\n### Standalone fallback\n")[1].split("\n## ")[0]
+    contains_all(fallback, (
+        "epic_ticket:", "epic_child:", "thread=<id>", "`risk_tier`", "`[confidential]`",
+        "link_pull_request", "link_pull_requests", "unwatch_pull_request", "oneshot-state.md",
+        "`sizing=tiny` exemption", "PR URL, head SHA, verification/council evidence, and blockers",
+    ), "oneshot standalone fallback")
+    for pattern in (
+        r"wait\s+for\s+explicit\s+user\s+approval\s+before\s+launching\s+any\s+child\s+thread",
+        r"do\s+not\s+force\s+full\s+`oneshot`",
+        r"never\s+merge\s+directly\s+to\s+the\s+default\s+branch",
+        r"explicit\s+user\s+merge\s+authorization",
+        r"`auto-approve:\s*true`\s+alone\s+keeps\s+all\s+child\s+PRs\s+open",
+        r"one\s+PR\s+at\s+a\s+time\s+in\s+dependency\s+order",
+        r"release,\s+deployment,\s+rollout\s+and\s+install\s+steps\s+each\s+need\s+their\s+own\s+explicit\s+user\s+authorization",
+        r"`land`\s+Part\s*4\s+backlog\s+filing\s+after\s+each\s+merge",
+        r"final\s+integrated\s+verification",
+        r"close\s+it\s+only\s+once\s+every\s+child\s+PR\s+has\s+merged",
+        r"preserve\s+`oneshot-state\.md`\s+while\s+awaiting\s+Gate\s*3",
+    ):
+        contains_re(fallback, pattern, "oneshot standalone fallback")
+
+check("oneshot standalone fallback keeps the Epic Mode guardrails", test_standalone_fallback_guardrails)
+check("Issue 97: auto-approve trigger reaches approved sizing=oneshot children", test_issue_97_auto_approve_trigger)
 check("R2 F1: Epic Mode Step 5 splits auto-approve completion from interactive Gate 3 wait", test_r2_f1_epic_gate3_wait_vs_auto_approve_cleanup)
 check("R2 F2: Epic Mode Step 5 child backlog filing, T3 PR lifecycle, and thread= tracking", test_r2_f2_epic_child_backlog_pr_lifecycle_and_thread)
 check("R2 F3: Epic Mode Step 2 coordinator epic-plan approval gate before Step 3", test_r2_f3_epic_coordinator_plan_approval_gate)
@@ -471,6 +529,7 @@ check("R2 F3: Epic Mode Step 2 coordinator epic-plan approval gate before Step 3
 def test_no_emdash():
     files = (
         "skills/oneshot/SKILL.md",
+        "skills/epic-orchestrate/SKILL.md",
         "skills/land/SKILL.md",
         "AGENTS.md",
         "install.sh",
