@@ -34,7 +34,7 @@ export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number
   );
 
   return (
-    <section aria-label="Epics" class="space-y-3">
+    <section aria-label="Epics" class="min-w-0 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <FilterChips
           label="Filter epics"

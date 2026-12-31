@@ -214,6 +214,68 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
   await shot(page, testInfo, "dashboard-unknown");
 });
 
+test("long observed names wrap inside the world panel without horizontal overflow", async ({
+  page,
+}) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    capacity: body.capacity.map((entry) =>
+      entry.class === "emulators" ? { ...entry, used: 0 } : entry,
+    ),
+    observed: [
+      {
+        class: "emulators",
+        names: ["lothendil_emu_2", "lothendil_emu_3", "musy_emu_1"],
+      },
+      {
+        class: "gpu-lmstudio",
+        names: ["qwen4-35b-a3b-instruct-extremely-long-quantized-model-name-q8_0"],
+      },
+      {
+        class: "gpu-nvidia",
+        names: ["comfy-ui-render-worker", "voicebox-inference-server"],
+      },
+    ],
+  }));
+  await page.goto("/");
+
+  const emuObserved = page.locator('[data-observed="emulators"]');
+  const lmObserved = page.locator('[data-observed="gpu-lmstudio"]');
+  await expect(emuObserved).toContainText(
+    "Running without a lease: lothendil_emu_2, lothendil_emu_3, musy_emu_1",
+  );
+  await expect(emuObserved).toHaveAttribute("data-unleased", "");
+  await expect(lmObserved).toContainText(
+    "Running: qwen4-35b-a3b-instruct-extremely-long-quantized-model-name-q8_0",
+  );
+  await expectNoOverflow(page);
+
+  const [panelBox, emuBox, lmBox] = await Promise.all([
+    world(page).boundingBox(),
+    emuObserved.boundingBox(),
+    lmObserved.boundingBox(),
+  ]);
+  if (!panelBox || !emuBox || !lmBox) throw new Error("Observed row missing");
+  expect(emuBox.x + emuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+  expect(lmBox.x + lmBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+
+  for (const locator of [emuObserved, lmObserved]) {
+    const clipped = await locator.evaluate((el) => {
+      const span = el.querySelector("span");
+      return (
+        el.scrollWidth > el.clientWidth ||
+        (span !== null && span.scrollWidth > span.clientWidth)
+      );
+    });
+    expect(clipped).toBe(false);
+  }
+
+  // Bottom-nav on mobile (and top-nav on desktop) must stay clickable without <main> intercepting.
+  await page.getByRole("navigation").getByRole("link", { name: "Resources", exact: true }).click();
+  await expect(page).toHaveURL("/resources");
+});
+
 test("a lease of an epic that Kaiba does not know has no link", async ({ page }) => {
   await muteStream(page);
   await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({

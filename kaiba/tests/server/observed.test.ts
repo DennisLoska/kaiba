@@ -186,9 +186,32 @@ describe("probeNvidiaGpu", () => {
     });
     expect(names).toBeNull();
   });
+
+  test("under a custom procDir without exec, skips host nvidia-smi and uses optional nvidia-compute-apps.csv", async () => {
+    const emptyProc = await makeTempDir();
+    expect(await probeNvidiaGpu({ procDir: emptyProc })).toEqual([]);
+    expect(await probeNvidiaGpu({ procDir: join(emptyProc, "missing") })).toBeNull();
+
+    const fixtureProc = await makeTempDir();
+    const appDir = join(fixtureProc, "fake-dirs", "render-worker");
+    await mkdir(appDir, { recursive: true });
+    await addProc(fixtureProc, 601, ["python3", "worker.py"], appDir);
+    await writeFile(join(fixtureProc, "nvidia-compute-apps.csv"), "601, 4096\n");
+    expect(await probeNvidiaGpu({ procDir: fixtureProc })).toEqual(["render-worker"]);
+  });
 });
 
 describe("readObservedUsage", () => {
+  test("returns empty arrays for all classes on an empty custom procDir without spawning nvidia-smi", async () => {
+    const emptyProc = await makeTempDir();
+    const observed = await readObservedUsage({ procDir: emptyProc, now: () => 2_000_000 });
+    expect(observed).toEqual([
+      { class: "emulators", names: [] },
+      { class: "gpu-lmstudio", names: [] },
+      { class: "gpu-nvidia", names: [] },
+    ]);
+  });
+
   test("returns entries in fixed order and caches for ~5s to avoid spawning nvidia-smi every second", async () => {
     const procDir = await makeTempDir();
     let execCount = 0;

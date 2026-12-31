@@ -19,7 +19,7 @@ export default function DashboardView() {
         description="Every epic of this host, and what they share right now."
       />
       <ConnectionBanner />
-      <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <EpicList list={list} now={now()} />
         <WorldPanel now={now} epicIds={epicIds()} />
       </div>

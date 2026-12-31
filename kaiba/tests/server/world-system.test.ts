@@ -311,6 +311,41 @@ describe("loadConfig quota ledger and gpu-nvidia capacity env handling", () => {
     expect(loadConfig({}).capacities["gpu-nvidia"]).toBe(1);
     expect(loadConfig({ AGENT_WORLD_CAP_GPU_NVIDIA: "2" }).capacities["gpu-nvidia"]).toBe(2);
   });
+
+  test("defaults procDir to /proc and honors KAIBA_PROC_DIR", () => {
+    expect(loadConfig({}).procDir).toBe("/proc");
+    expect(loadConfig({ KAIBA_PROC_DIR: "/tmp/custom-proc" }).procDir).toBe("/tmp/custom-proc");
+  });
+});
+
+describe("readWorldSnapshot procDir isolation", () => {
+  test("passes procDir to observed probes instead of reading host /proc or nvidia-smi", async () => {
+    const root = await makeTempDir();
+    const procDir = join(root, "proc");
+    await mkdir(join(procDir, "701"), { recursive: true });
+    await writeFile(
+      join(procDir, "701", "cmdline"),
+      ["/opt/Android/Sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64", "-avd", "fixture_avd"].join(
+        "\0",
+      ) + "\0",
+    );
+
+    const snapshot = await readWorldSnapshot({
+      leasesDir: join(root, "leases"),
+      emuPoolDir: null,
+      quotaLedgerPaths: [],
+      procDir,
+      now: () => Date.parse("2026-01-05T11:15:00.000Z"),
+      checkPostgres: async () => "unknown",
+      readTmpUsage: async () => null,
+    });
+
+    expect(snapshot.observed).toEqual([
+      { class: "emulators", names: ["fixture_avd"] },
+      { class: "gpu-lmstudio", names: [] },
+      { class: "gpu-nvidia", names: [] },
+    ]);
+  });
 });
 
 describe("worldStateKey reflects observed changes", () => {

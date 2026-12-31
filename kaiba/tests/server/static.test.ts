@@ -70,6 +70,7 @@ async function start(): Promise<string> {
       KAIBA_AGENT_WORLD_DIR: join(root, "agent-world"),
       KAIBA_DIST_DIR: dist,
       KAIBA_DRM_DIR: join(root, "no-drm"),
+      KAIBA_PROC_DIR: join(root, "no-proc"),
       KAIBA_QUOTA_LEDGERS: "",
     },
     stdout: "pipe",

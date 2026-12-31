@@ -48,6 +48,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
         quotaLedgerPaths: config.quotaLedgerPaths,
         homeDir: config.homeDir,
         env: config.env,
+        procDir: config.procDir,
       }));
 
   const ingestor = createLiveIngestor({

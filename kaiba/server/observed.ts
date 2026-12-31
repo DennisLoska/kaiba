@@ -25,14 +25,14 @@ export interface ReadObservedOptions {
 
 interface ObservedCache {
   readonly procDir: string;
-  readonly exec: ObservedExec;
+  readonly exec: ObservedExec | undefined;
   readonly at: number;
   readonly entries: readonly WorldObserved[];
 }
 
 interface InFlightObserved {
   readonly procDir: string;
-  readonly exec: ObservedExec;
+  readonly exec: ObservedExec | undefined;
   readonly promise: Promise<readonly WorldObserved[]>;
 }
 
@@ -159,21 +159,49 @@ async function resolveNvidiaProcessName(procDir: string, pid: string): Promise<s
   return exeName || null;
 }
 
+const NVIDIA_SMI_ARGS = [
+  "--query-compute-apps=pid,used_memory",
+  "--format=csv,noheader,nounits",
+] as const;
+
+async function readNvidiaComputeApps(
+  procDir: string,
+  exec: ObservedExec | undefined,
+): Promise<string | null> {
+  if (exec) {
+    try {
+      return await exec("nvidia-smi", NVIDIA_SMI_ARGS);
+    } catch {
+      return null;
+    }
+  }
+
+  // Under a custom procDir (e.g. KAIBA_PROC_DIR in tests), never invoke host nvidia-smi.
+  // Read an optional `<procDir>/nvidia-compute-apps.csv` fixture, treat an existing directory
+  // without it as having no NVIDIA processes, and return null when procDir itself is missing.
+  if (procDir !== "/proc") {
+    const pids = await listProcPids(procDir);
+    if (pids === null) return null;
+    try {
+      return await readFile(join(procDir, "nvidia-compute-apps.csv"), "utf8");
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "" : null;
+    }
+  }
+
+  try {
+    return await defaultExec("nvidia-smi", NVIDIA_SMI_ARGS);
+  } catch {
+    return null;
+  }
+}
+
 export async function probeNvidiaGpu(
   options: ProbeNvidiaGpuOptions = {},
 ): Promise<string[] | null> {
   const procDir = options.procDir ?? "/proc";
-  const exec = options.exec ?? defaultExec;
-
-  let stdout: string;
-  try {
-    stdout = await exec("nvidia-smi", [
-      "--query-compute-apps=pid,used_memory",
-      "--format=csv,noheader,nounits",
-    ]);
-  } catch {
-    return null;
-  }
+  const stdout = await readNvidiaComputeApps(procDir, options.exec);
+  if (stdout === null) return null;
 
   const pids = new Set<string>();
   for (const rawLine of stdout.split(/\r?\n/)) {
@@ -201,7 +229,7 @@ export async function readObservedUsage(
   options: ReadObservedOptions = {},
 ): Promise<WorldObserved[]> {
   const procDir = options.procDir ?? "/proc";
-  const exec = options.exec ?? defaultExec;
+  const exec = options.exec;
   const nowMs = (options.now ?? Date.now)();
 
   if (

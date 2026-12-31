@@ -33,6 +33,7 @@ export interface WorldReaderOptions {
   readonly quotaLedgerPaths?: readonly string[] | null;
   readonly homeDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly procDir?: string;
   readonly tmpPath?: string;
   readonly now?: () => number;
   readonly isPidAlive?: (pid: number) => boolean;
@@ -130,7 +131,9 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(options.tmpPath),
     (options.checkPostgres ?? defaultCheckPostgres)(),
     readQuotaLedgers(ledgerPaths, ts),
-    options.readObserved ? options.readObserved() : readObservedUsage({ now: options.now }),
+    options.readObserved
+      ? options.readObserved()
+      : readObservedUsage({ procDir: options.procDir, now: options.now }),
   ]);
 
   const leases = [...agentWorldResult.leases, ...emuLeases].sort(compareLeases);

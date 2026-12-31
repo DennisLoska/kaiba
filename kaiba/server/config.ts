@@ -23,6 +23,7 @@ export interface Config extends TailnetAddress {
   readonly pollMs: number;
   readonly distDir: string;
   readonly drmDir: string;
+  readonly procDir: string;
   readonly quotaLedgerPaths: readonly string[] | null;
   readonly homeDir: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -91,6 +92,7 @@ export function loadConfig(env: Env = process.env): Config {
   const emuPoolDir = emuPoolRaw ? resolve(emuPoolRaw) : null;
   const distDir = resolvePath(read("KAIBA_DIST_DIR"), resolve(import.meta.dirname, "../dist"));
   const drmDir = resolvePath(read("KAIBA_DRM_DIR"), "/sys/class/drm");
+  const procDir = resolvePath(read("KAIBA_PROC_DIR"), "/proc");
 
   const quotaEnv = env.KAIBA_QUOTA_LEDGERS;
   const quotaLedgerPaths =
@@ -118,6 +120,7 @@ export function loadConfig(env: Env = process.env): Config {
     pollMs,
     distDir,
     drmDir,
+    procDir,
     quotaLedgerPaths,
     homeDir,
     env,

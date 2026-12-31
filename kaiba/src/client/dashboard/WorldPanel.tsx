@@ -63,7 +63,7 @@ export function WorldPanel(props: {
   return (
     <section
       aria-labelledby="world-title"
-      class="rounded-xl border border-border bg-card text-card-foreground shadow-sm"
+      class="min-w-0 rounded-xl border border-border bg-card text-card-foreground shadow-sm"
     >
       <div class="flex items-center justify-between gap-2 px-4 pt-4 pb-3">
         <h2 id="world-title" class="text-base font-semibold tracking-tight">
@@ -291,15 +291,15 @@ function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved }) {
             data-unleased={line().unleased ? "" : undefined}
             class={
               line().unleased
-                ? "mt-1.5 flex items-center gap-1.5 rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-xs font-medium text-warning"
-                : "mt-1 truncate text-xs text-muted-foreground"
+                ? "mt-1.5 flex items-start gap-1.5 rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-xs font-medium text-warning"
+                : "mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
             }
             title={line().text}
           >
             <Show when={line().unleased}>
-              <IconAlert class="size-3.5 shrink-0" aria-hidden="true" />
+              <IconAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             </Show>
-            <span class="truncate">{line().text}</span>
+            <span class="min-w-0 [overflow-wrap:anywhere]">{line().text}</span>
           </p>
         )}
       </Show>
