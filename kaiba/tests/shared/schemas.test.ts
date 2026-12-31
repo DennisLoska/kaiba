@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { basename } from "node:path";
 import {
+  type CouncilSeat,
   EVENT_KINDS,
   type EpicEvent,
   type ExecutiveSummary,
   type Handoff,
+  type HandoffPr,
   TERMINAL_NODE_STATUSES,
   type WorldLease,
 } from "../../src/shared/contracts.ts";
@@ -222,4 +224,12 @@ test("a patch may delete a node", () => {
 
 test("unknown fields are accepted and kept", () => {
   expect(parse(epicEventSchema, event({ later: 1 }))).toHaveProperty("later", 1);
+});
+
+test("inferred types keep optional and nullable fields apart", () => {
+  const seat: CouncilSeat = { seat: "a", model: "example/model" };
+  expect(seat.vote).toBeUndefined();
+  // @ts-expect-error `council` is nullable, so it must be present.
+  const pr: Omit<HandoffPr, "ci" | "verification" | "backlog"> = { number: 1, url: "", head_sha: "" };
+  expect(pr.council).toBeUndefined();
 });

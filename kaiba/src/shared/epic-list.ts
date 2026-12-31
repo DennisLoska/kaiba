@@ -38,7 +38,8 @@ export function toListItem(
   };
 }
 
-function countBy<K extends string, T>(
+/** How many `items` have each of `keys`. Items without a key are not counted. */
+export function countBy<K extends string, T>(
   keys: readonly K[],
   items: readonly T[],
   key: (item: T) => K | undefined,

@@ -6,16 +6,9 @@ import {
   EPIC_ID_PATTERN,
   EPIC_STATUSES,
   EVENT_KINDS,
-  type EpicEvent,
-  type EpicState,
-  type ExecutiveSummary,
   FIXED_ACTORS,
-  type Handoff,
-  type Hazard,
   type JsonObject,
   LEASE_CLASSES,
-  type LeaseClass,
-  type LeaseFile,
   NODE_ID_PATTERN,
   NODE_STATUSES,
   NODE_TYPES,
@@ -23,12 +16,10 @@ import {
   PROVENANCES,
   REPO_PATTERN,
   RISK_TIERS,
+  SCOPED_LEASE_CLASSES,
   SEVERITIES,
-  type SummaryAsset,
   VERDICTS,
   VOTES,
-  type WorldLease,
-  type WorldSnapshot,
 } from "./contracts.ts";
 
 /** Throws a SchemaError when `value` is not a `T`. The optional field only carries the type. */
@@ -36,6 +27,20 @@ export interface Schema<T> {
   (value: unknown, path: string): void;
   type?: T;
 }
+
+/** `object` makes the key of such a field optional. `optional` only marks the type, like `type`. */
+interface OptionalSchema<T> extends Schema<T> {
+  optional?: true;
+}
+
+type Infer<S> = S extends Schema<infer T> ? T : never;
+type Simplify<T> = { [K in keyof T]: T[K] };
+type IsOptional<S> = "optional" extends keyof S ? true : false;
+type InferFields<F> = Simplify<
+  { [K in keyof F as IsOptional<F[K]> extends true ? never : K]: Infer<F[K]> } & {
+    [K in keyof F as IsOptional<F[K]> extends true ? K : never]?: Infer<F[K]>;
+  }
+>;
 
 export class SchemaError extends Error {
   override name = "SchemaError";
@@ -105,7 +110,7 @@ function nullable<T>(schema: Schema<T>): Schema<T | null> {
   };
 }
 
-function optional<T>(schema: Schema<T>): Schema<T | undefined> {
+function optional<T>(schema: Schema<T>): OptionalSchema<T> {
   return (value, path) => {
     if (value !== undefined) schema(value, path);
   };
@@ -129,9 +134,9 @@ function record<T>(key: Schema<string>, schema: Schema<T>): Schema<Record<string
   };
 }
 
-/** Every field of `T` needs a schema, so the types and the schemas cannot drift apart. */
-function object<T>(fields: { [K in keyof T]-?: Schema<T[K]> }): Schema<T> {
-  const entries = Object.entries(fields) as [string, Schema<unknown>][];
+/** The exported types are inferred from these fields, so types and schemas cannot drift apart. */
+function object<F extends Record<string, Schema<unknown>>>(fields: F): Schema<InferFields<F>> {
+  const entries = Object.entries(fields);
   return (value, path) => {
     jsonObject(value, path);
     for (const [name, schema] of entries) {
@@ -171,7 +176,8 @@ function noNullInArrays(value: unknown, path: string, inArray: boolean): void {
   }
 }
 
-export const epicEventSchema = object<EpicEvent>({
+export type EpicEvent = Infer<typeof epicEventSchema>;
+export const epicEventSchema = object({
   v: version,
   id: uuid,
   epic_id: slug,
@@ -184,77 +190,88 @@ export const epicEventSchema = object<EpicEvent>({
   severity: oneOf(SEVERITIES),
   summary: string,
   provenance: oneOf(PROVENANCES),
+  /** An RFC 7386 merge patch with the top-level keys `epic`, `nodes` and `edges`. */
   patch,
-  data: jsonObject as Schema<JsonObject>,
+  data: jsonObject,
 });
 
-export const epicStateSchema = object<EpicState>({
+export type EpicInfo = Infer<typeof epicInfo>;
+const epicInfo = object({
+  title: string,
+  repo,
+  issue: positive,
+  url: string,
+  status: oneOf(EPIC_STATUSES),
+  phase: slug,
+  risk_tier: optional(oneOf(RISK_TIERS)),
+  default_branch: optional(string),
+  safety_tag: optional(string),
+  final_sha: optional(sha),
+  started_at: optional(time),
+  closed_at: optional(time),
+  provenance: oneOf(PROVENANCES),
+  charter: optional(jsonObject),
+  baselines: optional(jsonObject),
+});
+
+export type CouncilSeat = Infer<typeof councilSeat>;
+const councilSeat = object({ seat: string, model: string, vote: optional(oneOf(VOTES)) });
+
+export type EpicNode = Infer<typeof epicNode>;
+const epicNode = object({
+  type: oneOf(NODE_TYPES),
+  label: string,
+  status: oneOf(NODE_STATUSES),
+  wave: optional(count),
+  repo: optional(repo),
+  url: optional(string),
+  role: optional(string),
+  model: optional(string),
+  owned_paths: optional(array(string)),
+  started_at: optional(time),
+  ended_at: optional(time),
+  activity: optional(string),
+  thread: optional(object({ url: string, status: string })),
+  /** The latest PR of the node. Its handoff lists all of them. */
+  pr: optional(
+    object({
+      number: positive,
+      url: string,
+      head_sha: sha,
+      merge_sha: optional(sha),
+      state: oneOf(PR_STATES),
+    }),
+  ),
+  council: optional(
+    object({
+      round: positive,
+      cap: optional(positive),
+      verdict: optional(oneOf(VERDICTS)),
+      head_sha: optional(sha),
+      seats: optional(array(councilSeat)),
+    }),
+  ),
+  ci: optional(object({ state: oneOf(CI_STATES), url: optional(string), head_sha: optional(sha) })),
+});
+
+export type EpicEdge = Infer<typeof epicEdge>;
+const epicEdge = object({ kind: oneOf(EDGE_KINDS) });
+
+/** `fold(events)`. It never contains null: an absent field is unknown. */
+export type EpicState = Infer<typeof epicStateSchema>;
+export const epicStateSchema = object({
   v: version,
   epic_id: slug,
   seq: positive,
   updated_at: time,
-  epic: object({
-    title: string,
-    repo,
-    issue: positive,
-    url: string,
-    status: oneOf(EPIC_STATUSES),
-    phase: slug,
-    risk_tier: optional(oneOf(RISK_TIERS)),
-    default_branch: optional(string),
-    safety_tag: optional(string),
-    final_sha: optional(sha),
-    started_at: optional(time),
-    closed_at: optional(time),
-    provenance: oneOf(PROVENANCES),
-    charter: optional(jsonObject),
-    baselines: optional(jsonObject),
-  }),
-  nodes: record(
-    nodeId,
-    object({
-      type: oneOf(NODE_TYPES),
-      label: string,
-      status: oneOf(NODE_STATUSES),
-      wave: optional(count),
-      repo: optional(repo),
-      url: optional(string),
-      role: optional(string),
-      model: optional(string),
-      owned_paths: optional(array(string)),
-      started_at: optional(time),
-      ended_at: optional(time),
-      activity: optional(string),
-      thread: optional(object({ url: string, status: string })),
-      pr: optional(
-        object({
-          number: positive,
-          url: string,
-          head_sha: sha,
-          merge_sha: optional(sha),
-          state: oneOf(PR_STATES),
-        }),
-      ),
-      council: optional(
-        object({
-          round: positive,
-          cap: optional(positive),
-          verdict: optional(oneOf(VERDICTS)),
-          head_sha: optional(sha),
-          seats: optional(
-            array(object({ seat: string, model: string, vote: optional(oneOf(VOTES)) })),
-          ),
-        }),
-      ),
-      ci: optional(
-        object({ state: oneOf(CI_STATES), url: optional(string), head_sha: optional(sha) }),
-      ),
-    }),
-  ),
-  edges: record(edgeId, object({ kind: oneOf(EDGE_KINDS) })),
+  epic: epicInfo,
+  nodes: record(nodeId, epicNode),
+  /** Keyed by `<node ID>-><node ID>`. */
+  edges: record(edgeId, epicEdge),
 });
 
-export const hazardSchema = object<Hazard>({
+export type Hazard = Infer<typeof hazardSchema>;
+export const hazardSchema = object({
   v: version,
   hazard_id: uuid,
   epic_id: slug,
@@ -268,32 +285,95 @@ export const hazardSchema = object<Hazard>({
   mitigation: nullable(string),
 });
 
-export const handoffSchema = object<Handoff>({
+export type HandoffPr = Infer<typeof handoffPr>;
+const handoffPr = object({
+  number: positive,
+  url: string,
+  head_sha: sha,
+  verification: array(object({ cmd: string, exit_code: integer, summary: string })),
+  council: nullable(object({ round: positive, verdict: oneOf(VERDICTS), head_sha: sha })),
+  ci: object({ state: oneOf(CI_STATES), url: nullable(string) }),
+  backlog: array(string),
+});
+
+export type Handoff = Infer<typeof handoffSchema>;
+export const handoffSchema = object({
   v: version,
   epic_id: slug,
+  /** The issue key, also for a number. */
   issue: slug,
   repo,
   status: oneOf(["ready", "blocked", "interrupted"]),
   thread_url: nullable(string),
-  prs: array(
-    object({
-      number: positive,
-      url: string,
-      head_sha: sha,
-      verification: array(object({ cmd: string, exit_code: integer, summary: string })),
-      council: nullable(object({ round: positive, verdict: oneOf(VERDICTS), head_sha: sha })),
-      ci: object({ state: oneOf(CI_STATES), url: nullable(string) }),
-      backlog: array(string),
-    }),
-    2,
-  ),
+  prs: array(handoffPr, 2),
   blockers: array(string),
   resources_released: boolean,
   notes: string,
   ts: time,
 });
 
-const summaryFields = object<ExecutiveSummary>({
+export type SummaryKpi = Infer<typeof summaryKpi>;
+const summaryKpi = object({
+  label: string,
+  value: check<string | number>(
+    "a string or a number",
+    (value) => typeof value === "string" || Number.isFinite(value),
+  ),
+  unit: nullable(string),
+  tone: oneOf(["neutral", "good", "warn", "bad"]),
+});
+
+export type SummaryDelta = Infer<typeof summaryDelta>;
+const summaryDelta = object({
+  metric: string,
+  before: number,
+  after: number,
+  unit: nullable(string),
+  better: oneOf(["lower", "higher", "neutral"]),
+});
+
+export type SummaryPr = Infer<typeof summaryPr>;
+const summaryPr = object({
+  issue: nullable(slug),
+  repo,
+  number: positive,
+  url: string,
+  title: string,
+  merge_sha: nullable(sha),
+  council_rounds: nullable(count),
+  ci: oneOf(CI_STATES),
+  backlog: array(string),
+});
+
+export type SummaryHealth = Infer<typeof summaryHealth>;
+const summaryHealth = object({
+  service: string,
+  url: nullable(string),
+  status: oneOf(["ok", "down", "unknown"]),
+  checked_at: nullable(time),
+});
+
+export type SummaryShowcase = Infer<typeof summaryShowcase>;
+const summaryShowcase = object({
+  /** The name of an entry in `assets`. */
+  asset: assetName,
+  caption: string,
+  alt: string,
+  theme: oneOf(["light", "dark", "any"]),
+});
+
+export type SummaryAsset = Infer<typeof summaryAsset>;
+const summaryAsset = object({
+  name: assetName,
+  sha256: matching("a SHA-256 hash", /^[0-9a-f]{64}$/),
+  mime: oneOf(["image/png", "image/jpeg", "image/webp", "image/svg+xml"]),
+  bytes: count,
+  width: nullable(count),
+  height: nullable(count),
+});
+
+export type ExecutiveSummary = Infer<typeof summaryFields>;
+const summaryFields = object({
   v: version,
   epic_id: slug,
   title: string,
@@ -304,66 +384,13 @@ const summaryFields = object<ExecutiveSummary>({
   safety_tag: nullable(string),
   final_sha: nullable(sha),
   closed_at: nullable(time),
-  kpis: array(
-    object({
-      label: string,
-      value: check<string | number>(
-        "a string or a number",
-        (value) => typeof value === "string" || Number.isFinite(value),
-      ),
-      unit: nullable(string),
-      tone: oneOf(["neutral", "good", "warn", "bad"]),
-    }),
-  ),
-  deltas: array(
-    object({
-      metric: string,
-      before: number,
-      after: number,
-      unit: nullable(string),
-      better: oneOf(["lower", "higher", "neutral"]),
-    }),
-  ),
-  merged_prs: array(
-    object({
-      issue: nullable(slug),
-      repo,
-      number: positive,
-      url: string,
-      title: string,
-      merge_sha: nullable(sha),
-      council_rounds: nullable(count),
-      ci: oneOf(CI_STATES),
-      backlog: array(string),
-    }),
-  ),
+  kpis: array(summaryKpi),
+  deltas: array(summaryDelta),
+  merged_prs: array(summaryPr),
   breakthroughs: array(object({ title: string, body: string })),
-  health: array(
-    object({
-      service: string,
-      url: nullable(string),
-      status: oneOf(["ok", "down", "unknown"]),
-      checked_at: nullable(time),
-    }),
-  ),
-  showcase: array(
-    object({
-      asset: assetName,
-      caption: string,
-      alt: string,
-      theme: oneOf(["light", "dark", "any"]),
-    }),
-  ),
-  assets: array(
-    object({
-      name: assetName,
-      sha256: matching("a SHA-256 hash", /^[0-9a-f]{64}$/),
-      mime: oneOf(["image/png", "image/jpeg", "image/webp", "image/svg+xml"]),
-      bytes: count,
-      width: nullable(count),
-      height: nullable(count),
-    }),
-  ),
+  health: array(summaryHealth),
+  showcase: array(summaryShowcase),
+  assets: array(summaryAsset),
   owner_notes: array(string),
 });
 
@@ -391,64 +418,71 @@ export const executiveSummarySchema: Schema<ExecutiveSummary> = (value, path) =>
   }
 };
 
-const leaseClass = oneOf(LEASE_CLASSES);
 const leaseOwner = check<string>(
   "a string of 1 to 100 characters",
   (value) => typeof value === "string" && value.length >= 1 && value.length <= 100,
 );
+const baseLeaseFields = {
+  class: oneOf(LEASE_CLASSES),
+  /** `<owner>/<repo>` for the two repo classes, otherwise null. */
+  scope: nullable(string),
+  slot: count,
+  owner: leaseOwner,
+  epic_id: nullable(slug),
+};
 
-/** The two repo classes need a scope, and the others have none. */
-function withLeaseScope<T extends { class: LeaseClass; scope: string | null }>(
+/** The scoped classes need a scope, and the others have none. */
+function withLeaseScope<T extends Pick<WorldLease, "class" | "scope">>(
   schema: Schema<T>,
 ): Schema<T> {
   return (value, path) => {
     schema(value, path);
     const { class: name, scope } = value as T;
-    if (name.startsWith("repo-")) repo(scope, at(path, "scope"));
+    const scoped = (SCOPED_LEASE_CLASSES as readonly string[]).includes(name);
+    if (scoped) repo(scope, at(path, "scope"));
     else if (scope !== null) throw new SchemaError(`${at(path, "scope")}: expected null`);
   };
 }
 
-const leaseFields = object<LeaseFile>({
+const leaseFields = object({
   v: version,
-  class: leaseClass,
-  scope: nullable(string),
-  slot: count,
-  owner: leaseOwner,
-  epic_id: nullable(slug),
+  ...baseLeaseFields,
   pid: nullable(positive),
   acquired_at: time,
   renewed_at: time,
   expires_at: time,
 });
+/** `lease.json` in a directory below `agent-world/leases/`. */
+export type LeaseFile = Infer<typeof leaseFields>;
 export const leaseFileSchema = withLeaseScope(leaseFields);
 
-const worldLeaseFields = object<WorldLease>({
-  class: leaseClass,
-  scope: nullable(string),
-  slot: count,
-  owner: leaseOwner,
-  epic_id: nullable(slug),
+export type WorldLease = Infer<typeof worldLeaseFields>;
+const worldLeaseFields = object({
+  ...baseLeaseFields,
   acquired_at: time,
   expires_at: time,
   stale: boolean,
   source: oneOf(["agent-world", "emu-pool"]),
 });
 
-export const worldSnapshotSchema = object<WorldSnapshot>({
+export type WorldQuota = Infer<typeof worldQuota>;
+const worldQuota = object({
+  pool: string,
+  provider: string,
+  exhausted_at: time,
+  retry_after: time,
+  note: string,
+  state: oneOf(["exhausted", "recovered"]),
+});
+
+/** Unavailable readings are `null` or `unknown`, never zero. */
+export type WorldSnapshot = Infer<typeof worldSnapshotSchema>;
+export const worldSnapshotSchema = object({
   ts: time,
   leases: array(withLeaseScope(worldLeaseFields)),
+  /** `class` is `<class>:<scope>` for a lease class with a scope. */
   capacity: array(object({ class: string, used: count, total: count })),
   tmp: nullable(object({ total_bytes: count, used_bytes: count, used_percent: number })),
   postgres: oneOf(["accepting", "rejecting", "no-response", "unknown"]),
-  quota: array(
-    object({
-      pool: string,
-      provider: string,
-      exhausted_at: time,
-      retry_after: time,
-      note: string,
-      state: oneOf(["exhausted", "recovered"]),
-    }),
-  ),
+  quota: array(worldQuota),
 });
