@@ -115,18 +115,18 @@ MIME_BY_EXT: dict[str, str] = {
     "svg": "image/svg+xml",
 }
 
-EPIC_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+EPIC_ID_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
 NODE_ID_RE = re.compile(
-    r"^(?:" + "|".join(NODE_TYPES) + r"):[a-z0-9][a-z0-9._-]{0,63}$"
+    r"\A(?:" + "|".join(NODE_TYPES) + r"):[a-z0-9][a-z0-9._-]{0,63}\Z"
 )
-REPO_RE = re.compile(r"^[a-z0-9_.-]{1,39}/[a-z0-9_.-]{1,100}$")
+REPO_RE = re.compile(r"\A[a-z0-9_.-]{1,39}/[a-z0-9_.-]{1,100}\Z")
 ASSET_NAME_RE = re.compile(
-    r"^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,99}\.(?:png|jpg|webp|svg)$"
+    r"\A(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,99}\.(?:png|jpg|webp|svg)\Z"
 )
-TIME_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
-UUID_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+TIME_RE = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\Z")
+UUID_RE = re.compile(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 IMPORT_UUID_NAMESPACE = uuid.UUID("7f3b9a10-2e44-5c81-9b30-1a6d8e4c2b0f")
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -196,9 +196,12 @@ def load_json_file(path: str) -> Any:
         raise GateError(f"cannot read valid JSON from {path}: {exc}", EXIT_USAGE) from exc
 
 
-def write_atomic_text(path: str, content: str, mode: int = 0o644) -> None:
+def write_atomic_text(
+    path: str, content: str, mode: int = 0o644, *, create_parent: bool = True
+) -> None:
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
+    if create_parent:
+        os.makedirs(parent, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".tmp.", suffix=".json", dir=parent)
     closed = False
     try:
@@ -864,11 +867,14 @@ def validate_executive_summary(sm: Any, path: str = "summary") -> None:
 def validate_lease_file(obj: Any) -> bool:
     if not isinstance(obj, dict):
         return False
+    for required_key in ("scope", "epic_id", "pid"):
+        if required_key not in obj:
+            return False
     try:
         req_v1(obj, "lease")
         cls = req_one_of(obj, "class", tuple(LEASE_CLASSES.keys()), "lease")
         scope_req, _ = LEASE_CLASSES[cls]
-        scope = obj.get("scope")
+        scope = obj["scope"]
         if scope_req:
             if not isinstance(scope, str) or not REPO_RE.match(scope):
                 return False
@@ -879,12 +885,12 @@ def validate_lease_file(obj: Any) -> bool:
         owner = obj.get("owner")
         if not isinstance(owner, str) or not (1 <= len(owner) <= 100):
             return False
-        epic_id = obj.get("epic_id")
+        epic_id = obj["epic_id"]
         if epic_id is not None and (
             not isinstance(epic_id, str) or not EPIC_ID_RE.match(epic_id)
         ):
             return False
-        pid = obj.get("pid")
+        pid = obj["pid"]
         if pid is not None and not (is_int(pid) and pid >= 1):
             return False
         req_time(obj, "acquired_at", "lease")
@@ -895,6 +901,131 @@ def validate_lease_file(obj: Any) -> bool:
     return True
 
 
+def canonical_handoff(hf: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy containing only contract-listed handoff fields."""
+    return {
+        "v": 1,
+        "epic_id": hf["epic_id"],
+        "issue": hf["issue"],
+        "repo": hf["repo"],
+        "status": hf["status"],
+        "thread_url": hf["thread_url"],
+        "prs": [
+            {
+                "number": pr["number"],
+                "url": pr["url"],
+                "head_sha": pr["head_sha"],
+                "verification": [
+                    {
+                        "cmd": v["cmd"],
+                        "exit_code": v["exit_code"],
+                        "summary": v["summary"],
+                    }
+                    for v in pr["verification"]
+                ],
+                "council": (
+                    None
+                    if pr["council"] is None
+                    else {
+                        "round": pr["council"]["round"],
+                        "verdict": pr["council"]["verdict"],
+                        "head_sha": pr["council"]["head_sha"],
+                    }
+                ),
+                "ci": {"state": pr["ci"]["state"], "url": pr["ci"]["url"]},
+                "backlog": list(pr["backlog"]),
+            }
+            for pr in hf["prs"]
+        ],
+        "blockers": list(hf["blockers"]),
+        "resources_released": hf["resources_released"],
+        "notes": hf["notes"],
+        "ts": hf["ts"],
+    }
+
+
+def canonical_summary(sm: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy containing only contract-listed executive summary fields."""
+    return {
+        "v": 1,
+        "epic_id": sm["epic_id"],
+        "title": sm["title"],
+        "status": sm["status"],
+        "provenance": sm["provenance"],
+        "pitch": sm["pitch"],
+        "repos": list(sm["repos"]),
+        "safety_tag": sm["safety_tag"],
+        "final_sha": sm["final_sha"],
+        "closed_at": sm["closed_at"],
+        "kpis": [
+            {
+                "label": k["label"],
+                "value": k["value"],
+                "unit": k["unit"],
+                "tone": k["tone"],
+            }
+            for k in sm["kpis"]
+        ],
+        "deltas": [
+            {
+                "metric": d["metric"],
+                "before": d["before"],
+                "after": d["after"],
+                "unit": d["unit"],
+                "better": d["better"],
+            }
+            for d in sm["deltas"]
+        ],
+        "merged_prs": [
+            {
+                "issue": p["issue"],
+                "repo": p["repo"],
+                "number": p["number"],
+                "url": p["url"],
+                "title": p["title"],
+                "merge_sha": p["merge_sha"],
+                "council_rounds": p["council_rounds"],
+                "ci": p["ci"],
+                "backlog": list(p["backlog"]),
+            }
+            for p in sm["merged_prs"]
+        ],
+        "breakthroughs": [
+            {"title": b["title"], "body": b["body"]} for b in sm["breakthroughs"]
+        ],
+        "health": [
+            {
+                "service": h["service"],
+                "url": h["url"],
+                "status": h["status"],
+                "checked_at": h["checked_at"],
+            }
+            for h in sm["health"]
+        ],
+        "showcase": [
+            {
+                "asset": s["asset"],
+                "caption": s["caption"],
+                "alt": s["alt"],
+                "theme": s["theme"],
+            }
+            for s in sm["showcase"]
+        ],
+        "assets": [
+            {
+                "name": a["name"],
+                "sha256": a["sha256"],
+                "mime": a["mime"],
+                "bytes": a["bytes"],
+                "width": a["width"],
+                "height": a["height"],
+            }
+            for a in sm["assets"]
+        ],
+        "owner_notes": list(sm["owner_notes"]),
+    }
+
+
 # ---------------------------------------------------------------------------
 # RFC 7386 Merge Patch & Event Fold
 # ---------------------------------------------------------------------------
@@ -902,8 +1033,8 @@ def validate_lease_file(obj: Any) -> bool:
 
 def merge_patch(target: Any, patch: Any) -> Any:
     if not isinstance(patch, dict):
-        return copy.deepcopy(patch)
-    result = copy.deepcopy(target) if isinstance(target, dict) else {}
+        return patch
+    result = dict(target) if isinstance(target, dict) else {}
     for key, value in patch.items():
         if value is None:
             result.pop(key, None)
@@ -1114,10 +1245,19 @@ def append_event_locked(
 
     epath = os.path.join(epic_dir, "events.jsonl")
     line = json.dumps(ev, separators=(",", ":"), ensure_ascii=False) + "\n"
-    with open(epath, "a", encoding="utf-8") as fh:
-        fh.write(line)
-        fh.flush()
-        os.fsync(fh.fileno())
+    prev_size = os.path.getsize(epath) if os.path.exists(epath) else 0
+    try:
+        with open(epath, "a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        try:
+            if os.path.exists(epath):
+                os.truncate(epath, prev_size)
+        except OSError:
+            pass
+        raise
 
     spath = os.path.join(epic_dir, "state.json")
     write_atomic_text(spath, json.dumps(next_state, indent=2, ensure_ascii=False) + "\n")
@@ -1135,6 +1275,7 @@ def emit_event_if_registered(
     severity: str = "info",
     patch: Optional[dict[str, Any]] = None,
     data: Optional[dict[str, Any]] = None,
+    best_effort: bool = False,
 ) -> Optional[dict[str, Any]]:
     if not epic_id:
         return None
@@ -1144,20 +1285,25 @@ def emit_event_if_registered(
     epic_dir = reg["dir"]
     if not os.path.isdir(epic_dir):
         return None
-    with EpicLock(epic_dir):
-        ev, _ = append_event_locked(
-            epic_dir,
-            epic_id,
-            kind,
-            actor,
-            summary,
-            target=target,
-            node=node,
-            severity=severity,
-            patch=patch,
-            data=data,
-        )
-        return ev
+    try:
+        with EpicLock(epic_dir):
+            ev, _ = append_event_locked(
+                epic_dir,
+                epic_id,
+                kind,
+                actor,
+                summary,
+                target=target,
+                node=node,
+                severity=severity,
+                patch=patch,
+                data=data,
+            )
+            return ev
+    except (GateError, OSError):
+        if best_effort:
+            return None
+        raise
 
 
 def read_hazards_unlocked(epic_dir: str) -> list[dict[str, Any]]:
@@ -1218,6 +1364,9 @@ def git_common_dir(repo_dir: str) -> str:
     return res.stdout.strip()
 
 
+GH_404_RE = re.compile(r"\bHTTP 404\b|\b404 Not Found\b")
+
+
 def gh_api_json(
     endpoint: str, paginate: bool = False, allow_404: bool = False
 ) -> Optional[Any]:
@@ -1228,9 +1377,10 @@ def gh_api_json(
     res = run_cmd(argv)
     if res.returncode != 0:
         err = res.stderr.strip() or res.stdout.strip()
-        if allow_404 and ("404" in err or "Not Found" in err):
+        is_404 = bool(GH_404_RE.search(err))
+        if allow_404 and is_404:
             return None
-        if "404" in err or "Not Found" in err:
+        if is_404:
             raise GateError(f"GitHub API 404 for {endpoint}: {err}", EXIT_FAIL)
         raise GateError(
             f"gh api failed for {endpoint}: {err}", EXIT_EXT_UNAVAILABLE
@@ -1275,6 +1425,7 @@ def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
             raise GateError(f"invalid --patch JSON: {exc}", EXIT_USAGE) from exc
         if not isinstance(parsed_patch, dict):
             raise GateError("--patch must be a JSON object", EXIT_USAGE)
+        validate_patch(parsed_patch)
         patch = parsed_patch
 
     if args.status is not None:
@@ -1283,8 +1434,6 @@ def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
         if args.status not in NODE_STATUSES:
             raise GateError(f"invalid node status: {args.status!r}", EXIT_USAGE)
         nodes_patch = patch.get("nodes")
-        if nodes_patch is not None and not isinstance(nodes_patch, dict):
-            raise GateError("patch.nodes must be an object", EXIT_USAGE)
         if isinstance(nodes_patch, dict) and args.node in nodes_patch and nodes_patch[args.node] is None:
             raise GateError(
                 f"cannot combine --status with null deletion of {args.node}", EXIT_USAGE
@@ -1311,6 +1460,34 @@ def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
                 f"epic {epic_id!r} is already registered at {existing_reg['dir']}",
                 EXIT_USAGE,
             )
+        # Pre-validate event and folded state BEFORE creating epic_dir or .lock.
+        preview_ts = args.ts if args.ts is not None else now_iso()
+        if args.ts is not None:
+            try:
+                parse_iso_strict(args.ts)
+            except ValueError as exc:
+                raise GateError(f"invalid --ts: {exc}", EXIT_USAGE) from exc
+        preview_ev: dict[str, Any] = {
+            "v": 1,
+            "id": str(uuid.uuid4()),
+            "epic_id": epic_id,
+            "seq": 1,
+            "ts": preview_ts,
+            "kind": args.kind,
+            "actor": args.actor,
+            "severity": args.severity,
+            "summary": args.summary,
+            "provenance": "backfill" if args.ts is not None else "live",
+            "patch": patch,
+            "data": data,
+        }
+        if args.target is not None:
+            preview_ev["target"] = args.target
+        if args.node is not None:
+            preview_ev["node"] = args.node
+        validate_event(preview_ev)
+        validate_state(apply_event(None, preview_ev))
+
         os.makedirs(epic_dir, exist_ok=True)
         with EpicLock(epic_dir):
             ev, next_state = append_event_locked(
@@ -1514,12 +1691,13 @@ def cmd_handoff_write(args: argparse.Namespace) -> NoReturn:
             EXIT_USAGE,
         )
 
+    handoff_out = canonical_handoff(handoff)
     handoffs_dir = os.path.join(epic_dir, "handoffs")
     dest_path = os.path.join(handoffs_dir, f"{args.issue}.json")
     with EpicLock(epic_dir):
         os.makedirs(handoffs_dir, exist_ok=True)
         write_atomic_text(
-            dest_path, json.dumps(handoff, indent=2, ensure_ascii=False) + "\n"
+            dest_path, json.dumps(handoff_out, indent=2, ensure_ascii=False) + "\n"
         )
         ev, _ = append_event_locked(
             epic_dir,
@@ -1577,9 +1755,10 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out))
 
 
-def detect_default_branch(repo_dir: str, state: Optional[dict[str, Any]]) -> Optional[str]:
-    if state and isinstance(state.get("epic", {}).get("default_branch"), str):
-        return state["epic"]["default_branch"]
+def detect_default_branch(
+    repo_dir: str, state: Optional[dict[str, Any]], issue_key: Optional[str] = None
+) -> Optional[str]:
+    # Always prefer the target repo's own origin/HEAD first (safe for cross-repo children).
     res = run_cmd(
         ["git", "-C", repo_dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]
     )
@@ -1588,6 +1767,23 @@ def detect_default_branch(repo_dir: str, state: Optional[dict[str, Any]]) -> Opt
         prefix = "refs/remotes/origin/"
         if ref.startswith(prefix):
             return ref[len(prefix) :]
+
+    # Fall back to state.epic.default_branch only when targeting the parent repo and the branch exists locally/remotely.
+    if state and isinstance(state.get("epic", {}).get("default_branch"), str):
+        epic_repo = state.get("epic", {}).get("repo")
+        use_epic_default = True
+        if issue_key:
+            node = state.get("nodes", {}).get(f"issue:{issue_key}", {})
+            node_repo = node.get("repo")
+            if isinstance(node_repo, str) and isinstance(epic_repo, str) and node_repo != epic_repo:
+                use_epic_default = False
+        if use_epic_default:
+            cand_db = state["epic"]["default_branch"]
+            for ref_cand in (f"refs/remotes/origin/{cand_db}", f"refs/heads/{cand_db}"):
+                r = run_cmd(["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", ref_cand])
+                if r.returncode == 0:
+                    return cand_db
+
     for cand in ("main", "master"):
         r = run_cmd(
             ["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{cand}"]
@@ -1657,7 +1853,7 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
         errors.append(msg)
 
     # 3. Not on default branch
-    default_branch = detect_default_branch(repo_dir, epic_state)
+    default_branch = detect_default_branch(repo_dir, epic_state, args.issue)
     br_res = run_cmd(["git", "-C", repo_dir, "symbolic-ref", "--short", "HEAD"])
     current_branch = br_res.stdout.strip() if br_res.returncode == 0 else ""
     forbidden = {default_branch} if default_branch else {"main", "master"}
@@ -1678,7 +1874,18 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
 
     # 4. Zero U+2014 (emdash) in added lines
     diff_res = run_cmd(
-        ["git", "-C", repo_dir, "diff", "--unified=0", "--no-color", f"{base}..HEAD"],
+        [
+            "git",
+            "-C",
+            repo_dir,
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            f"{base}..HEAD",
+        ],
         binary=True,
     )
     if diff_res.returncode != 0:
@@ -1688,10 +1895,17 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
     else:
         offending: list[str] = []
         current_file = "<unknown>"
+        in_hunk = False
         for raw_line in diff_res.stdout.splitlines():
-            if raw_line.startswith(b"+++ b/"):
+            if raw_line.startswith(b"diff --git "):
+                in_hunk = False
+            elif not in_hunk and raw_line.startswith(b"+++ b/"):
                 current_file = raw_line[6:].decode("utf-8", errors="replace")
-            elif raw_line.startswith(b"+") and not raw_line.startswith(b"+++ "):
+            elif not in_hunk and raw_line.startswith(b"+++ "):
+                current_file = "<unknown>"
+            elif raw_line.startswith(b"@@ "):
+                in_hunk = True
+            elif in_hunk and raw_line.startswith(b"+"):
                 if EMDASH_BYTES in raw_line[1:]:
                     if current_file not in offending:
                         offending.append(current_file)
@@ -1723,23 +1937,33 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
         )
     else:
         names_res = run_cmd(
-            ["git", "-C", repo_dir, "diff", "--name-only", f"{base}..HEAD"]
+            ["git", "-C", repo_dir, "diff", "--name-only", "-z", f"{base}..HEAD"],
+            binary=True,
         )
-        changed = [ln.strip() for ln in names_res.stdout.splitlines() if ln.strip()]
-        compiled = [glob_to_regex(p) for p in owned_patterns]
-        outside = [f for f in changed if not any(rx.match(f) for rx in compiled)]
-        if not outside:
-            checks.append(
-                {
-                    "name": "owned_paths",
-                    "status": "pass",
-                    "detail": f"{len(changed)} changed file(s) within owned_paths",
-                }
-            )
-        else:
-            msg = f"files outside owned_paths: {', '.join(outside)}"
+        if names_res.returncode != 0:
+            msg = "failed to compute changed file list for owned_paths"
             checks.append({"name": "owned_paths", "status": "fail", "detail": msg})
             errors.append(msg)
+        else:
+            changed = [
+                p.decode("utf-8", errors="surrogateescape")
+                for p in names_res.stdout.split(b"\x00")
+                if p
+            ]
+            compiled = [glob_to_regex(p) for p in owned_patterns]
+            outside = [f for f in changed if not any(rx.match(f) for rx in compiled)]
+            if not outside:
+                checks.append(
+                    {
+                        "name": "owned_paths",
+                        "status": "pass",
+                        "detail": f"{len(changed)} changed file(s) within owned_paths",
+                    }
+                )
+            else:
+                msg = f"files outside owned_paths: {', '.join(outside)}"
+                checks.append({"name": "owned_paths", "status": "fail", "detail": msg})
+                errors.append(msg)
 
     ok = len(errors) == 0
     if args.epic is not None and epic_dir is not None:
@@ -1805,30 +2029,53 @@ def lease_dir_name(cls: str, scope: Optional[str], slot: int) -> str:
     return f"{cls}__{slot}.lock"
 
 
+class LeasesLock:
+    """Host-wide flock outside leases/ serializing renewal, reap, release, and capacity checks."""
+
+    def __init__(self) -> None:
+        self.lock_path = os.path.join(agent_world_root(), ".leases.lock")
+        self.fh: Optional[Any] = None
+
+    def __enter__(self) -> "LeasesLock":
+        os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
+        self.fh = open(self.lock_path, "a+", encoding="utf-8")
+        fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self.fh is not None:
+            try:
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                self.fh.close()
+                self.fh = None
+
+
 def parse_lease_dir_name(dirname: str) -> Optional[tuple[str, Optional[str], int]]:
     if not dirname.endswith(".lock"):
         return None
     stem = dirname[: -len(".lock")]
-    parts = stem.split("__")
-    if len(parts) == 2:
-        cls, slot_s = parts
-        scope = None
-    elif len(parts) == 3:
-        cls, enc_scope, slot_s = parts
-        scope = urllib.parse.unquote(enc_scope)
-    else:
+    if "__" not in stem:
         return None
+    cls, rest = stem.split("__", 1)
     if cls not in LEASE_CLASSES:
         return None
     scope_req, _ = LEASE_CLASSES[cls]
-    if scope_req and (not scope or not REPO_RE.match(scope)):
+    if scope_req:
+        if "__" not in rest:
+            return None
+        enc_scope, slot_s = rest.rsplit("__", 1)
+        scope: Optional[str] = urllib.parse.unquote(enc_scope)
+        if not scope or not REPO_RE.match(scope):
+            return None
+    else:
+        if "__" in rest:
+            return None
+        scope = None
+        slot_s = rest
+    if not slot_s.isdigit():
         return None
-    if not scope_req and scope is not None:
-        return None
-    try:
-        slot = int(slot_s)
-    except ValueError:
-        return None
+    slot = int(slot_s)
     if slot < 0:
         return None
     return cls, scope, slot
@@ -1996,16 +2243,21 @@ def is_lease_stale_now(lease_obj: dict[str, Any], now_dt: Optional[dt.datetime] 
     return ref >= parse_iso_strict(lease_obj["expires_at"])
 
 
-def reap_stale_leases(
+def _reap_stale_leases_locked(
     *,
     filter_class: Optional[str] = None,
     filter_scope: Optional[str] = None,
     dry_run: bool = False,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Scan and reap stale leases while holding LeasesLock.
+
+    Returns (reaped_records, pending_events_to_emit_after_unlock).
+    """
     now_dt = dt.datetime.now(dt.timezone.utc)
     now_epoch = time.time()
     valid, incomplete = scan_agent_world_leases(now_dt)
     reaped: list[dict[str, Any]] = []
+    pending_events: list[dict[str, Any]] = []
 
     for dpath, lease in valid:
         if filter_class is not None and (
@@ -2044,21 +2296,8 @@ def reap_stale_leases(
             "epic_id": fresh["epic_id"],
         }
         reaped.append(rec)
-        emit_event_if_registered(
-            fresh["epic_id"],
-            "lease.reaped",
-            "coordinator",
-            f"Expired lease reaped: {lease_label(fresh['class'], fresh['scope'])} slot {fresh['slot']}",
-            target="host",
-            severity="warn",
-            patch={},
-            data={
-                "class": fresh["class"],
-                "scope": fresh["scope"],
-                "slot": fresh["slot"],
-                "owner": fresh["owner"],
-            },
-        )
+        if fresh["epic_id"]:
+            pending_events.append(rec)
 
     for dpath, cls, scope, slot, mtime in incomplete:
         if filter_class is not None and (cls != filter_class or scope != filter_scope):
@@ -2103,6 +2342,41 @@ def reap_stale_leases(
             }
         )
 
+    return reaped, pending_events
+
+
+def emit_reaped_events(pending_events: list[dict[str, Any]]) -> None:
+    for rec in pending_events:
+        emit_event_if_registered(
+            rec["epic_id"],
+            "lease.reaped",
+            "coordinator",
+            f"Expired lease reaped: {lease_label(rec['class'], rec['scope'])} slot {rec['slot']}",
+            target="host",
+            severity="warn",
+            patch={},
+            data={
+                "class": rec["class"],
+                "scope": rec["scope"],
+                "slot": rec["slot"],
+                "owner": rec["owner"],
+            },
+            best_effort=True,
+        )
+
+
+def reap_stale_leases(
+    *,
+    filter_class: Optional[str] = None,
+    filter_scope: Optional[str] = None,
+    dry_run: bool = False,
+) -> list[dict[str, Any]]:
+    with LeasesLock():
+        reaped, pending_events = _reap_stale_leases_locked(
+            filter_class=filter_class, filter_scope=filter_scope, dry_run=dry_run
+        )
+    if not dry_run:
+        emit_reaped_events(pending_events)
     return reaped
 
 
@@ -2157,9 +2431,24 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
     if not isinstance(pr_data, dict):
         raise GateError("unexpected PR payload from GitHub API", EXIT_EXT_UNAVAILABLE)
 
+    # GitHub returns mergeable=null while computing; poll briefly before failing with exit 6.
+    if (
+        pr_data.get("state") == "open"
+        and not pr_data.get("draft")
+        and pr_data.get("mergeable") is None
+    ):
+        for _ in range(2):
+            time.sleep(0.5)
+            polled = gh_api_json(f"repos/{repo}/pulls/{args.pr}")
+            if isinstance(polled, dict):
+                pr_data = polled
+                if pr_data.get("mergeable") is not None:
+                    break
+
     checks: list[dict[str, str]] = []
     errors: list[str] = []
     head_mismatch = False
+    mergeable_unknown = False
 
     # 1. Remote HEAD matches
     remote_sha = (pr_data.get("head") or {}).get("sha", "")
@@ -2186,7 +2475,12 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
         msg = f"PR #{args.pr} is a draft"
         checks.append({"name": "mergeable", "status": "fail", "detail": msg})
         errors.append(msg)
-    elif mergeable is True and mergeable_state != "dirty":
+    elif mergeable is None:
+        mergeable_unknown = True
+        msg = f"PR #{args.pr} mergeability is still being computed by GitHub (mergeable=null)"
+        checks.append({"name": "mergeable", "status": "fail", "detail": msg})
+        errors.append(msg)
+    elif mergeable is True and mergeable_state not in ("dirty", "blocked", "behind"):
         checks.append(
             {
                 "name": "mergeable",
@@ -2215,78 +2509,94 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
         errors.append(msg)
 
     # 4. Paginated CI check-runs and commit statuses
-    cr_pages = gh_api_json(
-        f"repos/{repo}/commits/{args.head}/check-runs", paginate=True
-    )
-    check_runs: list[dict[str, Any]] = []
-    if isinstance(cr_pages, dict):
-        cr_pages = [cr_pages]
-    if isinstance(cr_pages, list):
-        for page in cr_pages:
-            if isinstance(page, dict) and isinstance(page.get("check_runs"), list):
-                check_runs.extend(page["check_runs"])
-            elif isinstance(page, list):
-                check_runs.extend(page)
+    if head_mismatch:
+        # Do not query commit-SHA endpoints for an unpushed/mismatched SHA (avoids 422 -> exit 6).
+        checks.append(
+            {
+                "name": "ci_checks",
+                "status": "skip",
+                "detail": "skipped due to remote HEAD mismatch",
+            }
+        )
+    else:
+        cr_pages = gh_api_json(
+            f"repos/{repo}/commits/{args.head}/check-runs", paginate=True
+        )
+        check_runs: list[dict[str, Any]] = []
+        if isinstance(cr_pages, dict):
+            cr_pages = [cr_pages]
+        if isinstance(cr_pages, list):
+            for page in cr_pages:
+                if isinstance(page, dict) and isinstance(page.get("check_runs"), list):
+                    check_runs.extend(page["check_runs"])
+                elif isinstance(page, list):
+                    check_runs.extend(page)
 
-    status_data = gh_api_json(f"repos/{repo}/commits/{args.head}/status")
-    statuses: list[dict[str, Any]] = []
-    if isinstance(status_data, dict) and isinstance(status_data.get("statuses"), list):
-        statuses = status_data["statuses"]
+        status_pages = gh_api_json(
+            f"repos/{repo}/commits/{args.head}/status", paginate=True
+        )
+        statuses: list[dict[str, Any]] = []
+        if isinstance(status_pages, dict):
+            status_pages = [status_pages]
+        if isinstance(status_pages, list):
+            for page in status_pages:
+                if isinstance(page, dict) and isinstance(page.get("statuses"), list):
+                    statuses.extend(page["statuses"])
 
-    total_ci = len(check_runs) + len(statuses)
-    if total_ci == 0:
-        if not args.allow_zero_ci:
-            msg = "zero CI checks reported; pass --allow-zero-ci only for zero-workflow repos"
-            checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
-            errors.append(msg)
+        total_ci = len(check_runs) + len(statuses)
+        if total_ci == 0:
+            if not args.allow_zero_ci:
+                msg = "zero CI checks reported; pass --allow-zero-ci only for zero-workflow repos"
+                checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
+                errors.append(msg)
+            else:
+                wf_pages = gh_api_json(f"repos/{repo}/actions/workflows", paginate=True)
+                workflows: list[dict[str, Any]] = []
+                if isinstance(wf_pages, dict):
+                    wf_pages = [wf_pages]
+                if isinstance(wf_pages, list):
+                    for page in wf_pages:
+                        if isinstance(page, dict) and isinstance(page.get("workflows"), list):
+                            workflows.extend(page["workflows"])
+                active_wfs = [w for w in workflows if w.get("state") == "active"]
+                if not active_wfs:
+                    checks.append(
+                        {
+                            "name": "ci_checks",
+                            "status": "pass",
+                            "detail": "zero active workflows confirmed via API (--allow-zero-ci)",
+                        }
+                    )
+                else:
+                    names = ", ".join(str(w.get("name", w.get("path", "?"))) for w in active_wfs)
+                    msg = f"--allow-zero-ci rejected: repo has active workflow(s): {names}"
+                    checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
+                    errors.append(msg)
         else:
-            wf_pages = gh_api_json(f"repos/{repo}/actions/workflows", paginate=True)
-            workflows: list[dict[str, Any]] = []
-            if isinstance(wf_pages, dict):
-                wf_pages = [wf_pages]
-            if isinstance(wf_pages, list):
-                for page in wf_pages:
-                    if isinstance(page, dict) and isinstance(page.get("workflows"), list):
-                        workflows.extend(page["workflows"])
-            active_wfs = [w for w in workflows if w.get("state") == "active"]
-            if not active_wfs:
+            bad_ci: list[str] = []
+            for cr in check_runs:
+                cstatus = cr.get("status")
+                cconc = cr.get("conclusion")
+                cname = cr.get("name", "check-run")
+                if cstatus != "completed" or cconc not in ("success", "neutral", "skipped"):
+                    bad_ci.append(f"{cname}({cstatus}/{cconc})")
+            for st in statuses:
+                sstate = st.get("state")
+                sctx = st.get("context", "status")
+                if sstate != "success":
+                    bad_ci.append(f"{sctx}({sstate})")
+            if not bad_ci:
                 checks.append(
                     {
                         "name": "ci_checks",
                         "status": "pass",
-                        "detail": "zero active workflows confirmed via API (--allow-zero-ci)",
+                        "detail": f"all {total_ci} check(s) green",
                     }
                 )
             else:
-                names = ", ".join(str(w.get("name", w.get("path", "?"))) for w in active_wfs)
-                msg = f"--allow-zero-ci rejected: repo has active workflow(s): {names}"
+                msg = f"failing/pending CI checks: {', '.join(bad_ci)}"
                 checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
                 errors.append(msg)
-    else:
-        bad_ci: list[str] = []
-        for cr in check_runs:
-            cstatus = cr.get("status")
-            cconc = cr.get("conclusion")
-            cname = cr.get("name", "check-run")
-            if cstatus != "completed" or cconc not in ("success", "neutral", "skipped"):
-                bad_ci.append(f"{cname}({cstatus}/{cconc})")
-        for st in statuses:
-            sstate = st.get("state")
-            sctx = st.get("context", "status")
-            if sstate != "success":
-                bad_ci.append(f"{sctx}({sstate})")
-        if not bad_ci:
-            checks.append(
-                {
-                    "name": "ci_checks",
-                    "status": "pass",
-                    "detail": f"all {total_ci} check(s) green",
-                }
-            )
-        else:
-            msg = f"failing/pending CI checks: {', '.join(bad_ci)}"
-            checks.append({"name": "ci_checks", "status": "fail", "detail": msg})
-            errors.append(msg)
 
     # 5. Live repo-release lease held by composite holder (owner, epic_id)
     now_dt = dt.datetime.now(dt.timezone.utc)
@@ -2383,7 +2693,14 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
                 data={"gate": "pre-merge", "head_sha": args.head},
             )
 
-    exit_code = EXIT_OK if ok else (EXIT_HEAD_MISMATCH if head_mismatch else EXIT_FAIL)
+    if ok:
+        exit_code = EXIT_OK
+    elif head_mismatch:
+        exit_code = EXIT_HEAD_MISMATCH
+    elif mergeable_unknown and len(errors) == 1:
+        exit_code = EXIT_EXT_UNAVAILABLE
+    else:
+        exit_code = EXIT_FAIL
     emit_json(
         ok,
         command,
@@ -2417,6 +2734,16 @@ def cmd_closeout(args: argparse.Namespace) -> NoReturn:
         state = fold_events(events)
         assert state is not None
         validate_state(state)
+        if state["epic"]["status"] == "closed":
+            msg = f"epic {args.epic!r} is already closed"
+            emit_json(
+                False,
+                command,
+                checks=[{"name": "not_already_closed", "status": "fail", "detail": msg}],
+                errors=[msg],
+                data={},
+                exit_code=EXIT_FAIL,
+            )
         nodes = state["nodes"]
 
         # 1. All nodes terminal
@@ -2637,112 +2964,145 @@ def cmd_lease_acquire(args: argparse.Namespace) -> NoReturn:
     if pid is not None and not (is_int(pid) and pid >= 1):
         raise GateError("--pid must be an integer >= 1", EXIT_USAGE)
 
+    # Validate ttl_min range before touching disk (reject overflow cleanly with exit 2).
+    try:
+        _ = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=ttl_min)
+    except OverflowError as exc:
+        raise GateError(f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE) from exc
+
     cap = lease_capacity(cls)
     lroot = leases_root()
     os.makedirs(lroot, exist_ok=True)
 
-    # 1. Check same-holder renewal first.
-    now_dt = dt.datetime.now(dt.timezone.utc)
-    valid_leases, _ = scan_agent_world_leases(now_dt)
-    for dpath, existing in valid_leases:
-        if (
-            existing["class"] == cls
-            and existing["scope"] == scope
-            and existing["owner"] == owner
-            and existing["epic_id"] == epic_id
-        ):
-            renew_dt = dt.datetime.now(dt.timezone.utc)
-            exp_dt = renew_dt + dt.timedelta(minutes=ttl_min)
-            renewed = dict(existing)
-            renewed["renewed_at"] = format_iso(renew_dt)
-            renewed["expires_at"] = format_iso(exp_dt)
-            if pid is not None:
-                renewed["pid"] = pid
-            jpath = os.path.join(dpath, "lease.json")
-            try:
-                if os.path.isdir(dpath):
-                    write_atomic_text(
-                        jpath, json.dumps(renewed, indent=2, ensure_ascii=False) + "\n"
-                    )
-                    emit_json(
-                        True,
-                        command,
-                        checks=[
-                            {
-                                "name": "lease_acquire",
-                                "status": "pass",
-                                "detail": f"renewed {lease_label(cls, scope)} slot {renewed['slot']}",
-                            }
-                        ],
-                        data={"lease": renewed, "renewed": True},
-                    )
-            except OSError:
-                # Directory vanished concurrently; fall through to fresh acquire.
-                break
+    pending_reaped_events: list[dict[str, Any]] = []
+    renewed_lease: Optional[dict[str, Any]] = None
+    acquired: Optional[dict[str, Any]] = None
 
-    def try_acquire_slot() -> Optional[dict[str, Any]]:
-        emu_lock_fh = None
-        try:
-            if cls == "emulators":
-                # Serialize emulator capacity check against live emu-pool count
-                # while keeping atomic mkdir as the slot lock primitive.
-                lock_path = os.path.join(agent_world_root(), ".emulators-cap.lock")
-                emu_lock_fh = open(lock_path, "a+", encoding="utf-8")
-                fcntl.flock(emu_lock_fh.fileno(), fcntl.LOCK_EX)
-                check_now = dt.datetime.now(dt.timezone.utc)
-                emu_live = sum(
-                    1 for e in read_emu_pool_leases(check_now) if not e["stale"]
-                )
-                aw_valid, aw_inc = scan_agent_world_leases(check_now)
-                aw_used = sum(1 for _, l in aw_valid if l["class"] == "emulators") + sum(
-                    1 for _, c, _, _, _ in aw_inc if c == "emulators"
-                )
-                if aw_used + emu_live >= cap:
-                    return None
-
-            for slot in range(cap):
-                dpath = os.path.join(lroot, lease_dir_name(cls, scope, slot))
+    with LeasesLock():
+        # 1. Check same-holder renewal first under host-wide LeasesLock.
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        valid_leases, _ = scan_agent_world_leases(now_dt)
+        for dpath, existing in valid_leases:
+            if (
+                existing["class"] == cls
+                and existing["scope"] == scope
+                and existing["owner"] == owner
+                and existing["epic_id"] == epic_id
+            ):
+                jpath = os.path.join(dpath, "lease.json")
                 try:
-                    os.mkdir(dpath)
-                except FileExistsError:
+                    with open(jpath, "r", encoding="utf-8") as fh:
+                        cur = loads_strict(fh.read())
+                except (OSError, ValueError):
                     continue
-                acq_dt = dt.datetime.now(dt.timezone.utc)
-                exp_dt = acq_dt + dt.timedelta(minutes=ttl_min)
-                lease_obj = {
-                    "v": 1,
-                    "class": cls,
-                    "scope": scope,
-                    "slot": slot,
-                    "owner": owner,
-                    "epic_id": epic_id,
-                    "pid": pid,
-                    "acquired_at": format_iso(acq_dt),
-                    "renewed_at": format_iso(acq_dt),
-                    "expires_at": format_iso(exp_dt),
-                }
+                if not (
+                    validate_lease_file(cur)
+                    and cur["class"] == cls
+                    and cur["scope"] == scope
+                    and cur["owner"] == owner
+                    and cur["epic_id"] == epic_id
+                    and cur["acquired_at"] == existing["acquired_at"]
+                ):
+                    continue
+                renew_dt = dt.datetime.now(dt.timezone.utc)
+                try:
+                    exp_dt = renew_dt + dt.timedelta(minutes=ttl_min)
+                except OverflowError as exc:
+                    raise GateError(
+                        f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE
+                    ) from exc
+                renewed = dict(cur)
+                renewed["renewed_at"] = format_iso(renew_dt)
+                renewed["expires_at"] = format_iso(exp_dt)
+                if pid is not None:
+                    renewed["pid"] = pid
                 try:
                     write_atomic_text(
-                        os.path.join(dpath, "lease.json"),
-                        json.dumps(lease_obj, indent=2, ensure_ascii=False) + "\n",
+                        jpath,
+                        json.dumps(renewed, indent=2, ensure_ascii=False) + "\n",
+                        create_parent=False,
                     )
+                    renewed_lease = renewed
+                    break
                 except OSError:
-                    remove_lease_dir_safely(dpath)
-                    raise
-                return lease_obj
-            return None
-        finally:
-            if emu_lock_fh is not None:
-                try:
-                    fcntl.flock(emu_lock_fh.fileno(), fcntl.LOCK_UN)
-                finally:
-                    emu_lock_fh.close()
+                    break
 
-    acquired = try_acquire_slot()
-    if acquired is None:
-        # Reap stale leases of our own class and scope, then retry once.
-        reaped = reap_stale_leases(filter_class=cls, filter_scope=scope, dry_run=False)
-        if reaped:
-            acquired = try_acquire_slot()
+        if renewed_lease is None:
+            def try_acquire_slot_locked() -> Optional[dict[str, Any]]:
+                if cls == "emulators":
+                    check_now = dt.datetime.now(dt.timezone.utc)
+                    emu_live = sum(
+                        1 for e in read_emu_pool_leases(check_now) if not e["stale"]
+                    )
+                    aw_valid, aw_inc = scan_agent_world_leases(check_now)
+                    aw_used = sum(
+                        1 for _, l in aw_valid if l["class"] == "emulators"
+                    ) + sum(1 for _, c, _, _, _ in aw_inc if c == "emulators")
+                    if aw_used + emu_live >= cap:
+                        return None
+
+                for slot in range(cap):
+                    dpath = os.path.join(lroot, lease_dir_name(cls, scope, slot))
+                    acq_dt = dt.datetime.now(dt.timezone.utc)
+                    try:
+                        exp_dt = acq_dt + dt.timedelta(minutes=ttl_min)
+                    except OverflowError as exc:
+                        raise GateError(
+                            f"--ttl-min {ttl_min} overflows timestamp range", EXIT_USAGE
+                        ) from exc
+                    lease_obj = {
+                        "v": 1,
+                        "class": cls,
+                        "scope": scope,
+                        "slot": slot,
+                        "owner": owner,
+                        "epic_id": epic_id,
+                        "pid": pid,
+                        "acquired_at": format_iso(acq_dt),
+                        "renewed_at": format_iso(acq_dt),
+                        "expires_at": format_iso(exp_dt),
+                    }
+                    try:
+                        os.mkdir(dpath)
+                    except FileExistsError:
+                        continue
+                    try:
+                        write_atomic_text(
+                            os.path.join(dpath, "lease.json"),
+                            json.dumps(lease_obj, indent=2, ensure_ascii=False) + "\n",
+                            create_parent=False,
+                        )
+                    except Exception:
+                        remove_lease_dir_safely(dpath)
+                        raise
+                    return lease_obj
+                return None
+
+            acquired = try_acquire_slot_locked()
+            if acquired is None:
+                # Reap stale leases of our own class and scope, then retry once.
+                reaped, pending_reaped_events = _reap_stale_leases_locked(
+                    filter_class=cls, filter_scope=scope, dry_run=False
+                )
+                if reaped:
+                    acquired = try_acquire_slot_locked()
+
+    if renewed_lease is not None:
+        emit_json(
+            True,
+            command,
+            checks=[
+                {
+                    "name": "lease_acquire",
+                    "status": "pass",
+                    "detail": f"renewed {lease_label(cls, scope)} slot {renewed_lease['slot']}",
+                }
+            ],
+            data={"lease": renewed_lease, "renewed": True},
+        )
+
+    if pending_reaped_events:
+        emit_reaped_events(pending_reaped_events)
 
     if acquired is None:
         msg = f"no free slot for {lease_label(cls, scope)} (capacity {cap})"
@@ -2770,6 +3130,7 @@ def cmd_lease_acquire(args: argparse.Namespace) -> NoReturn:
             "slot": acquired["slot"],
             "owner": owner,
         },
+        best_effort=True,
     )
     emit_json(
         True,
@@ -2796,33 +3157,23 @@ def cmd_lease_release(args: argparse.Namespace) -> NoReturn:
     if epic_id is not None and not EPIC_ID_RE.match(epic_id):
         raise GateError(f"invalid --epic: {epic_id!r}", EXIT_USAGE)
 
-    now_dt = dt.datetime.now(dt.timezone.utc)
-    valid_leases, _ = scan_agent_world_leases(now_dt)
-    matched: Optional[tuple[str, dict[str, Any]]] = None
-    for dpath, lease in valid_leases:
-        if (
-            lease["class"] == cls
-            and lease["scope"] == scope
-            and lease["owner"] == owner
-            and lease["epic_id"] == epic_id
-        ):
-            matched = (dpath, lease)
-            break
+    released_lease: Optional[dict[str, Any]] = None
+    with LeasesLock():
+        now_dt = dt.datetime.now(dt.timezone.utc)
+        valid_leases, _ = scan_agent_world_leases(now_dt)
+        for dpath, lease in valid_leases:
+            if (
+                lease["class"] == cls
+                and lease["scope"] == scope
+                and lease["owner"] == owner
+                and lease["epic_id"] == epic_id
+            ):
+                if remove_lease_dir_safely(dpath):
+                    released_lease = lease
+                break
 
-    if matched is None:
+    if released_lease is None:
         msg = f"no matching {lease_label(cls, scope)} lease held by ({owner}, {epic_id})"
-        emit_json(
-            False,
-            command,
-            checks=[{"name": "lease_release", "status": "fail", "detail": msg}],
-            errors=[msg],
-            data={},
-            exit_code=EXIT_FAIL,
-        )
-
-    dpath, lease = matched
-    if not remove_lease_dir_safely(dpath):
-        msg = f"lease {lease_label(cls, scope)} slot {lease['slot']} was already released"
         emit_json(
             False,
             command,
@@ -2838,16 +3189,17 @@ def cmd_lease_release(args: argparse.Namespace) -> NoReturn:
         epic_id,
         "lease.released",
         actor,
-        f"Lease released: {lease_label(cls, scope)} slot {lease['slot']}",
+        f"Lease released: {lease_label(cls, scope)} slot {released_lease['slot']}",
         target="host",
         severity="info",
         patch={},
         data={
             "class": cls,
             "scope": scope,
-            "slot": lease["slot"],
+            "slot": released_lease["slot"],
             "owner": owner,
         },
+        best_effort=True,
     )
     emit_json(
         True,
@@ -2856,10 +3208,10 @@ def cmd_lease_release(args: argparse.Namespace) -> NoReturn:
             {
                 "name": "lease_release",
                 "status": "pass",
-                "detail": f"released {lease_label(cls, scope)} slot {lease['slot']}",
+                "detail": f"released {lease_label(cls, scope)} slot {released_lease['slot']}",
             }
         ],
-        data={"lease": lease},
+        data={"lease": released_lease},
     )
 
 
@@ -3043,6 +3395,7 @@ def cmd_summary_publish(args: argparse.Namespace) -> NoReturn:
             staged_assets.append((name, raw))
 
     validate_executive_summary(summary)
+    summary_out = canonical_summary(summary)
 
     summary_dir = os.path.join(epic_dir, "summary")
     dest_assets_dir = os.path.join(summary_dir, "assets")
@@ -3054,7 +3407,7 @@ def cmd_summary_publish(args: argparse.Namespace) -> NoReturn:
             dest_asset = os.path.join(dest_assets_dir, name)
             write_atomic_bytes(dest_asset, raw)
         write_atomic_text(
-            summary_path, json.dumps(summary, indent=2, ensure_ascii=False) + "\n"
+            summary_path, json.dumps(summary_out, indent=2, ensure_ascii=False) + "\n"
         )
         ev, _ = append_event_locked(
             epic_dir,
@@ -3100,15 +3453,15 @@ def has_symlink_ancestor(path: str, stop_at: str) -> bool:
     return False
 
 
-def find_live_process_in_dir(real_target: str) -> Optional[int]:
-    """Return PID of a live process with cwd or open fd inside real_target, else None."""
+def find_live_process_in_dir(real_target: str) -> Optional[str]:
+    """Return a non-empty busy/error reason if a live process uses real_target or /proc is unavailable, else None."""
     prefix = real_target.rstrip("/") + "/"
     if not os.path.isdir("/proc"):
-        return None
+        return "cannot verify active processes (/proc unavailable)"
     try:
         entries = os.listdir("/proc")
     except OSError:
-        return None
+        return "cannot verify active processes (/proc unreadable)"
     for entry in entries:
         if not entry.isdigit():
             continue
@@ -3118,7 +3471,7 @@ def find_live_process_in_dir(real_target: str) -> Optional[int]:
             cwd = os.readlink(f"/proc/{pid}/cwd")
             clean_cwd = cwd[:-10] if cwd.endswith(" (deleted)") else cwd
             if clean_cwd == real_target or clean_cwd.startswith(prefix):
-                return pid
+                return f"busy directory (live process pid {pid})"
         except OSError:
             pass
         # Check open file descriptors
@@ -3134,7 +3487,7 @@ def find_live_process_in_dir(real_target: str) -> Optional[int]:
                 continue
             clean = target[:-10] if target.endswith(" (deleted)") else target
             if clean == real_target or clean.startswith(prefix):
-                return pid
+                return f"busy directory (live process pid {pid})"
     return None
 
 
@@ -3217,6 +3570,16 @@ def cmd_tmp_init(args: argparse.Namespace) -> NoReturn:
                 exit_code=EXIT_FAIL,
             )
     else:
+        if os.listdir(issue_tmp):
+            msg = f"refusing to adopt non-empty unowned directory: {issue_tmp}"
+            emit_json(
+                False,
+                command,
+                checks=[{"name": "owner_file", "status": "fail", "detail": msg}],
+                errors=[msg],
+                data={},
+                exit_code=EXIT_FAIL,
+            )
         owner_meta = {
             "v": 1,
             "epic_id": epic_id,
@@ -3354,18 +3717,17 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
             kept.append({"path": target_path, "reason": "foreign .owner.json"})
             continue
 
-        busy_pid = find_live_process_in_dir(real_target)
-        if busy_pid is not None:
-            kept.append(
-                {
-                    "path": target_path,
-                    "reason": f"busy directory (live process pid {busy_pid})",
-                }
-            )
+        busy_reason = find_live_process_in_dir(real_target)
+        if busy_reason is not None:
+            kept.append({"path": target_path, "reason": busy_reason})
             continue
 
         if not args.dry_run:
-            remove_tree_no_follow(target_path)
+            try:
+                remove_tree_no_follow(target_path)
+            except OSError as exc:
+                kept.append({"path": target_path, "reason": f"removal failed: {exc}"})
+                continue
         removed.append(target_path)
 
     if args.issue is None and not args.dry_run and not kept:
@@ -3443,8 +3805,20 @@ def parse_checklist_body(
     cross_ref_re = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
     local_ref_re = re.compile(r"(?:^|[\s(\[])#(\d+)\b")
     dep_clause_re = re.compile(
-        r"(?:depends\s+on|blocked\s+by|after)\s+([^\n;)]+)", re.IGNORECASE
+        r"\b(?:depends\s+on|blocked\s+by|after)\s+([^\n;)]+)", re.IGNORECASE
     )
+
+    def extract_dep_refs(clause_text: str) -> list[tuple[str, int]]:
+        found: list[tuple[str, int]] = []
+        for um in bare_url_re.finditer(clause_text):
+            found.append((um.group(1).lower(), int(um.group(2))))
+        no_urls = bare_url_re.sub("", clause_text)
+        for xm in cross_ref_re.finditer(no_urls):
+            found.append((xm.group(1).lower(), int(xm.group(2))))
+        no_cross = cross_ref_re.sub("", no_urls)
+        for lm in local_ref_re.finditer(no_cross):
+            found.append((parent_repo, int(lm.group(1))))
+        return found
 
     current_wave: Optional[int] = None
     for line in (body or "").splitlines():
@@ -3458,60 +3832,63 @@ def parse_checklist_body(
         checked = cm.group(1).lower() == "x"
         rest = cm.group(2).strip()
 
-        # Split off dependency clause before parsing primary issue reference.
-        dep_targets: list[tuple[str, int]] = []
-        dep_m = dep_clause_re.search(rest)
-        primary_text = rest
-        if dep_m:
-            dep_str = dep_m.group(1)
-            for um in bare_url_re.finditer(dep_str):
-                dep_targets.append((um.group(1).lower(), int(um.group(2))))
-            dep_without_urls = bare_url_re.sub("", dep_str)
-            for xm in cross_ref_re.finditer(dep_without_urls):
-                dep_targets.append((xm.group(1).lower(), int(xm.group(2))))
-            dep_without_cross = cross_ref_re.sub("", dep_without_urls)
-            for lm in local_ref_re.finditer(dep_without_cross):
-                dep_targets.append((parent_repo, int(lm.group(1))))
-            primary_text = rest[: dep_m.start()].strip()
-
+        # Locate the primary issue reference FIRST so words like "after" in a title
+        # before the issue link never drop or truncate the checklist entry.
         child_repo: Optional[str] = None
         child_num: Optional[int] = None
         label = ""
+        trailing_text = ""
 
-        m1 = md_url_re.search(primary_text)
+        m1 = md_url_re.search(rest)
         if m1:
             link_text = m1.group(1).strip()
             child_repo = m1.group(2).lower()
             child_num = int(m1.group(3))
-            after_text = (primary_text[: m1.start()] + " " + primary_text[m1.end() :]).strip()
-            after_text = re.sub(r"^[\s:,-]+", "", after_text).strip()
-            if after_text and re.fullmatch(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+", link_text):
-                label = after_text
+            before_text = rest[: m1.start()].strip()
+            trailing_text = rest[m1.end() :].strip()
+            label_tail = trailing_text
+            dep_targets: list[tuple[str, int]] = []
+            for dep_m in dep_clause_re.finditer(trailing_text):
+                cand_refs = extract_dep_refs(dep_m.group(1))
+                if cand_refs:
+                    dep_targets.extend(cand_refs)
+                    label_tail = trailing_text[: dep_m.start()].rstrip(" (")
+                    break
+            after_clean = re.sub(r"^[\s:,-]+", "", f"{before_text} {label_tail}".strip()).strip()
+            if after_clean and re.fullmatch(
+                r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+", link_text
+            ):
+                label = after_clean
             else:
-                label = link_text if not after_text else f"{link_text} {after_text}"
+                label = link_text if not after_clean else f"{link_text} {after_clean}"
         else:
-            m2 = bare_url_re.search(primary_text)
-            if m2:
-                child_repo = m2.group(1).lower()
-                child_num = int(m2.group(2))
-                rem = (primary_text[: m2.start()] + " " + primary_text[m2.end() :]).strip()
-                label = re.sub(r"^[\s:,-]+", "", rem).strip()
-            else:
-                m3 = cross_ref_re.search(primary_text)
-                if m3:
+            dep_targets = []
+            m2 = bare_url_re.search(rest)
+            m3 = None if m2 else cross_ref_re.search(rest)
+            m4 = None if (m2 or m3) else local_ref_re.search(rest)
+            m_any = m2 or m3 or m4
+            if m_any is not None:
+                if m2:
+                    child_repo = m2.group(1).lower()
+                    child_num = int(m2.group(2))
+                elif m3:
                     child_repo = m3.group(1).lower()
                     child_num = int(m3.group(2))
-                    rem = (primary_text[: m3.start()] + " " + primary_text[m3.end() :]).strip()
-                    label = re.sub(r"^[\s:,-]+", "", rem).strip()
                 else:
-                    m4 = local_ref_re.search(primary_text)
-                    if m4:
-                        child_repo = parent_repo
-                        child_num = int(m4.group(1))
-                        rem = (
-                            primary_text[: m4.start()] + " " + primary_text[m4.end() :]
-                        ).strip()
-                        label = re.sub(r"^[\s:,-]+", "", rem).strip()
+                    assert m4 is not None
+                    child_repo = parent_repo
+                    child_num = int(m4.group(1))
+                before_text = rest[: m_any.start()].strip()
+                trailing_text = rest[m_any.end() :].strip()
+                label_tail = trailing_text
+                for dep_m in dep_clause_re.finditer(trailing_text):
+                    cand_refs = extract_dep_refs(dep_m.group(1))
+                    if cand_refs:
+                        dep_targets.extend(cand_refs)
+                        label_tail = trailing_text[: dep_m.start()].rstrip(" (")
+                        break
+                rem = f"{before_text} {label_tail}".strip()
+                label = re.sub(r"^[\s:,-]+", "", rem).strip()
 
         if child_repo is None or child_num is None or not REPO_RE.match(child_repo):
             continue
@@ -3537,6 +3914,105 @@ def parse_checklist_body(
                     deps.append((f"issue:{dkey}", f"issue:{ikey}"))
 
     return items, deps
+
+
+def assert_import_registry_safe(epic_id: str, imp_root: str, target_dir: str) -> None:
+    """Exit 2 if registry/<epic_id>.json exists and points outside imported/ or is corrupt."""
+    rpath = registry_path(epic_id)
+    if not os.path.lexists(rpath):
+        return
+    if os.path.islink(rpath) or not os.path.isfile(rpath):
+        raise GateError(
+            f"registry entry for {epic_id!r} is not a regular file; refusing import",
+            EXIT_USAGE,
+        )
+    try:
+        with open(rpath, "r", encoding="utf-8") as fh:
+            reg = loads_strict(fh.read())
+    except (OSError, ValueError) as exc:
+        raise GateError(
+            f"registry entry for {epic_id!r} is unreadable or corrupt; refusing import",
+            EXIT_USAGE,
+        ) from exc
+    if not isinstance(reg, dict) or not isinstance(reg.get("dir"), str):
+        raise GateError(
+            f"registry entry for {epic_id!r} is invalid; refusing import", EXIT_USAGE
+        )
+    reg_real = os.path.realpath(reg["dir"])
+    imp_real = os.path.realpath(imp_root)
+    target_real = os.path.realpath(target_dir)
+    in_imported = reg_real == target_real or (
+        os.path.commonpath([imp_real, reg_real]) == imp_real and reg_real != imp_real
+    )
+    if not in_imported:
+        raise GateError(
+            f"epic {epic_id!r} is registered to live directory {reg['dir']}; refusing to overwrite",
+            EXIT_USAGE,
+        )
+
+
+def derive_imported_pr_ci(
+    pr_repo: str, head_sha: Optional[str], repo_wf_cache: dict[str, Optional[bool]]
+) -> str:
+    """Derive a Contract v1 ci.state from GitHub check-runs, statuses, and workflows."""
+    if not head_sha or not SHA_RE.match(head_sha):
+        return "none"
+    cr_pages = gh_api_json(
+        f"repos/{pr_repo}/commits/{head_sha}/check-runs", paginate=True, allow_404=True
+    )
+    st_pages = gh_api_json(
+        f"repos/{pr_repo}/commits/{head_sha}/status", paginate=True, allow_404=True
+    )
+    check_runs: list[dict[str, Any]] = []
+    if isinstance(cr_pages, dict):
+        cr_pages = [cr_pages]
+    if isinstance(cr_pages, list):
+        for page in cr_pages:
+            if isinstance(page, dict) and isinstance(page.get("check_runs"), list):
+                check_runs.extend(page["check_runs"])
+    statuses: list[dict[str, Any]] = []
+    if isinstance(st_pages, dict):
+        st_pages = [st_pages]
+    if isinstance(st_pages, list):
+        for page in st_pages:
+            if isinstance(page, dict) and isinstance(page.get("statuses"), list):
+                statuses.extend(page["statuses"])
+
+    if not check_runs and not statuses:
+        if pr_repo not in repo_wf_cache:
+            wf_pages = gh_api_json(
+                f"repos/{pr_repo}/actions/workflows", paginate=True, allow_404=True
+            )
+            if wf_pages is None:
+                repo_wf_cache[pr_repo] = False
+            else:
+                wfs: list[dict[str, Any]] = []
+                if isinstance(wf_pages, dict):
+                    wf_pages = [wf_pages]
+                if isinstance(wf_pages, list):
+                    for page in wf_pages:
+                        if isinstance(page, dict) and isinstance(
+                            page.get("workflows"), list
+                        ):
+                            wfs.extend(page["workflows"])
+                repo_wf_cache[pr_repo] = any(w.get("state") == "active" for w in wfs)
+        return "pending" if repo_wf_cache[pr_repo] else "none"
+
+    has_pending = False
+    for cr in check_runs:
+        cstatus = cr.get("status")
+        cconc = cr.get("conclusion")
+        if cstatus != "completed":
+            has_pending = True
+        elif cconc not in ("success", "neutral", "skipped"):
+            return "failed"
+    for st in statuses:
+        sstate = st.get("state")
+        if sstate == "pending":
+            has_pending = True
+        elif sstate != "success":
+            return "failed"
+    return "pending" if has_pending else "passed"
 
 
 def extract_pitch(body: str, title: str) -> str:
@@ -3565,23 +4041,7 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
     target_dir = os.path.join(imp_root, epic_id)
 
     # Protect live epics registered outside imported/ BEFORE fetching or writing.
-    existing_reg = read_registry(epic_id)
-    if existing_reg is not None:
-        reg_real = os.path.realpath(existing_reg["dir"])
-        imp_real = os.path.realpath(imp_root)
-        target_real = os.path.realpath(target_dir)
-        in_imported = (
-            reg_real == target_real
-            or (
-                os.path.commonpath([imp_real, reg_real]) == imp_real
-                and reg_real != imp_real
-            )
-        )
-        if not in_imported:
-            raise GateError(
-                f"epic {epic_id!r} is registered to live directory {existing_reg['dir']}; refusing to overwrite",
-                EXIT_USAGE,
-            )
+    assert_import_registry_safe(epic_id, imp_root, target_dir)
 
     parent_issue = gh_api_json(f"repos/{repo}/issues/{args.issue}")
     if not isinstance(parent_issue, dict):
@@ -3891,31 +4351,35 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         )
 
     merged_summary_prs: list[dict[str, Any]] = []
+    repo_wf_cache: dict[str, Optional[bool]] = {}
     for pr_key in sorted(discovered_prs.keys()):
         pr = discovered_prs[pr_key]
         linked = pr_to_issue[pr_key]
         node_id = f"issue:{linked}" if linked else None
-        pr_sha = pr.get("head_sha") or ("0" * 40)
+        pr_sha = pr.get("head_sha")
+        has_real_sha = isinstance(pr_sha, str) and bool(SHA_RE.match(pr_sha))
+        child_is_closed = bool(linked and child_nodes[linked]["state"] == "closed")
+
         open_patch: dict[str, Any] = {}
         if node_id is not None:
+            node_open_patch: dict[str, Any] = {}
             pr_initial_state = (
                 "closed"
                 if pr.get("state") == "closed" and not pr.get("merged")
                 else "open"
             )
-            open_patch = {
-                "nodes": {
-                    node_id: {
-                        "status": "waiting" if pr_initial_state == "open" else "pending",
-                        "pr": {
-                            "number": pr["number"],
-                            "url": pr["url"],
-                            "head_sha": pr_sha,
-                            "state": pr_initial_state,
-                        },
-                    }
+            if not child_is_closed and pr_initial_state == "open":
+                node_open_patch["status"] = "waiting"
+            if has_real_sha:
+                node_open_patch["pr"] = {
+                    "number": pr["number"],
+                    "url": pr["url"],
+                    "head_sha": pr_sha,
+                    "merge_sha": None,
+                    "state": pr_initial_state,
                 }
-            }
+            if node_open_patch:
+                open_patch = {"nodes": {node_id: node_open_patch}}
         mid_events.append(
             (
                 pr["created_at"],
@@ -3934,20 +4398,21 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         )
         if pr.get("merged"):
             m_ts = pr.get("merged_at") or updated_ts
-            pr_patch_inner: dict[str, Any] = {"state": "merged"}
-            if pr.get("merge_sha"):
-                pr_patch_inner["merge_sha"] = pr["merge_sha"]
             merge_patch_obj: dict[str, Any] = {}
             if node_id is not None:
-                merge_patch_obj = {
-                    "nodes": {
-                        node_id: {
-                            "status": "merged",
-                            "ended_at": m_ts,
-                            "pr": pr_patch_inner,
-                        }
-                    }
+                node_merge_patch: dict[str, Any] = {
+                    "status": "merged",
+                    "ended_at": m_ts,
                 }
+                if has_real_sha:
+                    node_merge_patch["pr"] = {
+                        "number": pr["number"],
+                        "url": pr["url"],
+                        "head_sha": pr_sha,
+                        "merge_sha": pr.get("merge_sha"),
+                        "state": "merged",
+                    }
+                merge_patch_obj = {"nodes": {node_id: node_merge_patch}}
             mid_events.append(
                 (
                     m_ts,
@@ -3964,6 +4429,9 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
                     },
                 )
             )
+            pr_ci_state = derive_imported_pr_ci(
+                pr["repo"], pr_sha if has_real_sha else None, repo_wf_cache
+            )
             merged_summary_prs.append(
                 {
                     "issue": linked,
@@ -3973,7 +4441,7 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
                     "title": pr["title"],
                     "merge_sha": pr.get("merge_sha"),
                     "council_rounds": None,
-                    "ci": "none",
+                    "ci": pr_ci_state,
                     "backlog": [],
                 }
             )
@@ -4058,6 +4526,9 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
     }
     validate_executive_summary(summary_doc)
 
+    # Re-check live-epic registry guard right before swapping/registering.
+    assert_import_registry_safe(epic_id, imp_root, target_dir)
+
     # Build in temp dir, then atomically swap into imported/<epic_id>/, then register.
     os.makedirs(imp_root, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=f".import-{epic_id}.", dir=imp_root)
@@ -4135,7 +4606,12 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
 
 class JsonArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
-        raise GateError(message, EXIT_USAGE)
+        cmd_label = self.prog
+        if cmd_label.startswith("epic-gate "):
+            cmd_label = cmd_label[len("epic-gate ") :]
+        err = GateError(message, EXIT_USAGE)
+        err.cmd_name = cmd_label  # type: ignore[attr-defined]
+        raise err
 
     def print_help(self, file: Any = None) -> None:
         emit_json(
@@ -4291,9 +4767,10 @@ def main(argv: Optional[list[str]] = None) -> NoReturn:
         cmd_name = getattr(args, "cmd_name", "epic-gate")
         args.func(args)
     except GateError as exc:
+        err_cmd = getattr(exc, "cmd_name", None) or cmd_name
         emit_json(
             False,
-            cmd_name,
+            err_cmd,
             checks=exc.checks,
             errors=[exc.message],
             data=exc.data,

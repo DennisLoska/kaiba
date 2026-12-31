@@ -522,6 +522,9 @@ if endpoint.endswith("/pulls/51"):
         "head": {"sha": head_sha},
     }))
 elif endpoint.endswith("/check-runs"):
+    if sha_ok not in endpoint:
+        sys.stderr.write("gh: No commit found for SHA (HTTP 422)\n")
+        sys.exit(1)
     if mode in ("zero-ci-ok", "zero-ci-active-wf", "zero-ci-no-flag"):
         print(json.dumps([{"total_count": 0, "check_runs": []}]))
     elif mode == "page2-fail":
@@ -535,7 +538,16 @@ elif endpoint.endswith("/check-runs"):
             {"total_count": 2, "check_runs": [{"name": "test", "status": "completed", "conclusion": "success"}]},
         ]))
 elif endpoint.endswith("/status"):
-    print(json.dumps({"state": "success", "statuses": []}))
+    if sha_ok not in endpoint:
+        sys.stderr.write("gh: No commit found for SHA (HTTP 422)\n")
+        sys.exit(1)
+    if mode == "status-page2-fail":
+        print(json.dumps([
+            {"state": "failure", "statuses": [{"context": "ci/p1", "state": "success"}]},
+            {"state": "failure", "statuses": [{"context": "ci/p2", "state": "failure"}]},
+        ]))
+    else:
+        print(json.dumps([{"state": "success", "statuses": []}]))
 elif endpoint.endswith("/actions/workflows"):
     if mode == "zero-ci-active-wf":
         print(json.dumps([{"total_count": 1, "workflows": [{"id": 1, "name": "CI", "state": "active"}]}]))
@@ -558,17 +570,25 @@ printf 'ok\n' >"$GH_MODE_FILE"
 out="$(PATH="$FAKE_BIN:$PATH" GH_MODE_FILE="$GH_MODE_FILE" "$GATE" pre-merge --repo Example/App --pr 51 --head "$SHA1" --owner coordinator --epic example-app-99 --issue 1)"
 assert_json_ok "$out" "8a: pre-merge passes with paginated CI, lease, evidence, council"
 
-# Page 2 CI failure -> exit 1
+# Page 2 CI check-runs failure -> exit 1
 printf 'page2-fail\n' >"$GH_MODE_FILE"
 rc=0
 PATH="$FAKE_BIN:$PATH" GH_MODE_FILE="$GH_MODE_FILE" "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA1" --owner coordinator --epic example-app-99 --issue 1 >/dev/null || rc=$?
 [ "$rc" -eq 1 ] || fail "8b: paginated page 2 CI failure exits 1 (got $rc)"
 
-# Remote HEAD mismatch -> exit 5
-printf 'bad-head\n' >"$GH_MODE_FILE"
+# Page 2 commit status failure -> exit 1
+printf 'status-page2-fail\n' >"$GH_MODE_FILE"
 rc=0
 PATH="$FAKE_BIN:$PATH" GH_MODE_FILE="$GH_MODE_FILE" "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA1" --owner coordinator --epic example-app-99 --issue 1 >/dev/null || rc=$?
-[ "$rc" -eq 5 ] || fail "8c: remote HEAD mismatch exits 5 (got $rc)"
+[ "$rc" -eq 1 ] || fail "8b2: paginated page 2 commit status failure exits 1 (got $rc)"
+
+# Remote HEAD mismatch with unpushed SHA (would 422 if CI queried) -> exit 5 + gate.failed
+printf 'bad-head\n' >"$GH_MODE_FILE"
+ev_before_hm="$(wc -l <"$EPIC_DIR/events.jsonl")"
+rc=0
+PATH="$FAKE_BIN:$PATH" GH_MODE_FILE="$GH_MODE_FILE" "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA2" --owner coordinator --epic example-app-99 --issue 1 >/dev/null || rc=$?
+[ "$rc" -eq 5 ] || fail "8c: remote HEAD mismatch with unpushed SHA exits 5 (got $rc)"
+[ "$(wc -l <"$EPIC_DIR/events.jsonl")" -eq $((ev_before_hm + 1)) ] || fail "8c: remote HEAD mismatch emits gate.failed"
 
 # Missing evidence -> exit 1
 printf 'no-evidence\n' >"$GH_MODE_FILE"
@@ -904,5 +924,172 @@ if find "$XDG_STATE_HOME" "$REPO1" -name '*.sqlite*' | grep -q .; then
   fail "12: epic-gate must never create SQLite files"
 fi
 pass "12: zero SQLite files written"
+
+# ---------------------------------------------------------------------------
+# 13. Council R1 regression suite (regex \Z, lease schema/scope/stale-race,
+#     cross-repo pre-council, checklist 'after' title, multi-PR import + CI)
+# ---------------------------------------------------------------------------
+# 13a. Trailing newline in SHA / asset name rejected with exit 2 (not KeyError or accepted)
+rc=0
+"$GATE" pre-council --repo-dir "$REPO1" --head "$(printf '%s\n' "$FEAT_HEAD")" >/dev/null || rc=$?
+# Note: bash command substitution strips trailing newline; pass via python directly!
+python3 - "$GATE" "$REPO1" "$FEAT_HEAD" "$TMPROOT" "$ASSETS_SRC" <<'PY' || fail "13a: trailing newline rejected with exit 2"
+import json, os, subprocess, sys
+gate, repo, sha, tmproot, assets_src = sys.argv[1:6]
+res = subprocess.run([gate, "pre-council", "--repo-dir", repo, "--head", sha + "\n"], capture_output=True, text=True)
+assert res.returncode == 2, (res.returncode, res.stdout)
+sm_path = os.path.join(tmproot, "summary-nl.json")
+sm = {
+    "v": 1, "epic_id": "example-app-99", "title": "T", "status": "shipped", "provenance": "live",
+    "pitch": "P", "repos": ["example/app"], "safety_tag": None, "final_sha": None, "closed_at": None,
+    "kpis": [], "deltas": [], "merged_prs": [], "breakthroughs": [], "health": [],
+    "showcase": [], "assets": [{"name": "dashboard-light.svg\n", "sha256": None, "mime": None, "bytes": None, "width": None, "height": None}],
+    "owner_notes": [],
+}
+open(sm_path, "w").write(json.dumps(sm))
+res2 = subprocess.run([gate, "summary", "publish", "--epic", "example-app-99", "--input", sm_path, "--assets-dir", assets_src], capture_output=True, text=True)
+assert res2.returncode == 2, (res2.returncode, res2.stdout)
+PY
+
+# 13b. Lease file missing scope/epic_id is treated as incomplete (never KeyError), and scope with '__' is reaped
+BAD_LEASE_DIR="$XDG_STATE_HOME/agent-world/leases/repo-release__example%2Fmy__app__0.lock"
+mkdir -p "$BAD_LEASE_DIR"
+printf '{"v":1,"class":"repo-release","slot":0,"owner":"x","acquired_at":"2020-01-01T00:00:00.000Z","renewed_at":"2020-01-01T00:00:00.000Z","expires_at":"2020-01-01T00:30:00.000Z"}\n' >"$BAD_LEASE_DIR/lease.json"
+touch -d '2020-01-01 00:00:00 UTC' "$BAD_LEASE_DIR"
+out="$("$GATE" lease list)"
+assert_json_ok "$out" "13b: lease list ignores malformed lease.json without KeyError"
+out="$("$GATE" lease reap)"
+assert_json_ok "$out" "13b: lease reap parses and reaps scope containing '__'"
+python3 -c '
+import json, sys
+reaped = json.loads(sys.argv[1])["data"]["reaped"]
+assert len(reaped) == 1 and reaped[0]["scope"] == "example/my__app" and reaped[0]["owner"] is None, reaped
+' "$out" || fail "13b: double-underscore scope reaped accurately"
+
+# 13c. Concurrent stale-lease acquire race -> exactly 1 winner across 12 parallel workers
+"$GATE" lease acquire repo-release --scope example/race --owner old-owner >/dev/null
+python3 - "$XDG_STATE_HOME/agent-world/leases/repo-release__example%2Frace__0.lock/lease.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["expires_at"] = "2020-01-01T00:00:00.000Z"
+json.dump(d, open(p, "w"))
+PY
+RPAR="$TMPROOT/stale-race"
+mkdir -p "$RPAR"
+pids=()
+for i in $(seq 1 12); do
+  (
+    rc_i=0
+    "$GATE" lease acquire repo-release --scope example/race --owner "racer-$i" >"$RPAR/$i.out" 2>"$RPAR/$i.err" || rc_i=$?
+    printf '%d\n' "$rc_i" >"$RPAR/$i.rc"
+  ) &
+  pids+=("$!")
+done
+for p in "${pids[@]}"; do wait "$p"; done
+python3 - "$RPAR" <<'PY' || fail "13c: concurrent stale-lease acquire race has single winner"
+import json, os, sys
+rpar = sys.argv[1]
+wins = [i for i in range(1, 13) if int(open(os.path.join(rpar, f"{i}.rc")).read().strip()) == 0]
+busy = [i for i in range(1, 13) if int(open(os.path.join(rpar, f"{i}.rc")).read().strip()) == 3]
+assert len(wins) == 1 and len(busy) == 11, (wins, busy)
+PY
+WINNER_R="$(python3 -c '
+import json, os, sys
+for i in range(1, 13):
+    if open(os.path.join(sys.argv[1], f"{i}.rc")).read().strip() == "0":
+        print(json.loads(open(os.path.join(sys.argv[1], f"{i}.out")).read())["data"]["lease"]["owner"])
+' "$RPAR")"
+"$GATE" lease release repo-release --scope example/race --owner "$WINNER_R" >/dev/null
+
+# 13d. Cross-repo pre-council: parent epic default_branch=main, child repo uses master
+CHILD_REPO="$TMPROOT/child-repo"
+mkdir -p "$CHILD_REPO"
+git -C "$CHILD_REPO" init -q -b master
+git -C "$CHILD_REPO" config user.email "test@example.com"
+git -C "$CHILD_REPO" config user.name "Test User"
+printf 'existing %s dash on master\n' "$EM" >"$CHILD_REPO/old.md"
+git -C "$CHILD_REPO" add old.md
+git -C "$CHILD_REPO" commit -q -m "initial master"
+CHILD_MASTER_HEAD="$(git -C "$CHILD_REPO" rev-parse HEAD)"
+# Add cross-repo issue node to example-app-99 (which has default_branch=main)
+"$GATE" event emit --epic example-app-99 --kind note --actor coordinator --summary "Add cross-repo issue" \
+  --patch '{"nodes":{"issue:example-docs-5":{"type":"issue","label":"Docs","status":"running","repo":"example/docs","owned_paths":["docs/**"]}}}' >/dev/null
+# Running on child's master branch MUST fail non_default_branch!
+rc=0
+"$GATE" pre-council --repo-dir "$CHILD_REPO" --head "$CHILD_MASTER_HEAD" --epic example-app-99 --issue example-docs-5 >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "13d: cross-repo child on master fails non_default_branch (got $rc)"
+# Feature branch from master touching docs/new.md MUST pass (ignoring pre-existing dash/files on master!)
+git -C "$CHILD_REPO" checkout -q -b feat/docs-5
+mkdir -p "$CHILD_REPO/docs"
+printf 'clean docs\n' >"$CHILD_REPO/docs/new.md"
+git -C "$CHILD_REPO" add docs/new.md
+git -C "$CHILD_REPO" commit -q -m "add clean docs"
+CHILD_FEAT_HEAD="$(git -C "$CHILD_REPO" rev-parse HEAD)"
+out="$("$GATE" pre-council --repo-dir "$CHILD_REPO" --head "$CHILD_FEAT_HEAD" --epic example-app-99 --issue example-docs-5)"
+assert_json_ok "$out" "13d: cross-repo feature branch passes pre-council"
+
+# 13e. Closeout refuses already-closed epic
+rc=0
+"$GATE" closeout --epic example-app-99 >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "13e: closeout refuses already-closed epic (got $rc)"
+
+# 13f. import-github: 'after' in link title + multi-PR issue + derived CI state
+FAKE_GH_R1="$TMPROOT/fake-gh-r1"
+mkdir -p "$FAKE_GH_R1"
+cat >"$FAKE_GH_R1/gh" <<'SH'
+#!/usr/bin/env python3
+import json, sys
+ep = sys.argv[-1]
+sha1 = "1111111111111111111111111111111111111111"
+sha2 = "2222222222222222222222222222222222222222"
+msha = "3333333333333333333333333333333333333333"
+if ep == "repos/example/multi/issues/10":
+    print(json.dumps({
+        "number": 10, "title": "Multi PR Epic", "state": "closed",
+        "body": "- [x] [Retry after timeout](https://github.com/example/multi/issues/11)\n",
+        "html_url": "https://github.com/example/multi/issues/10",
+        "created_at": "2026-01-05T09:00:00Z", "updated_at": "2026-01-05T12:00:00Z", "closed_at": "2026-01-05T12:00:00Z",
+    }))
+elif ep == "repos/example/multi/issues/10/comments":
+    print("[]")
+elif ep == "repos/example/multi/issues/10/timeline":
+    print(json.dumps([[
+        {"event": "cross-referenced", "created_at": "2026-01-05T10:00:00Z", "source": {"issue": {
+            "number": 21, "title": "PR A", "body": "Closes #11", "html_url": "https://github.com/example/multi/pull/21",
+            "state": "closed", "created_at": "2026-01-05T10:00:00Z", "repository": {"full_name": "example/multi"},
+            "pull_request": {"merged_at": "2026-01-05T10:20:00Z"}}}},
+        {"event": "cross-referenced", "created_at": "2026-01-05T10:05:00Z", "source": {"issue": {
+            "number": 22, "title": "PR B", "body": "Closes #11", "html_url": "https://github.com/example/multi/pull/22",
+            "state": "closed", "created_at": "2026-01-05T10:05:00Z", "repository": {"full_name": "example/multi"},
+            "pull_request": {"merged_at": None}}}},
+    ]]))
+elif ep == "repos/example/multi/issues/11":
+    print(json.dumps({"number": 11, "title": "Retry after timeout", "state": "closed", "html_url": "https://github.com/example/multi/issues/11", "created_at": "2026-01-05T09:05:00Z"}))
+elif ep == "repos/example/multi/pulls/21":
+    print(json.dumps({"number": 21, "title": "PR A", "body": "Closes #11", "html_url": "https://github.com/example/multi/pull/21", "state": "closed", "merged": True, "merged_at": "2026-01-05T10:20:00Z", "head": {"sha": sha1}, "merge_commit_sha": msha}))
+elif ep == "repos/example/multi/pulls/22":
+    print(json.dumps({"number": 22, "title": "PR B", "body": "Closes #11", "html_url": "https://github.com/example/multi/pull/22", "state": "closed", "merged": False, "merged_at": None, "head": {"sha": sha2}, "merge_commit_sha": None}))
+elif ep.endswith("/check-runs"):
+    print(json.dumps([{"total_count": 1, "check_runs": [{"name": "test", "status": "completed", "conclusion": "success"}]}]))
+elif ep.endswith("/status"):
+    print(json.dumps([{"state": "success", "statuses": []}]))
+else:
+    sys.stderr.write(f"HTTP 404 Not Found: {ep}\n")
+    sys.exit(1)
+SH
+chmod +x "$FAKE_GH_R1/gh"
+out="$(PATH="$FAKE_GH_R1:$PATH" "$GATE" import-github --repo example/multi --issue 10)"
+assert_json_ok "$out" "13f: import-github multi-PR & 'after' title"
+python3 - "$XDG_STATE_HOME/agent-world/imported/example-multi-10/state.json" "$XDG_STATE_HOME/agent-world/imported/example-multi-10/summary/executive-summary.json" <<'PY' || fail "13f: multi-PR attribution & CI state"
+import json, sys
+st = json.load(open(sys.argv[1]))
+sm = json.load(open(sys.argv[2]))
+assert "issue:11" in st["nodes"], st["nodes"]
+nd = st["nodes"]["issue:11"]
+assert nd["status"] == "merged" and nd["pr"]["number"] == 21 and nd["pr"]["head_sha"] == "1111111111111111111111111111111111111111" and nd["pr"]["merge_sha"] == "3333333333333333333333333333333333333333", nd
+assert sm["merged_prs"][0]["ci"] == "passed", sm["merged_prs"]
+PY
+pass "13: Council R1 regression checks (regex \\Z, lease races/scopes, cross-repo pre-council, multi-PR import)"
 
 printf 'all epic-gate tests passed (%d passed, 0 failed)\n' "$passed"
