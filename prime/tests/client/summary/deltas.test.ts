@@ -58,4 +58,9 @@ test("numbers have separators, a sign for a change, and their unit", () => {
   expect(formatChange(-1270, "ms")).toBe("-1,270 ms");
   expect(formatChange(0, null)).toBe("0");
   expect(formatPercent(-59.346)).toBe("-59.3%");
+  // A small number is not nothing.
+  expect(formatAmount(0.004, "s")).toBe("0.004 s");
+  expect(formatChange(0.001 - 0.004, "s")).toBe("-0.003 s");
+  expect(formatPercent(0.04)).toBe("+0.04%");
+  expect(formatAmount(0, null)).toBe("0");
 });

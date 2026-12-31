@@ -12,10 +12,19 @@ import type { WorldSnapshot } from "../../shared/contracts.ts";
 import { oneAtATime } from "./one-at-a-time.ts";
 import { openStream, type StreamMessage, type StreamStatus } from "./stream.ts";
 
+/** A snapshot goes out of date while nothing new arrives, so it needs the time it was received. */
+export interface ReceivedWorld {
+  snapshot: WorldSnapshot;
+  /** On the clock of this browser. */
+  receivedAt: number;
+}
+
 export interface Live {
   status: Accessor<StreamStatus>;
+  /** When the connection was lost, on the clock of this browser. `undefined` while there is one. */
+  lostAt: Accessor<number | undefined>;
   /** The latest snapshot of the stream, `undefined` until the first one. */
-  world: Accessor<WorldSnapshot | undefined>;
+  world: Accessor<ReceivedWorld | undefined>;
   /** Calls `listener` for every message until the calling component is gone. */
   listen: (listener: (message: StreamMessage) => void) => void;
 }
@@ -25,13 +34,23 @@ const LiveContext = createContext<Live>();
 /** Holds the one stream of the page. Browsers allow only six connections per host over HTTP/1.1. */
 export function LiveProvider(props: ParentProps) {
   const [status, setStatus] = createSignal<StreamStatus>("connecting");
-  const [world, setWorld] = createSignal<WorldSnapshot>();
+  const [world, setWorld] = createSignal<ReceivedWorld>();
+  const [lostAt, setLostAt] = createSignal<number>();
   const listeners = new Set<(message: StreamMessage) => void>();
 
   const close = openStream({
-    onStatus: setStatus,
+    onStatus(next) {
+      setLostAt(next === "reconnecting" ? Date.now() : undefined);
+      setStatus(next);
+    },
     onMessage(message) {
-      if (message.type === "world") setWorld(message.data);
+      if (message.type === "world") {
+        const snapshot = message.data;
+        // The server may send the same snapshot again. It is as old as it was the first time.
+        setWorld((last) =>
+          last?.snapshot.ts === snapshot.ts ? last : { snapshot, receivedAt: Date.now() },
+        );
+      }
       for (const listener of listeners) {
         try {
           listener(message);
@@ -46,6 +65,7 @@ export function LiveProvider(props: ParentProps) {
 
   const live: Live = {
     status,
+    lostAt,
     world,
     listen(listener) {
       listeners.add(listener);

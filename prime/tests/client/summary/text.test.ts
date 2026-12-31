@@ -18,6 +18,15 @@ describe("splitLinks", () => {
     ]);
   });
 
+  test("knows the marks around an address from brackets in it", () => {
+    const url = "https://example.com/Foo_(bar)";
+    expect(splitLinks(`(${url})`)[1]).toEqual({ text: url, href: url });
+    for (const mark of ["`", "**", '"']) {
+      const parts = splitLinks(`${mark}https://example.com/a${mark}.`);
+      expect(parts[1]?.href).toBe("https://example.com/a");
+    }
+  });
+
   test("links nothing but https", () => {
     for (const text of ["http://example.com", "javascript:alert(1)", "data:text/html,x"]) {
       expect(splitLinks(text)).toEqual([{ text }]);

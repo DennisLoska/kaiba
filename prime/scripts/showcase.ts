@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Page } from "@playwright/test";
 import type { SystemSnapshot } from "@pelen/kit/system";
@@ -5,7 +6,8 @@ import type { SystemSnapshot } from "@pelen/kit/system";
 // Takes the pictures of Prime for the README, of nothing but the synthetic epic of the contract.
 // Usage: bun run build:e2e && bun scripts/showcase.ts
 
-const PORT = 22_987;
+/** A free one, so a server that is left over from somewhere cannot answer. */
+const PORT = freePort();
 const URL = `http://127.0.0.1:${PORT}`;
 const EPIC = `${URL}/epics/example-app-42`;
 const TARGET = join(import.meta.dirname, "../../docs/assets");
@@ -13,12 +15,14 @@ const TARGET = join(import.meta.dirname, "../../docs/assets");
 const HAZARD_SEQ = "51";
 const NOW = new Date("2026-01-05T13:35:00.000Z");
 
+const executablePath = [
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  "/usr/bin/chromium",
+].find((path) => path && existsSync(path));
+const browser = await chromium.launch({ executablePath });
 const server = Bun.spawn(["bun", "e2e/fixture-server.ts", String(PORT)], {
   cwd: join(import.meta.dirname, ".."),
   stdout: "ignore",
-});
-const browser = await chromium.launch({
-  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? "/usr/bin/chromium",
 });
 
 try {
@@ -75,12 +79,20 @@ try {
     page.locator("[data-delta]").first().waitFor(),
   );
 } finally {
-  await browser.close();
   server.kill();
+  await Promise.allSettled([server.exited, browser.close()]);
+}
+
+function freePort(): number {
+  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+  const { port } = probe;
+  probe.stop(true);
+  if (port === undefined) throw new Error("There is no free port");
+  return port;
 }
 
 async function ready(): Promise<void> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  for (let attempt = 0; attempt < 50 && server.exitCode === null; attempt += 1) {
     const health = await fetch(`${URL}/api/health`).catch(() => undefined);
     if (health?.ok) return;
     await Bun.sleep(100);

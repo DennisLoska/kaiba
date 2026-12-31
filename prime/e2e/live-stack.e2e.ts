@@ -37,7 +37,7 @@ const test = base.extend<{ stack: Stack }>({
     let server: ChildProcess | undefined;
     try {
       for (const directory of [home, repo, work, drm]) await mkdir(directory);
-      // Only what both programs need, so nothing of this machine gets into the page.
+      // Only what both programs need, so no epic, lease or quota of this machine gets into the page.
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         HOME: home,
@@ -71,15 +71,25 @@ const test = base.extend<{ stack: Stack }>({
       // Closes the streams of the page, which would otherwise complain when the server goes away.
       await page.goto("about:blank");
     } finally {
-      if (server && server.exitCode === null) {
-        const gone = once(server, "exit");
-        server.kill("SIGTERM");
-        await gone;
+      try {
+        if (server) await stop(server);
+      } finally {
+        await rm(root, { recursive: true, force: true });
       }
-      await rm(root, { recursive: true, force: true });
     }
   },
 });
+
+async function stop(server: ChildProcess): Promise<void> {
+  const isRunning = () =>
+    server.pid !== undefined && server.exitCode === null && server.signalCode === null;
+  if (!isRunning()) return;
+  const gone = once(server, "exit");
+  server.kill("SIGTERM");
+  const force = setTimeout(() => server.kill("SIGKILL"), 5_000);
+  await gone;
+  clearTimeout(force);
+}
 
 /** The address that the server prints when it is ready. */
 async function listening(server: ChildProcess): Promise<string> {
@@ -128,8 +138,15 @@ test("the page follows epic-gate from the first event to the summary, without a 
 }, testInfo) => {
   test.setTimeout(60_000);
   const { gate, url, work } = stack;
+  // The server reads the real hardware, which does not belong into a picture.
+  const hardware = [
+    page.getByRole("region", { name: "Host" }),
+    page.getByRole("button", { name: /CPU/ }),
+    page.getByRole("region", { name: "Shared services" }),
+  ];
   const shot = (name: string) =>
     page.screenshot({
+      mask: hardware,
       path: `.verify/screenshots/live-${name}-${testInfo.project.name}.png`,
       animations: "disabled",
     });
@@ -150,12 +167,16 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await expect(card).toContainText(TITLE);
     await expect(card).toContainText("Active");
     await expect(card).toContainText("1 / 3 nodes done");
+    // News must not take the focus away.
+    const filter = page.getByRole("button", { name: /^Active/ });
+    await filter.focus();
     await gate(
       ...["event", "emit", "--epic", EPIC, "--kind", "child.launched", "--actor", "coordinator"],
       ...["--target", "child:78", "--node", "issue:78", "--status", "running"],
       ...["--summary", "Child 78 launched"],
     );
     await expect(card).toContainText("1 running");
+    await expect(filter).toBeFocused();
   });
 
   await test.step("a lease is held, and then released", async () => {
@@ -242,6 +263,19 @@ test("the page follows epic-gate from the first event to the summary, without a 
     }
     await expectNoOverflow(page);
     await shot("summary");
+
+    // An event that leaves the summary alone keeps every element, and with it the focus.
+    const picture = main.getByRole("button", { name: "Enlarge: The new sync icon" });
+    await picture.focus();
+    const answer = page.waitForResponse(`**/api/epics/${EPIC}/summary`);
+    await gate(
+      ...["event", "emit", "--epic", EPIC, "--kind", "note", "--actor", "user"],
+      ...["--summary", "Well done"],
+    );
+    await (await answer).finished();
+    // Long enough for the page to show the answer.
+    await page.waitForTimeout(200);
+    await expect(picture).toBeFocused();
   });
 
   await navLink(page, "Dashboard").click();

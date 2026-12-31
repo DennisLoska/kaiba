@@ -117,9 +117,25 @@ test("an imported epic shows what GitHub did not know", async ({ page }, testInf
   ]) {
     await expect(section(page, name)).toContainText("Not recorded");
   }
-  await expect(section(page, "Merged pull requests")).not.toContainText("Not recorded");
+  // An import does not look for a backlog, so an empty one says nothing about it.
+  const prs = section(page, "Merged pull requests");
+  await expect(prs.getByText("Not recorded").filter({ visible: true })).toHaveCount(2);
+  await expect(prs.getByText("Nothing")).toHaveCount(0);
   await expectNoOverflow(page);
   await shot(page, testInfo, "summary-imported");
+});
+
+test("a summary before the end of the epic says what is not known yet", async ({ page }) => {
+  await patchJson<EpicDetail>(page, API, ({ state: { epic, ...state }, ...body }) => {
+    const { closed_at: _, ...open } = epic;
+    return { ...body, state: { ...state, epic: { ...open, status: "active" } } };
+  });
+  await patchSummary(page, {
+    health: [{ service: "api", url: null, status: "ok", checked_at: null }],
+  });
+  await page.goto(PATH);
+  await expect(page.locator(".summary-hero")).toContainText("Not closed yet");
+  await expect(section(page, "Live health checks")).toContainText(/api.*Time not recorded.*OK/s);
 });
 
 test("an address that is not safe never becomes a link", async ({ page }) => {

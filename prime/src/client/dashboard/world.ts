@@ -2,8 +2,10 @@ import {
   LEASE_CLASSES,
   type LeaseClass,
   type WorldLease,
+  type WorldQuota,
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
+import type { ReceivedWorld } from "../lib/live.tsx";
 
 export const CLASS_LABELS: Record<LeaseClass, string> = {
   emulators: "Android emulators",
@@ -29,7 +31,7 @@ export interface LeaseClock {
   share: number;
 }
 
-/** `now` is the time of the server, see `createServerClock`. */
+/** `now` is the time of the server, see `serverTime`. */
 export function leaseClock(lease: WorldLease, now: number): LeaseClock {
   const end = Date.parse(lease.expires_at);
   const remainingMs = Math.max(0, end - now);
@@ -73,11 +75,23 @@ export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
   });
 }
 
-/** The newest of the two, as the stream and the REST answer can arrive in any order. */
+/** An exhausted pool is back from `retry_after` on, before the server says so. */
+export const hasRecovered = (pool: WorldQuota, now: number) =>
+  pool.state === "recovered" || Date.parse(pool.retry_after) <= now;
+
+/**
+ * The newest of the two, as the stream and the REST answer can arrive in any order. The same snapshot
+ * counts from the first time it arrived.
+ */
 export function latestWorld(
-  a: WorldSnapshot | undefined,
-  b: WorldSnapshot | undefined,
-): WorldSnapshot | undefined {
+  a: ReceivedWorld | undefined,
+  b: ReceivedWorld | undefined,
+): ReceivedWorld | undefined {
   if (!a || !b) return a ?? b;
-  return a.ts >= b.ts ? a : b;
+  if (a.snapshot.ts === b.snapshot.ts) return a.receivedAt <= b.receivedAt ? a : b;
+  return a.snapshot.ts > b.snapshot.ts ? a : b;
 }
+
+/** The time of the server, so a browser with a wrong clock still counts a lease down correctly. */
+export const serverTime = ({ snapshot, receivedAt }: ReceivedWorld, now: number) =>
+  Date.parse(snapshot.ts) + Math.max(0, now - receivedAt);

@@ -51,6 +51,19 @@ test("a lease counts down on the clock of the server", async ({ page }) => {
   await expect(page.locator("[data-lease][data-stale]")).toHaveCount(1);
 });
 
+test("a lease keeps its time while another view is open", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/");
+  const lease = page.locator('[data-lease="heavy-tmp-db"]');
+  await expect(lease.locator("time")).toHaveText(/^(17m 00s|16m \d\ds)$/);
+  await page.getByRole("link", { name: "Canvas of example-app-42" }).click();
+  await expect(page.locator('[data-node="issue:43"]')).toBeVisible();
+  await page.clock.fastForward("20:00");
+  await page.goBack();
+  // The server only ever sends its first snapshot again, which is 20 minutes old by now.
+  await expect(lease).toContainText("Stale");
+});
+
 test("the links of a card and of a lease lead to the epic", async ({ page }) => {
   await page.goto("/");
   for (const view of ["Canvas", "Sequence", "Summary"]) {
@@ -194,6 +207,24 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
   await shot(page, testInfo, "dashboard-unknown");
 });
 
+test("an old reading of the host says from when it is", async ({ page, request }, testInfo) => {
+  const reading = await (await request.get("/api/system")).text();
+  let connections = 0;
+  await page.route("**/api/system/stream", async (route) => {
+    connections += 1;
+    // One reading, and then nothing any more.
+    if (connections > 1) return;
+    const body = `event: snapshot\ndata: ${reading}\n\n`;
+    await route.fulfill({ contentType: "text/event-stream", body });
+  });
+  await page.goto("/");
+  // At the strip on top and at the cards.
+  await expect(page.getByText(/^Last reading at \d\d:\d\d:\d\d$/)).toHaveCount(2);
+  await expect(host(page).getByText("37.0%")).toBeVisible();
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "dashboard-old-reading");
+});
+
 test("a lease of an epic that Prime does not know has no link", async ({ page }) => {
   await muteStream(page);
   await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
@@ -273,6 +304,13 @@ test.describe("without the server", () => {
     await expect(world(page)).toContainText(/As of \d\d:\d\d:\d\d/);
     await expect(page.getByText("Host readings are unavailable")).toBeVisible();
     await shot(page, testInfo, "dashboard-lost");
+    // Another view tells the same time, however long the visitor waited.
+    const since = await banner.textContent();
+    await page.waitForTimeout(1_100);
+    await page.getByRole("link", { name: "Summary of example-app-42" }).click();
+    await expect(page.locator(".summary-hero")).toBeVisible();
+    await expect(banner).toHaveText(since ?? "");
+    await page.goBack();
     down = false;
     await expect(banner).toHaveCount(0, { timeout: 15_000 });
     await expect(host(page).getByText("37.0%")).toBeVisible({ timeout: 15_000 });

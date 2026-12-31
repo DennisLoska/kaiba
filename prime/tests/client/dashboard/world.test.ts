@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   capacityGauges,
+  hasRecovered,
   latestWorld,
   leaseClock,
   leaseKey,
+  serverTime,
 } from "../../../src/client/dashboard/world.ts";
 import type { WorldLease, WorldSnapshot } from "../../../src/shared/contracts.ts";
 import { FIXTURES, readJson } from "../../fixtures.ts";
@@ -72,10 +74,36 @@ describe("capacity", () => {
   }
 });
 
-test("the newer snapshot wins, whichever arrives first", () => {
-  const later = { ...world, ts: "2026-01-05T11:15:01.000Z" };
-  expect(latestWorld(world, later)).toBe(later);
-  expect(latestWorld(later, world)).toBe(later);
-  expect(latestWorld(undefined, world)).toBe(world);
-  expect(latestWorld(undefined, undefined)).toBeUndefined();
+test("an exhausted pool is back on time, before the server says so", () => {
+  const [exhausted, recovered] = world.quota;
+  if (!exhausted || !recovered) throw new Error("The fixture has two pools");
+  const back = Date.parse(exhausted.retry_after);
+  expect(hasRecovered(exhausted, back - 1)).toBe(false);
+  expect(hasRecovered(exhausted, back)).toBe(true);
+  expect(hasRecovered(recovered, 0)).toBe(true);
+});
+
+describe("the received world", () => {
+  const first = { snapshot: world, receivedAt: 1_000 };
+  const later = { snapshot: { ...world, ts: "2026-01-05T11:15:01.000Z" }, receivedAt: 500 };
+
+  test("is the newer snapshot, whichever arrives first", () => {
+    expect(latestWorld(first, later)).toBe(later);
+    expect(latestWorld(later, first)).toBe(later);
+    expect(latestWorld(undefined, first)).toBe(first);
+    expect(latestWorld(undefined, undefined)).toBeUndefined();
+  });
+
+  test("does not become younger when the same snapshot arrives again", () => {
+    const again = { ...first, receivedAt: 60_000 };
+    expect(latestWorld(first, again)).toBe(first);
+    expect(latestWorld(again, first)).toBe(first);
+  });
+
+  test("tells the time of the server from the moment it arrived", () => {
+    expect(serverTime(first, 1_000)).toBe(now);
+    expect(serverTime(first, 21_000)).toBe(now + 20_000);
+    // The clock of the page ticks once per second, so it can be behind.
+    expect(serverTime(first, 400)).toBe(now);
+  });
 });

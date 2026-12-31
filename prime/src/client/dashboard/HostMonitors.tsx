@@ -31,10 +31,32 @@ export function createHostTelemetry(): HostTelemetry {
     client: hostClient({ onStatus: setStatus }),
     paused: document.hidden,
   });
-  const follow = () => telemetry.setPaused(document.hidden);
+  const follow = () => {
+    // Until the next reading arrives, the last one is as old as the pause.
+    setStatus("connecting");
+    telemetry.setPaused(document.hidden);
+  };
   document.addEventListener("visibilitychange", follow);
   onCleanup(() => document.removeEventListener("visibilitychange", follow));
   return { telemetry, status };
+}
+
+/** Marks a reading that is not from now. */
+function LastReading(props: { host: HostTelemetry }) {
+  const old = () => (props.host.status() === "live" ? undefined : props.host.telemetry.snapshot());
+  return (
+    <Show when={old()}>
+      {(last) => (
+        <Pill
+          look={{
+            icon: Unplug,
+            tint: TINTS.warn,
+            label: `Last reading at ${formatClock(new Date(last().timestamp).toISOString())}`,
+          }}
+        />
+      )}
+    </Show>
+  );
 }
 
 /** The readings in one line. A click leads to the details. */
@@ -42,16 +64,19 @@ export function HostStrip(props: { host: HostTelemetry }) {
   const available = () => props.host.telemetry.snapshot() || props.host.status() === "connecting";
   return (
     <Show when={available()}>
-      <SystemStatusStrip
-        telemetry={props.host.telemetry}
-        class="press max-md:min-h-11"
-        onClick={() => {
-          const target = document.getElementById(HOST_ID);
-          const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          target?.scrollIntoView({ behavior: calm ? "auto" : "smooth" });
-          target?.focus({ preventScroll: true });
-        }}
-      />
+      <div class="flex flex-wrap items-center gap-2">
+        <SystemStatusStrip
+          telemetry={props.host.telemetry}
+          class="press w-auto flex-1 max-md:min-h-11 max-md:basis-full"
+          onClick={() => {
+            const target = document.getElementById(HOST_ID);
+            const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            target?.scrollIntoView({ behavior: calm ? "auto" : "smooth" });
+            target?.focus({ preventScroll: true });
+          }}
+        />
+        <LastReading host={props.host} />
+      </div>
     </Show>
   );
 }
@@ -70,17 +95,7 @@ export function HostMonitors(props: { host: HostTelemetry; class?: string }) {
         <h2 id="host-title" class="text-base font-semibold tracking-tight">
           Host
         </h2>
-        <Show when={lost() && reading()}>
-          {(last) => (
-            <Pill
-              look={{
-                icon: Unplug,
-                tint: TINTS.warn,
-                label: `Last reading at ${formatClock(new Date(last().timestamp).toISOString())}`,
-              }}
-            />
-          )}
-        </Show>
+        <LastReading host={props.host} />
       </div>
       <Show
         when={reading() || !lost()}

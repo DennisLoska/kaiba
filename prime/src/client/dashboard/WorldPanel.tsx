@@ -23,10 +23,18 @@ import { api } from "../lib/api.ts";
 import { createLiveQuery, useLive } from "../lib/live.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { epicPath } from "../lib/route.ts";
-import { createServerClock } from "./clock.ts";
 import { POSTGRES_LOOKS, QUOTA_LOOKS } from "./looks.ts";
 import { formatCountdown } from "./time.ts";
-import { CLASS_LABELS, capacityGauges, type Gauge, latestWorld, leaseClock, leaseKey } from "./world.ts";
+import {
+  CLASS_LABELS,
+  capacityGauges,
+  type Gauge,
+  hasRecovered,
+  latestWorld,
+  leaseClock,
+  leaseKey,
+  serverTime,
+} from "./world.ts";
 
 /** What the host has to share right now, and who holds it. */
 export function WorldPanel(props: {
@@ -37,9 +45,16 @@ export function WorldPanel(props: {
 }) {
   const live = useLive();
   // The stream sends the world, too. REST answers also while the stream is down.
-  const loaded = createLiveQuery(api.world, () => false);
-  const world = createMemo(() => latestWorld(live.world(), loaded.data()));
-  const serverNow = createServerClock(world, props.now);
+  const loaded = createLiveQuery(
+    async () => ({ snapshot: await api.world(), receivedAt: Date.now() }),
+    () => false,
+  );
+  const received = createMemo(() => latestWorld(live.world(), loaded.data()));
+  const world = () => received()?.snapshot;
+  const serverNow = () => {
+    const latest = received();
+    return latest ? serverTime(latest, props.now()) : props.now();
+  };
 
   return (
     <section
@@ -332,13 +347,13 @@ function Quota(props: { quota: readonly WorldQuota[]; now: number }) {
                     {pool().pool}{" "}
                     <span class="text-xs font-normal text-muted-foreground">{pool().provider}</span>
                   </p>
-                  <Pill look={QUOTA_LOOKS[pool().state]} />
+                  <Pill look={QUOTA_LOOKS[hasRecovered(pool(), props.now) ? "recovered" : "exhausted"]} />
                 </div>
                 <p class="mt-1 text-xs text-muted-foreground">
                   <time dateTime={pool().retry_after} title={pool().retry_after}>
-                    {pool().state === "exhausted"
-                      ? `Back in ${formatCountdown(Date.parse(pool().retry_after) - props.now)}`
-                      : `Back since ${formatDay(pool().retry_after)}, ${formatClock(pool().retry_after)}`}
+                    {hasRecovered(pool(), props.now)
+                      ? `Back since ${formatDay(pool().retry_after)}, ${formatClock(pool().retry_after)}`
+                      : `Back in ${formatCountdown(Date.parse(pool().retry_after) - props.now)}`}
                   </time>
                   <Show when={pool().note}>{(note) => <span> · {note()}</span>}</Show>
                 </p>

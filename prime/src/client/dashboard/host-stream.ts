@@ -4,6 +4,7 @@ import {
   sseSystemTelemetryClient,
   systemEndpoints,
 } from "@pelen/kit/system";
+import { sleep } from "../lib/stream.ts";
 
 export type HostStatus = "connecting" | "live" | "lost";
 
@@ -23,17 +24,17 @@ export function hostClient(options: HostStreamOptions): SystemTelemetryClient {
   const { onStatus, retryMs = 1_000, silenceMs = 20_000 } = options;
   const client = options.client ?? sseSystemTelemetryClient(stream, { snapshotEndpoint: snapshot });
 
-  async function* follow(signal?: AbortSignal): AsyncGenerator<SystemSnapshot> {
+  async function* follow(signal = new AbortController().signal): AsyncGenerator<SystemSnapshot> {
     let delay = retryMs;
-    while (!signal?.aborted) {
+    while (!signal.aborted) {
+      const start = Date.now();
       const connection = new AbortController();
-      const either = signal ? AbortSignal.any([signal, connection.signal]) : connection.signal;
+      const either = AbortSignal.any([signal, connection.signal]);
       let timer = setTimeout(() => connection.abort(), silenceMs);
       try {
         for await (const reading of client.stream?.(either) ?? []) {
           clearTimeout(timer);
           timer = setTimeout(() => connection.abort(), silenceMs);
-          delay = retryMs;
           onStatus("live");
           yield withOwnGpuIndexes(reading);
         }
@@ -43,14 +44,19 @@ export function hostClient(options: HostStreamOptions): SystemTelemetryClient {
         clearTimeout(timer);
         connection.abort();
       }
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       onStatus("lost");
+      // Only a connection that lasted proves that the server is well.
+      if (Date.now() - start > retryMs * 10) delay = retryMs;
       await sleep(delay, signal);
       delay = Math.min(delay * 2, retryMs * 30);
     }
   }
 
-  return { snapshot: (signal) => client.snapshot(signal), stream: follow };
+  return {
+    snapshot: async (signal) => withOwnGpuIndexes(await client.snapshot(signal)),
+    stream: follow,
+  };
 }
 
 /**
@@ -59,16 +65,4 @@ export function hostClient(options: HostStreamOptions): SystemTelemetryClient {
  */
 export function withOwnGpuIndexes(reading: SystemSnapshot): SystemSnapshot {
   return { ...reading, gpus: reading.gpus.map((gpu, index) => ({ ...gpu, index })) };
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done);
-  });
 }

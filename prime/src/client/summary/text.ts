@@ -10,9 +10,8 @@ export interface TextPart {
 export function splitLinks(text: string): TextPart[] {
   const parts: TextPart[] = [];
   let end = 0;
-  for (const match of text.matchAll(/\bhttps:\/\/[^\s<>"]+/gi)) {
-    // The dot at the end of a sentence, or a closing bracket around it, is not part of the address.
-    const url = match[0].replace(/[).,;:!?\]}']+$/, "");
+  for (const match of text.matchAll(/\bhttps:\/\/[^\s<>"`]+/gi)) {
+    const url = withoutPunctuation(match[0]);
     if (!safeHref(url)) continue;
     if (match.index > end) parts.push({ text: text.slice(end, match.index) });
     parts.push({ text: url, href: url });
@@ -20,6 +19,14 @@ export function splitLinks(text: string): TextPart[] {
   }
   if (end < text.length || parts.length === 0) parts.push({ text: text.slice(end) });
   return parts;
+}
+
+/** The dot at the end of a sentence, or a mark around the address, is not part of it. */
+function withoutPunctuation(url: string): string {
+  const count = (mark: string) => url.split(mark).length;
+  // An address may have brackets of its own, like `/Foo_(bar)`.
+  const isExtra = url.endsWith(")") ? count(")") > count("(") : /[.,;:!?\]}'*_]$/.test(url);
+  return isExtra ? withoutPunctuation(url.slice(0, -1)) : url;
 }
 
 export type ShowcaseFilter = "all" | "light" | "dark";

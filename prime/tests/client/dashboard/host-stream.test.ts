@@ -73,3 +73,32 @@ test("two GPUs with the same index get their own", () => {
   ]);
   expect(gpus[1]?.index).toBe(0);
 });
+
+test("stops at once when it is aborted while it waits for the next attempt", async () => {
+  const stop = new AbortController();
+  let opened = 0;
+  const client = hostClient({
+    // Aborts before the wait has begun, like a tab that is hidden in this moment.
+    onStatus: (status) => status === "lost" && stop.abort(),
+    retryMs: 60_000,
+    client: {
+      snapshot: async () => reading(0),
+      stream: async function* () {
+        opened += 1;
+        yield reading(opened);
+      },
+    },
+  });
+  const seen: number[] = [];
+  for await (const { timestamp } of client.stream?.(stop.signal) ?? []) seen.push(timestamp);
+  expect(seen).toEqual([1]);
+});
+
+test("a single reading gives its GPUs their own indexes, too", async () => {
+  const gpus = [{ index: 0 }, { index: 0 }] as SystemSnapshot["gpus"];
+  const client = hostClient({
+    onStatus: () => {},
+    client: { snapshot: async () => ({ ...reading(1), gpus }) },
+  });
+  expect((await client.snapshot()).gpus.map(({ index }) => index)).toEqual([0, 1]);
+});

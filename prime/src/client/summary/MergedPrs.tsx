@@ -1,6 +1,6 @@
 import { DataTable, type DataTableColumn } from "@pelen/kit/ui";
 import { For, type JSX, Show } from "solid-js";
-import type { SummaryPr } from "../../shared/contracts.ts";
+import type { Provenance, SummaryPr } from "../../shared/contracts.ts";
 import { ExternalLink } from "../inspector/ExternalLink.tsx";
 import { shortSha } from "../inspector/format.ts";
 import { Pill } from "../inspector/looks.tsx";
@@ -10,7 +10,7 @@ import { splitLinks } from "./text.ts";
 
 const Unknown = () => <span class="text-muted-foreground">Not recorded</span>;
 
-const COLUMNS: DataTableColumn<SummaryPr>[] = [
+const columns = (imported: boolean): DataTableColumn<SummaryPr>[] => [
   {
     key: "pr",
     header: "Pull request",
@@ -58,7 +58,8 @@ const COLUMNS: DataTableColumn<SummaryPr>[] = [
     cell: (pr) => (
       <Show
         when={pr.backlog.length > 0}
-        fallback={<span class="text-muted-foreground">Nothing</span>}
+        // An import does not look for a backlog, so an empty one says nothing about it.
+        fallback={imported ? <Unknown /> : <span class="text-muted-foreground">Nothing</span>}
       >
         <ul class="space-y-1">
           <For each={pr.backlog}>
@@ -104,13 +105,13 @@ export function Linked(props: { text: string }) {
   );
 }
 
-export function MergedPrs(props: { prs: readonly SummaryPr[] }) {
+export function MergedPrs(props: { prs: readonly SummaryPr[]; provenance: Provenance }) {
   return (
     <Section title="Merged pull requests" empty={props.prs.length === 0}>
       <DataTable
         responsive="stack"
         rows={props.prs}
-        columns={COLUMNS}
+        columns={columns(props.provenance === "imported-github")}
         getRowId={({ repo, number }) => `${repo}#${number}`}
       />
     </Section>

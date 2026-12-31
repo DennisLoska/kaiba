@@ -48,11 +48,14 @@ interface Page {
 }
 
 /** Asks for the summary only when there is one, so an epic in progress causes no failed request. */
-async function loadPage(epicId: string): Promise<Page> {
+async function loadPage(epicId: string, last: ExecutiveSummary | undefined): Promise<Page> {
   const detail = await api.epic(epicId);
   if (!detail.has_summary) return { detail, summary: undefined };
   try {
-    return { detail, summary: await api.summary(epicId) };
+    const summary = await api.summary(epicId);
+    // Most events do not touch the summary. The same object keeps every element of the page.
+    const same = JSON.stringify(summary) === JSON.stringify(last);
+    return { detail, summary: same ? last : summary };
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return { detail, summary: undefined };
     throw error;
@@ -60,7 +63,12 @@ async function loadPage(epicId: string): Promise<Page> {
 }
 
 export default function SummaryView(props: { epicId: string }) {
-  const page = createLiveQuery(() => loadPage(props.epicId), aboutEpic(props.epicId));
+  let last: ExecutiveSummary | undefined;
+  const page = createLiveQuery(async () => {
+    const next = await loadPage(props.epicId, last);
+    last = next.summary;
+    return next;
+  }, aboutEpic(props.epicId));
   return (
     <div class="mx-auto w-full max-w-6xl space-y-8 px-4 py-6 md:px-6">
       <ConnectionBanner />
@@ -153,7 +161,7 @@ function Summary(props: { summary: ExecutiveSummary; epic: EpicState["epic"] }) 
         </ul>
       </Section>
       <Deltas deltas={props.summary.deltas} />
-      <MergedPrs prs={props.summary.merged_prs} />
+      <MergedPrs prs={props.summary.merged_prs} provenance={props.summary.provenance} />
       <Showcase summary={props.summary} />
       <div class="grid items-start gap-8 lg:grid-cols-2">
         <Section title="Breakthroughs" empty={props.summary.breakthroughs.length === 0}>
@@ -205,6 +213,7 @@ function Summary(props: { summary: ExecutiveSummary; epic: EpicState["epic"] }) 
 function Hero(props: { summary: ExecutiveSummary; epic: EpicState["epic"] }) {
   // A summary that was published before the epic closed cannot know when that happened.
   const closedAt = () => props.summary.closed_at ?? props.epic.closed_at;
+  const isOver = () => props.epic.status === "closed" || props.epic.status === "failed";
   const finalSha = () => props.summary.final_sha ?? props.epic.final_sha;
   const safetyTag = () => props.summary.safety_tag ?? props.epic.safety_tag;
   return (
@@ -243,7 +252,7 @@ function Hero(props: { summary: ExecutiveSummary; epic: EpicState["epic"] }) {
           </Show>
         </Fact>
         <Fact icon={CalendarCheck} label="Closed">
-          <Show when={closedAt()} fallback="Not recorded">
+          <Show when={closedAt()} fallback={isOver() ? "Not recorded" : "Not closed yet"}>
             {(ts) => (
               <time dateTime={ts()} title={ts()}>
                 {formatDay(ts())}, {formatClock(ts())}
@@ -298,7 +307,10 @@ function Health(props: { check: SummaryHealth }) {
           {props.check.service}
         </ExternalLink>
         <p class="text-xs text-muted-foreground">
-          <Show when={props.check.checked_at} fallback="Not checked">
+          <Show
+            when={props.check.checked_at}
+            fallback={props.check.status === "unknown" ? "Not checked" : "Time not recorded"}
+          >
             {(ts) => (
               <time dateTime={ts()} title={ts()}>
                 Checked {formatDay(ts())}, {formatClock(ts())}

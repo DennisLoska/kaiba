@@ -43,15 +43,22 @@ export function compareDelta({ before, after, better }: SummaryDelta): DeltaView
   };
 }
 
+const SMALL = { maximumSignificantDigits: 2 } as const;
 const plain = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const signed = new Intl.NumberFormat("en", { maximumFractionDigits: 2, signDisplay: "exceptZero" });
 const share = new Intl.NumberFormat("en", { maximumFractionDigits: 1, signDisplay: "exceptZero" });
+const plainSmall = new Intl.NumberFormat("en", SMALL);
+const signedSmall = new Intl.NumberFormat("en", { ...SMALL, signDisplay: "exceptZero" });
+
+/** A small number keeps its first digits. A fixed number of decimals would turn 0.001 into 0. */
+const format = (value: number, usual: Intl.NumberFormat, small: Intl.NumberFormat) =>
+  (Math.abs(value) < 0.1 ? small : usual).format(value);
 
 const withUnit = (text: string, unit: string | null) =>
   unit === null ? text : unit === "%" ? `${text}%` : `${text} ${unit}`;
 
 export const formatAmount = (value: number, unit: string | null) =>
-  withUnit(plain.format(value), unit);
+  withUnit(format(value, plain, plainSmall), unit);
 export const formatChange = (value: number, unit: string | null) =>
-  withUnit(signed.format(value), unit);
-export const formatPercent = (percent: number) => `${share.format(percent)}%`;
+  withUnit(format(value, signed, signedSmall), unit);
+export const formatPercent = (percent: number) => `${format(percent, share, signedSmall)}%`;
