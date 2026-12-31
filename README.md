@@ -1,8 +1,18 @@
-<p align="left">
-  <img src="docs/assets/logo.svg" alt="Cybernetic SDLC Harness logo" width="64" height="64">
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Cybernetic SDLC Harness logo" width="96" height="96">
 </p>
 
-# Cybernetic SDLC Harness
+<h1 align="center">Cybernetic SDLC Harness</h1>
+
+<p align="center">
+  <strong>From one request to a tested, reviewed pull request, or a whole epic of them.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/bash-3.2%2B-4EAA25" alt="Bash 3.2 or newer"></a>
+  <a href="contracts/epic/v1/README.md"><img src="https://img.shields.io/badge/epic%20contract-v1-8A63D2" alt="Epic contract: v1"></a>
+</p>
 
 `oneshot` turns a request in your coding agent into a tested, reviewed pull request. By default, you approve the design, approve the implementation plan, and decide whether to merge. Between those decisions, the agent delegates the work and tracks each fix through verification.
 
@@ -55,7 +65,24 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 
 - **`tiny`:** 1-2 file non-critical tweaks (config edits, icon/asset copies, typo fixes, trivial renames). Fast-tracks on a feature branch through `patch` or direct implementation, verification, PR/CI, and land, skipping full spec/plan/council ceremony. Critical risk surfaces never fast-track as `tiny`, and growing scope upgrades monotonically to `single-pr`.
 - **`single-pr`:** cohesive features, bugfixes, or refactors landing in one PR through Phases 1-7 with Risk Tiers.
-- **`epic`:** multi-surface or multi-PR work entering **Epic Mode**. The main thread acts as coordinator, decomposes work into non-overlapping child workstreams, optionally tracks parent/child tickets via the configured issue tracker, launches isolated worktree child threads sized individually (lightweight direct execution for tiny/scoped children, full `oneshot` only for complex or `T3` children), serializes merges to the default branch one PR at a time in dependency order, and runs final integrated verification before closing the epic.
+- **`epic`:** multi-surface or multi-PR work entering **Epic Mode**. The main thread acts as coordinator, decomposes work into non-overlapping child workstreams, optionally tracks parent/child tickets via the configured issue tracker, launches isolated worktree child threads sized individually (lightweight direct execution for tiny/scoped children, full `oneshot` only for complex or `T3` children), serializes merges to the default branch one PR at a time in dependency order, and runs final integrated verification before closing the epic. `oneshot` hands this work to `epic-orchestrate`, and falls back to a short built-in procedure when that skill is not installed.
+
+## Epics
+
+| Part | What it does |
+| --- | --- |
+| [`epic-orchestrate`](skills/epic-orchestrate/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
+| [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
+| `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages leases on shared resources |
+| Prime | A read-only web app, in development in [`prime/`](prime/), that shows epics from those files: an interactive graph, a replayable sequence, and the executive summary |
+
+Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
+
+> Use `epic-orchestrate` to move the example app to offline-first storage. Merge when green, do not deploy.
+
+> Babysit my open PRs until they are merged.
+
+The files, commands and API are specified in the [epic contract](contracts/epic/v1/README.md).
 
 ## Risk Tiers
 
@@ -87,7 +114,7 @@ Rerun oneshot in the same worktree to resume. The selected tier and escalation h
 
 ## Standalone skills and seats
 
-`oneshot` runs the full end-to-end pipeline when explicitly invoked, while every individual skill (`shape`, `plan`, `codebase-design`, `domain-modeling`, `dispatch`, `tdd`, `debug`, `verify`, `council`, `make-ci-green`, `land`) and worker seat (`scout`, `tester`, `patch`, `implementer`, `implementer-deep`) also works standalone across T3 Code, Claude Code, Codex, Antigravity, and OpenCode without requiring `oneshot-state.md` or pipeline boilerplate.
+`oneshot` runs the full end-to-end pipeline when explicitly invoked, while every individual skill (`shape`, `plan`, `codebase-design`, `domain-modeling`, `dispatch`, `tdd`, `debug`, `verify`, `council`, `make-ci-green`, `land`, `epic-orchestrate`, `babysit`) and worker seat (`scout`, `tester`, `patch`, `implementer`, `implementer-deep`) also works standalone across T3 Code, Claude Code, Codex, Antigravity, and OpenCode without requiring `oneshot-state.md` or pipeline boilerplate.
 
 ## Project backlog
 
@@ -103,6 +130,7 @@ Backlog tracker (`--pm`) in `auto` mode tries GitHub via an authenticated `gh`, 
 
 - [Harness contracts](AGENTS.md)
 - [`oneshot` workflow](skills/oneshot/SKILL.md)
+- [Epic contract v1](contracts/epic/v1/README.md)
 
 ## License
 
