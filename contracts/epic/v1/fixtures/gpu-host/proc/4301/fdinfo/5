@@ -1,0 +1,5 @@
+drm-driver:	amdgpu
+drm-client-id:	72
+drm-pdev:	0000:02:00.0
+drm-memory-vram:	64 MiB
+drm-memory-gtt:	458752 KiB

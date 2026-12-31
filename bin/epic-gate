@@ -8,9 +8,11 @@ emu-pool, or quota-ledger.tsv. Every command prints exactly one JSON object to s
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import datetime as dt
 import fcntl
+import fractions
 import hashlib
 import json
 import math
@@ -102,11 +104,21 @@ EVENT_KINDS = frozenset(
 LEASE_CLASSES: dict[str, tuple[bool, int]] = {
     "emulators": (False, 3),
     "heavy-tmp-db": (False, 2),
-    "gpu-lmstudio": (False, 1),
-    "gpu-nvidia": (False, 1),
     "repo-release": (True, 1),
     "repo-migration": (True, 1),
 }
+
+CLAIM_TYPES = ("use", "change")
+CLAIM_STATES = ("pending", "held")
+CHANGE_REASONS = ("no-room", "reconfigure", "wedged")
+GPU_TTL_MAX_MIN = 60
+
+MIB = 1024 * 1024
+SIZE_UNITS = {"MiB": MIB, "GiB": 1024 * MIB}
+DRM_UNITS = {"": 1, "KiB": 1024, **SIZE_UNITS}
+WORKLOAD_STEP = 256 * MIB  # smaller workloads are not listed, and sizes sort in these steps
+NVIDIA_VENDOR = "0x10de"
+NVIDIA_SMI_TIMEOUT_S = 5.0
 
 MIME_BY_EXT: dict[str, str] = {
     "png": "image/png",
@@ -127,6 +139,12 @@ TIME_RE = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\Z")
 UUID_RE = re.compile(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+GPU_ID_RE = re.compile(r"\A([0-9a-f]{4,8}):([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])\Z")
+SIZE_RE = re.compile(r"\A(?:([0-9]{1,18})|([0-9]{1,9}(?:\.[0-9]{1,9})?)(MiB|GiB))\Z")
+DRM_MEMORY_RE = re.compile(
+    r"^drm-(resident|memory)-((?:vram|local)[0-9]*|gtt):[ \t]*([0-9]+)(?: (KiB|MiB|GiB))?[ \t]*$",
+    re.MULTILINE,
+)
 
 IMPORT_UUID_NAMESPACE = uuid.UUID("7f3b9a10-2e44-5c81-9b30-1a6d8e4c2b0f")
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -369,6 +387,10 @@ def registry_dir() -> str:
 
 def leases_root() -> str:
     return os.path.join(agent_world_root(), "leases")
+
+
+def gpu_claims_root() -> str:
+    return os.path.join(agent_world_root(), "gpu")
 
 
 def tmp_root_dir() -> str:
@@ -786,18 +808,64 @@ def summary_rule() -> Rule:
     })
 
 
+OWNER = pred("expected 1..100 characters", lambda v: is_text(v) and 1 <= len(v) <= 100)
+
 LEASE_RULE = rec({
     "v": V1,
     "class": one_of(*LEASE_CLASSES),
     "scope": nullable(REPO),
     "slot": NONNEG_INT,
-    "owner": pred("expected 1..100 characters", lambda v: is_text(v) and 1 <= len(v) <= 100),
+    "owner": OWNER,
     "epic_id": nullable(EPIC_ID),
     "pid": nullable(POS_INT),
     "acquired_at": TIME,
     "renewed_at": TIME,
     "expires_at": TIME,
 })
+
+
+# A lease of a class that this version does not know. Only what reaping it needs is checked.
+UNKNOWN_LEASE_RULE = rec({
+    "class": pred("expected an unknown class", lambda v: is_text(v) and v not in LEASE_CLASSES),
+    "epic_id": opt(nullable(EPIC_ID)),
+    "expires_at": TIME,
+})
+
+
+def gpu_claim_rule(claim_type: str, own_fields: dict[str, Rule]) -> Rule:
+    return rec({
+        "v": V1,
+        "type": one_of(claim_type),
+        "pool": pred("expected PCI address", lambda v: is_text(v) and gpu_id(v) == v),
+        "target": pred("expected a workload name", lambda v: is_text(v) and is_workload_name(v)),
+        "owner": OWNER,
+        "epic_id": nullable(EPIC_ID),
+        **own_fields,
+        "acquired_at": TIME,
+        "renewed_at": TIME,
+        "expires_at": TIME,
+    })
+
+
+GPU_CLAIM_RULES = {
+    "use": gpu_claim_rule("use", {
+        "need_bytes": nullable(NONNEG_INT),
+        "measured_bytes": nullable(NONNEG_INT),
+    }),
+    "change": gpu_claim_rule("change", {
+        "state": one_of(*CLAIM_STATES),
+        "reason": one_of(*CHANGE_REASONS),
+        "note": TEXT,
+    }),
+}
+
+
+def passes(rule: Rule, value: Any) -> bool:
+    try:
+        rule.check(value, "value")
+    except GateError:
+        return False
+    return True
 
 
 def validate_event(ev: Any, path: str = "event") -> None:
@@ -823,9 +891,7 @@ def validate_executive_summary(sm: Any, path: str = "summary") -> None:
 
 
 def validate_lease_file(lease: Any) -> bool:
-    try:
-        LEASE_RULE.check(lease, "lease")
-    except GateError:
+    if not passes(LEASE_RULE, lease):
         return False
     scope_required, _ = LEASE_CLASSES[lease["class"]]
     return (lease["scope"] is not None) == scope_required
@@ -983,6 +1049,13 @@ class LeasesLock(FileLock):
 
     def __init__(self) -> None:
         super().__init__(os.path.join(agent_world_root(), ".leases.lock"))
+
+
+class GpuLock(FileLock):
+    """Host-wide flock around measuring the GPUs and deciding about claims on their memory."""
+
+    def __init__(self) -> None:
+        super().__init__(os.path.join(agent_world_root(), ".gpu.lock"))
 
 
 def read_jsonl(epic_dir: str, filename: str) -> list[dict[str, Any]]:
@@ -1760,7 +1833,8 @@ def lease_dir_name(cls: str, scope: Optional[str], slot: int) -> str:
     return f"{cls}__{slot}.lock"
 
 
-LEASE_RECORD_FIELDS = ("class", "scope", "slot", "owner", "epic_id")
+LEASE_EVENT_FIELDS = ("class", "scope", "slot", "owner")
+LEASE_RECORD_FIELDS = (*LEASE_EVENT_FIELDS, "epic_id")
 
 
 def lease_record(lease: dict[str, Any], *extra: str) -> dict[str, Any]:
@@ -1873,23 +1947,32 @@ def read_lease(dpath: str) -> Optional[dict[str, Any]]:
 LeaseDir = Tuple[str, Dict[str, Any]]  # evaluated at runtime: no builtin generics on Python 3.8
 
 
+def lease_dir_paths() -> list[str]:
+    """Every real lease directory below leases/, sorted by name."""
+    try:
+        names = sorted(os.listdir(leases_root()))
+    except OSError:
+        return []
+    paths = [os.path.join(leases_root(), name) for name in names if name.endswith(".lock")]
+    return [path for path in paths if os.path.isdir(path) and not os.path.islink(path)]
+
+
+def read_unknown_lease(dpath: str) -> Optional[dict[str, Any]]:
+    """Return the lease of a class that this version does not know, else None."""
+    jpath = lease_json_path(dpath)
+    lease = None if os.path.islink(jpath) else read_json_or(jpath)
+    return lease if passes(UNKNOWN_LEASE_RULE, lease) else None
+
+
 def scan_agent_world_leases() -> tuple[list[LeaseDir], list[LeaseDir]]:
     """Return (valid, incomplete) lists of (dir_path, lease).
 
     An incomplete lease has only the class, scope and slot parsed from its directory name, plus
     the directory mtime.
     """
-    lroot = leases_root()
     valid: list[LeaseDir] = []
     incomplete: list[LeaseDir] = []
-    try:
-        entries = sorted(os.listdir(lroot))
-    except OSError:
-        return valid, incomplete
-    for name in entries:
-        dpath = os.path.join(lroot, name)
-        if not name.endswith(".lock") or os.path.islink(dpath) or not os.path.isdir(dpath):
-            continue
+    for dpath in lease_dir_paths():
         jpath = lease_json_path(dpath)
         lease = None
         if os.path.isfile(jpath) and not os.path.islink(jpath):
@@ -1897,7 +1980,7 @@ def scan_agent_world_leases() -> tuple[list[LeaseDir], list[LeaseDir]]:
         if lease is not None:
             valid.append((dpath, lease))
             continue
-        parsed = parse_lease_dir_name(name)
+        parsed = parse_lease_dir_name(os.path.basename(dpath))
         if parsed is None:
             continue
         cls, scope, slot = parsed
@@ -1977,20 +2060,33 @@ def reap_stale_leases_locked(
         # Re-verify still incomplete and >= 60s old right before removal.
         if dry_run or (is_abandoned_lease_dir(dpath) and remove_lease_dir_safely(dpath)):
             reaped.append(lease_record(lease))
+
+    # Leftovers of a class that this version does not know. A live one may be of a newer version.
+    for dpath in lease_dir_paths() if only is None else []:
+        unknown = read_unknown_lease(dpath)
+        if unknown is None or not is_lease_stale(unknown, now_dt):
+            continue
+        if dry_run or remove_lease_dir_safely(dpath):
+            reaped.append(lease_record(unknown))
     return reaped
 
 
 def emit_lease_event(
     kind: str, title: str, lease: dict[str, Any], actor: str, severity: str = "info"
 ) -> None:
-    """Best-effort event on the lease's epic. Skipped cleanly if the epic is unregistered.
+    """Best-effort event on the epic of a lease or GPU claim. Skipped if that is unregistered.
 
-    Never call this while holding LeasesLock.
+    Never call this while holding LeasesLock or GpuLock.
     """
     epic_id = lease["epic_id"]
     reg = read_registry(epic_id) if epic_id else None
     if reg is None or not os.path.isdir(reg["dir"]):
         return
+    if "pool" in lease:
+        what, keys = f"GPU {gpu_claim_label(lease)}", GPU_EVENT_FIELDS
+    else:
+        what = f"{lease_label(lease['class'], lease['scope'])} slot {lease['slot']}"
+        keys = LEASE_EVENT_FIELDS
     try:
         with EpicLock(reg["dir"]):
             append_event_locked(
@@ -1998,10 +2094,10 @@ def emit_lease_event(
                 epic_id,
                 kind,
                 actor,
-                f"{title}: {lease_label(lease['class'], lease['scope'])} slot {lease['slot']}",
+                f"{title}: {what}",
                 target="host",
                 severity=severity,
-                data={key: lease[key] for key in ("class", "scope", "slot", "owner")},
+                data={key: lease[key] for key in keys},
             )
     except (GateError, OSError):
         pass
@@ -2010,6 +2106,420 @@ def emit_lease_event(
 def emit_reaped_events(reaped: list[dict[str, Any]]) -> None:
     for lease in reaped:
         emit_lease_event("lease.reaped", "Expired lease reaped", lease, "coordinator", "warn")
+
+
+# ---------------------------------------------------------------------------
+# GPU memory: measurement (contract section 2.6)
+# ---------------------------------------------------------------------------
+
+
+def read_text_or_none(path: str) -> Optional[str]:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def parse_digits(text: Optional[str]) -> Optional[int]:
+    found = re.match(r"\A\s*([0-9]{1,18})\s*\Z", text or "")
+    return int(found[1]) if found else None
+
+
+def gpu_id(text: str) -> Optional[str]:
+    """Normalize a PCI address to lowercase with a domain of four digits."""
+    found = GPU_ID_RE.match(text.strip().lower())
+    return f"{int(found[1], 16):04x}:{found[2]}" if found else None
+
+
+def clean_name(text: str) -> str:
+    return "".join(ch for ch in text if ch.isprintable()).strip()[:100].rstrip()
+
+
+def is_workload_name(text: str) -> bool:
+    return bool(text) and text == clean_name(text)
+
+
+def last_segment(path: str) -> str:
+    return path.rstrip("/").rpartition("/")[2]
+
+
+def workload_name(argv: list[str], cwd: Optional[str]) -> str:
+    """Name a process by its model, its directory or its program, and by no other argument."""
+    model = ""
+    for arg, following in zip(argv, argv[1:] + [""]):
+        if arg == "--model" or arg.startswith("--model="):
+            model = last_segment(following if arg == "--model" else arg[len("--model=") :])
+            break
+    model = re.sub(r"\.gguf\Z", "", model, flags=re.IGNORECASE)
+
+    folder = re.sub(r" \(deleted\)\Z", "", cwd or "")
+    home = os.path.expanduser("~")
+    if folder in (home, os.path.realpath(home)) or os.path.dirname(folder) in ("/home", "/Users"):
+        folder = ""  # a home directory would name the workload after a person
+
+    # Some programs rewrite argv into one string. Only its first word is the program.
+    program = (argv[0].split() if argv else [])[:1]
+    for name in (model, last_segment(folder), last_segment("".join(program))):
+        if clean_name(name):
+            return clean_name(name)
+    return "unknown"
+
+
+def process_name(proc: str, pid: int) -> str:
+    cmdline = read_text_or_none(f"{proc}/{pid}/cmdline") or ""
+    argv = cmdline.rstrip("\0").split("\0") if cmdline else []
+    try:
+        cwd: Optional[str] = os.readlink(f"{proc}/{pid}/cwd")
+    except OSError:
+        cwd = None
+    return workload_name(argv, cwd)
+
+
+def new_gpu_card(card_id: str, name: str = "", **facts: Any) -> dict[str, Any]:
+    """A card with nothing known about it, except for the facts given.
+
+    listed: shown without a workload or claim. counts_gtt: system memory is part of its memory.
+    """
+    return {
+        "id": card_id,
+        "name": clean_name(name) or f"GPU {card_id}",
+        "total_bytes": None,
+        "used_bytes": None,
+        "measured": False,
+        "nvidia": False,
+        "listed": False,
+        "counts_gtt": False,
+        "workloads": {},  # name -> {"bytes", "pids"}
+        **facts,
+    }
+
+
+def add_gpu_process(card: dict[str, Any], proc: str, pid: int, size: int) -> None:
+    if size <= 0:
+        return
+    load = card["workloads"].setdefault(process_name(proc, pid), {"bytes": 0, "pids": []})
+    load["bytes"] += size
+    if pid not in load["pids"]:
+        load["pids"].append(pid)
+
+
+def query_nvidia_smi(program: Optional[str], query: str) -> Optional[list[list[str]]]:
+    """Return the CSV cells of one query, or None when it fails or hangs."""
+    if program is None:
+        return None
+    argv = [program, query, "--format=csv,noheader,nounits"]
+    try:
+        child = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
+    except OSError:
+        return None
+    try:
+        out, _ = child.communicate(timeout=NVIDIA_SMI_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        child.kill()  # and do not wait for it: a hung driver can delay even SIGKILL
+        return None
+    if child.returncode != 0:
+        return None
+    lines = out.decode("utf-8", "replace").splitlines()
+    return [[cell.strip() for cell in line.split(",")] for line in lines if line.strip()]
+
+
+def read_nvidia_card(cells: list[str]) -> Optional[dict[str, Any]]:
+    card_id = gpu_id(cells[0])
+    if card_id is None or len(cells) < 4:
+        return None
+    total, used = (parse_digits(cell) for cell in cells[-2:])
+    return new_gpu_card(
+        card_id,
+        ", ".join(cells[1:-2]),
+        total_bytes=None if total is None else total * MIB,
+        used_bytes=None if used is None else used * MIB,
+        nvidia=True,
+        listed=True,
+    )
+
+
+def read_drm_card(device: str, proc: str) -> Optional[dict[str, Any]]:
+    """Read one /sys/class/drm/card<N>/device, or None when it has no PCI address."""
+    slot = re.search(
+        r"^PCI_SLOT_NAME=(.*)$", read_text_or_none(f"{device}/uevent") or "", re.MULTILINE
+    )
+    card_id = gpu_id(slot[1]) if slot else None
+    if card_id is None:
+        return None
+    if (read_text_or_none(f"{device}/vendor") or "").strip().lower() == NVIDIA_VENDOR:
+        return new_gpu_card(card_id, nvidia=True, listed=True)
+
+    vram_total, vram_used, gtt_total, gtt_used = (
+        parse_digits(read_text_or_none(f"{device}/mem_info_{name}"))
+        for name in ("vram_total", "vram_used", "gtt_total", "gtt_used")
+    )
+    # Discrete cards report system memory as GTT too, but only they have one of these files.
+    unified = (
+        vram_total is not None
+        and gtt_total is not None
+        and gtt_total > vram_total
+        and not any(os.path.exists(f"{device}/{name}") for name in ("mem_busy_percent", "pcie_bw"))
+    )
+    name = read_text_or_none(f"{device}/product_name") or ""
+    if unified:
+        assert vram_total is not None and gtt_total is not None
+        vram_total += gtt_total
+        vram_used = None if vram_used is None or gtt_used is None else vram_used + gtt_used
+        if not clean_name(name):
+            cpuinfo = read_text_or_none(f"{proc}/cpuinfo") or ""
+            cpu = re.search(r"^model name[ \t]*:.*?(Radeon.*)$", cpuinfo, re.MULTILINE)
+            name = f"AMD {cpu[1]}" if cpu else ""
+    return new_gpu_card(
+        card_id,
+        name,
+        total_bytes=vram_total,
+        used_bytes=vram_used,
+        listed=vram_total is not None,
+        counts_gtt=unified or vram_total is None,
+    )
+
+
+def drm_client_bytes(info: str, counts_gtt: bool) -> int:
+    """Memory of one DRM client. Per region, resident wins over the older memory key."""
+    regions: dict[str, int] = {}
+    for kind, region, number, unit in DRM_MEMORY_RE.findall(info):
+        if (region != "gtt" or counts_gtt) and (kind == "resident" or region not in regions):
+            regions[region] = int(number) * DRM_UNITS[unit]
+    return sum(regions.values())
+
+
+def add_drm_clients(cards: dict[str, dict[str, Any]], proc: str, pids: list[int]) -> None:
+    """Count every DRM client once, for the lowest PID that has it open."""
+    seen: set[tuple[str, str]] = set()
+    for pid in pids:
+        try:
+            fds = os.listdir(f"{proc}/{pid}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if not os.readlink(f"{proc}/{pid}/fd/{fd}").startswith("/dev/dri/"):
+                    continue
+            except OSError:
+                continue
+            info = read_text_or_none(f"{proc}/{pid}/fdinfo/{fd}") or ""
+            fields = dict(re.findall(r"^drm-(pdev|client-id):[ \t]*(\S+)", info, re.MULTILINE))
+            card = cards.get(gpu_id(fields.get("pdev", "")) or "")
+            if card is None or card["nvidia"] or "client-id" not in fields:
+                continue
+            client = (card["id"], fields["client-id"])
+            if client not in seen:
+                seen.add(client)
+                add_gpu_process(card, proc, pid, drm_client_bytes(info, card["counts_gtt"]))
+
+
+def measure_gpus() -> Optional[list[dict[str, Any]]]:
+    """Measure every GPU and its processes. None when neither DRM nor nvidia-smi can be read."""
+    custom_proc = os.environ.get("AGENT_WORLD_PROC_DIR")
+    proc = custom_proc or "/proc"
+    drm = os.environ.get("AGENT_WORLD_DRM_DIR") or "/sys/class/drm"
+    # A test that replaces /proc must not read the real host through the default program.
+    program = os.environ.get("AGENT_WORLD_NVIDIA_SMI") or (None if custom_proc else "nvidia-smi")
+
+    fields = "pci.bus_id,name,memory.total,memory.used"
+    gpu_rows = query_nvidia_smi(program, f"--query-gpu={fields}")
+    app_rows = (
+        query_nvidia_smi(program, "--query-compute-apps=gpu_bus_id,pid,used_memory")
+        if gpu_rows
+        else None
+    )
+    try:
+        nodes = [name for name in os.listdir(drm) if re.match(r"\Acard[0-9]+\Z", name)]
+    except OSError:
+        if gpu_rows is None:
+            return None
+        nodes = []
+    try:
+        pids: Optional[list[int]] = sorted(int(pid) for pid in os.listdir(proc) if pid.isdigit())
+    except OSError:
+        pids = None
+
+    cards: dict[str, dict[str, Any]] = {}
+    found = [read_nvidia_card(cells) for cells in gpu_rows or []]
+    found += [read_drm_card(f"{drm}/{name}/device", proc) for name in nodes]
+    for card in found:
+        if card is not None and card["id"] not in cards:
+            cards[card["id"]] = card
+    if pids is None:
+        return list(cards.values())
+
+    reported = {gpu_id(cells[0]) for cells in gpu_rows or []} if app_rows is not None else set()
+    for card in cards.values():
+        card["measured"] = not card["nvidia"] or card["id"] in reported
+    for cells in app_rows or []:
+        app_card = cards.get(gpu_id(cells[0]) or "")
+        if app_card is None:
+            continue
+        pid, size = (parse_digits(cell) for cell in (cells[1:3] + ["", ""])[:2])
+        if pid is None or size is None:
+            app_card["measured"] = False
+        else:
+            add_gpu_process(app_card, proc, pid, size * MIB)
+    if not all(card["nvidia"] for card in cards.values()):
+        add_drm_clients(cards, proc, pids)
+    for card in cards.values():
+        if not card["measured"]:
+            card["workloads"] = {}  # a part of the processes must not look like all of them
+    return list(cards.values())
+
+
+# ---------------------------------------------------------------------------
+# GPU memory: claims (shared by gpu commands, lease reap, closeout)
+# ---------------------------------------------------------------------------
+
+
+GPU_EVENT_FIELDS = ("type", "pool", "target", "owner")
+
+GpuClaimFile = Tuple[str, Dict[str, Any]]
+
+
+def gpu_claim_label(claim: dict[str, Any]) -> str:
+    return f"{claim['type']} claim on {claim['target']} ({claim['pool']})"
+
+
+def gpu_claim_path(claim: dict[str, Any]) -> str:
+    key = json.dumps(
+        [claim[field] for field in (*GPU_EVENT_FIELDS, "epic_id")],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    return os.path.join(gpu_claims_root(), f"{name}.json")
+
+
+def read_gpu_claims() -> tuple[list[GpuClaimFile], list[str]]:
+    """Return (path, claim) of every valid claim, expired ones too, and the unreadable paths."""
+    valid: list[GpuClaimFile] = []
+    unreadable: list[str] = []
+    try:
+        names = sorted(os.listdir(gpu_claims_root()))
+    except OSError:
+        return valid, unreadable
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(gpu_claims_root(), name)
+        claim = None
+        # A dotfile is an unfinished atomic write.
+        if not name.startswith(".") and os.path.isfile(path) and not os.path.islink(path):
+            claim = read_json_or(path)
+        if any(passes(rule, claim) for rule in GPU_CLAIM_RULES.values()):
+            valid.append((path, claim))
+        else:
+            unreadable.append(path)
+    return valid, unreadable
+
+
+def reap_gpu_claims_locked(
+    now_dt: dt.datetime, unreadable: bool = False, dry_run: bool = False
+) -> list[dict[str, Any]]:
+    """Remove expired claims, and on request unreadable files of 60s, while holding GpuLock.
+
+    Returns the reaped records. Pass them to emit_reaped_events once the lock is released.
+    """
+    valid, broken = read_gpu_claims()
+    expired = [(path, claim) for path, claim in valid if is_lease_stale(claim, now_dt)]
+    for path in broken if unreadable else []:
+        try:
+            if time.time() - os.lstat(path).st_mtime >= 60.0:
+                expired.append((path, {}))
+        except OSError:
+            pass
+    reaped: list[dict[str, Any]] = []
+    for path, claim in expired:
+        if not dry_run:
+            try:
+                os.unlink(path)
+            except OSError:
+                continue
+        record = {key: claim.get(key) for key in (*GPU_EVENT_FIELDS, "epic_id")}
+        reaped.append({"file": os.path.basename(path), **record})
+    return reaped
+
+
+def workload_bytes(card: dict[str, Any], name: str) -> Optional[int]:
+    """Measured memory of a workload, 0 when it is not loaded, None when nobody can tell."""
+    if not card["measured"]:
+        return None
+    return card["workloads"].get(name, {"bytes": 0})["bytes"]
+
+
+def reserved_bytes(needs: list[Optional[int]], loaded: Optional[int]) -> int:
+    """Memory that a workload still has to get. Its users load it once, so the largest need wins."""
+    return max(0, max((need or 0 for need in needs), default=0) - (loaded or 0))
+
+
+def changed_since(claim: dict[str, Any], loaded: Optional[int], held: bool) -> Optional[str]:
+    """Whether a workload is gone or shrunk since this use claim measured it."""
+    before = claim["measured_bytes"]
+    if not before or loaded is None or held:
+        return None
+    if loaded == 0:
+        return "gone"
+    return "shrunk" if loaded * 2 < before else None
+
+
+def workload_view(card: dict[str, Any], name: str, claims: list[dict[str, Any]]) -> dict[str, Any]:
+    loaded = workload_bytes(card, name)
+    uses = [claim for claim in claims if claim["type"] == "use"]
+    change = next((claim for claim in claims if claim["type"] == "change"), None)
+    held = change is not None and change["state"] == "held"
+    shown = ("owner", "epic_id", "state", "reason", "note")
+    return {
+        "name": name,
+        "bytes": loaded,
+        "reserved_bytes": reserved_bytes([claim["need_bytes"] for claim in uses], loaded),
+        "pids": sorted(card["workloads"].get(name, {"pids": []})["pids"]),
+        "uses": [
+            {
+                "owner": claim["owner"],
+                "epic_id": claim["epic_id"],
+                "changed": changed_since(claim, loaded, held),
+            }
+            for claim in sorted(uses, key=lambda c: (c["owner"], c["epic_id"] or ""))
+        ],
+        "change": None if change is None else {key: change[key] for key in shown},
+    }
+
+
+def gpu_view(
+    cards: list[dict[str, Any]],
+    claims: list[dict[str, Any]],
+    now_dt: dt.datetime,
+    keep: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Merge measured cards and live claims into WorldGpu rows with pids. keep is always listed."""
+    live = [claim for claim in claims if not is_lease_stale(claim, now_dt)]
+    by_id = {claim["pool"]: new_gpu_card(claim["pool"]) for claim in live}
+    by_id.update((card["id"], card) for card in cards)
+    rows: list[dict[str, Any]] = []
+    for card_id, card in sorted(by_id.items()):
+        on_card = [claim for claim in live if claim["pool"] == card_id]
+        names = {claim["target"] for claim in on_card}
+        names |= {n for n, load in card["workloads"].items() if load["bytes"] >= WORKLOAD_STEP}
+        workloads = [
+            workload_view(card, name, [claim for claim in on_card if claim["target"] == name])
+            for name in names
+        ]
+        workloads.sort(
+            key=lambda w: (-(((w["bytes"] or 0) + WORKLOAD_STEP // 2) // WORKLOAD_STEP), w["name"])
+        )
+        if card["listed"] or workloads or card_id == keep:
+            rows.append({
+                **{key: card[key] for key in ("id", "name", "total_bytes", "used_bytes")},
+                "reserved_bytes": sum(w["reserved_bytes"] for w in workloads),
+                "measured": card["measured"],
+                "workloads": workloads,
+            })
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -2279,11 +2789,16 @@ def run_closeout_checks(epic_dir: str, epic_id: str, nodes: dict[str, Any]) -> C
     detail = "all required handoffs present and valid"
     none_left("handoffs_present", bad_handoffs, "invalid/missing handoffs", detail)
 
-    # 4. Zero held leases with this epic_id (even stale)
+    # 4. Zero held leases and GPU claims with this epic_id (even stale)
     held = [
         f"{lease_label(lease['class'], lease['scope'])}[{lease['slot']}]"
         for _, lease in scan_agent_world_leases()[0]
         if lease["epic_id"] == epic_id
+    ]
+    held += [
+        f"GPU {gpu_claim_label(claim)} by {claim['owner']}"
+        for _, claim in read_gpu_claims()[0]
+        if claim["epic_id"] == epic_id
     ]
     none_left("no_held_leases", held, "leases still present for epic", "zero leases held for epic")
 
@@ -2342,6 +2857,11 @@ def cmd_closeout(args: argparse.Namespace) -> NoReturn:
 
 
 def validate_lease_args(cls: str, scope: Optional[str]) -> Optional[str]:
+    if cls.startswith("gpu"):
+        raise GateError(
+            f"there is no lease class {cls!r}: GPU memory is claimed per workload. "
+            "See `epic-gate gpu status`, then claim it with `epic-gate gpu use` or `gpu change`"
+        )
     if cls not in LEASE_CLASSES:
         raise GateError(f"unknown lease class: {cls!r}")
     scope_required, _ = LEASE_CLASSES[cls]
@@ -2516,14 +3036,332 @@ def cmd_lease_list(args: argparse.Namespace) -> NoReturn:
 def cmd_lease_reap(args: argparse.Namespace) -> NoReturn:
     with LeasesLock():
         reaped = reap_stale_leases_locked(dry_run=args.dry_run)
+    with GpuLock():
+        gpu_reaped = reap_gpu_claims_locked(utc_now(), unreadable=True, dry_run=args.dry_run)
     if not args.dry_run:
-        emit_reaped_events(reaped)
+        emit_reaped_events(reaped + gpu_reaped)
     verb = "would reap" if args.dry_run else "reaped"
-    emit_pass(args, "lease_reap", f"{verb} {len(reaped)} lease(s)", {"reaped": reaped})
+    detail = f"{verb} {len(reaped)} lease(s) and {len(gpu_reaped)} GPU claim(s)"
+    emit_pass(args, "lease_reap", detail, {"reaped": reaped, "gpu_reaped": gpu_reaped})
 
 
 # ---------------------------------------------------------------------------
-# Command 8: summary publish
+# Command 8: gpu status | use | change | release
+# ---------------------------------------------------------------------------
+
+
+def parse_size(text: str) -> int:
+    """Parse --need: an integer in bytes, or a number with MiB or GiB (rounded up to a byte)."""
+    found = SIZE_RE.match(text)
+    if found is None:
+        raise GateError(
+            f"invalid --need: {text!r}. Expected bytes or a number with MiB or GiB, "
+            "such as 21474836480, 20GiB or 1.5GiB"
+        )
+    if found[1]:
+        return int(found[1])
+    return math.ceil(fractions.Fraction(found[2]) * SIZE_UNITS[found[3]])
+
+
+def format_size(size: Optional[int]) -> str:
+    return "unknown" if size is None else f"{size / SIZE_UNITS['GiB']:.1f} GiB"
+
+
+def format_holders(claims: list[dict[str, Any]]) -> str:
+    return ", ".join(
+        f"{claim['owner']}{' of ' + claim['epic_id'] if claim['epic_id'] else ''}"
+        f" (until {claim['expires_at']})"
+        for claim in claims
+    )
+
+
+def resolve_pool(text: str, cards: list[dict[str, Any]], claims: list[dict[str, Any]]) -> str:
+    """Find the one card that --pool means, by PCI address or a part of its name."""
+    names = {claim["pool"]: f"GPU {claim['pool']}" for claim in claims}
+    names.update((card["id"], card["name"]) for card in cards)
+    card_id = gpu_id(text)
+    if card_id in names:
+        return card_id
+    wanted = text.strip().lower()
+    found = [key for key, name in names.items() if wanted and wanted in name.lower()]
+    if len(found) == 1:
+        return found[0]
+    listing = ", ".join(f"{key} ({name})" for key, name in sorted(names.items())) or "none"
+    problem = "ambiguous" if found else "unknown"
+    raise GateError(f"{problem} --pool {text!r}. GPUs of this host: {listing}")
+
+
+class GpuTurn:
+    """One workload as one command sees it: measured and read while holding GpuLock."""
+
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        cards: list[dict[str, Any]],
+        claims: list[dict[str, Any]],
+        now_dt: dt.datetime,
+    ) -> None:
+        self.args = args
+        self.cards = cards
+        self.claims = claims
+        self.now_dt = now_dt
+        self.pool = resolve_pool(args.pool, cards, claims)
+        self.card = next((c for c in cards if c["id"] == self.pool), new_gpu_card(self.pool))
+        self.loaded = workload_bytes(self.card, args.target)
+        here = [c for c in claims if (c["pool"], c["target"]) == (self.pool, args.target)]
+        self.uses = [c for c in here if c["type"] == "use"]
+        self.other_uses = [c for c in self.uses if not self.is_mine(c)]
+        self.my_use = next((c for c in self.uses if self.is_mine(c)), None)
+        changes = [c for c in here if c["type"] == "change"]
+        self.my_change = next((c for c in changes if self.is_mine(c)), None)
+        self.other_change = next((c for c in changes if not self.is_mine(c)), None)
+
+    def is_mine(self, claim: dict[str, Any]) -> bool:
+        return (claim["owner"], claim["epic_id"]) == (self.args.owner, self.args.epic)
+
+    def gpu(self) -> dict[str, Any]:
+        rows = gpu_view(self.cards, self.claims, self.now_dt, keep=self.pool)
+        return next(row for row in rows if row["id"] == self.pool)
+
+    def free_bytes(self) -> Optional[int]:
+        total, used = self.card["total_bytes"], self.card["used_bytes"]
+        if total is None or used is None:
+            return None
+        return max(0, total - used - self.gpu()["reserved_bytes"])
+
+    def refusal(self, problem: str, code: int, **facts: Any) -> GateError:
+        """Build the error for a refused claim, with what the caller needs to decide."""
+        data = {
+            "holders": [
+                {key: claim[key] for key in ("owner", "epic_id", "expires_at")}
+                for claim in self.other_uses
+            ],
+            "change": self.other_change,
+            "free_bytes": self.free_bytes(),
+            "gpu": self.gpu(),
+            **facts,
+        }
+        return check_failure(self.args.cmd_name.replace(" ", "_"), problem, data, code)
+
+    def workloads_text(self) -> str:
+        loads = [f"{w['name']} ({format_size(w['bytes'])})" for w in self.gpu()["workloads"]]
+        return f"On {self.card['name']}: {', '.join(loads) or 'no workloads'}"
+
+    def write(
+        self, claim_type: str, renews: Optional[dict[str, Any]], **fields: Any
+    ) -> dict[str, Any]:
+        """Write a claim of this holder for --ttl-min from now."""
+        now = format_iso(self.now_dt)
+        claim = {
+            "v": 1,
+            "type": claim_type,
+            "pool": self.pool,
+            "target": self.args.target,
+            "owner": self.args.owner,
+            "epic_id": self.args.epic,
+            **fields,
+            "acquired_at": renews["acquired_at"] if renews else now,
+            "renewed_at": now,
+            "expires_at": format_iso(lease_expiry(self.now_dt, self.args.ttl_min)),
+        }
+        try:
+            write_json_atomic(gpu_claim_path(claim), claim)
+        except OSError as exc:
+            raise check_failure("gpu_claim_written", f"cannot write the claim: {exc}") from exc
+        self.claims = [c for c in self.claims if c is not renews] + [claim]
+        return claim
+
+
+@contextlib.contextmanager
+def gpu_turn(args: argparse.Namespace) -> Iterator[GpuTurn]:
+    """Lock, measure, drop expired claims, and unlock again before their events are written."""
+    require_owner(args.owner)
+    require_match(EPIC_ID_RE, args.epic, "--epic")
+    if not is_workload_name(args.target):
+        raise GateError(
+            f"invalid --target: {args.target!r}. Expected a workload name as `gpu status` prints it"
+        )
+    if not 1 <= getattr(args, "ttl_min", 1) <= GPU_TTL_MAX_MIN:
+        raise GateError(f"--ttl-min must be an integer from 1 to {GPU_TTL_MAX_MIN}")
+    reaped: list[dict[str, Any]] = []
+    try:
+        with GpuLock():
+            cards = measure_gpus() or []
+            now_dt = utc_now()
+            reaped = reap_gpu_claims_locked(now_dt)
+            claims = [c for _, c in read_gpu_claims()[0] if not is_lease_stale(c, now_dt)]
+            yield GpuTurn(args, cards, claims, now_dt)
+    finally:
+        emit_reaped_events(reaped)
+
+
+def cmd_gpu_status(args: argparse.Namespace) -> NoReturn:
+    # Claims first: one that is made after the measurement would look gone.
+    claims = [claim for _, claim in read_gpu_claims()[0]]
+    cards = measure_gpus()
+    now_dt = utc_now()
+    live = [claim for claim in claims if not is_lease_stale(claim, now_dt)]
+    live.sort(key=lambda c: tuple(c[key] or "" for key in (*GPU_EVENT_FIELDS, "epic_id")))
+    gpus = None if cards is None else gpu_view(cards, live, now_dt)
+    found = "no GPU can be read" if gpus is None else f"{len(gpus)} GPU(s)"
+    detail = f"{found}, {len(live)} live claim(s)"
+    emit_pass(args, "gpu_status", detail, {"gpus": gpus, "claims": live})
+
+
+def check_new_use(turn: GpuTurn, need: Optional[int]) -> None:
+    """Refuse a use claim of a new holder while the workload changes, loads or does not exist."""
+    target = turn.args.target
+    if turn.other_change is not None:
+        verb = "is changing" if turn.other_change["state"] == "held" else "is waiting to change"
+        raise turn.refusal(
+            f"{format_holders([turn.other_change])} {verb} {target}: "
+            f"{turn.other_change['reason']}, {turn.other_change['note']}. Ask again later",
+            EXIT_LEASE_BUSY,
+        )
+    # Without a measurement, the last one that a holder made has to do.
+    loaded = turn.loaded
+    if loaded is None:
+        loaded = max((c["measured_bytes"] or 0 for c in turn.other_uses), default=0)
+    loaders = [claim for claim in turn.other_uses if claim["need_bytes"]]
+    if not loaded and loaders:
+        raise turn.refusal(
+            f"{target} is being loaded by {format_holders(loaders)}. Ask again once it is loaded",
+            EXIT_LEASE_BUSY,
+        )
+    if need is None and turn.loaded == 0:
+        raise turn.refusal(
+            f"no workload is called {target}. {turn.workloads_text()}. Claim one of these names, "
+            "or pass --need SIZE to load it, or --need 0 when it runs but cannot be measured",
+            EXIT_FAIL,
+        )
+
+
+def check_need(turn: GpuTurn, need: int) -> None:
+    """Refuse a --need that the card cannot hold, or that reserves memory nobody can confirm."""
+    total = turn.card["total_bytes"]
+    if total is not None and need > total:
+        raise turn.refusal(
+            f"--need {format_size(need)} is larger than {turn.card['name']} "
+            f"({format_size(total)}). Load something smaller or use another GPU",
+            EXIT_FAIL,
+        )
+    others = [claim["need_bytes"] for claim in turn.other_uses]
+    mine = [turn.my_use["need_bytes"]] if turn.my_use else []
+    extra = reserved_bytes(others + [need], turn.loaded) - reserved_bytes(
+        others + mine, turn.loaded
+    )
+    if extra <= 0:
+        return
+    free = turn.free_bytes()
+    if free is None or turn.loaded is None:
+        raise turn.refusal(
+            f"the memory of {turn.card['name']} cannot be measured, so nothing can be reserved "
+            "on it. Do not load anything. If it is loaded already, claim it with --need 0",
+            EXIT_EXT_UNAVAILABLE,
+        )
+    if extra > free:
+        raise turn.refusal(
+            f"{format_size(extra)} more do not fit: {format_size(free)} are free. "
+            f"{turn.workloads_text()}. Ask again later, or ask for a change with "
+            "`gpu change --reason no-room`",
+            EXIT_LEASE_BUSY,
+        )
+
+
+def cmd_gpu_use(args: argparse.Namespace) -> NoReturn:
+    need = None if args.need is None else parse_size(args.need)
+    with gpu_turn(args) as turn:
+        mine, loaded = turn.my_use, turn.loaded
+        changing = turn.my_change is not None and turn.my_change["state"] == "held"
+        if mine is None:
+            check_new_use(turn, need)
+        else:
+            changed = changed_since(mine, loaded, changing)
+            if changed is not None:
+                raise turn.refusal(
+                    f"{args.target} is {changed}: {format_size(mine['measured_bytes'])} when it "
+                    f"was claimed, {format_size(loaded)} now. Stop, look at `gpu status`, "
+                    "release the claim, and claim again before you go on",
+                    EXIT_FAIL,
+                    changed=changed,
+                )
+        if need is not None:
+            check_need(turn, need)
+
+        baseline = mine["measured_bytes"] if mine else None
+        if loaded is not None:
+            baseline = (loaded if changing else max(loaded, baseline or 0)) or None
+        kept_need = mine["need_bytes"] if mine else None
+        claim = turn.write(
+            "use", mine, need_bytes=kept_need if need is None else need, measured_bytes=baseline
+        )
+
+    if mine is None:
+        emit_lease_event("lease.acquired", "Lease acquired", claim, owner_actor(args.owner))
+    detail = f"{'renewed' if mine else 'acquired'} {gpu_claim_label(claim)}"
+    if turn.other_change is not None:
+        detail += (
+            f". {format_holders([turn.other_change])} is waiting to change it: "
+            "finish the current batch and release"
+        )
+    data = {"claim": claim, "renewed": mine is not None, "change": turn.other_change}
+    emit_pass(args, "gpu_use", detail, data)
+
+
+def cmd_gpu_change(args: argparse.Namespace) -> NoReturn:
+    if not args.note.strip():
+        raise GateError("--note must say what will be changed and why")
+    with gpu_turn(args) as turn:
+        mine = turn.my_change
+        if turn.other_change is not None:
+            raise turn.refusal(
+                f"{format_holders([turn.other_change])} already has a change claim on "
+                f"{args.target}, {turn.other_change['state']}. Ask again later",
+                EXIT_LEASE_BUSY,
+            )
+        if turn.loaded == 0 and not turn.uses and mine is None:
+            raise turn.refusal(
+                f"no workload is called {args.target}. {turn.workloads_text()}. "
+                "Claim one of these names",
+                EXIT_FAIL,
+            )
+        state = "pending" if turn.other_uses else "held"
+        claim = turn.write("change", mine, state=state, reason=args.reason, note=args.note)
+        if state == "pending":
+            raise turn.refusal(
+                f"{args.target} is in use by {format_holders(turn.other_uses)}. The request is "
+                "waiting and lets nobody else start. Ask again every few minutes to keep it",
+                EXIT_LEASE_BUSY,
+                change=claim,
+            )
+
+    if mine is None or mine["state"] != "held":
+        emit_lease_event("lease.acquired", "Lease acquired", claim, owner_actor(args.owner))
+    detail = f"{'renewed' if mine else 'acquired'} {gpu_claim_label(claim)}, now held"
+    emit_pass(args, "gpu_change", detail, {"claim": claim, "renewed": mine is not None})
+
+
+def cmd_gpu_release(args: argparse.Namespace) -> NoReturn:
+    with gpu_turn(args) as turn:
+        released = [claim for claim in (turn.my_use, turn.my_change) if claim is not None]
+        if not released:
+            raise turn.refusal(
+                f"({args.owner}, {args.epic}) has no live claim on {args.target} ({turn.pool}). "
+                "It may have expired, or --owner or --epic differ",
+                EXIT_FAIL,
+            )
+        for path, claim in read_gpu_claims()[0]:
+            if claim in released:
+                os.unlink(path)
+
+    for claim in released:
+        emit_lease_event("lease.released", "Lease released", claim, owner_actor(args.owner))
+    detail = "released " + " and ".join(gpu_claim_label(claim) for claim in released)
+    emit_pass(args, "gpu_release", detail, {"released": released})
+
+
+# ---------------------------------------------------------------------------
+# Command 9: summary publish
 # ---------------------------------------------------------------------------
 
 
@@ -2626,7 +3464,7 @@ def cmd_summary_publish(args: argparse.Namespace) -> NoReturn:
 
 
 # ---------------------------------------------------------------------------
-# Command 9: tmp init | cleanup
+# Command 10: tmp init | cleanup
 # ---------------------------------------------------------------------------
 
 
@@ -2825,7 +3663,7 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
 
 
 # ---------------------------------------------------------------------------
-# Command 10: import-github
+# Command 11: import-github
 # ---------------------------------------------------------------------------
 
 EPOCH_ISO = "1970-01-01T00:00:00Z"
@@ -3502,6 +4340,8 @@ class JsonArgumentParser(argparse.ArgumentParser):
 
 REQUIRED = {"required": True}
 FLAG = {"action": "store_true"}
+GPU_TARGET = {"--pool": REQUIRED, "--target": REQUIRED, "--owner": REQUIRED, "--epic": {}}
+GPU_TTL = {"type": int, "default": 10}
 
 # (command words, handler, add_argument options by name in usage order)
 COMMANDS: tuple[tuple[str, Callable[..., NoReturn], dict[str, dict[str, Any]]], ...] = (
@@ -3569,6 +4409,15 @@ COMMANDS: tuple[tuple[str, Callable[..., NoReturn], dict[str, dict[str, Any]]], 
     }),
     ("lease list", cmd_lease_list, {}),
     ("lease reap", cmd_lease_reap, {"--dry-run": FLAG}),
+    ("gpu status", cmd_gpu_status, {}),
+    ("gpu use", cmd_gpu_use, {**GPU_TARGET, "--need": {}, "--ttl-min": GPU_TTL}),
+    ("gpu change", cmd_gpu_change, {
+        **GPU_TARGET,
+        "--reason": {"required": True, "choices": CHANGE_REASONS},
+        "--note": REQUIRED,
+        "--ttl-min": GPU_TTL,
+    }),
+    ("gpu release", cmd_gpu_release, GPU_TARGET),
     ("summary publish", cmd_summary_publish, {
         "--epic": REQUIRED,
         "--input": REQUIRED,

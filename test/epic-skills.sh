@@ -80,6 +80,7 @@ paths = {
 }
 docs = {name: (root / path).read_text(encoding="utf-8") for name, path in paths.items()}
 oneshot = (root / "skills/oneshot/SKILL.md").read_text(encoding="utf-8")
+verify = (root / "skills/verify/SKILL.md").read_text(encoding="utf-8")
 oneshot_epic = section(oneshot, "## Epic Mode")
 contract = (root / "contracts/epic/v1/README.md").read_text(encoding="utf-8")
 fixture = root / "contracts/epic/v1/fixtures/example-app-42"
@@ -103,6 +104,7 @@ kinds = {f"{p}.{s}" for p in paired for s in ("started", "finished")} | set(sing
 actors = set(re.search(r"\| `actor`, `target` \| `([^`]+)`", event_section)[1].split()) - {"child:<issue-key>"}
 classes = {c: "a repo" in scope for c, scope in
            re.findall(r"^\| `([a-z-]+)` \| (null|a repo, required) \|", section(contract, "### 2.5 Lease"), re.M)}
+reasons = set(re.search(r"^\| Change `reason` \| `([^`]+)`", section(contract, "### 2.6 GPU claim"), re.M)[1].split())
 state_section = section(contract, "### 2.2 State")
 node_status = set(re.search(r"\| Node `status` \| `([^`]+)`", state_section)[1].split())
 severities = set(re.search(r"\| `severity` \| `([^`]+)`", event_section)[1].split())
@@ -114,11 +116,16 @@ def t_contract_parsed():
     """the contract tables were parsed"""
     require({"event emit", "hazard emit", "handoff write", "pre-council", "pre-merge", "closeout",
              "lease acquire", "lease release", "lease list", "lease reap", "summary publish",
-             "tmp init", "tmp cleanup"} <= set(flags), f"commands: {sorted(flags)}")
+             "tmp init", "tmp cleanup", "gpu status", "gpu use", "gpu change", "gpu release"}
+            <= set(flags), f"commands: {sorted(flags)}")
     require("--allow-zero-ci" in flags["pre-merge"] and "--ttl-min" in flags["lease acquire"], "flags")
+    target = {"--pool", "--target", "--owner", "--epic"}
+    require(flags["gpu status"] == set() and flags["gpu release"] == target
+            and flags["gpu use"] == target | {"--need", "--ttl-min"}
+            and flags["gpu change"] == target | {"--reason", "--note", "--ttl-min"}, "gpu flags")
     require(len(kinds) == 35, f"{len(kinds)} event kinds")
-    require(classes == {"emulators": False, "heavy-tmp-db": False, "gpu-lmstudio": False,
-                        "gpu-nvidia": False, "repo-release": True, "repo-migration": True}, f"classes: {classes}")
+    require(classes == {"emulators": False, "heavy-tmp-db": False,
+                        "repo-release": True, "repo-migration": True}, f"classes: {classes}")
 
 
 def commands(text):
@@ -138,7 +145,8 @@ def command_name(words):
 def t_commands():
     """every documented epic-gate command uses only commands, flags and values of the contract"""
     seen = set()
-    for name, text in docs.items():
+    callers = {**docs, "verify": verify}
+    for name, text in callers.items():
         for words in commands(text):
             command = command_name(words)
             require(command in flags, f"{name}: unknown command {words[:2]}")
@@ -172,15 +180,20 @@ def t_commands():
                 require(words[2] in classes, f"{name}: lease class {words[2]}")
                 require(("--scope" in used) == classes[words[2]], f"{name}: scope of {words[2]}")
                 require("--owner" in used, f"{name}: {command} without --owner")
+            if command == "gpu change":
+                require(option.get("--reason", "wedged").strip("<>").split("|")[0] in reasons, f"{name}: {words}")
             required = {"pre-merge": {"--repo", "--pr", "--head", "--owner"},
                         "pre-council": {"--repo-dir", "--head"},
                         "handoff write": {"--epic", "--issue", "--input"},
                         "summary publish": {"--epic", "--input"},
                         "tmp init": {"--epic", "--issue"},
-                        "tmp cleanup": {"--epic"}, "closeout": {"--epic"}}.get(command, set())
+                        "tmp cleanup": {"--epic"}, "closeout": {"--epic"},
+                        "gpu use": {"--pool", "--target", "--owner"},
+                        "gpu change": {"--pool", "--target", "--owner", "--reason", "--note"},
+                        "gpu release": {"--pool", "--target", "--owner"}}.get(command, set())
             require(required <= used, f"{name}: {command} misses {required - used}")
     require(seen >= set(flags) - {"import-github"}, f"undocumented: {set(flags) - seen}")
-    inline = re.findall(r"`epic-gate ([^`]+)`", "\n".join(docs.values()))
+    inline = re.findall(r"`epic-gate ([^`]+)`", "\n".join(callers.values()))
     for text in inline:
         words = text.split()
         command = command_name(words)
@@ -245,6 +258,12 @@ def t_replay():
     require(node["status"] == "waiting" and node["pr"]["state"] == "open", "the second PR is not open")
     require(not {"council", "ci"} & set(node) and "merge_sha" not in node["pr"],
             "the second PR inherits evidence of the first")
+
+
+def t_gpu_claims():
+    """verify has the GPU claim rules and says that claims are not a security boundary"""
+    has(verify, r"epic-gate gpu use", r"epic-gate gpu change", r"epic-gate gpu release",
+        r"claims[^\n]*not a security boundary")
 
 
 def t_child_order():
@@ -582,7 +601,7 @@ def t_pg_state():
     require(out == "unknown", f"missing tool: {out}")
 
 
-for test in (t_contract_parsed, t_commands, t_replay, t_child_order,
+for test in (t_contract_parsed, t_commands, t_gpu_claims, t_replay, t_child_order,
              t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_kaiba_trigger, t_kaiba_liveness, t_ttls,
              t_turns, t_telemetry, t_standalone, t_fallbacks, t_links, t_hygiene, t_syntax, t_pre_council,
              t_merge_fallback, t_pg_state):

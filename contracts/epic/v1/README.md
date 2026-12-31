@@ -34,6 +34,7 @@ ${XDG_STATE_HOME:-~/.local/state}/agent-world/
   registry/<epic-id>.json            {v, epic_id, dir, repo, registered_at}
   imported/<epic-id>/                same layout, for import-github
   leases/<class>[__<encoded scope>]__<slot>.lock/lease.json
+  gpu/<32 hex digits>.json  .gpu.lock
   tmp/<epic-id>/<issue-key>/.owner.json
   kaiba/kaiba.sqlite  kaiba/assets/<sha256>.<ext>
 
@@ -134,7 +135,8 @@ def fold(events):
 | `council.*` | `round` |
 | `pr.*` | `number` |
 | `gate.*` | `gate` (`pre-council` or `pre-merge`), `head_sha` |
-| `lease.*` | `class`, `scope`, `slot`, `owner` |
+| `lease.*` of a lease | `class`, `scope`, `slot`, `owner` |
+| `lease.*` of a GPU claim | `type`, `pool`, `target`, `owner` |
 | `hazard.*` | `hazard_id` |
 | `handoff.written` | `status` |
 
@@ -222,12 +224,11 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
 | --- | --- | --- |
 | `emulators` | null | 3 |
 | `heavy-tmp-db` | null | 2 |
-| `gpu-lmstudio` | null | 1 |
-| `gpu-nvidia` | null | 1 |
 | `repo-release` | a repo, required | 1 per repo |
 | `repo-migration` | a repo, required | 1 per repo |
 
-- There are no other classes. `<class>:<scope>` is the short form for text and for `capacity`.
+- There are no other classes. GPU memory is claimed per workload, see section 2.6. `<class>:<scope>` is
+  the short form for text and for `capacity`.
 - `slot` counts from 0 to the capacity minus 1.
 - The directory name has the scope percent-encoded, as by `urllib.parse.quote(scope, safe="")`:
   `repo-release__example%2Fapp__0.lock`. Readers take every value from `lease.json`. The name only
@@ -241,6 +242,9 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
 - A process may die between the `mkdir` and the `lease.json`. A directory without a valid `lease.json`
   counts as used by the class and scope in its name, and is reaped like a stale lease once its mtime is
   60 seconds old. Kaiba counts it in `capacity` and leaves it out of `leases`.
+- A directory may hold a lease of a class that this version does not know, left by an older version or
+  made by a newer one. Readers ignore it. `lease reap` removes it once the `expires_at` in its own
+  `lease.json` has passed, and never before.
 - `owner` is any string of 1 to 100 characters, usually an actor of section 2.1.
 - **The holder is `owner` and `epic_id` together.** Leases are shared by the whole host, and every epic
   has a `coordinator`. Renewing, releasing and the lease check of `pre-merge` compare both, and without
@@ -263,6 +267,106 @@ of its leases is a `leases/slot-<n>.lock/lease.json` with `slot`, `worktree`, `h
 
 Live `emu-pool` leases count as used `emulators`. Stale ones do not, because that pool reaps them itself.
 
+### 2.6 GPU claim
+
+A claim is on the memory that one **workload** holds on one graphics card, not on the card. A workload
+is any program. `use` is for working with what is loaded, or for loading it, and any number of holders
+share it. `change` is for unloading, reloading, freeing memory or restarting, and needs the workload for
+itself.
+
+**Claims coordinate agents that cooperate. They are not a security boundary:** a program that never asks
+is not stopped, only noticed.
+
+Each claim is one file in `gpu/`. Only `epic-gate` writes there, atomically and under a `flock` on
+`.gpu.lock`, which it also holds while it measures and decides:
+
+```jsonc
+{"v":1,"type":"use","pool":"0000:01:00.0","target":"example-render","owner":"child:43",
+ "epic_id":"example-app-42","need_bytes":null,"measured_bytes":17179869184,
+ "acquired_at":"...","renewed_at":"...","expires_at":"..."}
+{"v":1,"type":"change","pool":"0000:01:00.0","target":"example-render","owner":"coordinator",
+ "epic_id":"example-app-42","state":"pending","reason":"no-room","note":"...",
+ "acquired_at":"...","renewed_at":"...","expires_at":"..."}
+```
+
+| Field | Allowed values |
+| --- | --- |
+| Claim `type` | `use change` |
+| Change `state` | `pending held`. `pending` waits for other holders to release, and lets no new one in |
+| Change `reason` | `no-room reconfigure wedged`: what is needed does not fit, other settings are needed, or it does not respond |
+
+- `pool` is the ID of the card and `target` the name of the workload, both as measured below. `note` is
+  text for people and not empty.
+- The file name is the first 32 hex digits of the SHA-256 of the compact JSON array
+  `[type, pool, target, owner, epic_id]` in UTF-8, plus `.json`. Readers take every value from the file.
+  They ignore symlinks, names that start with a dot, and files that are not a valid claim.
+- The holder is `owner` and `epic_id` together, as for leases.
+- A claim is over from `expires_at` on, and readers ignore it from then on. Every `gpu use`, `gpu change`
+  and `gpu release` removes expired claims, and so does `lease reap`, which also removes files without a
+  valid claim once their mtime is 60 seconds old.
+- `need_bytes` is the size that the whole workload has when it is loaded, or null. What is **reserved**
+  for a workload is the largest `need_bytes` of its live use claims minus its measured memory (nothing
+  when that is unknown), and never below 0. Its users load it once, so it counts once.
+- `measured_bytes` is the largest measurement when the claim was made or renewed, or null while there
+  was none. Under a held change claim of the same holder, a renewal sets it to the current one.
+- A use claim with `measured_bytes` is **changed** when its workload is `gone`, or is `shrunk` to less
+  than half of that. It is not when the memory of the card's programs is unknown, nor while a change
+  claim on the workload is held. Servers also free memory on their own, so this never says who did it.
+
+#### Measurement
+
+`epic-gate` and Kaiba both measure by these rules, and `fixtures/gpu-host/` holds them together. What
+cannot be read is null or `measured: false`, never zero.
+
+| Input | Default | `epic-gate` | Kaiba |
+| --- | --- | --- | --- |
+| Processes | `/proc` | `AGENT_WORLD_PROC_DIR` | `KAIBA_PROC_DIR` |
+| Cards | `/sys/class/drm` | `AGENT_WORLD_DRM_DIR` | `KAIBA_DRM_DIR` |
+| `nvidia-smi` | from `PATH` | `AGENT_WORLD_NVIDIA_SMI` | `KAIBA_NVIDIA_SMI` |
+
+With another directory for processes and no path for `nvidia-smi`, `nvidia-smi` never runs. It gets 5
+seconds, and is then killed with SIGKILL and counts as failed.
+
+**Cards.** The ID is the PCI address in lowercase, with a domain of four digits: `0000:03:00.0`.
+
+- `nvidia-smi --query-gpu=pci.bus_id,name,memory.total,memory.used` reports its cards, in MiB. A value
+  that is not a number is null.
+- Every `card<N>` of the DRM directory with a `PCI_SLOT_NAME` in `device/uevent` is a card.
+  - Vendor `0x10de` is covered by `nvidia-smi`. When that does not report it, it is listed with null
+    values and `measured: false`.
+  - The others have `mem_info_{vram,gtt}_{total,used}`, and a missing file makes that value null. A card
+    is **unified** when its GTT total is larger than its VRAM total and there is neither a
+    `mem_busy_percent` nor a `pcie_bw`, which only discrete cards have. The memory of a unified card is
+    VRAM plus GTT, that of others is VRAM only.
+  - One with an unknown total is listed only when a workload or a live claim is on it.
+- The name is that of `nvidia-smi`, else `product_name`, else for a unified card `AMD ` and the part of
+  `model name` in `cpuinfo` from `Radeon` on, else `GPU <id>`.
+
+**Memory per process.**
+
+- `nvidia-smi --query-compute-apps=gpu_bus_id,pid,used_memory`, in MiB. When the query fails, or a line
+  has no number for the memory, that card has `measured: false`.
+- For the other cards, every `/proc/<pid>/fd/<n>` that links below `/dev/dri/` has a
+  `/proc/<pid>/fdinfo/<n>`. Each pair of `drm-pdev` and `drm-client-id` counts once, for the lowest PID
+  that has it. Per region it is `drm-resident-<region>`, else `drm-memory-<region>`, in bytes or with
+  `KiB`, `MiB` or `GiB`. The regions are `vram` and `local`, each with optional digits, and `gtt` for a
+  unified card and one with an unknown total. What cannot be read is skipped.
+- Without a readable process directory, every card has `measured: false`.
+- A card with `measured: false` has no workloads, except for those with a live claim.
+
+**Workloads.** The processes of a card with the same name are one workload, and their memory is added
+up. The name is the first of these that is not empty after removing characters that cannot be printed,
+trimming, and cutting to 100 characters. No other argument is ever shown:
+
+1. The last path segment of the value of `--model X` or `--model=X`, without `.gguf` in any case.
+2. The last path segment of the working directory, without ` (deleted)` at its end. Not for `/`, the
+   home directory, or a directory directly below `/home` or `/Users`.
+3. The last path segment of the first word of `argv[0]`.
+4. `unknown`
+
+Workloads below 256 MiB are not listed, unless a live claim is on them. They sort by size in steps of
+256 MiB (rounded half up), largest first, then by name.
+
 ## 3. `epic-gate`
 
 Every command prints exactly one JSON object on stdout, and nothing else there:
@@ -277,9 +381,9 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | 0 | Pass |
 | 1 | Gate failed |
 | 2 | Bad usage or schema |
-| 3 | Lease held or capacity full |
+| 3 | Lease held or capacity full, or a GPU claim has to wait. Try again later |
 | 5 | HEAD SHA mismatch |
-| 6 | External dependency unavailable |
+| 6 | External dependency unavailable, or the memory of a GPU cannot be measured |
 
 | Command | Contract |
 | --- | --- |
@@ -289,11 +393,15 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `handoff write --epic E --issue N --input F` | Validates and rejects more than 2 PRs |
 | `pre-council --repo-dir P --head SHA [--epic E --issue N]` | Clean tree, exact HEAD, not on the default branch, no U+2014 in added lines |
 | `pre-merge --repo R --pr N --head SHA --owner O [--epic E --issue N] [--allow-zero-ci]` | Remote HEAD matches, all paginated checks are green, mergeable, evidence section present, live `repo-release` lease held by `O`. With `--epic`, also a council PASS on that SHA |
-| `closeout --epic E` | All nodes terminal, no open PRs, a handoff for every `issue` node that is not `skipped`, no lease with this `epic_id`, not even a stale one, no open critical hazards, valid summary. A pass emits `epic.closed` |
+| `closeout --epic E` | All nodes terminal, no open PRs, a handoff for every `issue` node that is not `skipped`, no lease or GPU claim with this `epic_id`, not even a stale one, no open critical hazards, valid summary. A pass emits `epic.closed` |
 | `lease acquire CLASS [--scope S] --owner O [--epic E --ttl-min 30 --pid N]` | Atomic `mkdir`. The same holder re-acquiring renews the lease |
 | `lease release CLASS [--scope S] --owner O [--epic E]` | Exits with 1 when this holder has no such lease |
 | `lease list` | Lists every lease of the host with a valid `lease.json`, those of `emu-pool` too |
-| `lease reap [--dry-run]` | Reaps the stale leases of every class. Verifies the expiry again just before removal |
+| `lease reap [--dry-run]` | Reaps the stale leases of every class. Verifies the expiry again just before removal. Also reaps expired GPU claims |
+| `gpu status` | Measures the GPUs and lists the live claims. Takes no lock and writes nothing |
+| `gpu use --pool P --target N --owner O [--need SIZE --epic E --ttl-min 10]` | Claims a use of a workload, or renews that of the same holder |
+| `gpu change --pool P --target N --owner O --reason R --note T [--epic E --ttl-min 10]` | Claims a change of a workload, or asks again |
+| `gpu release --pool P --target N --owner O [--epic E]` | Releases the use and change claims of this holder on the workload. Exits with 1 when there are none |
 | `summary publish --epic E --input F [--assets-dir D]` | Validates, rejects path traversal, computes hashes, copies assets |
 | `tmp init --epic E --issue N`, `tmp cleanup --epic E [--issue N] [--dry-run]` | Prints the path to export as `TMPDIR` |
 | `import-github --repo R --issue N` | Idempotent with deterministic IDs. Builds in a temp directory, then renames, then registers. Exits with 2 when the epic ID is registered to a directory outside `imported/`, so it never replaces a live epic |
@@ -308,14 +416,19 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `lease acquire` | `{lease, renewed}`, with `lease` as in `lease.json` and `renewed` true or false |
 | `lease release` | `{lease}` |
 | `lease list` | `{leases}`, each a `WorldLease` of section 5 |
-| `lease reap` | `{reaped}`, each `{class, scope, slot, owner, epic_id}`. `owner` and `epic_id` are null without a valid `lease.json`. With `--dry-run`, those it would reap |
+| `lease reap` | `{reaped, gpu_reaped}`. `reaped` has `{class, scope, slot, owner, epic_id}` each, where `owner` and `epic_id` are null without a valid `lease.json`. `gpu_reaped` has `{file, type, pool, target, owner, epic_id}` each, all but `file` null without a valid claim. With `--dry-run`, those it would reap |
+| `gpu status` | `{gpus, claims}`. `gpus` is that of section 5 with `pids` in each workload, `claims` the live claims |
+| `gpu use` | `{claim, renewed, change}`. `change` is the change claim that another holder is waiting with, or null |
+| `gpu change` | `{claim, renewed}` |
+| `gpu release` | `{released}`, the claims |
 | `tmp init` | `{path}`, see below |
 | `tmp cleanup` | `{removed, kept}`: paths, and `{path, reason}` for each one it left |
 | `import-github` | `{epic_id, dir, seq}` |
 
 - **Events of the gates:** with `--epic`, `gate.passed` or `gate.failed`.
-- **Events of the leases:** `lease.acquired`, `lease.released` and `lease.reaped` go to the epic in the
-  `epic_id` of the lease, whoever runs the command, also when `lease acquire` reaps. A lease without an
+- **Events of the leases and GPU claims:** `lease.acquired`, `lease.released` and `lease.reaped` go to the
+  epic in the `epic_id` of the lease or claim, whoever runs the command, also when `lease acquire` or a
+  `gpu` command reaps. A change claim is acquired once it is `held`. A lease without an
   epic, or of an epic that is no longer registered, is handled the same but emits nothing. Neither do
   renewing and `--dry-run`.
 - **Actors:** `lease.reaped` has `coordinator`. The others have `--owner` when that is an actor, and
@@ -323,7 +436,8 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 - **`--repo` and `--scope`** are converted to lowercase, because GitHub ignores case and `gh` does not.
 - **Works without an epic:** without `--epic`, gates emit nothing and mark epic-only checks `skip`.
 - **`--allow-zero-ci`** only passes when the API confirms that the repo has no applicable workflow.
-- **Leases** follow section 2.5.
+- **Leases** follow section 2.5. `lease acquire` and `lease release` of a class that starts with `gpu`
+  exit with 2 and point to the `gpu` commands.
 - **One merge lock:** `repo-release` covers both merging and releasing.
 - **`tmp init`** refuses paths over 80 characters, because longer ones can break Unix sockets.
   Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Kaiba's
@@ -331,6 +445,44 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
   `path="$(epic-gate tmp init --epic E --issue N | jq -er .data.path)" && export TMPDIR="$path"`.
 - **`tmp cleanup`** requires a real path under the tmp root, a matching `.owner.json`, no symlinked
   parent, and no live process with its cwd or open files inside.
+
+### GPU claims
+
+- `--pool` is the ID of a card, or a part of its name (any case) that only one card has. Any other exits
+  with 2 and lists the cards. The ID in a live claim works even when the card cannot be read.
+- `--target` is the name of a workload as `gpu status` prints it.
+- `SIZE` is an integer in bytes, or a number with `MiB` or `GiB`: `0`, `21474836480`, `20GiB`, `1.5GiB`.
+- `--ttl-min` is 1 to 60.
+
+`gpu use` checks in this order:
+
+| Case | Exit |
+| --- | --- |
+| Renewal, and the workload is `gone` or `shrunk`. The claim stays as it is, and `data.changed` says which. Release it and claim again | 1 |
+| New claim, and another holder has a change claim, `pending` or `held` | 3 |
+| New claim, the workload is not loaded, and another holder's use claim has `need_bytes` above 0: it is being loaded. Without a measurement, it counts as loaded when such a claim has `measured_bytes` | 3 |
+| New claim without `--need`, and a measured card has nothing with this name | 1 |
+| The card is smaller than `--need` | 1 |
+| More is reserved by `--need` than before, and the total, used or per-process memory is unknown | 6 |
+| What `--need` reserves on top is more than total minus used minus everything reserved | 3 |
+| Otherwise written | 0 |
+
+- A renewal always works while a change is pending, so that a holder can finish its batch.
+- A renewal without `--need` keeps `need_bytes`. `--need 0` says that everything is loaded. It is also
+  how to claim a server whose processes cannot be read, such as one of another user.
+
+`gpu change` checks in this order:
+
+| Case | Exit |
+| --- | --- |
+| Another holder has a change claim | 3 |
+| A measured card has nothing with this name, and nobody has a claim on it | 1 |
+| Another holder has a live use claim. Written as `pending`, and asking again renews it | 3 |
+| Otherwise written as `held` | 0 |
+
+Each refusal in these tables has `data` with `holders` (the other use claims: `owner`, `epic_id`,
+`expires_at`), `change` (the change claim in the way, or the caller's own `pending` one, or null),
+`free_bytes` (null when unknown) and `gpu`, the card as in `gpu status`. Nothing can force a claim.
 
 ## 4. Kaiba SQLite
 
@@ -406,26 +558,44 @@ interface WorldLease {
   acquired_at: string; expires_at: string; stale: boolean; source: "agent-world" | "emu-pool";
 }
 
+interface WorldGpu {
+  id: string; name: string;
+  total_bytes: number | null; used_bytes: number | null; reserved_bytes: number;
+  measured: boolean;               // false when the memory of single programs is unknown
+  workloads: {
+    name: string;
+    bytes: number | null;          // null when not measured, 0 when not loaded
+    reserved_bytes: number;
+    uses: { owner: string; epic_id: string | null; changed: "gone" | "shrunk" | null }[];
+    change: { owner: string; epic_id: string | null; state: "pending" | "held";
+              reason: "no-room" | "reconfigure" | "wedged"; note: string } | null;
+  }[];
+}
+
 interface WorldSnapshot {
   ts: string;
   leases: WorldLease[];
   capacity: { class: string; used: number; total: number }[]; // "repo-release:example/app" with a scope
+  gpus: WorldGpu[] | null;
   tmp: { total_bytes: number; used_bytes: number; used_percent: number } | null;
   postgres: "accepting" | "rejecting" | "no-response" | "unknown";
   quota: { pool: string; provider: string; exhausted_at: string; retry_after: string; note: string;
            state: "exhausted" | "recovered" }[];
-  observed: { class: "emulators" | "gpu-lmstudio" | "gpu-nvidia"; device: string | null;
-              names: string[] | null }[];
+  observed: { class: "emulators"; names: string[] | null }[];
 }
 ```
 
 - `leases` and `used` follow section 2.5. `capacity` holds every class without a scope, and each class
-  with one for every scope that has a lease.
-- `observed` reports live host usage for `emulators`, `gpu-lmstudio` and `gpu-nvidia`, in that order,
-  independently of leases. `device` is the graphics card name (1 to 100 characters), or `null` for
-  `emulators` and whenever the hardware name is unknown. In `names`, `null` means the probe is
-  unavailable, `[]` means nothing is running, and non-empty arrays hold sorted, deduplicated names
-  (1 to 100 characters each, at most 20).
+  with one for every scope that has a lease. GPUs have no capacity.
+- `gpus` follows section 2.6. It is null when neither the DRM directory nor `nvidia-smi` can be read, and
+  `[]` when there is no card. Cards sort by ID, and `uses` by owner, then epic. `reserved_bytes` of a card
+  is the sum over its workloads. A live claim on a card that is not listed adds the card with the name
+  `GPU <id>`, null values and `measured: false`.
+- Kaiba may measure less often than it reads claims. A claim that was made or renewed after the
+  measurement is never `changed`.
+- `observed` reports the emulators that run on the host, independently of leases. In `names`, `null` means
+  the probe is unavailable, `[]` means nothing is running, and non-empty arrays hold sorted, deduplicated
+  names (1 to 100 characters each, at most 20).
 - `tmp` is the file system of `/tmp`.
 - `quota` comes from `<host-root>/state/quota-ledger.tsv` of every host. When a pool is in several, the
   latest `retry_after` wins. An entry is `recovered` from `retry_after` on.
@@ -486,8 +656,9 @@ Everything here is synthetic. Never add data from a real repo, person or host.
 | --- | --- |
 | `fixtures/example-app-42/` | A complete, closed epic in the layout of section 1. It contains every event kind |
 | `fixtures/example-app-42/state.json` | The expected result of `fold(events.jsonl)` |
-| `fixtures/agent-world/`, `fixtures/emu-pool/` | Lease files in the layout of sections 1 and 2.5 |
-| `fixtures/world.json` | The `WorldSnapshot` at its `ts`, with exactly those leases |
+| `fixtures/agent-world/`, `fixtures/emu-pool/` | Lease and GPU claim files in the layout of sections 1, 2.5 and 2.6 |
+| `fixtures/gpu-host/` | A host with three cards for section 2.6: `proc/`, `drm/`, and an `nvidia-smi` that prints `gpus.csv` and `apps.csv` |
+| `fixtures/world.json` | The `WorldSnapshot` at its `ts`, with exactly those leases, claims and cards |
 | `fixtures/merge-patch.json` | The test cases of RFC 7386, Appendix A, and a few more |
 
 An implementation of the fold passes when it reproduces every `result` in `merge-patch.json` and the

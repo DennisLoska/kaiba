@@ -65,6 +65,7 @@ Every command prints one JSON object. Act on the exit code:
 | Risk appears or clears | `epic-gate hazard emit`, and again with `--resolve` |
 | Child workspace opens or closes | `epic-gate tmp init`, `epic-gate tmp cleanup` |
 | Shared resource used | `epic-gate lease acquire`, `epic-gate lease release` |
+| GPU memory used or changed | `epic-gate gpu status`, `epic-gate gpu use`, `epic-gate gpu change`, `epic-gate gpu release`, by the rules in `verify` |
 | Child asks for council | `epic-gate pre-council` |
 | Child hands back | `epic-gate handoff write` |
 | Coordinator merges | `epic-gate lease acquire repo-release`, then `epic-gate pre-merge` |

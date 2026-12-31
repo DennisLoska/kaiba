@@ -67,6 +67,11 @@ assert obj["ok"] is False, f"expected ok=false, got {obj}"
 export XDG_STATE_HOME="$SHORT_TMP/s"
 mkdir -p "$XDG_STATE_HOME"
 
+# Isolate GPU host probes to the golden fixture so no test reads this machine.
+export AGENT_WORLD_PROC_DIR="$FIXTURES/gpu-host/proc"
+export AGENT_WORLD_DRM_DIR="$FIXTURES/gpu-host/drm"
+export AGENT_WORLD_NVIDIA_SMI="$FIXTURES/gpu-host/nvidia-smi"
+
 # ---------------------------------------------------------------------------
 # 1. Golden fixture parity: RFC 7386 merge-patch + example-app-42 fold + schema
 # ---------------------------------------------------------------------------
@@ -376,7 +381,7 @@ pids=()
 for i in $(seq 1 20); do
   (
     rc_i=0
-    "$GATE" lease acquire gpu-lmstudio --owner "worker-$i" >"$LPAR/$i.out" 2>"$LPAR/$i.err" || rc_i=$?
+    AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner "worker-$i" >"$LPAR/$i.out" 2>"$LPAR/$i.err" || rc_i=$?
     printf '%d\n' "$rc_i" >"$LPAR/$i.rc"
   ) &
   pids+=("$!")
@@ -412,17 +417,17 @@ for i in range(1, 21):
 ' "$LPAR")"
 
 # Same holder re-acquiring renews
-out="$("$GATE" lease acquire gpu-lmstudio --owner "$WINNER")"
+out="$(AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner "$WINNER")"
 assert_json_ok "$out" "7b: same holder renews lease"
 python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["renewed"] is True' "$out" || fail "7b: renewed=true"
 
 # Release by wrong holder fails exit 1
 rc=0
-"$GATE" lease release gpu-lmstudio --owner "wrong-owner" >/dev/null || rc=$?
+"$GATE" lease release heavy-tmp-db --owner "wrong-owner" >/dev/null || rc=$?
 [ "$rc" -eq 1 ] || fail "7c: release by wrong holder exits 1 (got $rc)"
 
 # Release by winner succeeds
-out="$("$GATE" lease release gpu-lmstudio --owner "$WINNER")"
+out="$("$GATE" lease release heavy-tmp-db --owner "$WINNER")"
 assert_json_ok "$out" "7d: release by winner succeeds"
 
 # Composite holder (owner, epic_id) + unregistered-epic lease release (S1 Handoff Note 1)
@@ -441,10 +446,10 @@ assert_json_ok "$out" "7f: lease release succeeds even when epic is unregistered
 mv "$TMPROOT/reg-backup.json" "$REG_FILE"
 
 # Stale lease reaping (dry-run + real reap + acquire auto-reap)
-out="$("$GATE" lease acquire gpu-lmstudio --owner stale-holder --epic example-app-99)"
+out="$(AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner stale-holder --epic example-app-99)"
 assert_json_ok "$out" "7g: acquire lease to expire"
 # Force expires_at into the past
-python3 - "$XDG_STATE_HOME/agent-world/leases/gpu-lmstudio__0.lock/lease.json" <<'PY'
+python3 - "$XDG_STATE_HOME/agent-world/leases/heavy-tmp-db__0.lock/lease.json" <<'PY'
 import json, sys
 p = sys.argv[1]
 d = json.load(open(p))
@@ -455,12 +460,12 @@ PY
 out="$("$GATE" lease reap --dry-run)"
 assert_json_ok "$out" "7g: lease reap --dry-run"
 python3 -c 'import json,sys; assert len(json.loads(sys.argv[1])["data"]["reaped"]) == 1' "$out" || fail "7g: dry-run reports 1"
-[ -d "$XDG_STATE_HOME/agent-world/leases/gpu-lmstudio__0.lock" ] || fail "7g: dry-run keeps lease dir"
+[ -d "$XDG_STATE_HOME/agent-world/leases/heavy-tmp-db__0.lock" ] || fail "7g: dry-run keeps lease dir"
 
-# Acquiring gpu-lmstudio auto-reaps stale lease and succeeds
-out="$("$GATE" lease acquire gpu-lmstudio --owner fresh-holder)"
+# Acquiring heavy-tmp-db auto-reaps stale lease and succeeds
+out="$(AGENT_WORLD_CAP_HEAVY_TMP_DB=1 "$GATE" lease acquire heavy-tmp-db --owner fresh-holder)"
 assert_json_ok "$out" "7h: lease acquire auto-reaps stale lease"
-"$GATE" lease release gpu-lmstudio --owner fresh-holder >/dev/null
+"$GATE" lease release heavy-tmp-db --owner fresh-holder >/dev/null
 
 # emu-pool read-only projection + capacity accounting
 EMU_COPY="$TMPROOT/emu-pool"
@@ -496,26 +501,7 @@ AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease release emulators --owner emu
 EMU_AFTER="$(find "$EMU_COPY" -type f -exec cksum {} + | sort)"
 [ "$EMU_BEFORE" = "$EMU_AFTER" ] || fail "7j: emu-pool directory was never modified"
 
-# 7k: gpu-nvidia unscoped acquire/release, default capacity 1, AGENT_WORLD_CAP_GPU_NVIDIA override
-out="$("$GATE" lease acquire gpu-nvidia --owner nv-a)"
-assert_json_ok "$out" "7k: acquire gpu-nvidia succeeds"
-rc=0
-"$GATE" lease acquire gpu-nvidia --owner nv-b >/dev/null || rc=$?
-[ "$rc" -eq 3 ] || fail "7k: second gpu-nvidia acquire hits default capacity 1 (got $rc)"
-rc=0
-"$GATE" lease acquire gpu-nvidia --scope example/app --owner nv-scoped >/dev/null || rc=$?
-[ "$rc" -ne 0 ] || fail "7k: gpu-nvidia rejects --scope"
-out="$(AGENT_WORLD_CAP_GPU_NVIDIA=2 "$GATE" lease acquire gpu-nvidia --owner nv-b)"
-assert_json_ok "$out" "7k: AGENT_WORLD_CAP_GPU_NVIDIA=2 allows second acquire"
-rc=0
-AGENT_WORLD_CAP_GPU_NVIDIA=2 "$GATE" lease acquire gpu-nvidia --owner nv-c >/dev/null || rc=$?
-[ "$rc" -eq 3 ] || fail "7k: third gpu-nvidia acquire hits overridden capacity 2 (got $rc)"
-out="$("$GATE" lease release gpu-nvidia --owner nv-a)"
-assert_json_ok "$out" "7k: release gpu-nvidia nv-a succeeds"
-out="$("$GATE" lease release gpu-nvidia --owner nv-b)"
-assert_json_ok "$out" "7k: release gpu-nvidia nv-b succeeds"
-
-pass "7: 20-way parallel lease acquire, renewal, stale reap, unregistered release, read-only emu-pool, and gpu-nvidia"
+pass "7: 20-way parallel lease acquire, renewal, stale reap, unregistered release, and read-only emu-pool"
 
 # ---------------------------------------------------------------------------
 # 8. pre-merge (paginated CI, --allow-zero-ci, evidence, lease, council, standalone)
@@ -1224,7 +1210,7 @@ PATH="$FAKE_BIN_R2:$PATH" R2_MODE=mergeable-null "$GATE" pre-merge --repo exampl
 "$GATE" lease release repo-release --scope example/app --owner r2-owner >/dev/null
 
 # 14e. Unicode superscript digit in stray .lock dir does not crash lease list; tmp init refuses unowned non-empty dir
-SUP_DIR="$XDG_STATE_HOME/agent-world/leases/$(python3 -c 'print("gpu-lmstudio__\u00b2.lock")')"
+SUP_DIR="$XDG_STATE_HOME/agent-world/leases/$(python3 -c 'print("emulators__\u00b2.lock")')"
 mkdir -p "$SUP_DIR"
 out="$("$GATE" lease list)"
 assert_json_ok "$out" "14e: unicode superscript digit in .lock dir does not crash lease list"
@@ -1333,7 +1319,7 @@ gate, state = sys.argv[1:3]
 env = dict(os.environ, XDG_STATE_HOME=state, PYTHONIOENCODING="utf-8:strict")
 problems = []
 for argv in (
-    [b"lease", b"release", b"gpu-lmstudio", b"--owner", b"\xff"],
+    [b"lease", b"release", b"heavy-tmp-db", b"--owner", b"\xff"],
     [b"pre-council", b"--repo-dir", b"\xff", b"--head", b"1" * 40],
 ):
     res = subprocess.run([os.fsencode(gate)] + argv, capture_output=True, env=env)
@@ -1414,5 +1400,684 @@ for node in ast.walk(tree):
 assert not bad, bad
 PY
 pass "15: Refactor R1 regression checks (JSON boundary, pinned tmp root, Python 3.8 floor)"
+
+# ---------------------------------------------------------------------------
+# 16. GPU memory claims
+# ---------------------------------------------------------------------------
+GPU_XDG="$SHORT_TMP/g"
+mkdir -p "$GPU_XDG"
+
+# 16a. gpu status with golden claims matches world.json gpus (minus pids) and leaks no secrets
+G16A="$GPU_XDG/16a"
+mkdir -p "$G16A/agent-world/gpu"
+python3 - "$FIXTURES/agent-world/gpu" "$G16A/agent-world/gpu" <<'PY' || fail "16a: copy golden claims"
+import json, os, sys
+src, dst = sys.argv[1:3]
+for fn in os.listdir(src):
+    if not fn.endswith(".json"):
+        continue
+    doc = json.load(open(os.path.join(src, fn), encoding="utf-8"))
+    if doc["expires_at"] > "2026-01-05T11:15:00.000Z":
+        doc["expires_at"] = "2099-01-05T11:20:00.000Z"
+        doc["renewed_at"] = "2026-01-05T11:10:00.000Z"
+    with open(os.path.join(dst, fn), "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+PY
+rc=0
+out="$(XDG_STATE_HOME="$G16A" "$GATE" gpu status)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16a: gpu status exits 0 (got $rc)"
+assert_json_ok "$out" "16a: gpu status JSON"
+python3 - "$out" "$FIXTURES/world.json" <<'PY' || fail "16a: golden gpus parity and redaction"
+import json, sys
+raw = sys.argv[1]
+assert "example-secret" not in raw, "leaked example-secret"
+assert "private" not in raw, "leaked private"
+data = json.loads(raw)["data"]
+gpus = data["gpus"]
+for g in gpus:
+    for w in g["workloads"]:
+        assert isinstance(w["pids"], list), w
+        w.pop("pids")
+golden = json.load(open(sys.argv[2], encoding="utf-8"))["gpus"]
+assert gpus == golden, f"gpus mismatch:\nGOT: {json.dumps(gpus, indent=2)}\nEXP: {json.dumps(golden, indent=2)}"
+assert len(data["claims"]) == 7, f"expected 7 live claims, got {len(data['claims'])}"
+PY
+pass "16a: gpu status matches golden world.json gpus and leaks no secrets"
+
+# 16b. Shared use by A and B; A renewing returns renewed=true and keeps one file for A
+G16B="$GPU_XDG/16b"
+mkdir -p "$G16B"
+rc=0
+out="$(XDG_STATE_HOME="$G16B" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16b: A use exits 0 (got $rc)"
+assert_json_ok "$out" "16b: A use JSON"
+rc=0
+out="$(XDG_STATE_HOME="$G16B" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-b)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16b: B use exits 0 (got $rc)"
+assert_json_ok "$out" "16b: B use JSON"
+rc=0
+out="$(XDG_STATE_HOME="$G16B" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16b: A renew exits 0 (got $rc)"
+python3 - "$out" "$G16B/agent-world/gpu" <<'PY' || fail "16b: renew flag and file count"
+import json, os, sys
+obj = json.loads(sys.argv[1])
+assert obj["data"]["renewed"] is True, obj
+files = [f for f in os.listdir(sys.argv[2]) if f.endswith(".json")]
+assert len(files) == 2, files
+PY
+pass "16b: shared use by A and B and renewal keeps one file per holder"
+
+# 16c. use validation and --pool matching (exact, missing, substring, ambiguous)
+G16C="$GPU_XDG/16c"
+mkdir -p "$G16C"
+rc=0
+out="$(XDG_STATE_HOME="$G16C" "$GATE" gpu use --pool 0000:01:00.0 --target nope --owner agent-a)" || rc=$?
+[ "$rc" -eq 1 ] || fail "16c: use without --need on missing workload exits 1 (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16C" "$GATE" gpu use --pool nope --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 2 ] || fail "16c: unknown --pool exits 2 (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16C" "$GATE" gpu use --pool dedicated --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16c: unique substring --pool dedicated exits 0 (got $rc)"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["claim"]["pool"] == "0000:01:00.0"' "$out" || fail "16c: matched 0000:01:00.0"
+rc=0
+out="$(XDG_STATE_HOME="$G16C" "$GATE" gpu use --pool example --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 2 ] || fail "16c: ambiguous --pool example exits 2 (got $rc)"
+pass "16c: use missing workload and --pool matching"
+
+# 16d. Reservations, free_bytes, one loader at a time, oversized --need
+G16D="$GPU_XDG/16d"
+mkdir -p "$G16D"
+rc=0
+out="$(XDG_STATE_HOME="$G16D" "$GATE" gpu use --pool 0000:01:00.0 --target new-a --owner agent-a --need 8GiB)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16d: A reserve 8GiB exits 0 (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16D" "$GATE" gpu use --pool 0000:01:00.0 --target new-b --owner agent-b --need 8GiB)" || rc=$?
+[ "$rc" -eq 3 ] || fail "16d: B reserve 8GiB with 2GiB left exits 3 (got $rc)"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["free_bytes"] == 2147483648, sys.argv[1]' "$out" || fail "16d: free_bytes is 2GiB"
+rc=0
+out="$(XDG_STATE_HOME="$G16D" "$GATE" gpu use --pool 0000:01:00.0 --target new-a --owner agent-b --need 1GiB)" || rc=$?
+[ "$rc" -eq 3 ] || fail "16d: B on loading new-a with --need exits 3 (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16D" "$GATE" gpu use --pool 0000:01:00.0 --target new-a --owner agent-b)" || rc=$?
+[ "$rc" -eq 3 ] || fail "16d: B on loading new-a without --need exits 3 (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16D" "$GATE" gpu use --pool 0000:01:00.0 --target new-c --owner agent-c --need 40GiB)" || rc=$?
+[ "$rc" -eq 1 ] || fail "16d: --need 40GiB larger than card exits 1 (got $rc)"
+pass "16d: reservations, free_bytes, single loader, and oversized --need"
+
+# 16e. Twenty parallel use --need 6GiB: exactly 1 wins, 19 exit 3
+G16E="$GPU_XDG/16e"
+GPAR="$TMPROOT/par-gpu"
+mkdir -p "$G16E" "$GPAR"
+pids=()
+for i in $(seq 1 20); do
+  (
+    rc_i=0
+    XDG_STATE_HOME="$G16E" "$GATE" gpu use --pool 0000:01:00.0 --target "job-$i" --owner "w-$i" --need 6GiB >"$GPAR/$i.out" 2>"$GPAR/$i.err" || rc_i=$?
+    printf '%d\n' "$rc_i" >"$GPAR/$i.rc"
+  ) &
+  pids+=("$!")
+done
+for p in "${pids[@]}"; do wait "$p"; done
+python3 - "$GPAR" <<'PY' || fail "16e: 20 parallel 6GiB reservations"
+import json, os, sys
+gpar = sys.argv[1]
+wins = []
+busy = []
+other = []
+for i in range(1, 21):
+    rc = int(open(os.path.join(gpar, f"{i}.rc")).read().strip())
+    if rc == 0:
+        wins.append(i)
+    elif rc == 3:
+        busy.append(i)
+    else:
+        other.append((i, rc, open(os.path.join(gpar, f"{i}.out")).read()))
+assert not other, other
+assert len(wins) == 1 and len(busy) == 19, (wins, busy)
+PY
+pass "16e: 20 parallel 6GiB reservations yield 1 winner and 19 waits"
+
+# 16f. Unmeasured card (nvidia-smi=/bin/false): --need exits 6, live claim renews, status has nulls
+G16F="$GPU_XDG/16f"
+mkdir -p "$G16F"
+XDG_STATE_HOME="$G16F" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16f: seed claim"
+rc=0
+out="$(XDG_STATE_HOME="$G16F" AGENT_WORLD_NVIDIA_SMI=/bin/false "$GATE" gpu use --pool 0000:01:00.0 --target new-x --owner agent-b --need 1GiB)" || rc=$?
+[ "$rc" -eq 6 ] || fail "16f: --need on unmeasured card exits 6 (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16F" AGENT_WORLD_NVIDIA_SMI=/bin/false "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16f: live holder renews on unmeasured card (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16F" AGENT_WORLD_NVIDIA_SMI=/bin/false "$GATE" gpu status)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16f: gpu status on unmeasured card exits 0 (got $rc)"
+python3 - "$out" <<'PY' || fail "16f: unmeasured card fields"
+import json, sys
+gpus = {g["id"]: g for g in json.loads(sys.argv[1])["data"]["gpus"]}
+d = gpus["0000:01:00.0"]
+assert d["measured"] is False and d["total_bytes"] is None and d["used_bytes"] is None, d
+PY
+pass "16f: unmeasured card blocks --need with exit 6, allows renewal, reports nulls"
+
+# 16g. Drain lifecycle: pending -> renewal warning -> release -> held -> release -> new user
+G16G="$GPU_XDG/16g"
+mkdir -p "$G16G"
+XDG_STATE_HOME="$G16G" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16g: A use"
+rc=0
+out="$(XDG_STATE_HOME="$G16G" "$GATE" gpu change --pool 0000:01:00.0 --target example-render --owner agent-b --reason reconfigure --note "need reload")" || rc=$?
+[ "$rc" -eq 3 ] || fail "16g: B change while A uses exits 3 (got $rc)"
+python3 - "$out" <<'PY' || fail "16g: B change pending and lists A"
+import json, sys
+d = json.loads(sys.argv[1])["data"]
+assert d["change"]["state"] == "pending", d
+assert any(h["owner"] == "agent-a" for h in d["holders"]), d
+PY
+rc=0
+XDG_STATE_HOME="$G16G" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-c >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || fail "16g: C use while pending change exits 3 (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16G" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16g: A renewal while pending change exits 0 (got $rc)"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["change"]["owner"] == "agent-b"' "$out" || fail "16g: A renewal reports pending change owner B"
+XDG_STATE_HOME="$G16G" "$GATE" gpu release --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16g: A release"
+rc=0
+XDG_STATE_HOME="$G16G" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-c >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || fail "16g: C use still exits 3 after A releases (got $rc)"
+rc=0
+out="$(XDG_STATE_HOME="$G16G" "$GATE" gpu change --pool 0000:01:00.0 --target example-render --owner agent-b --reason reconfigure --note "need reload")" || rc=$?
+[ "$rc" -eq 0 ] || fail "16g: B change becomes held with exit 0 (got $rc)"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["claim"]["state"] == "held"' "$out" || fail "16g: B change state held"
+rc=0
+XDG_STATE_HOME="$G16G" "$GATE" gpu change --pool 0000:01:00.0 --target example-render --owner agent-c --reason wedged --note "second" >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || fail "16g: C change while B holds exits 3 (got $rc)"
+XDG_STATE_HOME="$G16G" "$GATE" gpu release --pool 0000:01:00.0 --target example-render --owner agent-b >/dev/null || fail "16g: B release"
+rc=0
+XDG_STATE_HOME="$G16G" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-c >/dev/null || rc=$?
+[ "$rc" -eq 0 ] || fail "16g: C use after B releases exits 0 (got $rc)"
+pass "16g: drain lifecycle (pending, renewal warning, held, release)"
+
+# 16h. Self-change allowed; missing target exits 1; bad reason and missing note exit 2
+G16H="$GPU_XDG/16h"
+mkdir -p "$G16H"
+XDG_STATE_HOME="$G16H" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16h: A use"
+rc=0
+out="$(XDG_STATE_HOME="$G16H" "$GATE" gpu change --pool 0000:01:00.0 --target example-render --owner agent-a --reason no-room --note "self")" || rc=$?
+[ "$rc" -eq 0 ] || fail "16h: A own use does not block A change (got $rc)"
+rc=0
+XDG_STATE_HOME="$G16H" "$GATE" gpu change --pool 0000:01:00.0 --target nope --owner agent-a --reason no-room --note "missing" >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "16h: change on missing workload exits 1 (got $rc)"
+rc=0
+XDG_STATE_HOME="$G16H" "$GATE" gpu change --pool 0000:01:00.0 --target example-render --owner agent-a --reason because --note "bad" >/dev/null || rc=$?
+[ "$rc" -eq 2 ] || fail "16h: invalid --reason exits 2 (got $rc)"
+rc=0
+XDG_STATE_HOME="$G16H" "$GATE" gpu change --pool 0000:01:00.0 --target example-render --owner agent-a --reason no-room >/dev/null || rc=$?
+[ "$rc" -eq 2 ] || fail "16h: missing --note exits 2 (got $rc)"
+pass "16h: self-change, missing target, invalid reason, and missing note"
+
+# 16i. Detection: gone, shrunk, exact half, unmeasured, held change resets, growth raises baseline
+G16I="$GPU_XDG/16i"
+H16I="$TMPROOT/gpu-host-16i"
+mkdir -p "$G16I"
+cp -a "$FIXTURES/gpu-host" "$H16I"
+XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16i: initial use"
+
+# Process gone -> exit 1 with changed=gone twice in a row
+printf '00000000:01:00.0, 4102, 640\n00000000:01:00.0, 4103, 640\n00000000:01:00.0, 4104, 128\n' >"$H16I/apps.csv"
+for attempt in 1 2; do
+  rc=0
+  out="$(XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+    "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+  [ "$rc" -eq 1 ] || fail "16i: gone attempt $attempt exits 1 (got $rc)"
+  python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["changed"] == "gone"' "$out" || fail "16i: gone attempt $attempt"
+done
+
+# 4096 MiB -> shrunk
+printf '00000000:01:00.0, 4101, 4096\n00000000:01:00.0, 4102, 640\n00000000:01:00.0, 4103, 640\n00000000:01:00.0, 4104, 128\n' >"$H16I/apps.csv"
+rc=0
+out="$(XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 1 ] || fail "16i: shrunk exits 1 (got $rc)"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["changed"] == "shrunk"' "$out" || fail "16i: shrunk value"
+
+# 8192 MiB (exact half) -> renews
+printf '00000000:01:00.0, 4101, 8192\n00000000:01:00.0, 4102, 640\n00000000:01:00.0, 4103, 640\n00000000:01:00.0, 4104, 128\n' >"$H16I/apps.csv"
+rc=0
+out="$(XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16i: exact half renews with exit 0 (got $rc)"
+
+# Unmeasured -> renews
+rc=0
+out="$(XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI=/bin/false \
+  "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16i: unmeasured renews with exit 0 (got $rc)"
+
+# Held change suspends detection and sets measured_bytes to current value
+XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu change --pool 0000:01:00.0 --target example-render --owner agent-a --reason reconfigure --note "swap" >/dev/null || fail "16i: A change held"
+printf '00000000:01:00.0, 4101, 4096\n00000000:01:00.0, 4102, 640\n00000000:01:00.0, 4103, 640\n00000000:01:00.0, 4104, 128\n' >"$H16I/apps.csv"
+rc=0
+out="$(XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || rc=$?
+[ "$rc" -eq 0 ] || fail "16i: renewal under held change exits 0 (got $rc)"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["claim"]["measured_bytes"] == 4294967296' "$out" || fail "16i: held change resets measured_bytes"
+
+# Release all, re-use at 16384 MiB, grow to 20480 MiB, renewal raises measured_bytes
+XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu release --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16i: release"
+cp "$FIXTURES/gpu-host/apps.csv" "$H16I/apps.csv"
+XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16i: re-use"
+printf '00000000:01:00.0, 4101, 20480\n00000000:01:00.0, 4102, 640\n00000000:01:00.0, 4103, 640\n00000000:01:00.0, 4104, 128\n' >"$H16I/apps.csv"
+out="$(XDG_STATE_HOME="$G16I" AGENT_WORLD_PROC_DIR="$H16I/proc" AGENT_WORLD_DRM_DIR="$H16I/drm" AGENT_WORLD_NVIDIA_SMI="$H16I/nvidia-smi" \
+  "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a)" || fail "16i: growth renew"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["claim"]["measured_bytes"] == 21474836480' "$out" || fail "16i: growth raises measured_bytes"
+pass "16i: detection (gone, shrunk, exact half, unmeasured, held change reset, growth)"
+
+# 16j. Expired claims, lease reap --dry-run/real, corrupt files (old vs fresh)
+G16J="$GPU_XDG/16j"
+mkdir -p "$G16J/agent-world/gpu"
+python3 - "$G16J/agent-world/gpu" <<'PY' || fail "16j: seed expired and corrupt"
+import hashlib, json, os, sys
+d = sys.argv[1]
+doc = {
+    "v": 1, "type": "change", "pool": "0000:01:00.0", "target": "example-render",
+    "owner": "old-owner", "epic_id": None, "state": "held", "reason": "no-room",
+    "note": "expired", "acquired_at": "2020-01-01T00:00:00.000Z",
+    "renewed_at": "2020-01-01T00:00:00.000Z", "expires_at": "2020-01-01T00:10:00.000Z",
+}
+key = json.dumps([doc["type"], doc["pool"], doc["target"], doc["owner"], doc["epic_id"]], separators=(",", ":"))
+name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32] + ".json"
+open(os.path.join(d, name), "w", encoding="utf-8").write(json.dumps(doc))
+open(os.path.join(d, "corrupt-old.json"), "w", encoding="utf-8").write("{broken")
+open(os.path.join(d, "corrupt-new.json"), "w", encoding="utf-8").write("{broken")
+print(name)
+PY
+EXP_NAME="$(python3 -c 'import hashlib,json; print(hashlib.sha256(json.dumps(["change","0000:01:00.0","example-render","old-owner",None],separators=(",",":")).encode()).hexdigest()[:32]+".json")')"
+touch -d '2020-01-01 00:00:00 UTC' "$G16J/agent-world/gpu/corrupt-old.json"
+
+out="$(XDG_STATE_HOME="$G16J" "$GATE" gpu status)" || fail "16j: status tolerates corrupt claims"
+assert_json_ok "$out" "16j: status JSON"
+python3 -c 'import json,sys; assert json.loads(sys.argv[1])["data"]["claims"] == []' "$out" || fail "16j: expired/corrupt ignored"
+
+out="$(XDG_STATE_HOME="$G16J" "$GATE" lease reap --dry-run)" || fail "16j: lease reap --dry-run"
+python3 -c 'import json,sys; assert len(json.loads(sys.argv[1])["data"]["gpu_reaped"]) == 2' "$out" || fail "16j: dry-run lists 2 reaped"
+[ -f "$G16J/agent-world/gpu/$EXP_NAME" ] || fail "16j: dry-run keeps expired file"
+[ -f "$G16J/agent-world/gpu/corrupt-old.json" ] || fail "16j: dry-run keeps old corrupt file"
+
+out="$(XDG_STATE_HOME="$G16J" "$GATE" lease reap)" || fail "16j: lease reap"
+python3 -c 'import json,sys; assert len(json.loads(sys.argv[1])["data"]["gpu_reaped"]) == 2' "$out" || fail "16j: reap removes 2 files"
+[ ! -e "$G16J/agent-world/gpu/$EXP_NAME" ] || fail "16j: expired file removed"
+[ ! -e "$G16J/agent-world/gpu/corrupt-old.json" ] || fail "16j: old corrupt file removed"
+[ -f "$G16J/agent-world/gpu/corrupt-new.json" ] || fail "16j: fresh corrupt file kept"
+# Expired claim blocks nobody (re-seed and acquire use)
+python3 - "$G16J/agent-world/gpu/$EXP_NAME" <<'PY'
+import json, sys
+doc = {
+    "v": 1, "type": "change", "pool": "0000:01:00.0", "target": "example-render",
+    "owner": "old-owner", "epic_id": None, "state": "held", "reason": "no-room",
+    "note": "expired", "acquired_at": "2020-01-01T00:00:00.000Z",
+    "renewed_at": "2020-01-01T00:00:00.000Z", "expires_at": "2020-01-01T00:10:00.000Z",
+}
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps(doc))
+PY
+rc=0
+XDG_STATE_HOME="$G16J" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner fresh-owner >/dev/null || rc=$?
+[ "$rc" -eq 0 ] || fail "16j: expired change claim blocks nobody (got $rc)"
+pass "16j: expired and corrupt claim reaping and ignoring"
+
+# 16k. --ttl-min bounds and release by another owner
+G16K="$GPU_XDG/16k"
+mkdir -p "$G16K"
+rc=0
+XDG_STATE_HOME="$G16K" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a --ttl-min 0 >/dev/null || rc=$?
+[ "$rc" -eq 2 ] || fail "16k: --ttl-min 0 exits 2 (got $rc)"
+rc=0
+XDG_STATE_HOME="$G16K" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a --ttl-min 61 >/dev/null || rc=$?
+[ "$rc" -eq 2 ] || fail "16k: --ttl-min 61 exits 2 (got $rc)"
+XDG_STATE_HOME="$G16K" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner agent-a >/dev/null || fail "16k: seed claim"
+rc=0
+XDG_STATE_HOME="$G16K" "$GATE" gpu release --pool 0000:01:00.0 --target example-render --owner agent-b >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "16k: release by wrong owner exits 1 (got $rc)"
+pass "16k: --ttl-min bounds and wrong-owner release"
+
+# 16l. Events with --epic and closeout no_held_leases
+G16L="$GPU_XDG/16l"
+R16L="$TMPROOT/repo-16l"
+mkdir -p "$G16L" "$R16L"
+git -C "$R16L" init -q -b main
+git -C "$R16L" config user.email "test@example.com"
+git -C "$R16L" config user.name "Test User"
+printf 'hi\n' >"$R16L/README.md"
+git -C "$R16L" add README.md
+git -C "$R16L" commit -q -m "init"
+XDG_STATE_HOME="$G16L" "$GATE" event emit --epic example-gpu-1 --kind epic.started --actor coordinator --summary "start" \
+  --repo-dir "$R16L" \
+  --patch '{"epic":{"title":"GPU Epic","repo":"example/gpu","issue":1,"url":"https://github.com/example/gpu/issues/1","status":"active","phase":"charter","default_branch":"main","provenance":"live"}}' >/dev/null || fail "16l: epic.started"
+XDG_STATE_HOME="$G16L" "$GATE" gpu use --pool 0000:01:00.0 --target example-render --owner child:1 --epic example-gpu-1 >/dev/null || fail "16l: gpu use with epic"
+rc=0
+out="$(XDG_STATE_HOME="$G16L" "$GATE" closeout --epic example-gpu-1)" || rc=$?
+[ "$rc" -eq 1 ] || fail "16l: closeout fails with held gpu claim (got $rc)"
+python3 -c '
+import json, sys
+by = {c["name"]: c["status"] for c in json.loads(sys.argv[1])["checks"]}
+assert by["no_held_leases"] == "fail", by
+' "$out" || fail "16l: no_held_leases failed"
+XDG_STATE_HOME="$G16L" "$GATE" gpu release --pool 0000:01:00.0 --target example-render --owner child:1 --epic example-gpu-1 >/dev/null || fail "16l: gpu release with epic"
+python3 - "$R16L/.git/info/epics/example-gpu-1/events.jsonl" <<'PY' || fail "16l: lease events recorded"
+import json, sys
+evs = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+kinds = [e["kind"] for e in evs]
+assert "lease.acquired" in kinds and "lease.released" in kinds, kinds
+acq = [e for e in evs if e["kind"] == "lease.acquired"][-1]
+rel = [e for e in evs if e["kind"] == "lease.released"][-1]
+assert acq["data"]["pool"] == "0000:01:00.0" and acq["data"]["target"] == "example-render", acq
+assert rel["data"]["pool"] == "0000:01:00.0" and rel["data"]["target"] == "example-render", rel
+PY
+pass "16l: epic lease events and closeout no_held_leases"
+
+# 16m. Removed gpu-* lease classes exit 2; unknown oldclass lease reaped iff expired
+G16M="$GPU_XDG/16m"
+mkdir -p "$G16M/agent-world/leases/oldclass__0.lock" "$G16M/agent-world/leases/oldclass__1.lock"
+rc=0
+out="$(XDG_STATE_HOME="$G16M" "$GATE" lease acquire gpu-anything --owner x)" || rc=$?
+[ "$rc" -eq 2 ] || fail "16m: lease acquire gpu-anything exits 2 (got $rc)"
+python3 -c 'import json,sys; msg=" ".join(json.loads(sys.argv[1])["errors"]); assert "epic-gate gpu" in msg, msg' "$out" || fail "16m: error mentions epic-gate gpu"
+cat >"$G16M/agent-world/leases/oldclass__0.lock/lease.json" <<'EOF'
+{"v":1,"class":"oldclass","scope":null,"slot":0,"owner":"a","epic_id":null,"pid":null,"acquired_at":"2020-01-01T00:00:00.000Z","renewed_at":"2020-01-01T00:00:00.000Z","expires_at":"2020-01-01T00:30:00.000Z"}
+EOF
+cat >"$G16M/agent-world/leases/oldclass__1.lock/lease.json" <<'EOF'
+{"v":1,"class":"oldclass","scope":null,"slot":1,"owner":"b","epic_id":null,"pid":null,"acquired_at":"2026-01-05T11:00:00.000Z","renewed_at":"2026-01-05T11:00:00.000Z","expires_at":"2099-01-01T00:00:00.000Z"}
+EOF
+out="$(XDG_STATE_HOME="$G16M" "$GATE" lease list)" || fail "16m: lease list with unknown class"
+assert_json_ok "$out" "16m: lease list JSON"
+out="$(XDG_STATE_HOME="$G16M" "$GATE" lease reap)" || fail "16m: lease reap with unknown class"
+[ ! -e "$G16M/agent-world/leases/oldclass__0.lock" ] || fail "16m: expired oldclass reaped"
+[ -d "$G16M/agent-world/leases/oldclass__1.lock" ] || fail "16m: live oldclass kept"
+pass "16m: removed gpu-* lease rejection and unknown class lease handling"
+
+# 16n. Cards: unified without product_name uses cpuinfo Radeon; unreported 0x10de is null/unmeasured
+G16N="$GPU_XDG/16n"
+H16N="$TMPROOT/gpu-host-16n"
+mkdir -p "$G16N"
+cp -a "$FIXTURES/gpu-host" "$H16N"
+rm -f "$H16N/drm/card1/device/product_name"
+printf 'model name\t: EXAMPLE CPU w/ Radeon 700M\n' >"$H16N/proc/cpuinfo"
+mkdir -p "$H16N/drm/card3/device"
+printf '0x10de\n' >"$H16N/drm/card3/device/vendor"
+printf 'DRIVER=nvidia\nPCI_SLOT_NAME=0000:04:00.0\n' >"$H16N/drm/card3/device/uevent"
+out="$(XDG_STATE_HOME="$G16N" AGENT_WORLD_PROC_DIR="$H16N/proc" AGENT_WORLD_DRM_DIR="$H16N/drm" AGENT_WORLD_NVIDIA_SMI="$H16N/nvidia-smi" "$GATE" gpu status)" || fail "16n: gpu status"
+python3 - "$out" <<'PY' || fail "16n: cpuinfo name and unreported 0x10de"
+import json, sys
+gpus = {g["id"]: g for g in json.loads(sys.argv[1])["data"]["gpus"]}
+assert gpus["0000:02:00.0"]["name"] == "AMD Radeon 700M", gpus["0000:02:00.0"]
+c3 = gpus["0000:04:00.0"]
+assert c3["total_bytes"] is None and c3["used_bytes"] is None and c3["measured"] is False, c3
+PY
+pass "16n: unified cpuinfo name and unreported vendor 0x10de card"
+
+# 16o. The rules around the tables, in one process to stay fast. Every case has its own host and state.
+python3 - "$GATE" "$FIXTURES/gpu-host" "$TMPROOT/16o" <<'PY' || fail "16o: GPU claim and measurement rules"
+import contextlib, importlib.machinery, importlib.util, io, json, os, shutil, sys, time
+from pathlib import Path
+
+gate_path, golden, root = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+loader = importlib.machinery.SourceFileLoader("epic_gate", gate_path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("epic_gate", loader))
+loader.exec_module(mod)
+
+D, I, S = "0000:01:00.0", "0000:02:00.0", "0000:03:00.0"
+MIB, GIB = 1024 ** 2, 1024 ** 3
+host = state = None
+
+
+def case(name):
+    global host, state
+    host, state = root / name / "host", root / name / "state"
+    shutil.copytree(golden, host, symlinks=True)
+    state.mkdir()
+    os.environ.update(XDG_STATE_HOME=str(state), AGENT_WORLD_PROC_DIR=str(host / "proc"),
+                      AGENT_WORLD_DRM_DIR=str(host / "drm"), AGENT_WORLD_NVIDIA_SMI=str(host / "nvidia-smi"))
+
+
+def gate(*argv, code=0):
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            mod.main([str(a) for a in argv])
+    except SystemExit as exc:
+        got = exc.code
+    doc = json.loads(out.getvalue())
+    assert got == code, f"{argv}: exit {got}, expected {code}: {doc}"
+    assert doc["ok"] is (code == 0), doc
+    return doc["data"] if code == 0 or doc["data"] else {"error": doc["errors"][0]}
+
+
+def use(target, owner, *more, pool=D, code=0):
+    return gate("gpu", "use", "--pool", pool, "--target", target, "--owner", owner, *more, code=code)
+
+
+def change(target, owner, *more, pool=D, code=0):
+    return gate("gpu", "change", "--pool", pool, "--target", target, "--owner", owner,
+                "--reason", "reconfigure", "--note", "x", *more, code=code)
+
+
+def release(target, owner, *more, pool=D, code=0):
+    return gate("gpu", "release", "--pool", pool, "--target", target, "--owner", owner, *more, code=code)
+
+
+def card(pool=D):
+    return next(g for g in gate("gpu", "status")["gpus"] if g["id"] == pool)
+
+
+def load(target, pool=D):
+    return next(w for w in card(pool)["workloads"] if w["name"] == target)
+
+
+def apps(*rows):
+    (host / "apps.csv").write_text("".join(f"00000000:01:00.0, {pid}, {mem}\n" for pid, mem in rows))
+
+
+def claim_files():
+    return sorted((state / "agent-world/gpu").glob("*.json"))
+
+
+def expire(path):
+    doc = json.loads(path.read_text())
+    doc.update(expires_at="2020-01-01T00:00:00.000Z")
+    path.write_text(json.dumps(doc))
+
+
+case("need-zero")
+use("remote-server", "a", code=1)
+assert use("remote-server", "a", "--need", "0")["claim"]["need_bytes"] == 0
+use("remote-server", "b", "--need", "0")
+row = load("remote-server")
+assert (row["bytes"], row["reserved_bytes"], [u["changed"] for u in row["uses"]]) == (0, 0, [None, None]), row
+os.environ["AGENT_WORLD_NVIDIA_SMI"] = "/bin/false"
+use("other-server", "a", "--need", "0")
+
+case("need-kept")
+first = use("new", "a", "--need", "2GiB")["claim"]
+renewed = use("new", "a")
+assert renewed["renewed"] and renewed["claim"]["need_bytes"] == 2 * GIB, renewed
+assert renewed["claim"]["acquired_at"] == first["acquired_at"], renewed
+# Only what is reserved on top has to fit: 10 GiB are free, 2 of them are its own already.
+use("new", "a", "--need", "10GiB")
+use("new", "a", "--need", "10241MiB", code=3)
+assert use("new", "a", "--need", "0")["claim"]["need_bytes"] == 0
+assert card()["reserved_bytes"] == 0
+
+case("reserved-once")
+use("example-render", "a", "--need", "20GiB")
+use("example-render", "b", "--need", "18GiB")
+assert load("example-render")["reserved_bytes"] == 4 * GIB and card()["reserved_bytes"] == 4 * GIB
+# Both holders loaded it: the reservation ends with the memory being there.
+apps((4101, 20480))
+assert card()["reserved_bytes"] == 0
+
+case("epics")
+for epic in ("example-app-1", "example-app-2"):
+    use("example-render", "coordinator", "--epic", epic)
+use("example-render", "coordinator")
+assert [u["epic_id"] for u in load("example-render")["uses"]] == [None, "example-app-1", "example-app-2"]
+holders = change("example-render", "coordinator", "--epic", "example-app-1", code=3)["holders"]
+assert [h["epic_id"] for h in sorted(holders, key=str)] == ["example-app-2", None], holders
+assert len(release("example-render", "coordinator", "--epic", "example-app-1")["released"]) == 2
+release("example-render", "coordinator", "--epic", "example-app-1", code=1)
+assert len(claim_files()) == 2
+
+case("small")
+assert "example-small" not in [w["name"] for w in card()["workloads"]]
+use("example-small", "a")
+assert load("example-small")["bytes"] == 128 * MIB and load("example-small")["pids"] == [4104]
+
+case("card-gone")
+use("example-render", "a")
+(host / "gpus.csv").write_text("")
+shutil.rmtree(host / "drm/card0")
+assert use("example-render", "a")["renewed"] is True
+row = card()
+assert (row["name"], row["total_bytes"], row["used_bytes"], row["measured"]) == (f"GPU {D}", None, None, False), row
+assert row["workloads"][0]["bytes"] is None and row["workloads"][0]["uses"][0]["changed"] is None, row
+release("example-render", "a")
+assert D not in [g["id"] for g in gate("gpu", "status")["gpus"]]
+assert D not in use("example-render", "a", code=2)["error"].split("GPUs of this host")[1]
+
+case("no-number")
+apps((4101, 16384), (4102, "[N/A]"))
+use("example-render", "a", "--need", "1GiB", code=6)
+row = card()
+assert (row["measured"], row["used_bytes"], row["workloads"]) == (False, 22 * GIB, []), row
+
+case("loading-unmeasured")
+use("new", "a", "--need", "2GiB")
+os.environ["AGENT_WORLD_NVIDIA_SMI"] = "/bin/false"
+use("new", "b", code=3)
+assert load("new")["bytes"] is None and load("new")["reserved_bytes"] == 2 * GIB
+os.environ["AGENT_WORLD_NVIDIA_SMI"] = str(host / "nvidia-smi")
+use("example-render", "a", "--need", "16GiB")
+os.environ["AGENT_WORLD_NVIDIA_SMI"] = "/bin/false"
+use("example-render", "b")  # its holder has seen it loaded
+
+case("discrete")
+assert card(S)["total_bytes"] == 8 * GIB and card(S)["used_bytes"] == GIB
+info = host / "proc/4301/fdinfo/5"
+info.write_text(info.read_text().replace(I, S).replace("64 MiB", "300 MiB"))
+assert load("example-browser", S)["bytes"] == 300 * MIB, "GTT of a discrete card is not counted"
+use("new", "a", "--need", "9GiB", pool=S, code=1)
+(host / "drm/card2/device/mem_busy_percent").rename(host / "drm/card2/device/pcie_bw")
+assert card(S)["total_bytes"] == 8 * GIB, "pcie_bw marks a discrete card too"
+
+case("unknown-total")
+for name in ("vram_total", "vram_used", "gtt_total", "gtt_used"):
+    (host / f"drm/card2/device/mem_info_{name}").unlink()
+assert S not in [g["id"] for g in gate("gpu", "status")["gpus"]], "nothing is on it"
+use("new", "a", "--need", "1GiB", pool=S, code=6)
+use("new", "a", "--need", "0", pool=S)
+assert card(S)["measured"] is True and card(S)["total_bytes"] is None
+
+case("sizes")
+for text, size in (("0", 0), ("21474836480", 20 * GIB), ("20GiB", 20 * GIB), ("1.5GiB", 3 * GIB // 2), ("512MiB", 512 * MIB)):
+    assert mod.parse_size(text) == size, text
+for text in ("", "x", "-1", "1.5", "20GB", "20gib", "20 GiB", "1e3", ".5GiB", "GiB", "\u0663GiB", "9" * 5000):
+    use("new", "a", f"--need={text}", code=2)
+for target in ("", " x", "x\n", "y" * 101):
+    use(target, "a", "--need", "0", code=2)
+use("example-render", "", code=2)
+use("example-render", "a", "--epic", "Bad Epic", code=2)
+use("example-render", "a", pool="", code=2)
+assert not claim_files()
+
+case("sort")
+apps((4101, 600), (4102, 700))  # rounded to 2 and 3 steps
+assert [w["name"] for w in card()["workloads"]] == ["example-voice", "example-render"]
+apps((4101, 800), (4102, 700), (4104, 640))
+assert [w["name"] for w in card()["workloads"]] == ["example-render", "example-small", "example-voice"]
+
+case("changed-stays")
+use("example-render", "a")
+before = claim_files()[0].read_bytes()
+apps((4101, 8191))
+assert use("example-render", "a", code=1)["changed"] == "shrunk"
+apps((4102, 640))
+data = use("example-render", "a", "--need", "1GiB", code=1)
+assert data["changed"] == "gone" and claim_files()[0].read_bytes() == before, data
+assert data["gpu"]["id"] == D and data["free_bytes"] == 10 * GIB and data["change"] is None, data
+# The way out that the message names.
+release("example-render", "a")
+use("example-render", "a", "--need", "1GiB")
+
+case("change-unknown")
+use("remote", "a", "--need", "0")
+assert change("remote", "a")["claim"]["state"] == "held", "a claim makes the name known"
+release("remote", "a")
+os.environ["AGENT_WORLD_NVIDIA_SMI"] = "/bin/false"
+assert change("remote", "a")["renewed"] is False, "nobody can tell that it is not there"
+
+case("hang")
+(host / "nvidia-smi").write_text("#!/bin/sh\nexec sleep 20\n")
+mod.NVIDIA_SMI_TIMEOUT_S = 0.3
+start = time.monotonic()
+assert card()["measured"] is False
+assert time.monotonic() - start < 10, "a hanging nvidia-smi is not waited for"
+mod.NVIDIA_SMI_TIMEOUT_S = 5.0
+
+case("unreadable")
+os.environ["AGENT_WORLD_PROC_DIR"] = str(host / "nope")
+assert [g["measured"] for g in gate("gpu", "status")["gpus"]] == [False, False, False]
+del os.environ["AGENT_WORLD_NVIDIA_SMI"]  # with a custom proc directory the default never runs
+assert card()["total_bytes"] is None
+os.environ["AGENT_WORLD_DRM_DIR"] = str(host / "nope")
+assert gate("gpu", "status")["gpus"] is None
+
+case("files")
+use("example-render", "a")
+folder = state / "agent-world/gpu"
+(folder / ".tmp.x.json").write_text("{")
+(folder / "link.json").symlink_to(claim_files()[-1])
+assert len(gate("gpu", "status")["claims"]) == 1
+os.utime(folder / ".tmp.x.json", (0, 0))
+reaped = gate("lease", "reap")["gpu_reaped"]
+assert [(r["file"], r["owner"]) for r in reaped] == [(".tmp.x.json", None)], reaped
+use("example-render", "b")
+expire(folder / Path(mod.gpu_claim_path(gate("gpu", "status")["claims"][0])).name)
+use("example-voice", "c")
+assert sorted(c["owner"] for c in gate("gpu", "status")["claims"]) == ["b", "c"]
+assert len([p for p in claim_files() if not p.is_symlink()]) == 2, "gpu use removes expired claims"
+
+case("events")
+repo = root / "events/repo"
+os.system(f"git init -q '{repo}'")
+gate("event", "emit", "--epic", "example-app-7", "--kind", "epic.started", "--actor", "coordinator",
+     "--summary", "s", "--repo-dir", repo, "--patch", json.dumps({"epic": {
+         "title": "T", "repo": "example/app", "issue": 7, "url": "https://example.com/7",
+         "status": "active", "phase": "charter", "provenance": "live"}}))
+
+
+def events():
+    lines = (repo / ".git/info/epics/example-app-7/events.jsonl").read_text().splitlines()
+    return [(e["kind"], e["data"].get("type"), e["data"].get("owner")) for e in map(json.loads, lines)][1:]
+
+
+epic = ("--epic", "example-app-7")
+use("example-render", "child:1", *epic)
+use("example-render", "child:1", *epic)
+change("example-render", "child:2", *epic, code=3)
+assert events() == [("lease.acquired", "use", "child:1")], events()
+release("example-render", "child:1", *epic)
+change("example-render", "child:2", *epic)
+change("example-render", "child:2", *epic)
+assert events()[1:] == [("lease.released", "use", "child:1"), ("lease.acquired", "change", "child:2")], events()
+expire(claim_files()[0])
+checks = {c["name"]: c for c in mod.run_closeout_checks(str(repo / ".git/info/epics/example-app-7"), "example-app-7", {}).checks}
+assert checks["no_held_leases"]["status"] == "fail", "an expired claim still counts"
+assert len(gate("lease", "reap", "--dry-run")["gpu_reaped"]) == 1 and len(events()) == 3
+gate("lease", "reap")
+assert events()[3:] == [("lease.reaped", "change", "child:2")], events()
+PY
+pass "16o: --need, reservations, holders, cards without values, sizes, files, and events"
 
 printf 'all epic-gate tests passed (%d passed, 0 failed)\n' "$passed"

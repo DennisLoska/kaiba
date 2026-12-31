@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "use",
+  "pool": "0000:01:00.0",
+  "target": "example-render",
+  "owner": "child:43",
+  "epic_id": "example-app-42",
+  "need_bytes": null,
+  "measured_bytes": 17179869184,
+  "acquired_at": "2026-01-05T11:00:00.000Z",
+  "renewed_at": "2026-01-05T11:10:00.000Z",
+  "expires_at": "2026-01-05T11:20:00.000Z"
+}

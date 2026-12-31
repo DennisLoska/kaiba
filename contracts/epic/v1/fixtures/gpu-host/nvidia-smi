@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+case "${1:-}" in
+  --query-gpu=*)
+    cat "$DIR/gpus.csv"
+    ;;
+  --query-compute-apps=*)
+    cat "$DIR/apps.csv"
+    ;;
+  *)
+    echo "unsupported arguments: $*" >&2
+    exit 2
+    ;;
+esac
