@@ -9,7 +9,12 @@ const isMobile = (testInfo: TestInfo) => testInfo.project.name.startsWith("mobil
 const card = (page: Page, id: string) => page.locator(`[data-node="${id}"]`);
 const world = (page: Page) => page.getByTestId("world");
 const inspector = (page: Page) => page.locator(".inspector[data-open]");
-const dock = (page: Page) => page.getByRole("region", { name: "Replay" });
+const panel = (page: Page) => page.getByRole("complementary", { name: "Canvas settings" });
+const settingsButton = (page: Page) => page.getByRole("button", { name: "Settings", exact: true });
+/** Also while the panel around it is closed, because it says what the page shows. */
+const replay = (page: Page) =>
+  page.getByRole("region", { name: "Replay", includeHidden: true });
+const chip = (page: Page) => page.getByTestId("replay-chip");
 const scrubber = (page: Page) => page.getByLabel("Position in the history");
 const shot = (page: Page, testInfo: TestInfo, name: string) =>
   page.screenshot({ path: `.verify/screenshots/${name}-${testInfo.project.name}.png` });
@@ -24,7 +29,10 @@ const readView = (page: Page): Promise<View> =>
     const { a, e, f } = new DOMMatrix(getComputedStyle(element).transform);
     return { x: e, y: f, zoom: a };
   });
-const isResting = async (page: Page) => (await world(page).getAttribute("data-moving")) === null;
+const isResting = (page: Page) =>
+  world(page).evaluate(
+    ({ dataset }) => dataset.moving === undefined && dataset.morph === undefined,
+  );
 
 /** Waits until neither the camera nor a card moves, and returns the view. */
 async function settled(page: Page): Promise<View> {
@@ -40,6 +48,29 @@ async function box(locator: Locator) {
   const result = await locator.boundingBox();
   if (!result) throw new Error("The element is not visible");
   return result;
+}
+/** Where there is no room for both, this closes the inspector. */
+async function openPanel(page: Page) {
+  if (await panel(page).isVisible()) return;
+  await settingsButton(page).click();
+  await expect(panel(page)).toBeVisible();
+}
+async function closePanel(page: Page) {
+  if (!(await panel(page).isVisible())) return;
+  await settingsButton(page).click();
+  await expect(panel(page)).toBeHidden();
+}
+/** Goes to an event with the slider, and leaves the panel as it was. */
+async function scrub(page: Page, seq: number) {
+  const wasOpen = await panel(page).isVisible();
+  await openPanel(page);
+  await scrubber(page).fill(String(seq));
+  if (!wasOpen) await closePanel(page);
+}
+async function choose(page: Page, id: string) {
+  await card(page, id).focus();
+  await page.keyboard.press("Enter");
+  await expect(inspector(page)).toBeVisible();
 }
 /** A free spot of the canvas, near its left edge. */
 async function ground(page: Page) {
@@ -98,7 +129,7 @@ test("a wheel zooms around the cursor, and the buttons zoom and fit", async ({
     const at = await box(card(page, id));
     expect(at.x).toBeGreaterThanOrEqual(free.x);
     expect(at.x + at.width).toBeLessThanOrEqual(free.x + free.width);
-    expect(at.y + at.height).toBeLessThanOrEqual((await box(dock(page))).y);
+    expect(at.y + at.height).toBeLessThanOrEqual((await box(page.locator(".canvas-zoom"))).y);
   }
   if (isMobile(testInfo)) return;
   const fitted = await readView(page);
@@ -156,7 +187,7 @@ test("a dragged card stays where it was put, until a reset", async ({ page }, te
   await page.reload();
   await expect(node).toBeVisible();
   await expect.poll(readPlace).toBe(place);
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   const reset = page.getByRole("button", { name: "Reset positions" });
   await reset.click();
   await expect.poll(readPlace).toBe(home);
@@ -165,71 +196,94 @@ test("a dragged card stays where it was put, until a reset", async ({ page }, te
   await expect.poll(readPlace).toBe(home);
 });
 
+const orientation = (page: Page, name: "Horizontal" | "Vertical") =>
+  page.getByRole("group", { name: "Layout" }).getByRole("button", { name, exact: true });
+
 test("the settings filter, change the layout and close again", async ({ page }, testInfo) => {
   await open(page);
-  const toggle = page.getByRole("button", { name: "Settings" });
-  const panel = page.getByRole("complementary", { name: "Canvas settings" });
-  await expect(panel).toBeHidden();
+  const toggle = settingsButton(page);
+  await expect(panel(page)).toBeHidden();
   await toggle.click();
-  await expect(panel).toBeVisible();
+  await expect(panel(page)).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.waitForTimeout(500);
   await shot(page, testInfo, "canvas-settings");
 
-  await panel.getByRole("button", { name: /^Merged/ }).click();
+  await panel(page).getByRole("button", { name: /^Merged/ }).click();
   await expect(card(page, "issue:43")).toHaveClass(/is-faded/);
   await expect(card(page, "issue:46")).not.toHaveClass(/is-faded/);
-  await panel.getByRole("button", { name: "Wave 3" }).click();
+  await panel(page).getByRole("button", { name: "Wave 3" }).click();
   await expect(card(page, "issue:46")).toHaveClass(/is-faded/);
-  await panel.getByRole("button", { name: "Show all" }).click();
+  await panel(page).getByRole("button", { name: "Show all" }).click();
   await expect(page.locator(".is-faded")).toHaveCount(0);
 
+  const lanes = page.getByRole("switch", { name: "Lanes for phases and waves" });
+  await orientation(page, "Horizontal").click();
   await expect(page.locator("[data-lane]")).toHaveCount(9);
-  await panel.getByRole("switch", { name: "Lanes for phases and waves" }).click();
+  await expect(lanes).toBeChecked();
+  await orientation(page, "Vertical").click();
   await expect(page.locator("[data-lane]")).toHaveCount(0);
-  await panel.getByRole("button", { name: "Compact" }).click();
   await expect(card(page, "issue:43")).toHaveCSS("height", "76px");
+  await expect(lanes).toBeDisabled();
+  await expect(lanes).not.toBeChecked();
+  await orientation(page, "Horizontal").click();
+  await expect(card(page, "issue:43")).toHaveCSS("height", "124px");
+  await lanes.click();
+  await expect(page.locator("[data-lane]")).toHaveCount(0);
   await page.reload();
-  await expect(card(page, "issue:43")).toHaveCSS("height", "76px");
-  await shot(page, testInfo, "canvas-compact");
+  await expect(card(page, "issue:43")).toHaveCSS("height", "124px");
+  await expect(page.locator("[data-lane]")).toHaveCount(0);
+  await toggle.click();
+  await toggle.click();
+  await expect(panel(page)).toBeHidden();
 });
 
-const orientation = (page: Page, name: "Horizontal" | "Vertical") =>
-  page
-    .getByRole("group", { name: "Orientation" })
-    .getByRole("button", { name, exact: true });
-
-test("the lanes run to the right or down, in both layouts", async ({ page }, testInfo) => {
+test("a phone starts vertical, and a stored mode means nothing", async ({ page }, testInfo) => {
+  const key = "kaiba:canvas:settings";
+  await page.goto("/");
+  await page.evaluate((name) => localStorage.setItem(name, '{"mode":"compact"}'), key);
   await open(page);
-  const lanes = () =>
-    page.locator("[data-lane]").evaluateAll((all) =>
-      all.map((element) => {
-        const { left, top, right, bottom } = element.getBoundingClientRect();
-        return { left, top, right, bottom };
-      }),
-    );
-  const expectRows = async () => {
-    const all = await lanes();
-    expect(all).toHaveLength(9);
-    for (const [index, lane] of all.slice(1).entries()) {
-      expect(lane.top).toBeGreaterThan(all[index]?.bottom ?? 0);
-      expect(lane.left).toBeCloseTo(all[index]?.left ?? 0, 0);
-    }
-  };
-  const expectColumns = async () => {
-    const all = await lanes();
-    for (const [index, lane] of all.slice(1).entries()) {
-      expect(lane.left).toBeGreaterThan(all[index]?.right ?? 0);
-      expect(lane.top).toBeCloseTo(all[index]?.top ?? 0, 0);
-    }
-  };
-  const start = isMobile(testInfo) ? "Vertical" : "Horizontal";
-  await page.getByRole("button", { name: "Settings" }).click();
+  const [start, other, height] = isMobile(testInfo)
+    ? (["Vertical", "Horizontal", "76px"] as const)
+    : (["Horizontal", "Vertical", "124px"] as const);
+  await expect(card(page, "issue:43")).toHaveCSS("height", height);
+  await openPanel(page);
   await expect(orientation(page, start)).toHaveAttribute("aria-pressed", "true");
+  await expect(orientation(page, other)).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("switch", { name: "Animations" }).click();
+  const stored = await page.evaluate((name) => localStorage.getItem(name), key);
+  expect(JSON.parse(stored ?? "")).toEqual({ animate: false, lanes: true });
+});
+
+test("horizontal has columns of lanes, and vertical has rows around one line", async ({
+  page,
+}, testInfo) => {
+  await open(page);
+  /** The middle of every row on the screen, from top to bottom. */
+  const rowCenters = () =>
+    page.locator("[data-node]").evaluateAll((all) => {
+      const rows = new Map<number, { left: number; right: number }>();
+      for (const element of all) {
+        const { left, right, top } = element.getBoundingClientRect();
+        const row = rows.get(Math.round(top)) ?? { left, right };
+        rows.set(Math.round(top), {
+          left: Math.min(row.left, left),
+          right: Math.max(row.right, right),
+        });
+      }
+      return [...rows].sort(([a], [b]) => a - b).map(([, { left, right }]) => (left + right) / 2);
+    });
+  const expectRows = async () => {
+    await expect(page.locator("[data-lane]")).toHaveCount(0);
+    const centers = await rowCenters();
+    expect(centers.length).toBeGreaterThanOrEqual(7);
+    for (const center of centers) expect(Math.abs(center - (centers[0] ?? 0))).toBeLessThan(1);
+  };
+  await openPanel(page);
   await orientation(page, "Vertical").click();
   await expect(orientation(page, "Vertical")).toHaveAttribute("aria-pressed", "true");
   await expect(orientation(page, "Horizontal")).toHaveAttribute("aria-pressed", "false");
-  await shot(page, testInfo, "canvas-vertical-settings");
-  await page.getByRole("button", { name: "Settings" }).click();
+  await closePanel(page);
   await page.waitForTimeout(400);
   await settled(page);
   await expectRows();
@@ -247,11 +301,11 @@ test("the lanes run to the right or down, in both layouts", async ({ page }, tes
     await box(card(page, "acceptance:app")),
   ];
   expect(first.y).toBeGreaterThanOrEqual(0);
-  expect(last.y + last.height).toBeLessThanOrEqual((await box(dock(page))).y);
-  await shot(page, testInfo, "canvas-vertical-fit");
+  expect(last.y + last.height).toBeLessThanOrEqual((await box(page.locator(".canvas-zoom"))).y);
 
-  // An edge starts below the middle of its card and ends above the middle of the next one.
-  await scrubber(page).fill("36");
+  // An edge ends in the middle of the sides that face each other.
+  await scrub(page, 36);
+  await settled(page);
   const edge = page.locator('[data-edge="issue:43->issue:44"]');
   await expect(edge.locator(".edge-pulse")).toHaveCSS("animation-name", "canvas-flow");
   const ends = await edge.locator(".edge-line").evaluate((path: SVGPathElement) => {
@@ -261,19 +315,18 @@ test("the lanes run to the right or down, in both layouts", async ({ page }, tes
     return { from: { x: a.x, y: a.y }, to: { x: b.x, y: b.y } };
   });
   const [from, to] = [await box(card(page, "issue:43")), await box(card(page, "issue:44"))];
-  expect(ends.from.x).toBeCloseTo(from.x + from.width / 2, 0);
-  expect(ends.from.y).toBeCloseTo(from.y + from.height, 0);
-  expect(ends.to.x).toBeCloseTo(to.x + to.width / 2, 0);
-  expect(ends.to.y).toBeCloseTo(to.y, 0);
+  if (from.y + from.height < to.y) {
+    expect(ends.from.x).toBeCloseTo(from.x + from.width / 2, 0);
+    expect(ends.from.y).toBeCloseTo(from.y + from.height, 0);
+    expect(ends.to.x).toBeCloseTo(to.x + to.width / 2, 0);
+    expect(ends.to.y).toBeCloseTo(to.y, 0);
+  } else {
+    // Both can be in one row of a phone.
+    expect(isMobile(testInfo)).toBe(true);
+    expect(ends.from.y).toBeCloseTo(from.y + from.height / 2, 0);
+    expect(ends.to.y).toBeCloseTo(to.y + to.height / 2, 0);
+  }
   await page.getByRole("button", { name: "Jump to live" }).click();
-
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByRole("button", { name: "Compact" }).click();
-  await expect(card(page, "issue:43")).toHaveCSS("height", "76px");
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.waitForTimeout(400);
-  await settled(page);
-  await shot(page, testInfo, "canvas-vertical-compact");
   if (!isMobile(testInfo)) {
     // Every phase and wave is below the one before. A phone has two columns in reading order.
     const steps = ["phase:charter", "phase:discovery", "issue:43", "issue:44", "acceptance:app"];
@@ -281,47 +334,248 @@ test("the lanes run to the right or down, in both layouts", async ({ page }, tes
     expect(tops).toEqual([...new Set(tops)].sort((a, b) => a - b));
   }
 
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByRole("button", { name: "Phase / wave" }).click();
+  await openPanel(page);
   await orientation(page, "Horizontal").click();
-  await page.waitForTimeout(700);
+  await closePanel(page);
+  await page.waitForTimeout(400);
   await settled(page);
-  await expectColumns();
+  const lanes = await page.locator("[data-lane]").evaluateAll((all) =>
+    all.map((element) => {
+      const { left, top, right } = element.getBoundingClientRect();
+      return { left, top, right };
+    }),
+  );
+  expect(lanes).toHaveLength(9);
+  for (const [index, lane] of lanes.slice(1).entries()) {
+    expect(lane.left).toBeGreaterThan(lanes[index]?.right ?? 0);
+    expect(lane.top).toBeCloseTo(lanes[index]?.top ?? 0, 0);
+  }
+  await shot(page, testInfo, "canvas-horizontal");
 });
 
 test("each orientation remembers its own places", async ({ page }) => {
   await open(page);
   const readPlace = () =>
     card(page, "phase:charter").evaluate((element) => element.style.transform);
-  const choose = async (name: "Horizontal" | "Vertical") => {
-    await page.getByRole("button", { name: "Settings" }).click();
+  const turn = async (name: "Horizontal" | "Vertical") => {
+    await openPanel(page);
     await orientation(page, name).click();
-    await page.getByRole("button", { name: "Settings" }).click();
-    await page.waitForTimeout(900);
+    await closePanel(page);
+    await page.waitForTimeout(400);
     await settled(page);
   };
-  await choose("Horizontal");
+  await turn("Horizontal");
   const home = await readPlace();
-  await choose("Vertical");
+  await turn("Vertical");
   const start = await readPlace();
   await card(page, "phase:charter").focus();
   await settled(page);
   // The keyboard goes down the rows.
   await page.keyboard.press("ArrowDown");
-  await expect(card(page, "phase:discovery")).toBeFocused();
+  await expect(card(page, "phase:charter")).not.toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(card(page, "phase:charter")).toBeFocused();
   await page.keyboard.press("Alt+ArrowRight");
   await expect.poll(readPlace).not.toBe(start);
   await page.waitForTimeout(700);
   const moved = await readPlace();
-  await choose("Horizontal");
+  await turn("Horizontal");
   expect(await readPlace()).toBe(home);
-  await choose("Vertical");
+  await turn("Vertical");
   expect(await readPlace()).toBe(moved);
-  await page.getByRole("button", { name: "Settings" }).click();
+  await openPanel(page);
   await page.getByRole("button", { name: "Reset positions" }).click();
   await expect.poll(readPlace).toBe(start);
+});
+
+/** Presses the other layout and watches one card and the edges until everything has arrived. */
+const watchToggle = (page: Page) =>
+  page.evaluate(async () => {
+    const node = document.querySelector<HTMLElement>('[data-node="acceptance:app"]');
+    const edges = document.querySelector<SVGElement>(".canvas-edges");
+    const edge = document.querySelector(".edge-line");
+    const plane = document.querySelector<HTMLElement>(".canvas-world");
+    const button = document.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Layout"] [aria-pressed="false"]',
+    );
+    if (!node || !edges || !edge || !plane || !button) throw new Error("not ready");
+    const look = () => {
+      const { e, f } = new DOMMatrix(getComputedStyle(node).transform);
+      return {
+        style: node.style.transform,
+        drawn: `translate(${Math.round(e)}px, ${Math.round(f)}px)`,
+        path: edge.getAttribute("d"),
+        opacity: Number(getComputedStyle(edges).opacity),
+        morph: plane.dataset.morph !== undefined,
+        byCss: node
+          .getAnimations()
+          .some((one) => one instanceof CSSTransition && one.transitionProperty === "transform"),
+      };
+    };
+    const before = look();
+    button.click();
+    const after = [look()];
+    const end = performance.now() + 1_000;
+    while (performance.now() < end) {
+      await new Promise(requestAnimationFrame);
+      after.push(look());
+    }
+    return { before, after };
+  });
+
+test("the toggle moves the cards by CSS, and the edges come back at the end", async ({ page }) => {
+  await open(page);
+  for (const _ of ["there", "back"]) {
+    const { before, after } = await watchToggle(page);
+    const [first, last] = [after[0], after.at(-1)];
+    if (!first || !last) throw new Error("nothing was seen");
+    // The final place is there at once, and nothing but CSS writes the way to it.
+    expect(first.style).not.toBe(before.style);
+    expect(new Set(after.map(({ style }) => style)).size).toBe(1);
+    expect(first.drawn).toBe(before.drawn);
+    expect(first.byCss).toBe(true);
+    const way = after.filter(({ drawn }) => drawn !== before.drawn && drawn !== last.drawn);
+    expect(way.length).toBeGreaterThan(3);
+    expect(last.drawn).toBe(last.style);
+    // The edges keep their old way until nobody sees them, and return only when the cards are there.
+    expect(last.path).not.toBe(before.path);
+    expect(new Set(after.map(({ path }) => path))).toEqual(new Set([before.path, last.path]));
+    expect(first.path).toBe(before.path);
+    const taken = after.filter(({ path, morph }) => path === last.path && morph);
+    expect(taken.length).toBeGreaterThan(0);
+    for (const { opacity } of taken) expect(opacity).toBeLessThan(0.05);
+    expect(last).toMatchObject({ opacity: 1, morph: false, byCss: false });
+  }
+});
+
+test("there and back again quickly ends where it began", async ({ page }) => {
+  await open(page);
+  await openPanel(page);
+  const path = () => page.locator(".edge-line").first().getAttribute("d");
+  const place = () => box(card(page, "acceptance:app"));
+  await page.waitForTimeout(500);
+  await settled(page);
+  const before = [await path(), await place()];
+  await page.evaluate(async () => {
+    for (let turn = 0; turn < 2; turn += 1) {
+      document
+        .querySelector<HTMLElement>('[role="group"][aria-label="Layout"] [aria-pressed="false"]')
+        ?.click();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  });
+  await expect(world(page)).toHaveAttribute("data-morph", "");
+  await settled(page);
+  await expect(page.locator(".canvas-edges")).toHaveCSS("opacity", "1");
+  expect([await path(), await place()]).toEqual(before);
+});
+
+test("the Animations switch also stops the way to another layout", async ({ page }) => {
+  await open(page);
+  await openPanel(page);
+  await page.getByRole("switch", { name: "Animations" }).click();
+  const { before, after } = await watchToggle(page);
+  expect(after[0]?.style).not.toBe(before.style);
+  for (const { drawn, style, byCss, morph, opacity } of after) {
+    expect(drawn).toBe(style);
+    expect({ byCss, morph, opacity }).toEqual({ byCss: false, morph: false, opacity: 1 });
+  }
+  // Switched on again, nothing is left of the change that was not shown.
+  await page.getByRole("switch", { name: "Animations" }).click();
+  await expect(world(page)).not.toHaveAttribute("data-morph");
+});
+
+test("a card that is moved with the keyboard swings, without CSS", async ({ page }) => {
+  await open(page);
+  await card(page, "phase:charter").focus();
+  await settled(page);
+  await page.evaluate(() => {
+    const node = document.querySelector<HTMLElement>('[data-node="phase:charter"]');
+    const seen = { places: new Set<string>(), byCss: false };
+    Object.assign(window, { seen });
+    const look = () => {
+      seen.places.add(node?.style.transform ?? "");
+      seen.byCss ||= (node?.getAnimations() ?? []).some(
+        (one) => one instanceof CSSTransition && one.transitionProperty === "transform",
+      );
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForTimeout(700);
+  const seen = await page.evaluate(() => {
+    const { places, byCss } = Reflect.get(window, "seen");
+    return { places: places.size as number, byCss: byCss as boolean };
+  });
+  expect(seen.places).toBeGreaterThan(5);
+  expect(seen.byCss).toBe(false);
+});
+
+test("a card in the hand stays there while the layout changes", async ({ page }) => {
+  await open(page);
+  await card(page, "phase:charter").focus();
+  await settled(page);
+  const node = card(page, "phase:charter");
+  const at = await box(node);
+  const from = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 30, from.y + 50, { steps: 4 });
+  await expect(node).toHaveAttribute("data-held", "");
+  const held = await node.evaluate((element) => element.style.transform);
+  const seen = await page.evaluate(async () => {
+    document
+      .querySelector<HTMLElement>('[role="group"][aria-label="Layout"] [aria-pressed="false"]')
+      ?.click();
+    const ways = (id: string) =>
+      (document.querySelector(`[data-node="${id}"]`)?.getAnimations() ?? []).filter(
+        (one) => one instanceof CSSTransition && one.transitionProperty === "transform",
+      ).length;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return { held: ways("phase:charter"), other: ways("acceptance:app") };
+  });
+  expect(seen).toEqual({ held: 0, other: 1 });
+  expect(await node.evaluate((element) => element.style.transform)).toBe(held);
+  await page.mouse.up();
+});
+
+test("a card that is grabbed on its way stays below the pointer", async ({ page }) => {
+  await open(page);
+  const moved = await page.evaluate(async () => {
+    const node = document.querySelector<HTMLElement>('[data-node="acceptance:app"]');
+    if (!node) throw new Error("not ready");
+    document
+      .querySelector<HTMLElement>('[role="group"][aria-label="Layout"] [aria-pressed="false"]')
+      ?.click();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    await new Promise(requestAnimationFrame);
+    const from = node.getBoundingClientRect();
+    const send = (type: string, x: number, y: number) =>
+      node.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          buttons: 1,
+          clientX: x,
+          clientY: y,
+        }),
+      );
+    send("pointerdown", from.x + 9, from.y + 9);
+    send("pointermove", from.x + 29, from.y + 19);
+    const ways = [];
+    for (let turn = 0; turn < 40; turn += 1) {
+      const now = node.getBoundingClientRect();
+      ways.push([Math.round(now.x - from.x), Math.round(now.y - from.y)].join());
+      await new Promise(requestAnimationFrame);
+    }
+    send("pointerup", from.x + 29, from.y + 19);
+    return [...new Set(ways)];
+  });
+  expect(moved).toEqual(["20,10"]);
 });
 
 /** Changes events on their way to the page. */
@@ -333,68 +587,93 @@ async function patchEvents(page: Page, change: (event: EpicEvent) => Partial<Epi
   });
 }
 
-test("a long summary never widens the dock, which keeps its three rows", async ({
+test("a long summary never widens the replay, and nothing of it is cut off", async ({
   page,
 }, testInfo) => {
   const long = "A summary that goes on and on. ".repeat(10) + "x".repeat(60);
   await patchEvents(page, () => ({ summary: long }));
   await open(page);
+  await openPanel(page);
+  const overflow = (locator: Locator) =>
+    locator.evaluate((element) => element.scrollWidth - element.clientWidth);
   const expectInside = async (width: number) => {
-    const bar = await box(dock(page));
-    expect(bar.x).toBeGreaterThanOrEqual(0);
-    expect(bar.x + bar.width).toBeLessThanOrEqual(width);
-    expect(bar.y + bar.height).toBeLessThanOrEqual(page.viewportSize()?.height ?? 0);
-    expect(
-      await dock(page).evaluate((element) => element.scrollWidth - element.clientWidth),
-    ).toBeLessThanOrEqual(0);
-    for (const control of await dock(page).locator("button, input, time").all()) {
+    const [side, group] = [await box(panel(page)), await box(replay(page))];
+    expect(side.x).toBeGreaterThanOrEqual(0);
+    expect(side.x + side.width).toBeLessThanOrEqual(width);
+    expect(await overflow(panel(page))).toBe(0);
+    expect(await overflow(replay(page))).toBe(0);
+    for (const control of await replay(page).locator("button, input, time, h2").all()) {
       const at = await box(control);
-      expect(at.x).toBeGreaterThanOrEqual(bar.x);
-      expect(at.x + at.width).toBeLessThanOrEqual(bar.x + bar.width);
+      expect(at.x).toBeGreaterThanOrEqual(group.x - 0.5);
+      expect(at.x + at.width).toBeLessThanOrEqual(group.x + group.width + 0.5);
+      expect(at.y + at.height).toBeLessThanOrEqual(group.y + group.height + 0.5);
     }
-    // The buttons are in the middle, below the slider, which has a row of its own.
-    const play = await box(dock(page).getByRole("button", { name: "Play" }));
-    const track = await box(scrubber(page));
-    const moment = await box(dock(page).locator(".replay-moment"));
-    const speeds = await box(dock(page).getByRole("group", { name: "Speed" }));
-    expect(Math.abs(play.x + play.width / 2 - (bar.x + bar.width / 2))).toBeLessThan(1);
-    expect(track.width).toBeGreaterThan(bar.width - 30);
-    expect(play.y).toBeGreaterThanOrEqual(track.y + track.height);
-    expect(moment.x).toBeCloseTo(track.x, 0);
-    expect(speeds.x + speeds.width).toBeCloseTo(track.x + track.width, 0);
-    expect(moment.x + moment.width).toBeLessThanOrEqual(speeds.x);
-    // Both sides share the row of the buttons. Only a window below 358 px needs one more.
-    const middle = play.y + play.height / 2;
-    for (const side of [moment, speeds]) {
-      if (width < 358) expect(side.y).toBeGreaterThanOrEqual(play.y + play.height);
-      else expect(Math.abs(side.y + side.height / 2 - middle)).toBeLessThan(2);
+    // One below the other: what happens, where in the history, when, and the buttons.
+    const rows = [
+      await box(page.getByTestId("caption")),
+      await box(scrubber(page)),
+      await box(replay(page).locator(".replay-moment")),
+      await box(replay(page).getByRole("button", { name: "Play" })),
+    ];
+    for (const [index, row] of rows.slice(1).entries()) {
+      const above = rows[index];
+      expect(row.y).toBeGreaterThanOrEqual((above?.y ?? 0) + (above?.height ?? 0) - 0.5);
     }
+    expect(rows[1]?.width).toBeCloseTo(group.width, 0);
+    // The buttons and the speeds share a row, and do not touch.
+    const speeds = await box(replay(page).getByRole("group", { name: "Speed" }));
+    const forward = await box(replay(page).getByRole("button", { name: "Step forward" }));
+    expect(speeds.x).toBeGreaterThanOrEqual(forward.x + forward.width);
     // Every speed can be hit with a finger, and its text fits.
-    for (const speed of await dock(page).getByRole("group", { name: "Speed" }).locator("button").all()) {
+    for (const speed of await replay(page).getByRole("group", { name: "Speed" }).getByRole("button").all()) {
       expect((await box(speed)).width).toBeGreaterThanOrEqual(24);
-      expect(await speed.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+      expect(await overflow(speed)).toBe(0);
     }
   };
   const widths = isMobile(testInfo) ? [320, 344, 360, 375, 385, 390] : [768, 1024, 1280];
   await scrubber(page).fill("36");
   await expect(page.getByTestId("caption")).toHaveAttribute("title", long);
-  await expect(page.getByTestId("caption")).toHaveCSS("text-overflow", "ellipsis");
+  const top = (await box(scrubber(page))).y;
   for (const width of widths) {
     await page.setViewportSize({ width, height: 800 });
     await page.waitForTimeout(500);
     await expectInside(width);
-    await shot(page, testInfo, `dock-long-${width}`);
+    await shot(page, testInfo, `replay-long-${width}`);
   }
   await page.getByRole("button", { name: "Jump to live" }).click();
   await expectInside(widths.at(-1) ?? 0);
-  if (isMobile(testInfo)) return;
-  // The narrowest place: between the edge of a small window and the inspector.
-  await page.setViewportSize({ width: 768, height: 800 });
-  await card(page, "issue:43").focus();
-  await page.keyboard.press("Enter");
-  await expect(inspector(page)).toBeVisible();
-  await page.waitForTimeout(600);
-  await expectInside(768);
+  // A short text takes the same room, so playing moves nothing.
+  await scrubber(page).fill("0");
+  await expect(page.getByTestId("caption")).toHaveText("Before the first event");
+  expect((await box(scrubber(page))).y).toBeCloseTo(top, 0);
+
+  // The title bar has room for the chip in the narrowest window.
+  await closePanel(page);
+  await page.setViewportSize({ width: widths[0] ?? 0, height: 800 });
+  await page.waitForTimeout(500);
+  const [bar, way] = [await box(chip(page)), await box(chip(page).getByRole("button"))];
+  expect(bar.x).toBeGreaterThanOrEqual(0);
+  expect(way.x + way.width).toBeLessThanOrEqual(widths[0] ?? 0);
+  await shot(page, testInfo, "replay-chip");
+});
+
+test("the title bar says that the page shows the past while the panel is closed", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(chip(page)).toHaveCount(0);
+  await openPanel(page);
+  await scrubber(page).fill("36");
+  const back = page.getByRole("button", { name: "Jump to live" });
+  await expect(back).toHaveCount(1);
+  await expect(chip(page)).toHaveCount(0);
+  await closePanel(page);
+  await expect(chip(page)).toContainText("REPLAY 36/80");
+  await expect(back).toHaveCount(1);
+  await back.click();
+  await expect(chip(page)).toHaveCount(0);
+  await expect(replay(page)).toContainText("LIVE");
+  await expect(card(page, "acceptance:app")).toHaveCount(1);
 });
 
 test("the inspector has room for its content on a short phone", async ({ page }, testInfo) => {
@@ -412,10 +691,10 @@ test("the inspector has room for its content on a short phone", async ({ page },
     const drawer = inspector(page);
     await expect(drawer).toBeVisible();
     await page.waitForTimeout(600);
-    const [sheet, bar] = [await box(drawer), await box(dock(page))];
+    const sheet = await box(drawer);
     const stage = await box(page.getByTestId("stage"));
     expect(sheet.y).toBeGreaterThanOrEqual(stage.y);
-    expect(sheet.y + sheet.height).toBeLessThanOrEqual(bar.y);
+    expect(sheet.y + sheet.height).toBeLessThanOrEqual(stage.y + stage.height);
     expect((await box(drawer.locator('[data-panel="overview"]'))).height).toBeGreaterThan(least);
     // Every chip fits, and the whole title can be read.
     const strip = drawer.getByTestId("chips");
@@ -486,7 +765,9 @@ test("a node that was renamed shows its title of that moment", async ({ page }) 
   const drawer = inspector(page);
   await expect(drawer).toContainText("Wave 2");
   await expect(drawer).not.toContainText("Title then");
-  await scrubber(page).fill("22");
+  await scrub(page, 22);
+  // A phone closed it for the panel.
+  await choose(page, "issue:43");
   await expect(drawer).toContainText("Wave 1");
   await expect(drawer).toContainText("Title then");
   await expect(drawer.locator("dl").first()).toContainText("Add a transactional note store");
@@ -538,7 +819,7 @@ test("a click on an event never moves it", async ({ page }, testInfo) => {
   await arrow.click();
   await expect(arrow).toHaveAttribute("aria-expanded", "false");
   await expect(other.getByTestId("event-details")).toHaveCount(0);
-  await expect(dock(page)).toContainText(`${seqs[0]}/80`);
+  await expect(replay(page)).toContainText(`${seqs[0]}/80`);
   expect(await placeOf(other)).toEqual(place);
   // The second click on an event closes its details too, and it stays where it is.
   const first = drawer.locator(`[data-event="${seqs[0]}"]`);
@@ -586,7 +867,9 @@ test("later events stay readable behind a line that says why", async ({ page }, 
   await drawer.getByRole("tab", { name: /^Events/ }).click();
   const line = drawer.getByText(/^After replay point/);
   await expect(line).toHaveCount(0);
-  await scrubber(page).fill("22");
+  await scrub(page, 22);
+  await choose(page, "issue:43");
+  await drawer.getByRole("tab", { name: /^Events/ }).click();
   await expect(line).toHaveText("After replay point · seq 22");
   const rows = await drawer.locator("[data-event]").evaluateAll((all) =>
     all.map((row) => ({
@@ -725,10 +1008,11 @@ test("a click on a card opens everything about it", async ({ page }, testInfo) =
 
 test("scrubbing shows the statuses of that moment", async ({ page }, testInfo) => {
   await open(page);
-  await expect(dock(page)).toContainText("LIVE");
+  await expect(replay(page)).toContainText("LIVE");
+  await openPanel(page);
   await scrubber(page).fill("36");
-  await expect(dock(page)).toContainText("REPLAY");
-  await expect(dock(page)).toContainText("36/80");
+  await expect(replay(page)).toContainText("REPLAY");
+  await expect(replay(page)).toContainText("36/80");
   await expect(page.getByTestId("caption")).toHaveText("PR #52 opened");
   await expect(card(page, "issue:44")).toHaveAttribute("data-status", "running");
   await expect(card(page, "issue:45")).toHaveAttribute("data-status", "waiting");
@@ -749,24 +1033,25 @@ test("scrubbing shows the statuses of that moment", async ({ page }, testInfo) =
   await expect(page.getByTestId("caption")).toHaveText("Before the first event");
 
   await page.getByRole("button", { name: "Jump to live" }).click();
-  await expect(dock(page)).toContainText("LIVE");
-  await expect(dock(page)).toContainText("80/80");
+  await expect(replay(page)).toContainText("LIVE");
+  await expect(replay(page)).toContainText("80/80");
   await expect(page.locator("[data-node]")).toHaveCount(14);
 });
 
 test("playing runs through the events to the present", async ({ page }) => {
   await open(page);
+  await openPanel(page);
   await scrubber(page).fill("76");
   await page.getByRole("button", { name: "4x" }).click();
   await expect(page.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Play" }).click();
   await expect(card(page, "acceptance:app")).toHaveAttribute("data-status", "running");
-  await expect(dock(page)).toContainText("LIVE");
+  await expect(replay(page)).toContainText("LIVE");
   await expect(page.getByRole("button", { name: "Play" })).toBeVisible();
 
   // From the present it starts at the beginning.
   await page.getByRole("button", { name: "Play" }).click();
-  await expect(dock(page)).toContainText("REPLAY");
+  await expect(replay(page)).toContainText("REPLAY");
   await page.getByRole("button", { name: "Pause" }).click();
   const position = await scrubber(page).inputValue();
   expect(Number(position)).toBeLessThan(40);
@@ -908,6 +1193,7 @@ test.describe("with reduced motion", () => {
 
   test("nothing moves on its own", async ({ page }) => {
     await open(page);
+    await openPanel(page);
     await scrubber(page).fill("36");
     await expect(page.locator('[data-tone="active"] .edge-pulse').first()).toBeHidden();
     const animations = await page.evaluate(
@@ -919,7 +1205,7 @@ test.describe("with reduced motion", () => {
     );
     expect(animations).toBe(0);
     // Every view on the way is recorded: one jump, and nothing in between.
-    await page.getByRole("button", { name: "Settings" }).click();
+    await settled(page);
     await world(page).evaluate((element) => {
       const seen: string[] = [];
       Object.assign(window, { seen });
@@ -932,15 +1218,80 @@ test.describe("with reduced motion", () => {
     await expect.poll(seen).toHaveLength(1);
     await page.waitForTimeout(200);
     expect(await seen()).toHaveLength(1);
+
+    // Another layout is there at once, with its edges.
+    await page.getByRole("button", { name: "Jump to live" }).click();
+    const { before, after } = await watchToggle(page);
+    expect(after[0]?.style).not.toBe(before.style);
+    for (const { drawn, style, byCss, morph, opacity } of after) {
+      expect(drawn).toBe(style);
+      expect({ byCss, morph, opacity }).toEqual({ byCss: false, morph: false, opacity: 1 });
+    }
+  });
+
+  // Without motion, because this looks at some thirty places where the view comes to rest.
+  test("h, j, k and l do what the arrow keys do", async ({ page }) => {
+    await open(page);
+    /** Where a key leads from the view of everything. */
+    const after = async (key: string) => {
+      await page.keyboard.press("f");
+      const from = await settled(page);
+      await page.keyboard.press(key);
+      const to = await settled(page);
+      return { x: Math.round(to.x - from.x), y: Math.round(to.y - from.y) };
+    };
+    expect((await after("l")).x).toBe(-80);
+    for (const [letter, arrow] of [
+      ["h", "ArrowLeft"],
+      ["j", "ArrowDown"],
+      ["k", "ArrowUp"],
+      ["l", "ArrowRight"],
+    ] as const) {
+      const step = await after(letter);
+      expect(Math.abs(step.x + step.y)).toBeGreaterThan(20);
+      expect(step).toEqual(await after(arrow));
+      const large = await after(`Shift+${letter.toUpperCase()}`);
+      expect(Math.abs(large.x + large.y)).toBeGreaterThan(Math.abs(step.x + step.y));
+      expect(large).toEqual(await after(`Shift+${arrow}`));
+    }
+
+    const focused = () =>
+      page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.node);
+    for (const [letter, arrow] of [
+      ["l", "ArrowRight"],
+      ["j", "ArrowDown"],
+      ["h", "ArrowLeft"],
+      ["k", "ArrowUp"],
+    ] as const) {
+      await card(page, "issue:45").focus();
+      await page.keyboard.press(arrow);
+      const wanted = await focused();
+      await card(page, "issue:45").focus();
+      await page.keyboard.press(letter);
+      expect(await focused()).toBe(wanted);
+    }
+
+    const node = card(page, "issue:45");
+    await node.focus();
+    const place = () =>
+      node.evaluate((element) => {
+        const { e, f } = new DOMMatrix(element.style.transform);
+        return { x: Math.round(e), y: Math.round(f) };
+      });
+    const { x, y } = await place();
+    await page.keyboard.press("Alt+l");
+    await expect.poll(place).toEqual({ x: x + 24, y });
+    await page.keyboard.press("Alt+k");
+    await expect.poll(place).toEqual({ x: x + 24, y: y - 24 });
   });
 });
 
 test("the animation switch stops the flow", async ({ page }) => {
   await open(page);
+  await openPanel(page);
   await scrubber(page).fill("36");
   const pulse = page.locator('[data-tone="active"] .edge-pulse').first();
   await expect(pulse).toHaveCSS("animation-name", "canvas-flow");
-  await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("switch", { name: "Animations" }).click();
   await expect(pulse).toHaveCSS("display", "none");
 });
@@ -1048,12 +1399,12 @@ test("new events arrive while the page is open, and a replay stays where it is",
     await route.fulfill({ contentType: "text/event-stream", body: changed });
   });
   await open(page);
-  await expect(dock(page)).toContainText("35/35");
+  await expect(replay(page)).toContainText("35/35");
   await expect(card(page, "issue:45")).toHaveAttribute("data-status", "running");
-  await scrubber(page).fill("20");
+  await scrub(page, 20);
   served = 80;
   news.resolve();
-  await expect(dock(page)).toContainText("20/80");
+  await expect(replay(page)).toContainText("20/80");
   await expect(card(page, "issue:43")).toHaveAttribute("data-status", "waiting");
   await page.getByRole("button", { name: "Jump to live" }).click();
   await expect(card(page, "issue:45")).toHaveAttribute("data-status", "merged");
@@ -1114,7 +1465,7 @@ test("a new event is added to what is there, also while a card is in the hand", 
 }) => {
   const live = await serveLive(page, 35);
   await open(page);
-  await expect(dock(page)).toContainText("35/35");
+  await expect(replay(page)).toContainText("35/35");
   const node = card(page, "phase:charter");
   // A phone starts where the work is, which is further down.
   await page.keyboard.press("Tab");
@@ -1127,7 +1478,7 @@ test("a new event is added to what is there, also while a card is in the hand", 
   await page.mouse.move(from.x + 30, from.y + 60, { steps: 5 });
   // This one brings new nodes, so the layout changes.
   await live.grow(76);
-  await expect(dock(page)).toContainText("76/76");
+  await expect(replay(page)).toContainText("76/76");
   await page.waitForTimeout(400);
   const held = await box(node);
   await expect(node).toHaveAttribute("data-held", "");
@@ -1152,7 +1503,7 @@ test("the links of the inspector keep the focus when the history is loaded again
   for (const [index, seq] of [80, 78, 80, 79].entries()) {
     await links.nth(index).focus();
     await live.rewrite(seq);
-    await expect(dock(page)).toContainText(`${seq}/${seq}`);
+    await expect(replay(page)).toContainText(`${seq}/${seq}`);
     await expect(links.nth(index)).toBeFocused();
   }
   for (const link of before) expect(await link.evaluate((a) => a.isConnected)).toBe(true);
@@ -1161,19 +1512,21 @@ test("the links of the inspector keep the focus when the history is loaded again
 test("a history that got shorter does not leave a replay behind", async ({ page }) => {
   const live = await serveLive(page, 35);
   await open(page);
-  await scrubber(page).fill("20");
-  await expect(dock(page)).toContainText("REPLAY");
+  await scrub(page, 20);
+  await expect(replay(page)).toContainText("REPLAY");
   await live.rewrite(15);
-  await expect(dock(page)).toContainText("15/15");
-  await expect(dock(page)).toContainText("LIVE");
+  await expect(replay(page)).toContainText("15/15");
+  await expect(replay(page)).toContainText("LIVE");
   await live.grow(30);
-  await expect(dock(page)).toContainText("30/30");
-  await expect(dock(page)).toContainText("LIVE");
+  await expect(replay(page)).toContainText("30/30");
+  await expect(replay(page)).toContainText("LIVE");
 });
 
 test("a setting that is not about the layout leaves the view alone", async ({ page }) => {
   await open(page);
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  // Only this layout has lanes.
+  await orientation(page, "Horizontal").click();
   await page.getByRole("button", { name: "Zoom in" }).first().click();
   const before = await settled(page);
   await page.getByRole("switch", { name: "Animations" }).click();
@@ -1228,19 +1581,18 @@ test("two open panels become one when the window gets narrower", async ({ page }
   test.skip(isMobile(testInfo), "a phone shows one panel at a time");
   await page.setViewportSize({ width: 1600, height: 900 });
   await open(page);
-  const panel = page.getByRole("complementary", { name: "Canvas settings" });
-  await expect(panel).toBeVisible();
+  await expect(panel(page)).toBeVisible();
   await card(page, "issue:43").click();
   await expect(inspector(page)).toBeVisible();
-  await expect(panel).toBeVisible();
+  await expect(panel(page)).toBeVisible();
   // Another layout keeps the chosen card in sight.
-  await panel.getByRole("button", { name: "Compact" }).click();
+  await orientation(page, "Vertical").click();
   await settled(page);
   await page.waitForTimeout(700);
   const node = await box(card(page, "issue:43"));
   expect(node.x + node.width).toBeLessThanOrEqual((await box(inspector(page))).x);
   await page.setViewportSize({ width: 800, height: 700 });
-  await expect(panel).toBeHidden();
+  await expect(panel(page)).toBeHidden();
   await expect(inspector(page)).toBeVisible();
 });
 
@@ -1250,7 +1602,7 @@ test("closing the settings by choosing a card does not move the view", async ({
   test.skip(isMobile(testInfo), "a phone has no room for a card next to the settings");
   await page.setViewportSize({ width: 1100, height: 800 });
   await open(page);
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await settled(page);
   const before = await readView(page);
   await card(page, "phase:charter").click();
@@ -1258,20 +1610,222 @@ test("closing the settings by choosing a card does not move the view", async ({
   expect(await settled(page)).toEqual(before);
 });
 
-test("the dock stays usable between the panels of a narrow window", async ({ page }, testInfo) => {
+test("the replay stays in reach next to the inspector of a narrow window", async ({
+  page,
+}, testInfo) => {
   test.skip(isMobile(testInfo), "a phone has other panels");
   await page.setViewportSize({ width: 800, height: 700 });
   await open(page);
-  await page.getByRole("button", { name: "Settings" }).click();
-  await card(page, "acceptance:app").focus();
-  await settled(page);
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("complementary", { name: "Canvas settings" })).toBeHidden();
+  await openPanel(page);
+  await scrubber(page).fill("78");
+  await choose(page, "acceptance:app");
+  await expect(panel(page)).toBeHidden();
   await settled(page);
   await page.waitForTimeout(500);
-  const [side, bar] = [await box(inspector(page)), await box(dock(page))];
+  const [side, bar] = [await box(inspector(page)), await box(chip(page))];
   expect(bar.x).toBeGreaterThanOrEqual(0);
   expect(bar.x + bar.width).toBeLessThanOrEqual(side.x);
-  await page.getByRole("button", { name: "4x" }).click();
   await shot(page, testInfo, "canvas-narrow");
+  await page.getByRole("button", { name: "Jump to live" }).click();
+  await expect(chip(page)).toHaveCount(0);
+  await expect(inspector(page)).toBeVisible();
+  // There is no room for both, so the panel takes the place of the inspector.
+  await openPanel(page);
+  await expect(inspector(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "4x" }).click();
+  await expect(page.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("g goes to the first node and G to the last, without those of a filter", async ({ page }) => {
+  await open(page);
+  const expectInSight = async (id: string) => {
+    await expect(card(page, id)).toBeFocused();
+    await settled(page);
+    await expect(card(page, id)).toBeInViewport({ ratio: 1 });
+  };
+  // Close enough that not everything is in sight.
+  await page.keyboard.press("0");
+  await settled(page);
+  await page.keyboard.press("Shift+G");
+  await expectInSight("acceptance:app");
+  await page.keyboard.press("g");
+  await expectInSight("phase:charter");
+
+  await openPanel(page);
+  await panel(page).getByRole("button", { name: /^Passed/ }).click();
+  await closePanel(page);
+  const left = await page
+    .locator("[data-node]:not(.is-faded)")
+    .evaluateAll((all) => all.map((element) => (element as HTMLElement).dataset.node ?? ""));
+  expect(left.length).toBeGreaterThan(1);
+  expect(left).not.toContain("phase:charter");
+  await page.getByTestId("stage").focus();
+  await page.keyboard.press("g");
+  await expectInSight(left[0] ?? "");
+  await page.keyboard.press("Shift+G");
+  await expectInSight(left.at(-1) ?? "");
+  await page.keyboard.press("Enter");
+  await expect(inspector(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(inspector(page)).toHaveCount(0);
+  await expect(card(page, left.at(-1) ?? "")).toBeFocused();
+});
+
+test("the keys leave text fields, dialogs and the shortcuts of the browser alone", async ({
+  page,
+}) => {
+  await open(page);
+  const before = await settled(page);
+  const press = async () => {
+    for (const key of ["j", "l", "g", "Shift+G", "f", "+", "0", "ArrowRight"]) {
+      await page.keyboard.press(key);
+    }
+    expect(await settled(page)).toEqual(before);
+    await expect(page.locator("[data-node]:focus")).toHaveCount(0);
+  };
+  // In the canvas itself, where the keys would work otherwise.
+  for (const html of [
+    "<input>",
+    "<textarea></textarea>",
+    "<select><option>One</option></select>",
+    '<div contenteditable="true">Text</div>',
+    '<div role="dialog"><button>In a dialog</button></div>',
+  ]) {
+    await page.getByTestId("stage").evaluate((stage, content) => {
+      const holder = document.createElement("div");
+      holder.id = "guest";
+      holder.innerHTML = content;
+      stage.append(holder);
+      holder.querySelector<HTMLElement>("input, textarea, select, button, [contenteditable]")?.focus();
+    }, html);
+    expect(await page.evaluate(() => document.activeElement?.closest("#guest") !== null)).toBe(true);
+    await press();
+    await page.evaluate(() => document.querySelector("#guest")?.remove());
+  }
+  // A modal dialog also counts when the body has the focus.
+  await page.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.textContent = "Modal";
+    document.body.append(dialog);
+    dialog.showModal();
+    (document.activeElement as HTMLElement | null)?.blur();
+  });
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await press();
+  await page.evaluate(() => document.querySelector("dialog")?.remove());
+
+  for (const modifier of ["Control", "Meta"]) {
+    for (const key of ["j", "l", "g", "f"]) {
+      await page.getByTestId("stage").dispatchEvent("keydown", {
+        key,
+        bubbles: true,
+        ctrlKey: modifier === "Control",
+        metaKey: modifier === "Meta",
+      });
+    }
+    expect(await settled(page)).toEqual(before);
+  }
+  // And they work again.
+  await page.keyboard.press("l");
+  await expect.poll(async () => (await settled(page)).x).toBeCloseTo(before.x - 80, 0);
+});
+
+const linkTo = (id: string) => `${CANVAS}?node=${id}`;
+/** The whole card is on the canvas, and not below the inspector. */
+async function expectChosen(page: Page, id: string, testInfo: TestInfo) {
+  await expect(card(page, id)).toHaveAttribute("aria-expanded", "true");
+  await expect(inspector(page)).toContainText(id);
+  await expect(card(page, id)).toBeVisible();
+  await page.waitForTimeout(600);
+  await settled(page);
+  const [node, side] = [await box(card(page, id)), await box(inspector(page))];
+  const stage = await box(page.getByTestId("stage"));
+  expect(node.x).toBeGreaterThanOrEqual(stage.x);
+  expect(node.y).toBeGreaterThanOrEqual(stage.y);
+  if (isMobile(testInfo)) expect(node.y + node.height).toBeLessThanOrEqual(side.y);
+  else expect(node.x + node.width).toBeLessThanOrEqual(side.x);
+}
+
+test("a link to a node opens it in the first view", async ({ page }, testInfo) => {
+  // Every place of the canvas that anybody could have seen.
+  await page.addInitScript(() => {
+    const seen = new Set<string>();
+    Object.assign(window, { seen });
+    const look = () => {
+      const plane = document.querySelector<HTMLElement>(".canvas-world");
+      if (plane && plane.style.visibility === "visible") seen.add(plane.style.transform);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  for (const id of ["acceptance:app", "issue:43"]) {
+    await page.goto(linkTo(id));
+    await expectChosen(page, id, testInfo);
+    expect(await page.evaluate(() => (Reflect.get(window, "seen") as Set<string>).size)).toBe(1);
+    await expect(page).toHaveURL(linkTo(id));
+  }
+  await shot(page, testInfo, "canvas-linked");
+  await page.reload();
+  await expectChosen(page, "issue:43", testInfo);
+});
+
+test("after a linked card is closed, new events leave the view alone", async ({ page }) => {
+  const live = await serveLive(page, 35);
+  await page.goto(linkTo("issue:43"));
+  // The inspector is there a frame before the first view of the canvas.
+  await expect(card(page, "issue:43")).toBeVisible();
+  await settled(page);
+  await page.keyboard.press("Escape");
+  await expect(inspector(page)).toHaveCount(0);
+  const before = await settled(page);
+  // These bring new nodes, so the layout grows.
+  await live.grow(76);
+  await expect(card(page, "deploy:app")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(await settled(page)).toEqual(before);
+});
+
+test("a link to a node that nobody knows is ignored", async ({ page }) => {
+  for (const id of ["issue:999", "constructor", ""]) {
+    await page.goto(linkTo(id));
+    await expect(card(page, "phase:charter")).toBeVisible();
+    await settled(page);
+    await expect(inspector(page)).toHaveCount(0);
+    await expect(page.locator('[data-node][aria-expanded="true"]')).toHaveCount(0);
+  }
+});
+
+test("the address follows the choice, and back and forward follow the address", async ({
+  page,
+}, testInfo) => {
+  await page.goto(`${CANVAS}?from=mail`);
+  await expect(card(page, "phase:charter")).toBeVisible();
+  await settled(page);
+  const entries = await page.evaluate(() => history.length);
+  await choose(page, "issue:43");
+  await expect(page).toHaveURL(`${CANVAS}?from=mail&node=issue:43`);
+  await choose(page, "issue:44");
+  await expect(page).toHaveURL(`${CANVAS}?from=mail&node=issue:44`);
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(`${CANVAS}?from=mail`);
+  // Looking around is not a way that anybody wants to go back.
+  expect(await page.evaluate(() => history.length)).toBe(entries);
+
+  await choose(page, "issue:43");
+  await page.getByRole("link", { name: "Canvas", exact: true }).first().click();
+  await expect(page).toHaveURL(CANVAS);
+  await expect(inspector(page)).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(`${CANVAS}?from=mail&node=issue:43`);
+  await expectChosen(page, "issue:43", testInfo);
+  await page.goForward();
+  await expect(inspector(page)).toHaveCount(0);
+
+  // Another page has an address of its own.
+  await page.goBack();
+  await expect(inspector(page)).toBeVisible();
+  await page.getByRole("link", { name: "Summary", exact: true }).first().click();
+  await expect(page).toHaveURL("/epics/example-app-42/summary");
+  await page.goBack();
+  await expectChosen(page, "issue:43", testInfo);
 });

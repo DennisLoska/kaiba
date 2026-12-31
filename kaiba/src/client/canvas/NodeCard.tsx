@@ -7,14 +7,14 @@ import { Dynamic } from "solid-js/web";
 import type { EpicNode } from "../../shared/contracts.ts";
 import { STATUS_LOOKS, StatusBadge, TYPE_LOOKS } from "../inspector/looks.tsx";
 import type { Point, Size } from "./camera.ts";
-import type { LayoutMode } from "./layout.ts";
+import type { Orientation } from "./layout.ts";
 
 export interface NodeCardProps {
   id: string;
   node: EpicNode;
   at: Point;
   size: Size;
-  mode: LayoutMode;
+  orientation: Orientation;
   selected: boolean;
   /** The event that the replay shows is about this node. */
   current: boolean;
@@ -53,7 +53,7 @@ export function NodeCard(props: NodeCardProps) {
         transform: `translate(${props.at.x}px, ${props.at.y}px)`,
       }}
     >
-      <span class={cn("node-face", props.mode === "compact" && "is-compact")}>
+      <span class={cn("node-face", props.orientation === "vertical" && "is-compact")}>
         <span class={`node-icon border ${status().tint}`}>
           <Dynamic
             component={status().icon}

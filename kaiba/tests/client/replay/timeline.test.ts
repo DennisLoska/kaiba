@@ -103,7 +103,7 @@ test("200 nodes and 2,000 events stay fast", () => {
   expect(Object.keys(timeline.nodes)).toHaveLength(200);
   expect(timeline.latest).toEqual(fold(large) as EpicState);
 
-  const layout = measure(() => layoutEpic(timeline.nodes, timeline.edges, "lanes", "right"));
+  const layout = measure(() => layoutEpic(timeline.nodes, timeline.edges, "horizontal"));
   expect(layout.result.lanes).toHaveLength(10);
   const seeks = Array.from({ length: 200 }, (_, index) => ((index * 983) % 2_000) + 1);
   const scrub = measure(() => {

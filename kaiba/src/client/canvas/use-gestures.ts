@@ -136,6 +136,8 @@ export function createGestures(target: GestureTarget): {
       target.onTakeOver();
       setHeld(id);
       setGripKind("node");
+      // Where it is now, or it would jump to the end of a motion that it was in the middle of.
+      if (grip?.kind === "node") target.onHold(id, grip.at);
     }, LONG_PRESS_MS);
   };
 
