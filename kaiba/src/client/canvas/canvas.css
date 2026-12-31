@@ -303,13 +303,17 @@
   right: calc(var(--cover-right, 0px) + 0.75rem);
   left: 0.75rem;
   display: flex;
-  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.5rem;
   pointer-events: none;
+  &[data-cramped] {
+    flex-wrap: wrap;
+    .canvas-title { flex-basis: 100%; }
+    .canvas-repo { display: none; }
+  }
 }
-.canvas-title { min-width: 0; flex: 1 1 20rem; }
-.canvas-sides { pointer-events: auto; }
+.canvas-title { min-width: 0; flex: 1; }
+.canvas-sides { flex-shrink: 0; pointer-events: auto; }
 .canvas-zoom {
   position: absolute;
   right: calc(var(--cover-right, 0px) + 0.75rem);

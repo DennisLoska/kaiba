@@ -11,9 +11,14 @@ import {
   TERMINAL_NODE_STATUSES,
 } from "../../shared/contracts.ts";
 import { countBy } from "../../shared/epic-list.ts";
+import { AlertDrawer } from "../alerts/AlertDrawer.tsx";
+import { AlertIndicator } from "../alerts/AlertIndicator.tsx";
+import { createAlerts } from "../alerts/use-alerts.ts";
+import { formatClock } from "../inspector/format.ts";
 import { createInspectorFocus, Inspector } from "../inspector/Inspector.tsx";
 import { ProvenanceBadge } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
+import { useLive } from "../lib/live.tsx";
 import { currentPath, currentSearch, navigate, withParam } from "../lib/navigation.ts";
 import { parseRoute } from "../lib/route.ts";
 import { toggleSet } from "../lib/util.ts";
@@ -41,7 +46,7 @@ import { JobsPanel } from "./JobsPanel.tsx";
 import { liveJobs } from "./jobs.ts";
 import { type Arrow, arrowOfPress, isBehindModal, takesKeys } from "./keys.ts";
 import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
-import { NodeCard } from "./NodeCard.tsx";
+import { issueNumber, NodeCard } from "./NodeCard.tsx";
 import { SettingsPanel, type WaveFilter, ZoomButtons } from "./SettingsPanel.tsx";
 import {
   browserStore,
@@ -183,6 +188,28 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     return event ? Date.parse(event.ts) : world.now();
   };
 
+  // What is wrong
+
+  const alerts = createAlerts({
+    epicId: props.epicId,
+    store,
+    hazards,
+    live: replay.live,
+    world: () => world.latest()?.snapshot,
+    now: world.now,
+  });
+  const stream = useLive();
+  /** While the stream is lost, the host is no longer what the page shows. */
+  const staleSince = () => {
+    const received = stream.status() === "reconnecting" ? world.latest() : undefined;
+    return received && formatClock(received.snapshot.ts);
+  };
+  const nameOf = (id: string) => {
+    if (!Object.hasOwn(props.timeline.nodes, id)) return undefined;
+    const node = nodes()[id] ?? props.timeline.nodes[id];
+    return node && `${issueNumber(id, node) ?? ""} ${node.label}`.trim();
+  };
+
   // Filters
 
   const [hiddenStatuses, setHiddenStatuses] = createSignal<ReadonlySet<NodeStatus>>(new Set());
@@ -233,12 +260,15 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         !isPhone() && (settings().jobs ?? (window.innerWidth >= 1280 && jobs().length > 0)),
     ),
   );
+  const [alertsOpen, setAlertsOpen] = createSignal(false);
   /** The panel at the right that shows. The inspector covers it, and it returns after that. */
   const shownSide = createMemo(() => {
     if (selected() !== undefined) return undefined;
+    if (alertsOpen()) return "alerts";
     return jobsOpen() ? "jobs" : undefined;
   });
-  const [sideHeight, setSideHeight] = createSignal(0);
+  const [jobsHeight, setJobsHeight] = createSignal(0);
+  const [alertsHeight, setAlertsHeight] = createSignal(0);
   const [ready, setReady] = createSignal(false);
   /** The whole epic stays in sight until the user looks somewhere else. */
   let following = true;
@@ -256,18 +286,27 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const isTight = () => viewport().width > 0 && viewport().width < 1180;
   const coverLeft = () => (settingsOpen() && !isPhone() ? 292 : 0);
   const coverRight = () => (selected() !== undefined && !isPhone() ? 388 : 0);
+  /** Next to the inspector of a narrow window, the buttons at the right take a row of their own. */
+  const isCramped = createMemo(
+    () => !isPhone() && coverRight() > 0 && viewport().width - coverRight() < 620,
+  );
   /** The side panel hangs below the title bar, so only the camera makes room for it. */
   const sideWidth = createMemo(() => (shownSide() && !isPhone() ? 332 : 0));
-  const sheetHeight = createMemo(() => (shownSide() && isPhone() ? sideHeight() + 8 : 0));
+  const sheetHeight = createMemo(() => {
+    const side = shownSide();
+    if (!side || !isPhone()) return 0;
+    return (side === "jobs" ? jobsHeight() : alertsHeight()) + 8;
+  });
   /** Without the inspector and the panels at its place. */
   const bareInsets = (): Insets => {
     const side = isPhone() ? 12 : 28;
-    // On a phone the origin of an imported epic and the replay take lines of their own in the title.
-    const lines = isPhone()
+    // In a narrow title the origin of an imported epic and the replay take lines of their own.
+    const lines = isPhone() || isCramped()
       ? Number(epic()?.provenance === "imported-github") + Number(isReplayHidden())
       : 0;
     // The buttons for the zoom are at the bottom.
-    return { top: 68 + 24 * lines, right: side, bottom: 64, left: coverLeft() + side };
+    const top = 68 + 24 * lines + (isCramped() ? 44 : 0);
+    return { top, right: side, bottom: 64, left: coverLeft() + side };
   };
   /** On a short phone a sheet leaves nothing, so everything goes behind it. */
   const orBare = (free: Insets) =>
@@ -408,15 +447,36 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   let settingsButton: HTMLButtonElement | undefined;
   let jobsButton: HTMLButtonElement | undefined;
   let jobsPanel: HTMLElement | undefined;
-  const closeSides = () => setJobsOpen(false);
+  let alertsButton: HTMLButtonElement | undefined;
+  let alertsPanel: HTMLElement | undefined;
+  const closeSides = () => {
+    batch(() => {
+      setJobsOpen(false);
+      setAlertsOpen(false);
+    });
+  };
   /** Only a click of the user counts as a choice, and none on a phone does. */
   const chooseJobs = (open: boolean) => {
     if (!open && jobsPanel?.contains(document.activeElement)) jobsButton?.focus();
     batch(() => {
-      if (open) setSelected(undefined);
+      if (open) {
+        setSelected(undefined);
+        setAlertsOpen(false);
+      }
       setJobsOpen(open);
     });
     if (!isPhone()) change({ jobs: open });
+  };
+  const showAlerts = (open: boolean) => {
+    if (!open && alertsPanel?.contains(document.activeElement)) alertsButton?.focus();
+    batch(() => {
+      if (open) {
+        setSelected(undefined);
+        // On a wide screen the jobs return after that.
+        if (isPhone()) setJobsOpen(false);
+      }
+      setAlertsOpen(open);
+    });
   };
   const cardOf = (id: string) =>
     stage?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`);
@@ -532,7 +592,8 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     onEscape: () => {
       if (isBehindModal(root)) return;
       if (selected() !== undefined) deselect();
-      else if (isPhone() && shownSide() === "jobs") chooseJobs(false);
+      else if (alertsOpen()) showAlerts(false);
+      else if (isPhone() && jobsOpen()) chooseJobs(false);
       else if (isPhone() && settingsOpen()) {
         setSettingsOpen(false);
         settingsButton?.focus();
@@ -707,7 +768,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         </div>
       </Show>
 
-      <div class="canvas-bar">
+      <div class="canvas-bar" data-cramped={isCramped() ? "" : undefined}>
         <div class="canvas-title pointer-events-none z-10 flex items-start gap-2">
           <Button
             variant="outline"
@@ -736,7 +797,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
             <Show when={epic()}>
               {(info) => (
                 <>
-                  <span class="text-xs text-muted-foreground max-md:hidden">
+                  <span class="canvas-repo text-xs text-muted-foreground max-md:hidden">
                     {info().repo} #{info().issue}
                   </span>
                   <ProvenanceBadge provenance={info().provenance} />
@@ -762,6 +823,14 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
             Jobs
             <Count value={jobs().length} />
           </Button>
+          <AlertIndicator
+            ref={(element) => (alertsButton = element)}
+            alerts={alerts.shown()}
+            message={alerts.message()}
+            controls="canvas-alerts"
+            open={shownSide() === "alerts"}
+            onToggle={() => showAlerts(shownSide() !== "alerts")}
+          />
         </div>
       </div>
 
@@ -809,7 +878,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       <JobsPanel
         ref={(element) => {
           jobsPanel = element;
-          observe(element, ({ height }) => setSideHeight(height));
+          observe(element, ({ height }) => setJobsHeight(height));
         }}
         open={shownSide() === "jobs"}
         jobs={jobs()}
@@ -817,6 +886,22 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         now={shownTime()}
         onPick={select}
         onClose={() => chooseJobs(false)}
+      />
+      <AlertDrawer
+        ref={(element) => {
+          alertsPanel = element;
+          observe(element, ({ height }) => setAlertsHeight(height));
+        }}
+        id="canvas-alerts"
+        open={shownSide() === "alerts"}
+        alerts={alerts.shown()}
+        seq={replay.live() ? undefined : replay.seq()}
+        now={world.now()}
+        staleSince={staleSince()}
+        nameOf={nameOf}
+        onPick={select}
+        onDismiss={alerts.dismiss}
+        onClose={() => showAlerts(false)}
       />
 
       <Inspector
