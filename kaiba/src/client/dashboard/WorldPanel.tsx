@@ -15,6 +15,7 @@ import {
   Switch,
 } from "solid-js";
 import type {
+  WorldAgents,
   WorldLease,
   WorldObserved,
   WorldQuota,
@@ -30,15 +31,17 @@ import { PanelGroup } from "../ui.tsx";
 import { POSTGRES_LOOKS, QUOTA_LOOKS } from "./looks.ts";
 import { formatCountdown } from "./time.ts";
 import {
+  AGENT_LABELS,
   capacityGauges,
   classLabel,
   formatObserved,
   type Gauge,
-  hasRecovered,
   latestWorld,
   leaseClock,
   leaseKey,
+  quotaState,
   serverTime,
+  usageLines,
 } from "./world.ts";
 
 /** What the host has to share right now, and who holds it. */
@@ -100,6 +103,7 @@ export function WorldPanel(props: {
                 epicIds={props.epicIds}
               />
               <Capacity capacity={snapshot().capacity} observed={snapshot().observed} />
+              <Agents agents={snapshot().agents} />
               <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
               <Quota quota={snapshot().quota} now={serverNow()} />
             </div>
@@ -372,30 +376,62 @@ const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
   </Group>
 );
 
+const Agents = (props: { agents: readonly WorldAgents[] }) => (
+  <Group title="Running agents">
+    <ul class="space-y-1.5">
+      <Index each={props.agents}>
+        {(agent) => (
+          <li
+            data-agent={agent().provider}
+            class="flex items-baseline justify-between gap-2 text-sm"
+          >
+            {AGENT_LABELS[agent().provider]}
+            <span class="text-xs text-muted-foreground tabular-nums">
+              {agent().running === null ? "Unknown" : agent().running || "None"}
+            </span>
+          </li>
+        )}
+      </Index>
+    </ul>
+  </Group>
+);
+
 const Quota = (props: { quota: readonly WorldQuota[]; now: number }) => (
   <Group title="Model quota">
-    <Show when={props.quota.length > 0} fallback={<Quiet>No pool has run out.</Quiet>}>
+    <Show when={props.quota.length > 0} fallback={<Quiet>No pool is known.</Quiet>}>
       <ul class="space-y-2">
         <Index each={props.quota}>
           {(pool) => {
-            const recovered = createMemo(() => hasRecovered(pool(), props.now));
+            const state = createMemo(() => quotaState(pool(), props.now));
             return (
-              <li data-quota={pool().pool} class="rounded-lg border border-border bg-background/60 px-3 py-2.5">
+              <li
+                data-quota={pool().pool}
+                class="rounded-lg border border-border bg-background/60 px-3 py-2.5"
+              >
                 <div class="flex items-center justify-between gap-2">
                   <p class="min-w-0 truncate text-sm font-medium" title={pool().pool}>
                     {pool().pool}{" "}
                     <span class="text-xs font-normal text-muted-foreground">{pool().provider}</span>
                   </p>
-                  <Pill look={QUOTA_LOOKS[recovered() ? "recovered" : "exhausted"]} />
+                  <Pill look={QUOTA_LOOKS[state()]} />
                 </div>
-                <p class="mt-1 text-xs text-muted-foreground">
-                  <time dateTime={pool().retry_after} title={pool().retry_after}>
-                    {recovered()
-                      ? `Back since ${formatDateTime(pool().retry_after)}`
-                      : `Back in ${formatCountdown(Date.parse(pool().retry_after) - props.now)}`}
-                  </time>
-                  <Show when={pool().note}>{(note) => <span> · {note()}</span>}</Show>
-                </p>
+                <Show when={pool().retry_after}>
+                  {(retryAfter) => (
+                    <p class="mt-1 text-xs text-muted-foreground">
+                      <time dateTime={retryAfter()} title={retryAfter()}>
+                        {state() === "recovered"
+                          ? `Back since ${formatDateTime(retryAfter())}`
+                          : `Back in ${formatCountdown(Date.parse(retryAfter()) - props.now)}`}
+                      </time>
+                      <Show when={pool().note}>{(note) => <span> · {note()}</span>}</Show>
+                    </p>
+                  )}
+                </Show>
+                <Index each={usageLines(pool(), props.now)}>
+                  {(line) => (
+                    <p class="mt-1 text-xs text-muted-foreground tabular-nums">{line()}</p>
+                  )}
+                </Index>
               </li>
             );
           }}

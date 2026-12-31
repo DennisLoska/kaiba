@@ -69,14 +69,16 @@ describe("world telemetry snapshot", () => {
     );
 
     // Two quota ledgers with overlapping pool: latest retry_after must win.
-    const ledgerA = join(root, "host-a-quota.tsv");
-    const ledgerB = join(root, "host-b-quota.tsv");
+    const ledgerA = join(root, "host-a", "quota-ledger.tsv");
+    const ledgerB = join(root, "host-b", "quota-ledger.tsv");
+    await mkdir(join(root, "host-a"));
+    await mkdir(join(root, "host-b"));
     await writeFile(
       ledgerA,
       [
         "pool\tprovider\texhausted_at\tretry_after\tsource_role\tnote",
         "example-large\texample\t2026-01-05T10:00:00.000Z\t2026-01-05T12:00:00.000Z\timplementer\told note",
-        "example-small\texample\t2026-01-05T05:00:00.000Z\t2026-01-05T10:00:00.000Z\tscout\tUsage limit reached",
+        "example-small\texample\t2026-01-05T05:45:00.000Z\t2026-01-05T10:45:00.000Z\tscout\tUsage limit reached",
       ].join("\n") + "\n",
     );
     await writeFile(
@@ -160,8 +162,8 @@ describe("world telemetry snapshot", () => {
       {
         pool: "example-small",
         provider: "example",
-        exhausted_at: "2026-01-05T05:00:00.000Z",
-        retry_after: "2026-01-05T10:00:00.000Z",
+        exhausted_at: "2026-01-05T05:45:00.000Z",
+        retry_after: "2026-01-05T10:45:00.000Z",
         note: "Usage limit reached",
         state: "recovered",
       },
@@ -336,6 +338,7 @@ describe("readWorldSnapshot procDir and drmDir isolation", () => {
         "\0",
       ) + "\0",
     );
+    await writeFile(join(procDir, "701", "stat"), "701 (codex) S 1 701 701 0 -1 0\n");
     await writeFile(
       join(procDir, "cpuinfo"),
       "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n",
@@ -357,6 +360,12 @@ describe("readWorldSnapshot procDir and drmDir isolation", () => {
       { class: "emulators", device: null, names: ["fixture_avd"] },
       { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: [] },
       { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: [] },
+    ]);
+    expect(snapshot.agents).toEqual([
+      { provider: "antigravity", running: 0 },
+      { provider: "claudeAgent", running: 0 },
+      { provider: "codex", running: 1 },
+      { provider: "opencode", running: 0 },
     ]);
   });
 });

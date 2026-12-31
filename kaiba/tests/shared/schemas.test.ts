@@ -294,3 +294,28 @@ test("inferred types keep optional and nullable fields apart", () => {
   const pr: Omit<HandoffPr, "ci" | "verification" | "backlog"> = { number: 1, url: "", head_sha: "" };
   expect(pr.council).toBeUndefined();
 });
+
+test("worldSnapshotSchema allows pools without times or usage, and unknown agent counts", async () => {
+  const base = (await readJson(`${FIXTURES}/world.json`)) as Record<string, unknown>;
+  const pool = {
+    pool: "example",
+    provider: "example",
+    exhausted_at: null,
+    retry_after: null,
+    note: "",
+    state: "available",
+  };
+  const usage = { used_percent: 0, window_minutes: 300, resets_at: "2026-01-05T13:15:00.000Z" };
+  const accepts = (change: object) => parse(worldSnapshotSchema, { ...base, ...change });
+
+  accepts({ quota: [pool, { ...pool, usage: [usage] }], agents: [] });
+  accepts({ agents: [{ provider: "codex", running: null }] });
+  expect(() => accepts({ agents: undefined })).toThrow("agents: ");
+  expect(() => accepts({ agents: [{ provider: "other", running: 1 }] })).toThrow("agents[0].provider: ");
+  expect(() => accepts({ agents: [{ provider: "codex" }] })).toThrow("agents[0].running: ");
+  expect(() => accepts({ quota: [{ ...pool, state: "unknown" }] })).toThrow("quota[0].state: ");
+  expect(() => accepts({ quota: [{ ...pool, usage: null }] })).toThrow("quota[0].usage: ");
+  expect(() =>
+    accepts({ quota: [{ ...pool, usage: [{ ...usage, resets_at: null }] }] }),
+  ).toThrow("quota[0].usage[0].resets_at: ");
+});

@@ -3,11 +3,12 @@ import {
   capacityGauges,
   classLabel,
   formatObserved,
-  hasRecovered,
   latestWorld,
   leaseClock,
   leaseKey,
+  quotaState,
   serverTime,
+  usageLines,
 } from "../../../src/client/dashboard/world.ts";
 import type { WorldLease, WorldSnapshot } from "../../../src/shared/contracts.ts";
 import { FIXTURES, readJson } from "../../fixtures.ts";
@@ -141,13 +142,37 @@ describe("observed usage formatting", () => {
   });
 });
 
-test("an exhausted pool is back on time, before the server says so", () => {
-  const [exhausted, recovered] = world.quota;
-  if (!exhausted || !recovered) throw new Error("The fixture has two pools");
-  const back = Date.parse(exhausted.retry_after);
-  expect(hasRecovered(exhausted, back - 1)).toBe(false);
-  expect(hasRecovered(exhausted, back)).toBe(true);
-  expect(hasRecovered(recovered, 0)).toBe(true);
+describe("model quota", () => {
+  const [exhausted, recovered, available] = world.quota;
+  if (!exhausted?.retry_after || !recovered || !available) {
+    throw new Error("The fixture has a pool in every state");
+  }
+
+  test("an exhausted pool is back on time, before the server says so", () => {
+    const back = Date.parse(exhausted.retry_after as string);
+    expect(quotaState(exhausted, back - 1)).toBe("exhausted");
+    expect(quotaState(exhausted, back)).toBe("recovered");
+    expect(quotaState(recovered, 0)).toBe("recovered");
+    expect(quotaState(available, back)).toBe("available");
+  });
+
+  test("shows each reported limit until its window resets", () => {
+    expect(usageLines(available, now)).toEqual([
+      "5h limit: 42% used, resets in 2h 00m",
+      "7d limit: 64% used, resets in 3d 0h",
+    ]);
+    expect(usageLines(available, now + 2 * 3_600_000)).toEqual([
+      "7d limit: 64% used, resets in 2d 22h",
+    ]);
+  });
+
+  test("says when no current limit is reported", () => {
+    expect(usageLines(exhausted, now)).toEqual(["Usage not reported"]);
+    expect(usageLines({ ...exhausted, usage: [] }, now)).toEqual(["Usage not reported"]);
+    expect(usageLines(available, Date.parse("2026-02-01T00:00:00.000Z"))).toEqual([
+      "Usage not reported",
+    ]);
+  });
 });
 
 describe("the received world", () => {

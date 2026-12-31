@@ -71,7 +71,7 @@ function normalizeObservedNames(rawNames: Iterable<string>): string[] {
   return [...unique].sort().slice(0, MAX_OBSERVED_NAMES);
 }
 
-async function listProcPids(procDir: string): Promise<string[] | null> {
+export async function listProcPids(procDir: string): Promise<string[] | null> {
   try {
     const entries = await readdir(procDir);
     return entries.filter((entry) => /^\d+$/.test(entry));

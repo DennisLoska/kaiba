@@ -91,10 +91,30 @@
     {
       "pool": "example-small",
       "provider": "example",
-      "exhausted_at": "2026-01-05T05:00:00.000Z",
-      "retry_after": "2026-01-05T10:00:00.000Z",
+      "exhausted_at": "2026-01-05T05:45:00.000Z",
+      "retry_after": "2026-01-05T10:45:00.000Z",
       "note": "Usage limit reached",
       "state": "recovered"
+    },
+    {
+      "pool": "example-steady",
+      "provider": "example",
+      "exhausted_at": null,
+      "retry_after": null,
+      "note": "",
+      "state": "available",
+      "usage": [
+        {
+          "used_percent": 42,
+          "window_minutes": 300,
+          "resets_at": "2026-01-05T13:15:00.000Z"
+        },
+        {
+          "used_percent": 63.5,
+          "window_minutes": 10080,
+          "resets_at": "2026-01-08T11:15:00.000Z"
+        }
+      ]
     }
   ],
   "observed": [
@@ -116,6 +136,24 @@
       "names": [
         "example-render"
       ]
+    }
+  ],
+  "agents": [
+    {
+      "provider": "antigravity",
+      "running": 1
+    },
+    {
+      "provider": "claudeAgent",
+      "running": 2
+    },
+    {
+      "provider": "codex",
+      "running": 0
+    },
+    {
+      "provider": "opencode",
+      "running": null
     }
   ]
 }
