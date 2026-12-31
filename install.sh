@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh - install agents/, skills/, and HARNESS.md into target host config directories
+# install.sh - install agents/, skills/, bin/, and HARNESS.md into target host config directories
 # Collision-safe: preflights every target path and refuses to overwrite without --force.
 # Prune is manifest-scoped: it only removes files this installer recorded writing,
 # so personal agents and skills sharing the destination are never touched.
@@ -24,7 +24,7 @@ usage() {
   cat <<'EOF'
 usage: install.sh [--force] [--prune] [--verify | --doctor] [--profile NAME | --profile-file PATH | --providers LIST] [--target TARGETS] [--pm TRACKER]
 
-Installs agents/, skills/, AGENTS.md (as HARNESS.md), PROVIDERS.md, NOTICE, and LICENSE into
+Installs agents/, skills/, bin/, AGENTS.md (as HARNESS.md), PROVIDERS.md, NOTICE, and LICENSE into
 the selected host target(s) (default: opencode at ${OPENCODE_CONFIG:-$HOME/.config/opencode}),
 and records every installed path in <dest>/.harness-manifest.
 
@@ -1773,6 +1773,15 @@ verify_target() {
       printf '  [OK] required file: %s\n' "$req"
     fi
   done
+  if [ ! -f "$DEST/bin/epic-gate" ]; then
+    printf '  [FAIL] required executable missing: bin/epic-gate\n'
+    v_errors=$((v_errors + 1))
+  elif [ ! -x "$DEST/bin/epic-gate" ]; then
+    printf '  [FAIL] required file not executable: bin/epic-gate\n'
+    v_errors=$((v_errors + 1))
+  else
+    printf '  [OK] required executable: bin/epic-gate\n'
+  fi
   if ! verify_harness_files "$DEST/HARNESS.md" "$DEST/PROVIDERS.md"; then
     printf '  [FAIL] on-demand harness files invalid or incomplete: HARNESS.md, PROVIDERS.md\n'
     v_errors=$((v_errors + 1))
@@ -2082,9 +2091,9 @@ release_ledger_lock() {
   fi
 }
 
-if [ ! -d "$SRC/agents" ] || [ ! -d "$SRC/skills" ] || [ ! -f "$SRC/AGENTS.md" ] ||
+if [ ! -d "$SRC/agents" ] || [ ! -d "$SRC/skills" ] || [ ! -d "$SRC/bin" ] || [ ! -f "$SRC/AGENTS.md" ] ||
    [ ! -f "$SRC/NOTICE" ] || [ ! -f "$SRC/LICENSE" ]; then
-  printf 'install.sh: expected agents/, skills/, AGENTS.md, NOTICE, and LICENSE under %s\n' "$SRC" >&2
+  printf 'install.sh: expected agents/, skills/, bin/, AGENTS.md, NOTICE, and LICENSE under %s\n' "$SRC" >&2
   exit 1
 fi
 
@@ -2120,7 +2129,7 @@ rels=()
 while IFS= read -r -d '' f; do
   srcs+=("$f")
   rels+=("${f#"$SRC"/}")
-done < <(find "$SRC/agents" "$SRC/skills" -type f -print0)
+done < <(find "$SRC/agents" "$SRC/skills" "$SRC/bin" -type f -print0)
 srcs+=("$SRC/AGENTS.md")
 rels+=("HARNESS.md")
 srcs+=("$SRC/NOTICE")
