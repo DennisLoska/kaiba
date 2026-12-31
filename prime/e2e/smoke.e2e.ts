@@ -44,9 +44,11 @@ test("a click leads from the dashboard through every view and back", async ({
   }
   await page.goBack();
   await expect(page).toHaveURL(`${EPIC}/sequence`);
+  await navLink(page, "Resources").click();
+  await expect(page.getByRole("heading", { level: 1, name: "Resources" })).toBeVisible();
+  await expect(navLink(page, "Canvas")).toHaveCount(0);
   await navLink(page, "Dashboard").click();
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
-  await expect(navLink(page, "Canvas")).toHaveCount(0);
 });
 
 for (const view of VIEWS) {
@@ -189,7 +191,7 @@ test("the fixture server follows the contract", async ({ request }) => {
       expect((await request.fetch(path, { method })).status(), `${method} ${path}`).toBe(405);
     }
   }
-  for (const path of ["/", "/api/epics", "/api/stream", "/api/system", "/api/system/stream"]) {
+  for (const path of ["/", "/resources", "/api/epics", "/api/stream", "/api/system", "/api/system/stream"]) {
     expect((await request.fetch(path, { method: "HEAD" })).status(), path).toBe(200);
   }
 });

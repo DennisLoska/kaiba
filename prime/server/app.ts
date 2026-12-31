@@ -192,7 +192,7 @@ export function createApp(options: PrimeAppOptions): Hono<{ Bindings: AppBinding
 
   app.all("/api/*", (c) => fail(c, 404, "Not found"));
 
-  // Static files + SPA fallback for / and /epics/* when a client build is present.
+  // Static files + SPA fallback for /, /resources and /epics/* when a client build is present.
   app.get("*", async (c) => {
     if (!distDir) return c.notFound();
     const distRoot = resolve(distDir);

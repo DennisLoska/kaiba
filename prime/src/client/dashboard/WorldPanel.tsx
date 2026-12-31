@@ -41,7 +41,6 @@ export function WorldPanel(props: {
   now: Accessor<number>;
   /** The epics that Prime knows. A lease can name another one, which has no page. */
   epicIds: ReadonlySet<string>;
-  class?: string;
 }) {
   const live = useLive();
   // The stream sends the world, too. REST answers also while the stream is down.
@@ -59,7 +58,7 @@ export function WorldPanel(props: {
   return (
     <section
       aria-labelledby="world-title"
-      class={`rounded-xl border border-border bg-card text-card-foreground shadow-sm ${props.class ?? ""}`}
+      class="rounded-xl border border-border bg-card text-card-foreground shadow-sm"
     >
       <div class="flex items-center justify-between gap-2 px-4 pt-4 pb-3">
         <h2 id="world-title" class="text-base font-semibold tracking-tight">

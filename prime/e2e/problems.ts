@@ -15,6 +15,8 @@ export const test = base.extend<{ allowedProblems: RegExp[]; problems: string[] 
         problems.push(`console ${message.type()}: ${message.text()} (${message.location().url})`);
       });
       await use(problems);
+      // A request can still be on its way through a route when the test is done.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       const unexpected = problems.filter((text) => !allowedProblems.some((ok) => ok.test(text)));
       expect(unexpected).toEqual([]);
     },

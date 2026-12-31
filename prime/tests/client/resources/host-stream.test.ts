@@ -4,7 +4,7 @@ import {
   hostClient,
   type HostStatus,
   withOwnGpuIndexes,
-} from "../../../src/client/dashboard/host-stream.ts";
+} from "../../../src/client/resources/host-stream.ts";
 
 const reading = (timestamp: number) => ({ timestamp, gpus: [] }) as unknown as SystemSnapshot;
 

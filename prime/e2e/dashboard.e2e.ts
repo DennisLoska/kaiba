@@ -8,9 +8,8 @@ const cards = (page: Page) => page.locator("[data-epic]");
 const filter = (page: Page, name: RegExp) =>
   page.getByRole("group", { name: "Filter epics" }).getByRole("button", { name });
 const world = (page: Page) => page.getByRole("region", { name: "World state" });
-const host = (page: Page) => page.getByRole("region", { name: "Host" });
 
-test("shows the epic, the host and the world", async ({ page }, testInfo) => {
+test("shows the epic and the world", async ({ page }, testInfo) => {
   await page.goto("/");
   const epic = card(page, "example-app-42");
   await expect(epic).toContainText("Closed");
@@ -20,11 +19,12 @@ test("shows the epic, the host and the world", async ({ page }, testInfo) => {
   await expect(epic.locator("time")).toHaveAttribute("datetime", "2026-01-05T13:23:00.960Z");
   await expect(epic).not.toContainText("hazard");
 
-  // Both GPUs, and the readings of the fixture.
-  for (const text of ["37.0%", "Example dedicated GPU", "Example integrated GPU", "62.5%"]) {
-    await expect(host(page).getByText(text).first()).toBeVisible();
-  }
-  await expect(host(page).getByRole("progressbar", { name: /Example/ })).toHaveCount(2);
+  // Beside each other on a wide screen, and below each other on a phone.
+  const [list, panel] = await Promise.all([epic.boundingBox(), world(page).boundingBox()]);
+  if (!list || !panel) throw new Error("The dashboard is incomplete");
+  if (isMobile(testInfo)) expect(panel.y).toBeGreaterThan(list.y + list.height);
+  else expect(panel.x).toBeGreaterThan(list.x + list.width);
+  expect(panel.y).toBeLessThan(testInfo.project.use.viewport?.height ?? 0);
 
   const leases = world(page).locator("[data-lease]");
   await expect(leases).toHaveCount(4);
@@ -77,13 +77,6 @@ test("the links of a card and of a lease lead to the epic", async ({ page }) => 
   await page.goBack();
   await page.locator('[data-lease="repo-release"]').getByRole("link").click();
   await expect(page).toHaveURL("/epics/example-app-42/canvas");
-});
-
-test("the strip leads to the details of the host", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: /CPU.*37\.0%/ }).click();
-  await expect(host(page)).toBeFocused();
-  await expect(host(page).getByRole("heading", { name: "Host", exact: true })).toBeInViewport();
 });
 
 const NONE = {
@@ -207,24 +200,6 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
   await shot(page, testInfo, "dashboard-unknown");
 });
 
-test("an old reading of the host says from when it is", async ({ page, request }, testInfo) => {
-  const reading = await (await request.get("/api/system")).text();
-  let connections = 0;
-  await page.route("**/api/system/stream", async (route) => {
-    connections += 1;
-    // One reading, and then nothing any more.
-    if (connections > 1) return;
-    const body = `event: snapshot\ndata: ${reading}\n\n`;
-    await route.fulfill({ contentType: "text/event-stream", body });
-  });
-  await page.goto("/");
-  // At the strip on top and at the cards.
-  await expect(page.getByText(/^Last reading at \d\d:\d\d:\d\d$/)).toHaveCount(2);
-  await expect(host(page).getByText("37.0%")).toBeVisible();
-  await expectNoOverflow(page);
-  await shot(page, testInfo, "dashboard-old-reading");
-});
-
 test("a lease of an epic that Prime does not know has no link", async ({ page }) => {
   await muteStream(page);
   await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
@@ -292,9 +267,6 @@ test.describe("without the server", () => {
     await page.route("**/api/stream", (route) =>
       down ? route.fulfill({ status: 502 }) : route.continue(),
     );
-    await page.route("**/api/system/stream", (route) =>
-      down ? route.fulfill({ status: 502 }) : route.continue(),
-    );
     down = true;
     await page.reload();
     const banner = page.getByText(/^No connection since \d\d:\d\d:\d\d\.$/);
@@ -302,7 +274,6 @@ test.describe("without the server", () => {
     await expect(cards(page)).toHaveCount(1);
     await expect(page.locator("[data-lease]")).toHaveCount(4);
     await expect(world(page)).toContainText(/As of \d\d:\d\d:\d\d/);
-    await expect(page.getByText("Host readings are unavailable")).toBeVisible();
     await shot(page, testInfo, "dashboard-lost");
     // Another view tells the same time, however long the visitor waited.
     const since = await banner.textContent();
@@ -313,7 +284,6 @@ test.describe("without the server", () => {
     await page.goBack();
     down = false;
     await expect(banner).toHaveCount(0, { timeout: 15_000 });
-    await expect(host(page).getByText("37.0%")).toBeVisible({ timeout: 15_000 });
   });
 
   test("a list that cannot be loaded can be tried again", async ({ page }) => {
