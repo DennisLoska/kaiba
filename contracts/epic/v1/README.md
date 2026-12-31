@@ -229,16 +229,22 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
 - There are no other classes. `<class>:<scope>` is the short form for text and for `capacity`.
 - `slot` counts from 0 to the capacity minus 1.
 - The directory name has the scope percent-encoded, as by `urllib.parse.quote(scope, safe="")`:
-  `repo-release__example%2Fapp__0.lock`. Readers take every value from `lease.json`, never from the name.
+  `repo-release__example%2Fapp__0.lock`. Readers take every value from `lease.json`. The name only
+  counts when there is no valid one, see below.
 - `AGENT_WORLD_CAP_<CLASS>` overrides a capacity with an integer from 1. The class is in uppercase with
   `_` for `-`: `AGENT_WORLD_CAP_HEAVY_TMP_DB`. For a class with a scope it applies to each scope.
 - A lease is stale from `expires_at` on. `pid` is only a hint and never makes a lease stale: agents call
   the CLI from short-lived shells.
 - A stale lease keeps its slot and counts as used until it is reaped. When no slot is free,
   `lease acquire` first reaps the stale leases of its own class and scope.
-- A directory without a valid `lease.json` counts as used. It may be reaped 60 seconds after its mtime.
-  Prime leaves it out of `leases`.
+- A process may die between the `mkdir` and the `lease.json`. A directory without a valid `lease.json`
+  counts as used by the class and scope in its name, and is reaped like a stale lease once its mtime is
+  60 seconds old. Prime counts it in `capacity` and leaves it out of `leases`.
 - `owner` is any string of 1 to 100 characters, usually an actor of section 2.1.
+- **The holder is `owner` and `epic_id` together.** Leases are shared by the whole host, and every epic
+  has a `coordinator`. Renewing, releasing and the lease check of `pre-merge` compare both, and without
+  `--epic` the `epic_id` is null. An owner without an epic must be unique on the host, such as a thread
+  ID.
 
 **`emu-pool`** is a separate tool for Android emulators. Nothing here ever writes to its directory.
 `AGENT_WORLD_EMU_POOL_DIR` names it. When that is unset or missing, there are no `emu-pool` leases. Each
@@ -281,10 +287,12 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `hazard emit --epic E --resolve ID [--summary T --evidence JSON --mitigation T --actor A]` | Resolves it: writes the line and `hazard.resolved`. Everything not given is copied from the last line |
 | `handoff write --epic E --issue N --input F` | Validates and rejects more than 2 PRs |
 | `pre-council --repo-dir P --head SHA [--epic E --issue N]` | Clean tree, exact HEAD, not on the default branch, no U+2014 in added lines |
-| `pre-merge --repo R --pr N --head SHA --owner O [--epic E --issue N] [--allow-zero-ci]` | Remote HEAD matches, all paginated checks are green, mergeable, evidence section present, `repo-release` lease held by `O`. With `--epic`, also a council PASS on that SHA |
-| `closeout --epic E` | All nodes terminal, no open PRs, a handoff for every `issue` node that is not `skipped`, no leases held with this `epic_id`, no open critical hazards, valid summary. A pass emits `epic.closed` |
-| `lease acquire CLASS [--scope S] --owner O [--epic E --ttl-min 30 --pid N]` | Atomic `mkdir`. The same owner re-acquiring renews the lease |
-| `lease release CLASS [--scope S] --owner O`, `lease list`, `lease reap [--dry-run]` | Owner-checked. Reap verifies the expiry again just before removal |
+| `pre-merge --repo R --pr N --head SHA --owner O [--epic E --issue N] [--allow-zero-ci]` | Remote HEAD matches, all paginated checks are green, mergeable, evidence section present, live `repo-release` lease held by `O`. With `--epic`, also a council PASS on that SHA |
+| `closeout --epic E` | All nodes terminal, no open PRs, a handoff for every `issue` node that is not `skipped`, no lease with this `epic_id`, not even a stale one, no open critical hazards, valid summary. A pass emits `epic.closed` |
+| `lease acquire CLASS [--scope S] --owner O [--epic E --ttl-min 30 --pid N]` | Atomic `mkdir`. The same holder re-acquiring renews the lease |
+| `lease release CLASS [--scope S] --owner O [--epic E]` | Exits with 1 when this holder has no such lease |
+| `lease list` | Lists every lease of the host with a valid `lease.json`, those of `emu-pool` too |
+| `lease reap [--dry-run]` | Reaps the stale leases of every class. Verifies the expiry again just before removal |
 | `summary publish --epic E --input F [--assets-dir D]` | Validates, rejects path traversal, computes hashes, copies assets |
 | `tmp init --epic E --issue N`, `tmp cleanup --epic E [--issue N] [--dry-run]` | Prints the path to export as `TMPDIR` |
 | `import-github --repo R --issue N` | Idempotent with deterministic IDs. Builds in a temp directory, then renames, then registers. Exits with 2 when the epic ID is registered to a directory outside `imported/`, so it never replaces a live epic |
@@ -299,23 +307,27 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `lease acquire` | `{lease, renewed}`, with `lease` as in `lease.json` and `renewed` true or false |
 | `lease release` | `{lease}` |
 | `lease list` | `{leases}`, each a `WorldLease` of section 5 |
-| `lease reap` | `{reaped}`, each a `WorldLease`. With `--dry-run`, those it would reap |
-| `tmp init` | `{path}`: `export TMPDIR="$(epic-gate tmp init --epic E --issue N \| jq -r .data.path)"` |
+| `lease reap` | `{reaped}`, each `{class, scope, slot, owner, epic_id}`. `owner` and `epic_id` are null without a valid `lease.json`. With `--dry-run`, those it would reap |
+| `tmp init` | `{path}`, see below |
 | `tmp cleanup` | `{removed, kept}`: paths, and `{path, reason}` for each one it left |
 | `import-github` | `{epic_id, dir, seq}` |
 
-- **Events of other commands:** with `--epic`, the gates emit `gate.passed` or `gate.failed`, and the
-  lease commands `lease.acquired`, `lease.released` and `lease.reaped`. Renewing a lease emits nothing.
-  Their actor is `--owner` when that is an actor, otherwise `coordinator`, which is also the default of
-  every `--actor` that may be left out.
-
+- **Events of the gates:** with `--epic`, `gate.passed` or `gate.failed`.
+- **Events of the leases:** `lease.acquired`, `lease.released` and `lease.reaped` go to the epic in the
+  `epic_id` of the lease, whoever runs the command, also when `lease acquire` reaps. A lease without an
+  epic, or of an epic that is no longer registered, is handled the same but emits nothing. Neither do
+  renewing and `--dry-run`.
+- **Actors:** `lease.reaped` has `coordinator`. The others have `--owner` when that is an actor, and
+  otherwise `coordinator`, which is also the default of every `--actor` that may be left out.
+- **`--repo` and `--scope`** are converted to lowercase, because GitHub ignores case and `gh` does not.
 - **Works without an epic:** without `--epic`, gates emit nothing and mark epic-only checks `skip`.
 - **`--allow-zero-ci`** only passes when the API confirms that the repo has no applicable workflow.
 - **Leases** follow section 2.5.
 - **One merge lock:** `repo-release` covers both merging and releasing.
 - **`tmp init`** refuses paths over 80 characters, because longer ones can break Unix sockets.
   Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Prime's
-  Playwright config works around that with a short link.
+  Playwright config works around that with a short link. Use it so that a refusal stops the caller:
+  `path="$(epic-gate tmp init --epic E --issue N | jq -er .data.path)" && export TMPDIR="$path"`.
 - **`tmp cleanup`** requires a real path under the tmp root, a matching `.owner.json`, no symlinked
   parent, and no live process with its cwd or open files inside.
 
@@ -388,10 +400,14 @@ interface EpicListItem {
   has_summary: boolean;
 }
 
+interface WorldLease {
+  class: string; scope: string | null; slot: number; owner: string; epic_id: string | null;
+  acquired_at: string; expires_at: string; stale: boolean; source: "agent-world" | "emu-pool";
+}
+
 interface WorldSnapshot {
   ts: string;
-  leases: { class: string; scope: string | null; slot: number; owner: string; epic_id: string | null;
-            acquired_at: string; expires_at: string; stale: boolean; source: "agent-world" | "emu-pool" }[];
+  leases: WorldLease[];
   capacity: { class: string; used: number; total: number }[]; // "repo-release:example/app" with a scope
   tmp: { total_bytes: number; used_bytes: number; used_percent: number } | null;
   postgres: "accepting" | "rejecting" | "no-response" | "unknown";

@@ -23,6 +23,25 @@ test("calls during a run cause exactly one more run after it", async () => {
   expect(finish).toHaveLength(2);
 });
 
+test("a task that fails does not block later runs", async () => {
+  let runs = 0;
+  const errors: unknown[] = [];
+  const run = oneAtATime(
+    async () => {
+      runs += 1;
+      throw new Error("broken");
+    },
+    (error) => errors.push(error),
+  );
+  run();
+  run();
+  await Bun.sleep(0);
+  run();
+  await Bun.sleep(0);
+  expect(runs).toBe(3);
+  expect(errors).toHaveLength(3);
+});
+
 test("a call after a run starts a new one at once", async () => {
   const { finish, run, settle } = setup();
   run();

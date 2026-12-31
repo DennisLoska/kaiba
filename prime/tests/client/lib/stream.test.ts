@@ -166,8 +166,11 @@ test("closing inside a message drops the rest of the chunk", async () => {
   expect(count).toBe(1);
 });
 
-test("a server that ends every stream at once is asked less and less", async () => {
-  const { fetcher, requests } = serve(Array.from({ length: 50 }, () => body("", true)));
+test.each([
+  ["nothing", ""],
+  ["one message", "event: world\ndata: {}\n\n"],
+])("a server that sends %s and ends is asked less and less", async (_name, text) => {
+  const { fetcher, requests } = serve(Array.from({ length: 50 }, () => body(text, true)));
   close = openStream({ fetch: fetcher, onMessage: () => {}, onStatus: () => {}, retryMs: 4 });
   await Bun.sleep(150);
   // 4, 8, 16, 32 and 64 ms fit, give or take the spread. Without backoff it would be over 25.

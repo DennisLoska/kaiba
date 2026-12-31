@@ -14,6 +14,7 @@ import {
   type Hazard,
   type JsonObject,
   LEASE_CLASSES,
+  type LeaseClass,
   type LeaseFile,
   NODE_ID_PATTERN,
   NODE_STATUSES,
@@ -26,6 +27,7 @@ import {
   type SummaryAsset,
   VERDICTS,
   VOTES,
+  type WorldLease,
   type WorldSnapshot,
 } from "./contracts.ts";
 
@@ -390,36 +392,52 @@ export const executiveSummarySchema: Schema<ExecutiveSummary> = (value, path) =>
 };
 
 const leaseClass = oneOf(LEASE_CLASSES);
-const leaseScope = nullable(repo);
+const leaseOwner = check<string>(
+  "a string of 1 to 100 characters",
+  (value) => typeof value === "string" && value.length >= 1 && value.length <= 100,
+);
 
-export const leaseFileSchema = object<LeaseFile>({
+/** The two repo classes need a scope, and the others have none. */
+function withLeaseScope<T extends { class: LeaseClass; scope: string | null }>(
+  schema: Schema<T>,
+): Schema<T> {
+  return (value, path) => {
+    schema(value, path);
+    const { class: name, scope } = value as T;
+    if (name.startsWith("repo-")) repo(scope, at(path, "scope"));
+    else if (scope !== null) throw new SchemaError(`${at(path, "scope")}: expected null`);
+  };
+}
+
+const leaseFields = object<LeaseFile>({
   v: version,
   class: leaseClass,
-  scope: leaseScope,
+  scope: nullable(string),
   slot: count,
-  owner: string,
+  owner: leaseOwner,
   epic_id: nullable(slug),
   pid: nullable(positive),
   acquired_at: time,
   renewed_at: time,
   expires_at: time,
 });
+export const leaseFileSchema = withLeaseScope(leaseFields);
+
+const worldLeaseFields = object<WorldLease>({
+  class: leaseClass,
+  scope: nullable(string),
+  slot: count,
+  owner: leaseOwner,
+  epic_id: nullable(slug),
+  acquired_at: time,
+  expires_at: time,
+  stale: boolean,
+  source: oneOf(["agent-world", "emu-pool"]),
+});
 
 export const worldSnapshotSchema = object<WorldSnapshot>({
   ts: time,
-  leases: array(
-    object({
-      class: leaseClass,
-      scope: leaseScope,
-      slot: count,
-      owner: string,
-      epic_id: nullable(slug),
-      acquired_at: time,
-      expires_at: time,
-      stale: boolean,
-      source: oneOf(["agent-world", "emu-pool"]),
-    }),
-  ),
+  leases: array(withLeaseScope(worldLeaseFields)),
   capacity: array(object({ class: string, used: count, total: count })),
   tmp: nullable(object({ total_bytes: count, used_bytes: count, used_percent: number })),
   postgres: oneOf(["accepting", "rejecting", "no-response", "unknown"]),

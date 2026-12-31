@@ -200,6 +200,22 @@ test("a summary with assets that contradict each other is rejected", async () =>
   }
 });
 
+test("a lease with the wrong scope or owner is rejected", async () => {
+  const world = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+  const file = await readJson(`${FIXTURES}/agent-world/leases/heavy-tmp-db__0.lock/lease.json`);
+  for (const [change, field] of [
+    [{ class: "repo-release", scope: null }, "scope"],
+    [{ class: "gpu-lmstudio", scope: "example/app" }, "scope"],
+    [{ class: "printer" }, "class"],
+    [{ owner: "" }, "owner"],
+    [{ owner: "x".repeat(101) }, "owner"],
+  ] as const) {
+    expect(() => parse(leaseFileSchema, { ...(file as object), ...change })).toThrow(`${field}: `);
+    const leases = [{ ...world.leases[0], ...change }];
+    expect(() => parse(worldSnapshotSchema, { ...world, leases })).toThrow(`leases[0].${field}: `);
+  }
+});
+
 test("a patch may delete a node", () => {
   parse(epicEventSchema, event({ patch: { nodes: { "issue:43": null } } }));
 });

@@ -41,7 +41,7 @@ export function openStream(options: StreamOptions): () => void {
     onStatus(next);
   };
 
-  async function connect(onData: () => void): Promise<void> {
+  async function connect(): Promise<void> {
     const connection = new AbortController();
     const signal = AbortSignal.any([stopped.signal, connection.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,7 +72,6 @@ export function openStream(options: StreamOptions): () => void {
         const { done, value } = await reader.read();
         if (done || signal.aborted) return;
         heard();
-        onData();
         for (const frame of parse(value)) {
           // A listener may have closed the stream.
           if (signal.aborted) return;
@@ -90,13 +89,14 @@ export function openStream(options: StreamOptions): () => void {
   async function run(): Promise<void> {
     let delay = retryMs;
     while (!stopped.signal.aborted) {
+      const start = Date.now();
       try {
-        await connect(() => {
-          delay = retryMs;
-        });
+        await connect();
       } catch {
         // Every failure has the same answer: try again. The status tells the user.
       }
+      // Only a connection that lasted proves that the server is well.
+      if (Date.now() - start > retryMs * 10) delay = retryMs;
       report("reconnecting");
       // Spread out, so that many open tabs do not all return in the same instant.
       await sleep(delay * (0.75 + Math.random() / 2), stopped.signal);

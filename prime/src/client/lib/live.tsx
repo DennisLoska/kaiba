@@ -81,12 +81,15 @@ export function createLiveQuery<T>(
   const [data, setData] = createSignal<T>();
   const [error, setError] = createSignal<unknown>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
 
   // One request at a time, so an older answer never replaces a newer one, and a steady flow of
   // messages cannot keep every answer from being shown.
   const refetch = oneAtATime(async () => {
     clearTimeout(timer);
     timer = undefined;
+    // A run that was queued before the view closed.
+    if (disposed) return;
     try {
       const result = await load();
       setData(() => result);
@@ -110,7 +113,10 @@ export function createLiveQuery<T>(
   live.listen((message) => {
     if (concerns(message)) timer ??= setTimeout(refetch, 100);
   });
-  onCleanup(() => clearTimeout(timer));
+  onCleanup(() => {
+    disposed = true;
+    clearTimeout(timer);
+  });
 
   return { data, error, refetch };
 }

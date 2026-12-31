@@ -1,8 +1,11 @@
 /**
  * Returns a function that runs `task`, never twice at the same time. Calls during a run cause exactly
- * one more run after it, so the last run always starts after the last call. `task` must not reject.
+ * one more run after it, so the last run always starts after the last call.
  */
-export function oneAtATime(task: () => Promise<void>): () => void {
+export function oneAtATime(
+  task: () => Promise<void>,
+  onError: (error: unknown) => void = console.error,
+): () => void {
   let running = false;
   let again = false;
 
@@ -14,7 +17,11 @@ export function oneAtATime(task: () => Promise<void>): () => void {
     running = true;
     do {
       again = false;
-      await task();
+      try {
+        await task();
+      } catch (error) {
+        onError(error);
+      }
     } while (again);
     running = false;
   };
