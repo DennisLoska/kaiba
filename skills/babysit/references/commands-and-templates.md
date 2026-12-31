@@ -11,7 +11,7 @@ free -h && uptime && nproc
 df -P /tmp "${TMPDIR:-/tmp}"
 ```
 
-Postgres, only when a target needs it. The states match `epic-gate` and Prime:
+Postgres, only when a target needs it. The states match `epic-gate` and Kaiba mission control:
 
 ```bash
 pg_state() {

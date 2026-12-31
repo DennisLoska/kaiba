@@ -76,7 +76,7 @@ def run_install(home, *args):
     )
 
 oneshot = read("skills/oneshot/SKILL.md")
-epic_orchestrate = read("skills/epic-orchestrate/SKILL.md")
+epic_orchestrate = read("skills/kaiba/SKILL.md")
 land = read("skills/land/SKILL.md")
 agents = read("AGENTS.md")
 readme = read("README.md")
@@ -110,7 +110,7 @@ def test_phase0():
 
 check("oneshot Phase 0 intake sizing & routing", test_phase0)
 
-# The canonical Epic Mode text lives in epic-orchestrate. oneshot keeps sizing, delegation,
+# The canonical Epic Mode text lives in kaiba. oneshot keeps sizing, delegation,
 # the delegation-tool transport rule and a standalone fallback.
 def epic_contract():
     return section(epic_orchestrate, "## Coordinator Contract")
@@ -124,7 +124,7 @@ def test_epic_mode():
         "workspaceStrategy",
         "delegate_task",
         "childThreadId",
-        "../epic-orchestrate/SKILL.md",
+        "../kaiba/SKILL.md",
     ), "oneshot Epic Mode transport and delegation")
     epic = epic_contract()
     contains_all(epic, (
@@ -480,7 +480,7 @@ def test_r2_f3_epic_coordinator_plan_approval_gate():
 # Issue 97: approved sizing=oneshot children need the literal trigger in interactive epics too.
 def test_issue_97_auto_approve_trigger():
     for name, text in (
-        ("epic-orchestrate Coordinator Contract", epic_contract()),
+        ("kaiba Coordinator Contract", epic_contract()),
         ("oneshot Epic Mode fallback", section(oneshot, "## Epic Mode")),
     ):
         contains_re(text, r"approved\s+`sizing=oneshot`\s+child\s+prompt[^\n]*`auto-approve: true`"
@@ -492,7 +492,7 @@ def test_issue_97_auto_approve_trigger():
         contains_re(text, r"Gate\s*3[^\n]*locked\s+to\s+Keep\s+PR\s+open",
                     f"{name} child Gate 3 stays locked (issue 97)")
     # The prompt template holds "## " lines of its own, so cut by the numbered headings.
-    templates = read("skills/epic-orchestrate/references/templates.md")
+    templates = read("skills/kaiba/references/templates.md")
     prompt = templates.split("\n## 4. Child Worktree Thread Prompt Contract\n")[1].split("\n## 5. ")[0]
     require("\nauto-approve: true\n" in prompt, "child prompt template misses the literal trigger line")
 
@@ -529,7 +529,7 @@ check("R2 F3: Epic Mode Step 2 coordinator epic-plan approval gate before Step 3
 def test_no_emdash():
     files = (
         "skills/oneshot/SKILL.md",
-        "skills/epic-orchestrate/SKILL.md",
+        "skills/kaiba/SKILL.md",
         "skills/land/SKILL.md",
         "AGENTS.md",
         "install.sh",

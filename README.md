@@ -1,29 +1,46 @@
 <p align="center">
-  <img src="docs/assets/logo.svg" alt="Cybernetic SDLC Harness logo" width="96" height="96">
+  <img src="docs/assets/logo.svg" alt="Kaiba logo" width="112" height="112">
 </p>
 
-<h1 align="center">Cybernetic SDLC Harness</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <img src="docs/assets/wordmark-light.svg" alt="Kaiba" height="44">
+  </picture>
+</h1>
 
 <p align="center">
-  <strong>From one request to a tested, reviewed pull request, or a whole epic of them.</strong>
+  <strong>Cybernetic SDLC Harness and Mission Control</strong><br>
+  From one request to a tested, reviewed pull request, or a whole epic of them.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="#install"><img src="https://img.shields.io/badge/bash-3.2%2B-4EAA25" alt="Bash 3.2 or newer"></a>
+  <a href="#1-install-the-harness"><img src="https://img.shields.io/badge/bash-3.2%2B-4EAA25" alt="Bash 3.2 or newer"></a>
   <a href="contracts/epic/v1/README.md"><img src="https://img.shields.io/badge/epic%20contract-v1-8A63D2" alt="Epic contract: v1"></a>
 </p>
 
-`oneshot` turns a request in your coding agent into a tested, reviewed pull request. By default, you approve the design, approve the implementation plan, and decide whether to merge. Between those decisions, the agent delegates the work and tracks each fix through verification.
+Kaiba is two things in one repository:
 
-## Install
+- **The harness:** skills and agent roles for your coding agent. Say "use oneshot" to turn a request into a tested, reviewed pull request, or "use Kaiba" to run a whole epic of them in parallel. By default, you approve the design, approve the implementation plan, and decide whether to merge. Between those decisions, the agent delegates the work and tracks each fix through verification.
+- **[Mission control](#kaiba-mission-control):** an optional, read-only web app that shows your epics while they run.
+
+## Get started
+
+1. [Install the harness](#1-install-the-harness)
+2. [Start mission control](#2-start-mission-control-optional) (optional)
+3. [Paste a prompt into your coding agent](#3-paste-a-prompt)
+
+### 1. Install the harness
 
 ```bash
-git clone https://github.com/DennisLoska/skills.git
-cd skills
+git clone https://github.com/DennisLoska/kaiba.git
+cd kaiba
+./install.sh --target all
+./install.sh --target all --verify
 ```
 
-Use Bash 3.2 or newer. OpenCode registration also uses Python 3. Choose your host below.
+This installs for every supported host. To install for only one, use its row instead:
 
 | Host | Install | Verify |
 | --- | --- | --- |
@@ -33,15 +50,104 @@ Use Bash 3.2 or newer. OpenCode registration also uses Python 3. Choose your hos
 | Standalone Claude Code | `./install.sh --target claude --profile claude` | `./install.sh --target claude --verify` |
 | Standalone Antigravity | `./install.sh --target antigravity --profile antigravity` | `./install.sh --target antigravity --verify` |
 
+Use Bash 3.2 or newer. OpenCode registration also uses Python 3.
+
 `--target` selects where files install. All six shipped profiles and every `--providers` selection share the same model-routing policy and record your preferred provider connections (fallback availability depends on connected providers); pass `--profile-file` for custom routing. [Profiles](providers/) · [Skill and model routing](docs/skill-model-routing.md)
 
 To refresh an existing installation, repeat its install command with `--force`. The installer registers harness instructions automatically for every host. For OpenCode, it creates `opencode.json` or updates an existing `opencode.json` / `opencode.jsonc` in the target root to add missing `HARNESS.md` and `PROVIDERS.md` entries while preserving your settings and comments; malformed, non-regular, or symlinked configs are left untouched with a warning. For Claude Code, it sets a five-minute prompt cache when creating `settings.json` and prints a hint if an existing file needs an update.
 
+### 2. Start mission control (optional)
+
+Follow your epics live in the browser. This needs [Bun](https://bun.sh) 1.3 or newer. The app is in the `kaiba` folder of this repository. From the root of the repository:
+
+```bash
+cd kaiba && bun install && bun run build && bun run start
+```
+
+Then open <http://127.0.0.1:3030>. To keep it running in the background instead, install it as a systemd user service:
+
+```bash
+# With Tailscale running: also offers it to your own tailnet over HTTPS
+./kaiba/scripts/deploy-local.sh
+
+# Without Tailscale: only on this machine
+KAIBA_TAILNET_HOST= KAIBA_TAILNET_IP= ./kaiba/scripts/deploy-local.sh
+```
+
+Without mission control, epics run just the same. Their history stays on disk, so you can start it later and replay them.
+
+### 3. Paste a prompt
+
+Open your own project in your coding agent, copy a prompt, and replace the example details.
+
+**One feature, one pull request** with the [`oneshot`](skills/oneshot/SKILL.md) skill:
+
+```text
+Use oneshot to add CSV export to the reports page.
+
+- Export exactly the rows on screen: keep the active filters, the sort order and the visible columns.
+- Stream large reports. Never load a whole report into memory.
+- Test empty reports, and values with commas, quotes and line breaks.
+
+Leave the pull request open when it is green and reviewed. Do not merge or deploy.
+```
+
+**A whole epic, end to end** with the [`kaiba`](skills/kaiba/SKILL.md) skill:
+
+```text
+Use Kaiba to make our to-do app work offline first. Run the epic end to end.
+
+Goal
+- Every screen reads from and writes to a local database. A sync engine sends the changes in the
+  background and resolves conflicts.
+- It is done when the app is fully usable without a network, edits from two devices merge without
+  losing data, and all existing tests still pass.
+
+Plan
+- Measure first: number and runtime of the tests, bundle size, and time until the first list shows.
+- Send read-only scouts through storage, API, user interface, authentication and CI.
+- Plan the issues as a wave DAG. Two issues in the same wave never own the same files:
+  wave 0 for contracts, schema and migrations, wave 1 for the local store, the sync engine and the
+  offline states of the interface, wave 2 for integration and rollout.
+
+Execution
+- Give every issue its own isolated worktree and thread, with at most 2 pull requests.
+- Write a failing test before every behavior change, and verify the exact commit that was pushed.
+- Have the council review every pull request once CI is green, for at most 3 rounds. Move valid
+  findings that do not block to the backlog.
+- Continue until everything under "Goal" is proven, or report a blocker with its evidence.
+
+Finish
+- You may merge the pull requests, one at a time and in dependency order, once they are green and
+  reviewed.
+- You may deploy to staging. Then verify the running app there: go offline, edit on two devices,
+  reconnect, and compare.
+- Do not deploy to production, and do not publish a release.
+- Close with an executive summary: numbers before and after, merged pull requests, and the backlog.
+
+auto-approve: true
+```
+
+You decide how far it goes. To review everything yourself, replace the first three points under "Finish" with this one:
+
+```text
+- Leave every pull request open. Do not merge, release or deploy. Tell me the order to merge them in.
+```
+
+**Pull requests that already exist** with the [`babysit`](skills/babysit/SKILL.md) skill:
+
+```text
+Babysit https://github.com/example/app/pull/42 until it is merged.
+
+- Fix failing checks and valid review findings on its branch. Never skip or weaken a test for that.
+- Update the branch when it conflicts with the default branch or is behind it.
+- Merge it once all required checks pass and no blocking finding is open. Do not release or deploy.
+- If you cannot continue, tell me what blocks it and show the evidence.
+```
+
+`auto-approve: true` skips the approval pauses. It never authorizes a merge, a release or a deployment: say so in the prompt, as above. Without that, the pull requests stay open.
+
 ## Use it in a project
-
-Open your project and give your coding agent a request like this one.
-
-> Use `oneshot` to add CSV export to the reports page. Keep the current filters in the exported data.
 
 The diagram below illustrates the full T3 critical review loop. Lower risk tiers retain the same verification and handoff gates with fewer review dispatches.
 
@@ -53,9 +159,9 @@ The diagram below illustrates the full T3 critical review loop. Lower risk tiers
 
 4. **Clean up before handoff.** Each verification pass releases its temporary resources whether checks pass or fail. Local CI does the same before yielding to the PR watcher. On finish or abort, the harness uses project cleanup hooks where available to stop servers, tasks, and build daemons it started, release its device leases, and close device sessions and preview tabs it opened. Sessions and tabs you explicitly ask to keep stay open. It reports the outcome in one line and keeps the run state if cleanup blocks handoff.
 
-On this repository’s PR #45, two reviewers confirmed three fixes in round two. All nine local suites passed, and the harness checked the commit again before merging. [PR #45](https://github.com/DennisLoska/skills/pull/45)
+On this repository’s PR #45, two reviewers confirmed three fixes in round two. All nine local suites passed, and the harness checked the commit again before merging. [PR #45](https://github.com/DennisLoska/kaiba/pull/45)
 
-Add `auto-approve` to the initial request to skip the three approval pauses. The default then is to leave the PR open. Use `[confidential]` to exclude routes marked as training. After an interruption, rerun `oneshot` in the same worktree to resume.
+Add `auto-approve: true` to the initial request to skip the three approval pauses. The default then is to leave the PR open. Use `[confidential]` to exclude routes marked as training. After an interruption, rerun `oneshot` in the same worktree to resume.
 
 If a model is unavailable, the harness tries eligible routes from the profile. It stops if a required worker has no route left. The council can proceed with one reviewer. If none are available, it records why review was skipped and requires checks to pass before merge.
 
@@ -65,71 +171,66 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 
 - **`tiny`:** 1-2 file non-critical tweaks (config edits, icon/asset copies, typo fixes, trivial renames). Fast-tracks on a feature branch through `patch` or direct implementation, verification, PR/CI, and land, skipping full spec/plan/council ceremony. Critical risk surfaces never fast-track as `tiny`, and growing scope upgrades monotonically to `single-pr`.
 - **`single-pr`:** cohesive features, bugfixes, or refactors landing in one PR through Phases 1-7 with Risk Tiers.
-- **`epic`:** multi-surface or multi-PR work entering **Epic Mode**. The main thread acts as coordinator, decomposes work into non-overlapping child workstreams, optionally tracks parent/child tickets via the configured issue tracker, launches isolated worktree child threads sized individually (lightweight direct execution for tiny/scoped children, full `oneshot` only for complex or `T3` children), serializes merges to the default branch one PR at a time in dependency order, and runs final integrated verification before closing the epic. `oneshot` hands this work to `epic-orchestrate`, and falls back to a short built-in procedure when that skill is not installed.
+- **`epic`:** multi-surface or multi-PR work entering **Epic Mode**. The main thread acts as coordinator, decomposes work into non-overlapping child workstreams, optionally tracks parent/child tickets via the configured issue tracker, launches isolated worktree child threads sized individually (lightweight direct execution for tiny/scoped children, full `oneshot` only for complex or `T3` children), serializes merges to the default branch one PR at a time in dependency order, and runs final integrated verification before closing the epic. `oneshot` hands this work to `kaiba`, and falls back to a short built-in procedure when that skill is not installed.
 
 ## Epics
 
 | Part | What it does |
 | --- | --- |
-| [`epic-orchestrate`](skills/epic-orchestrate/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
+| [`kaiba`](skills/kaiba/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
 | `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages leases on shared resources |
-| [Prime](#prime) | A read-only web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, and the executive summary |
+| [Mission control](#kaiba-mission-control) | A read-only web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, and the executive summary |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
 
-> Use `epic-orchestrate` to move the example app to offline-first storage. Merge when green, do not deploy.
+Copy a prompt for either one from [Get started](#3-paste-a-prompt). The files, commands and API are specified in the [epic contract](contracts/epic/v1/README.md).
 
-> Babysit my open PRs until they are merged.
+## Kaiba mission control
 
-The files, commands and API are specified in the [epic contract](contracts/epic/v1/README.md).
-
-## Prime
-
-Mission control for epics. Prime follows the files that `epic-gate` writes and updates every open page by itself. It never writes to an epic.
+The read-only web app for epics. It follows the files that `epic-gate` writes and updates every open page by itself, and it never writes to an epic.
 
 <p align="center">
-  <a href="docs/assets/prime-dashboard-dark.png">
+  <a href="docs/assets/kaiba-dashboard-dark.png">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/prime-dashboard-dark.png">
-      <img src="docs/assets/prime-dashboard-light.png" alt="The Prime dashboard: an epic with its progress, held leases, free capacity, shared services and model quota, and the CPU, memory and GPU of the host in the header" width="860">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kaiba-dashboard-dark.png">
+      <img src="docs/assets/kaiba-dashboard-light.png" alt="The Kaiba dashboard: an epic with its progress, held leases, free capacity, shared services and model quota, and the CPU, memory and GPU of the host in the header" width="860">
     </picture>
   </a>
 </p>
 
 | View | What it shows |
 | --- | --- |
-| **Dashboard** ([light](docs/assets/prime-dashboard-light.png), [dark](docs/assets/prime-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, free capacity, `/tmp`, Postgres and model quota |
-| [**Resources**](docs/assets/prime-resources.png) | The hardware of the host, live: CPU, memory, every GPU and storage. The header of every page has the short version, on wide screens |
-| [**Canvas**](docs/assets/prime-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
-| [**Sequence**](docs/assets/prime-sequence.png) | Who did what and when, from top to bottom, with search and filters |
-| [**Summary**](docs/assets/prime-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
+| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, free capacity, `/tmp`, Postgres and model quota |
+| [**Resources**](docs/assets/kaiba-resources.png) | The hardware of the host, live: CPU, memory, every GPU and storage. The header of every page has the short version, on wide screens |
+| [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
+| [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
+| [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
 
 <p align="center">
-  <a href="docs/assets/prime-resources.png"><img src="docs/assets/prime-resources.png" alt="The resources of the host: CPU, memory, two GPUs and storage, each with its history or usage" width="860"></a>
+  <a href="docs/assets/kaiba-resources.png"><img src="docs/assets/kaiba-resources.png" alt="The resources of the host: CPU, memory, two GPUs and storage, each with its history or usage" width="860"></a>
 </p>
 
 <p align="center">
-  <a href="docs/assets/prime-canvas.png"><img src="docs/assets/prime-canvas.png" alt="The canvas during a replay: issue 44 has an open hazard after its first council round" width="860"></a>
+  <a href="docs/assets/kaiba-canvas.png"><img src="docs/assets/kaiba-canvas.png" alt="The canvas during a replay: issue 44 has an open hazard after its first council round" width="860"></a>
 </p>
 
 <p align="center">
-  <a href="docs/assets/prime-sequence.png"><img src="docs/assets/prime-sequence.png" alt="The sequence diagram: events of the charter and discovery phases between twelve actors" width="426"></a>
-  <a href="docs/assets/prime-summary.png"><img src="docs/assets/prime-summary.png" alt="The executive summary: status, key figures and the change of three metrics" width="426"></a>
+  <a href="docs/assets/kaiba-sequence.png"><img src="docs/assets/kaiba-sequence.png" alt="The sequence diagram: events of the charter and discovery phases between twelve actors" width="426"></a>
+  <a href="docs/assets/kaiba-summary.png"><img src="docs/assets/kaiba-summary.png" alt="The executive summary: status, key figures and the change of three metrics" width="426"></a>
 </p>
 
 All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures).
 
-Prime needs [Bun](https://bun.sh) 1.3 or newer. Try it with the synthetic epic, or start it on the epics of this host:
+[Get started](#2-start-mission-control-optional) shows how to run it on your own epics. To try it with the synthetic epic first:
 
 ```bash
-cd prime
+cd kaiba
 bun install
-bun run build:e2e && bun run dev:fixture   # the synthetic epic, on http://127.0.0.1:3030
-bun run build && bun run start             # your epics, on http://127.0.0.1:3030
+bun run build:e2e && bun run dev:fixture   # http://127.0.0.1:3030
 ```
 
-To keep it running, `prime/scripts/deploy-local.sh` installs it as a systemd user service. The service only listens on this machine. When Tailscale is running, the script also offers it to your own tailnet over HTTPS, and never to the public internet.
+The systemd service from `kaiba/scripts/deploy-local.sh` only listens on this machine. The script also offers it to your own tailnet over HTTPS, and never to the public internet. It stops when Tailscale is not running, unless you set `KAIBA_TAILNET_HOST` and `KAIBA_TAILNET_IP` to nothing, as [above](#2-start-mission-control-optional).
 
 ## Risk Tiers
 
@@ -161,7 +262,7 @@ Rerun oneshot in the same worktree to resume. The selected tier and escalation h
 
 ## Standalone skills and seats
 
-`oneshot` runs the full end-to-end pipeline when explicitly invoked, while every individual skill (`shape`, `plan`, `codebase-design`, `domain-modeling`, `dispatch`, `tdd`, `debug`, `verify`, `council`, `make-ci-green`, `land`, `epic-orchestrate`, `babysit`) and worker seat (`scout`, `tester`, `patch`, `implementer`, `implementer-deep`) also works standalone across T3 Code, Claude Code, Codex, Antigravity, and OpenCode without requiring `oneshot-state.md` or pipeline boilerplate.
+`oneshot` runs the full end-to-end pipeline when explicitly invoked, while every individual skill (`shape`, `plan`, `codebase-design`, `domain-modeling`, `dispatch`, `tdd`, `debug`, `verify`, `council`, `make-ci-green`, `land`, `kaiba`, `babysit`) and worker seat (`scout`, `tester`, `patch`, `implementer`, `implementer-deep`) also works standalone across T3 Code, Claude Code, Codex, Antigravity, and OpenCode without requiring `oneshot-state.md` or pipeline boilerplate.
 
 ## Project backlog
 

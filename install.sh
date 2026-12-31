@@ -1476,7 +1476,7 @@ verify_harness_files() {
   local harness_doc="$1"
   local providers_doc="$2"
   [ -f "$harness_doc" ] && [ -f "$providers_doc" ] &&
-    grep -qF '# Cybernetic SDLC Harness' "$harness_doc" &&
+    grep -qE '^# (Kaiba - )?Cybernetic SDLC Harness' "$harness_doc" &&
     grep -qF '## Dispatch Adapter' "$harness_doc" &&
     grep -qE '^\|[[:space:]]*implementer[[:space:]]*\|[[:space:]]*primary[[:space:]]*\|' "$providers_doc"
 }
@@ -2843,9 +2843,10 @@ if [ "$prune" -eq 1 ]; then
   fi
 fi
 
-# Retired seats and retired always-on Antigravity rules: manifest-owned files
-# are deleted even without --prune so stale contracts stop loading.
-RETIRED_RELS="agents/reviewer-esc.md skills/_harness/agents/reviewer-esc.md rules/HARNESS.md rules/PROVIDERS.md"
+# Retired seats, retired always-on Antigravity rules and the former name of the
+# epic skill: manifest-owned files are deleted even without --prune so stale
+# contracts stop loading.
+RETIRED_RELS="agents/reviewer-esc.md skills/_harness/agents/reviewer-esc.md rules/HARNESS.md rules/PROVIDERS.md skills/epic-orchestrate/SKILL.md skills/epic-orchestrate/references/templates.md"
 if [ -f "$MANIFEST" ] && [ ! -L "$MANIFEST" ]; then
   while IFS= read -r rel || [ -n "$rel" ]; do
     case "$rel" in

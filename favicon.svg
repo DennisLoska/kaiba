@@ -1,54 +1,129 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Cybernetic SDLC Harness logo">
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Kaiba logo">
   <defs>
     <linearGradient id="ring" x1="24" y1="24" x2="232" y2="232" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#2DD4BF"/>
       <stop offset="0.55" stop-color="#38BDF8"/>
       <stop offset="1" stop-color="#6366F1"/>
     </linearGradient>
-    <radialGradient id="glow" cx="128" cy="128" r="104" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#2DD4BF" stop-opacity="0.18"/>
-      <stop offset="0.6" stop-color="#6366F1" stop-opacity="0.10"/>
+    <radialGradient id="glow" cx="128" cy="128" r="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.24"/>
+      <stop offset="0.55" stop-color="#6366F1" stop-opacity="0.11"/>
       <stop offset="1" stop-color="#0B1220" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="dragon-light" x1="128" y1="62" x2="128" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#E2ECFA"/>
+      <stop offset="1" stop-color="#BACCE6"/>
+    </linearGradient>
+    <linearGradient id="dragon-mid" x1="80" y1="74" x2="176" y2="188" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#DCE8F8"/>
+      <stop offset="0.5" stop-color="#B8CAE4"/>
+      <stop offset="1" stop-color="#8FA8CC"/>
+    </linearGradient>
+    <linearGradient id="dragon-shade" x1="128" y1="88" x2="128" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9BB1D4"/>
+      <stop offset="1" stop-color="#647AA3"/>
+    </linearGradient>
+    <linearGradient id="eye-blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#E0F7FF"/>
+      <stop offset="0.45" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#0284C7"/>
+    </linearGradient>
     <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
       <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <filter id="eye-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="3.2"/>
     </filter>
   </defs>
 
   <rect x="0" y="0" width="256" height="256" rx="56" fill="#0B1220"/>
   <rect x="0.75" y="0.75" width="254.5" height="254.5" rx="55.25" fill="none" stroke="#1E293B" stroke-width="1.5"/>
-  <circle cx="128" cy="128" r="104" fill="url(#glow)"/>
+  <circle cx="128" cy="128" r="108" fill="url(#glow)"/>
 
-  <!-- soft bloom under the ring -->
-  <circle cx="128" cy="128" r="82" fill="none" stroke="url(#ring)" stroke-width="12"
-          stroke-linecap="round" stroke-dasharray="110 18.8" transform="rotate(-15 128 128)"
-          opacity="0.35" filter="url(#soft)"/>
+  <!-- soft bloom under the cybernetic feedback ring -->
+  <circle cx="128" cy="128" r="88" fill="none" stroke="url(#ring)" stroke-width="11"
+          stroke-linecap="round" stroke-dasharray="118 20.2" transform="rotate(-15 128 128)"
+          opacity="0.32" filter="url(#soft)"/>
 
-  <!-- the four-arc closed feedback loop -->
-  <circle cx="128" cy="128" r="82" fill="none" stroke="url(#ring)" stroke-width="9"
-          stroke-linecap="round" stroke-dasharray="110 18.8" transform="rotate(-15 128 128)"/>
-
-  <!-- inner orbit hint -->
-  <circle cx="128" cy="128" r="54" fill="none" stroke="#6366F1" stroke-width="1.5" opacity="0.35"/>
-  <circle cx="128" cy="128" r="54" fill="none" stroke="#2DD4BF" stroke-width="1.5" opacity="0.18"
-          stroke-dasharray="2 9" stroke-linecap="round" transform="rotate(12 128 128)"/>
+  <!-- four-arc closed feedback loop -->
+  <circle cx="128" cy="128" r="88" fill="none" stroke="url(#ring)" stroke-width="7.5"
+          stroke-linecap="round" stroke-dasharray="118 20.2" transform="rotate(-15 128 128)"/>
 
   <!-- three sensing nodes -->
   <g>
-    <circle cx="128" cy="46" r="13" fill="#0B1220"/>
-    <circle cx="128" cy="46" r="13" fill="#2DD4BF" opacity="0.25" filter="url(#soft)"/>
-    <circle cx="128" cy="46" r="8.5" fill="#2DD4BF"/>
+    <circle cx="128" cy="40" r="11" fill="#0B1220"/>
+    <circle cx="128" cy="40" r="11" fill="#2DD4BF" opacity="0.28" filter="url(#soft)"/>
+    <circle cx="128" cy="40" r="7" fill="#2DD4BF"/>
 
-    <circle cx="57" cy="169" r="13" fill="#0B1220"/>
-    <circle cx="57" cy="169" r="13" fill="#38BDF8" opacity="0.25" filter="url(#soft)"/>
-    <circle cx="57" cy="169" r="8.5" fill="#38BDF8"/>
+    <circle cx="52" cy="172" r="11" fill="#0B1220"/>
+    <circle cx="52" cy="172" r="11" fill="#38BDF8" opacity="0.28" filter="url(#soft)"/>
+    <circle cx="52" cy="172" r="7" fill="#38BDF8"/>
 
-    <circle cx="199" cy="169" r="13" fill="#0B1220"/>
-    <circle cx="199" cy="169" r="13" fill="#6366F1" opacity="0.3" filter="url(#soft)"/>
-    <circle cx="199" cy="169" r="8.5" fill="#818CF8"/>
+    <circle cx="204" cy="172" r="11" fill="#0B1220"/>
+    <circle cx="204" cy="172" r="11" fill="#6366F1" opacity="0.32" filter="url(#soft)"/>
+    <circle cx="204" cy="172" r="7" fill="#818CF8"/>
   </g>
 
-  <!-- core -->
-  <circle cx="128" cy="128" r="17" fill="#0B1220" stroke="#334155" stroke-width="1.5"/>
-  <circle cx="128" cy="128" r="7" fill="#E2E8F0"/>
+  <!-- subtle dark shield backing behind dragon for crisp separation -->
+  <circle cx="128" cy="128" r="68" fill="#0B1220" opacity="0.72"/>
+
+  <!-- Blue-Eyes White Dragon geometric head emblem -->
+  <g stroke-linejoin="round">
+    <!-- Swept outer horns (sweeping up & back like Blue-Eyes' iconic twin crest horns) -->
+    <polygon points="103,95 66,64 78,94 94,110" fill="url(#dragon-mid)"/>
+    <polygon points="103,95 66,64 88,92" fill="#FFFFFF"/>
+    <polygon points="153,95 190,64 178,94 162,110" fill="url(#dragon-mid)"/>
+    <polygon points="153,95 190,64 168,92" fill="#FFFFFF"/>
+
+    <!-- Secondary upper crown spines -->
+    <polygon points="114,88 94,58 106,94" fill="url(#dragon-light)"/>
+    <polygon points="142,88 162,58 150,94" fill="url(#dragon-light)"/>
+
+    <!-- Lower cheek fins / wing-flares -->
+    <polygon points="94,112 64,122 80,144 102,138" fill="url(#dragon-shade)"/>
+    <polygon points="94,112 64,122 88,128" fill="url(#dragon-mid)"/>
+    <polygon points="162,112 192,122 176,144 154,138" fill="url(#dragon-shade)"/>
+    <polygon points="162,112 192,122 168,128" fill="url(#dragon-mid)"/>
+
+    <!-- Main cranial plate & brow hood -->
+    <polygon points="128,74 103,94 92,118 104,142 128,134 152,142 164,118 153,94" fill="url(#dragon-light)"/>
+    <!-- Side cranial facets for chiseled 3D armor -->
+    <polygon points="103,94 92,118 106,120 116,104" fill="url(#dragon-mid)"/>
+    <polygon points="153,94 164,118 150,120 140,104" fill="url(#dragon-mid)"/>
+
+    <!-- Dark eye sockets under aggressive angular brow -->
+    <polygon points="96,117 120,126 115,137 98,131" fill="#0B1220"/>
+    <polygon points="160,117 136,126 141,137 158,131" fill="#0B1220"/>
+
+    <!-- Center forehead crest & nose bridge ridge -->
+    <polygon points="128,74 116,104 128,130 140,104" fill="#FFFFFF"/>
+    <polygon points="128,84 122,102 128,118 134,102" fill="#38BDF8" opacity="0.28"/>
+
+    <!-- Tapered angular dragon snout & armored jaw -->
+    <polygon points="104,140 128,130 152,140 144,174 128,194 112,174" fill="url(#dragon-light)"/>
+    <!-- Left/right snout side bevels -->
+    <polygon points="104,140 116,144 120,174 128,194 112,174" fill="url(#dragon-mid)"/>
+    <polygon points="152,140 140,144 136,174 128,194 144,174" fill="url(#dragon-shade)"/>
+    <!-- Center bright snout keel -->
+    <polygon points="128,130 119,148 128,194 137,148" fill="#FFFFFF" opacity="0.92"/>
+    <!-- Subtle nostril slits -->
+    <polygon points="118,166 123,172 119,174" fill="#1E293B" opacity="0.75"/>
+    <polygon points="138,166 133,172 137,174" fill="#1E293B" opacity="0.75"/>
+
+    <!-- Sharp lower fang/jaw spurs -->
+    <polygon points="102,140 94,158 111,164" fill="url(#dragon-mid)"/>
+    <polygon points="154,140 162,158 145,164" fill="url(#dragon-shade)"/>
+
+    <!-- Fierce glowing Blue Eyes -->
+    <polygon points="99,120 118,127 114,134 101,129" fill="#38BDF8" opacity="0.75" filter="url(#eye-glow)"/>
+    <polygon points="157,120 138,127 142,134 155,129" fill="#38BDF8" opacity="0.75" filter="url(#eye-glow)"/>
+
+    <polygon points="99,120 118,127 114,134 101,129" fill="url(#eye-blue)"/>
+    <polygon points="157,120 138,127 142,134 155,129" fill="url(#eye-blue)"/>
+
+    <!-- Bright white-cyan iris glint -->
+    <polygon points="104,123 114,127 112,131 105,128" fill="#F0F9FF"/>
+    <polygon points="152,123 142,127 144,131 151,128" fill="#F0F9FF"/>
+  </g>
 </svg>

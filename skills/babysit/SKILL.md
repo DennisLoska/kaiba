@@ -1,17 +1,17 @@
 ---
 name: babysit
-description: Use when the user says "babysit", "babysit PRs", "orchestrate these PRs", "watch until merged", "get everything merged and deployed", "check system resources", "don't get blocked by timeouts", or "don't stop until done", or when epic-orchestrate watches a wave. Babysits PRs, CI pipelines and parallel agent threads until every exit condition is met (green CI, review caps, serialized merges, releases, deployments, settled threads), with live host-resource gating and anti-stall watchdogs.
+description: Use when the user says "babysit", "babysit PRs", "orchestrate these PRs", "watch until merged", "get everything merged and deployed", "check system resources", "don't get blocked by timeouts", or "don't stop until done", or when the kaiba skill watches a wave. Babysits PRs, CI pipelines and parallel agent threads until every exit condition is met (green CI, review caps, serialized merges, releases, deployments, settled threads), with live host-resource gating and anti-stall watchdogs.
 ---
 
 # Babysit
 
 ## Step 0: Harness Bootstrap
 
-If `# Cybernetic SDLC Harness` (`HARNESS.md`) or the active provider profile (`PROVIDERS.md`) is not already loaded in this session, read `../_harness/HARNESS.md` and `../_harness/PROVIDERS.md` (or `../../HARNESS.md` and `../../PROVIDERS.md`) relative to this skill's directory before acting.
+If `# Kaiba - Cybernetic SDLC Harness` (`HARNESS.md`) or the active provider profile (`PROVIDERS.md`) is not already loaded in this session, read `../_harness/HARNESS.md` and `../_harness/PROVIDERS.md` (or `../../HARNESS.md` and `../../PROVIDERS.md`) relative to this skill's directory before acting.
 
 Operational playbook for taking one or many PRs, threads, releases and deployments to verified completion without stalls, hung reviewers, exhausted hosts, or premature handbacks. It never weakens the gates of `make-ci-green`, `council`, `land` or `verify`.
 
-**Standalone usability:** works on any PR or set of threads, with nothing but `git` and `gh`. It needs no epic, no `oneshot-state.md`, and none of `epic-orchestrate`, `oneshot` or `epic-gate`. Every `epic-gate` call below has a plain-shell fallback in [references/commands-and-templates.md](references/commands-and-templates.md).
+**Standalone usability:** works on any PR or set of threads, with nothing but `git` and `gh`. It needs no epic, no `oneshot-state.md`, and none of `kaiba`, `oneshot` or `epic-gate`. Every `epic-gate` call below has a plain-shell fallback in [references/commands-and-templates.md](references/commands-and-templates.md).
 
 **Model routing:** route by role only (`tester` for logs and local checks, `implementer` or `implementer-deep` for fixes, `reviewer-a`, `reviewer-b`, `reviewer-c` for council) through the active `PROVIDERS.md`. Never name a model. Work outside council never goes above `high` effort.
 
@@ -28,7 +28,7 @@ Operational playbook for taking one or many PRs, threads, releases and deploymen
 ## Modes
 
 - **Standalone (default):** no epic. Without `--epic`, `epic-gate` still checks merges and leases but emits no events. When it is not installed, use the shell fallbacks.
-- **Epic (`--epic <epic-id>`, or called by `epic-orchestrate`):** pass `--epic` to every call, read the epic's `state.json` and `hazards.jsonl` on each tick, and leave wave planning to the coordinator.
+- **Epic (`--epic <epic-id>`, or called by `kaiba`):** pass `--epic` to every call, read the epic's `state.json` and `hazards.jsonl` on each tick, and leave wave planning to the coordinator.
 
 Resolve `epic-gate` once with `command -v epic-gate`, then `../../bin/epic-gate` relative to this skill's directory, use the absolute path, and pass it to child threads. A gate that fails is a result, not a missing tool: fall back only when the executable cannot be found. Exit codes: 0 pass, 1 gate failed, 2 bad usage or schema, 3 lease held or capacity full, 5 HEAD mismatch, 6 external dependency unavailable.
 

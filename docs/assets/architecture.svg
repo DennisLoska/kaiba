@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="700" height="552" viewBox="0 0 700 552" role="img" aria-labelledby="title desc">
-  <title id="title">Cybernetic SDLC Harness workflow</title>
+  <title id="title">Kaiba - Cybernetic SDLC Harness workflow</title>
   <desc id="desc">Oneshot turns a request into a spec and task plan, delegates red-to-green implementation to fresh subagents, runs project verification checks with temporary resource cleanup, opens a pull request for CI and bot feedback, and runs fresh council review with captain rulings. Accepted findings loop back to delegated work to fix and recheck the new commit. A branch decision allows optional merge when the reviewed head commit matches the PR head, followed by runtime cleanup on finish or abort before handoff.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 9 9" markerWidth="9" markerHeight="9" refX="4" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
@@ -42,7 +42,7 @@
   <rect x="1" y="1" width="698" height="550" rx="14" fill="#fbfcfe" stroke="#dce5ef" stroke-width="1.25"/>
 
   <!-- Header -->
-  <text class="eyebrow" x="28" y="32">CYBERNETIC SDLC HARNESS</text>
+  <text class="eyebrow" x="28" y="32">KAIBA · CYBERNETIC SDLC HARNESS</text>
   <text class="heading" x="28" y="61">From request to reviewed change</text>
 
   <!-- Compact legend -->
