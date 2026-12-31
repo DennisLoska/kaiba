@@ -57,7 +57,7 @@ const ORIENTATIONS: Option<Orientation>[] = [
 ];
 
 const Group = (props: ParentProps<{ title: string; aside?: JSX.Element }>) => (
-  <PanelGroup {...props} heading="h2" class="space-y-2" headerClass="mb-0" />
+  <PanelGroup {...props} heading="h2" class="space-y-2" />
 );
 
 export function SettingsPanel(props: SettingsPanelProps) {

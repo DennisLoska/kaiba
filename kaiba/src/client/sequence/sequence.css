@@ -191,7 +191,7 @@
   box-shadow: var(--elevation-sm);
   color: var(--card-foreground);
   gap: 0.5rem;
-  &.is-selected { border-color: var(--primary); }
+  &.is-selected { border-color: var(--step-border, var(--primary)); }
 }
 /* The whole card, below the links on it. */
 .step-button {
