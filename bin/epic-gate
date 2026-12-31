@@ -1057,7 +1057,7 @@ class EpicLock(FileLock):
 
 
 class LeasesLock(FileLock):
-    """Host-wide flock outside leases/ serializing renewal, reap, release, and checks of capacity and room."""
+    """Host-wide flock outside leases/ serializing renewal, reap, release, capacity and room."""
 
     def __init__(self) -> None:
         super().__init__(os.path.join(agent_world_root(), ".leases.lock"))
@@ -2060,7 +2060,8 @@ def reap_stale_leases_locked(
 ) -> list[dict[str, Any]]:
     """Scan and reap stale leases, optionally of one (class, scope), while holding LeasesLock.
 
-    keep is the directory of a lease that is about to be renewed. Returns the reaped records. Pass them to emit_reaped_events once the lock is released.
+    keep is the directory of a lease that is about to be renewed. Returns the reaped records.
+    Pass them to emit_reaped_events once the lock is released.
     """
     now_dt = utc_now()
     now_epoch = time.time()
