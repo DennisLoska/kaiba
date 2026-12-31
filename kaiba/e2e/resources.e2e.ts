@@ -1,9 +1,12 @@
 import type { Locator, Page } from "@playwright/test";
 import type { SystemSnapshot } from "@pelen/kit/system";
-import type { EpicListResponse } from "../src/shared/contracts.ts";
-import { expectNoOverflow, isDark, isMobile, patchJson, shot } from "./pages.ts";
+import type { EpicListResponse, WorldSnapshot } from "../src/shared/contracts.ts";
+import { expectNoOverflow, isDark, isMobile, muteStream, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
+const CARDS = ["Leases", "Capacity", "Shared services", "Model quota", "Running agents"] as const;
+const card = (page: Page, name: (typeof CARDS)[number]) =>
+  page.getByRole("region", { name, exact: true });
 const host = (page: Page) => page.getByRole("region", { name: "Host" });
 const strip = (page: Page) =>
   page.getByRole("banner").getByRole("link", { name: /^World, with the resources of the host/ });
@@ -44,6 +47,474 @@ test("opens from its address and after a hard reload, with every reading", async
   await expect(live(page)).toBeVisible();
   await expectNoOverflow(page);
   await shot(page, testInfo, "world");
+});
+
+test("shows every card of the world, and all of the host", async ({ page }, testInfo) => {
+  await page.goto("/world");
+  for (const name of CARDS) {
+    await expect(card(page, name).getByRole("heading", { level: 2, name })).toBeVisible();
+  }
+  const leases = card(page, "Leases").locator("[data-lease]");
+  await expect(leases).toHaveCount(4);
+  // The stale one, and then the one that ends next.
+  expect(
+    await leases.evaluateAll((all) => all.map((row) => row.getAttribute("data-lease"))),
+  ).toEqual(["emulators", "heavy-tmp-db", "repo-release", "emulators"]);
+  await expect(card(page, "Leases")).toContainText("4 held, 1 stale");
+  await expect(page.locator('[data-lease="emulators"]').first()).toContainText("Stale");
+  await expect(page.locator('[data-lease="emulators"]').nth(1)).toContainText("emu-pool");
+  await expect(page.locator('[data-capacity="emulators"]')).toContainText("2 / 3 leased, 1 free");
+  await expect(page.locator('[data-lease="emulators"]').first()).toContainText("emulator-5556");
+  await expect(page.locator('[data-lease="emulators"]').nth(1)).toContainText("emulator-5554");
+  await expect(page.locator('[data-lease="heavy-tmp-db"]')).toContainText("2.0 GiB");
+  // Temp databases go by the free space, so there is nothing to count.
+  await expect(page.locator('[data-capacity="heavy-tmp-db"]')).toHaveCount(0);
+
+  const observed = page.locator('[data-observed="emulators"]');
+  await expect(observed.locator("[data-emulator]")).toHaveCount(2);
+  const held = observed.locator('[data-emulator="example-avd"]');
+  await expect(held).toContainText(/emulator-5554 · held by example-mobile/);
+  await expect(held).toContainText(/up (9|1\d)m \d\ds/);
+  await expect(held).not.toHaveAttribute("data-unleased");
+  await expect(held).not.toContainText("Nobody holds it");
+  const expired = observed.locator('[data-emulator="example-old-avd"]');
+  await expect(expired).toHaveAttribute("data-unheld", "expired");
+  await expect(expired).toHaveAttribute("data-unleased", "");
+  await expect(expired).toContainText("up 9d 2h");
+  await expect(expired).toContainText("Nobody holds it");
+  await expect(expired).toContainText("Its lease expired while it kept running.");
+  await expect(observed.locator("[data-unleased]")).toHaveCount(1);
+  await expect(page.locator('[data-capacity="repo-migration"]')).toContainText("No repo holds it");
+
+  // GPU memory group shows the golden cards, workloads, claims, and changes.
+  await expect(card(page, "Capacity").getByText("GPU memory")).toBeVisible();
+  const dedicated = page.locator('[data-gpu="0000:01:00.0"]');
+  await expect(dedicated).toContainText("Example Dedicated GPU");
+  await expect(dedicated).toContainText("22.0 GiB of 32 GiB");
+  await expect(dedicated).toContainText("8.0 GiB reserved");
+  await expect(dedicated.getByRole("progressbar", { name: "Used memory of Example Dedicated GPU" })).toBeVisible();
+  await expect(dedicated.locator('[data-workload="example-render"]')).toContainText("child:43 (example-app-42)");
+  await expect(dedicated.locator('[data-workload="example-voice"] [data-changed="shrunk"]')).toContainText("Changed: shrunk");
+  await expect(dedicated.locator('[data-workload="example-train"]')).toContainText("8.0 GiB reserved");
+
+  const integrated = page.locator('[data-gpu="0000:02:00.0"]');
+  await expect(integrated).toContainText("Example Integrated GPU");
+  await expect(integrated.locator('[data-workload="Example-Chat-35B"] [data-change="pending"]')).toContainText(
+    "Change requested by coordinator (example-app-42): other settings",
+  );
+  await expect(integrated.locator('[data-workload="example-browser"]')).toContainText("Loaded and idle");
+  await expect(card(page, "Capacity").locator("[data-unclaimed]")).toHaveCount(0);
+  await expect(integrated.locator('[data-workload="example-music"] [data-changed="gone"]')).toContainText("Changed: gone");
+
+  await expect(page.locator('[data-gpu="0000:03:00.0"]')).toContainText("GPU 0000:03:00.0");
+  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
+  // It can be another directory than /tmp, and the snapshot does not say which.
+  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("Temp space");
+  await expect(card(page, "Shared services").getByTestId("tmp")).not.toContainText("/tmp");
+  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("2.0 GiB reserved");
+  await expect(card(page, "Shared services").getByRole("progressbar", { name: "Used temp space" })).toHaveAttribute(
+    "aria-valuetext",
+    "75% used, 2.0 GiB reserved",
+  );
+  await expect(card(page, "Shared services").getByTestId("postgres")).toContainText("Accepting");
+  await expect(page.locator('[data-quota="example-large"]')).toContainText(/Exhausted.*Back in 4h/s);
+  await expect(page.locator('[data-quota="example-large"]')).toContainText("Usage not reported");
+  await expect(page.locator('[data-quota="example-small"]')).toContainText("Recovered");
+  const steady = page.locator('[data-quota="example-steady"]');
+  await expect(steady).toContainText(/Available.*5h limit: 42% used.*7d limit: 64% used/s);
+  await expect(steady).not.toContainText("Back");
+  await expect(steady.getByRole("progressbar")).toHaveCount(2);
+  await expect(steady.getByRole("progressbar", { name: "5h limit of example-steady" })).toHaveAttribute(
+    "aria-valuenow",
+    "42",
+  );
+  await expect(page.locator('[data-agent="claudeAgent"]')).toContainText(/Claude Code\s*2/);
+  await expect(page.locator('[data-agent="codex"]')).toContainText("None");
+  await expect(page.locator('[data-agent="opencode"]')).toContainText("Unknown");
+  await expect(card(page, "Running agents")).toContainText("3 running");
+  await expect(card(page, "Running agents")).toContainText("The total leaves out OpenCode.");
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "world-cards");
+});
+
+test("a lease counts down on the clock of the server", async ({ page }) => {
+  await page.goto("/world");
+  const left = page.locator('[data-lease="heavy-tmp-db"] time');
+  // The fixture is from January, so the clock of this browser would call every lease stale.
+  await expect(left).toHaveText(/^(17m 00s|16m \d\ds)$/);
+  const first = await left.textContent();
+  await expect(left).not.toHaveText(first ?? "");
+  await expect(page.locator("[data-lease][data-stale]")).toHaveCount(1);
+});
+
+test("a lease keeps its time while another view is open", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/world");
+  const lease = page.locator('[data-lease="heavy-tmp-db"]');
+  await expect(lease.locator("time")).toHaveText(/^(17m 00s|16m \d\ds)$/);
+  await tab(page, "Canvas").click();
+  await expect(page.locator('[data-node="issue:43"]')).toBeVisible();
+  await page.clock.fastForward("20:00");
+  await page.goBack();
+  // The server only ever sends its first snapshot again, which is 20 minutes old by now.
+  await expect(lease).toContainText("Stale");
+});
+
+test("the link of a lease leads to its epic", async ({ page }) => {
+  await page.goto("/world");
+  await page.locator('[data-lease="repo-release"]').getByRole("link").click();
+  await expect(page).toHaveURL("/epics/example-app-42/canvas");
+});
+
+test("an unavailable reading says so, and is never a zero", async ({ page }, testInfo) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    leases: [],
+    capacity: [],
+    gpus: null,
+    tmp: null,
+    postgres: "unknown",
+    quota: [],
+    observed: [{ class: "emulators", devices: null }],
+    agents: body.agents.map(({ provider }) => ({ provider, running: null })),
+  }));
+  await page.goto("/world");
+  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("Unavailable");
+  await expect(card(page, "Shared services").getByTestId("postgres")).toContainText("Unknown");
+  await expect(card(page, "Capacity").getByText("GPU memory")).toBeVisible();
+  await expect(card(page, "Capacity").getByText("Unavailable")).toBeVisible();
+  await expect(page.locator('[data-capacity="emulators"]')).toContainText("Unknown");
+  await expect(page.locator('[data-observed="emulators"]')).toContainText("Use unknown");
+  await expect(card(page, "Leases")).toContainText("Nobody holds a lease.");
+  await expect(card(page, "Model quota")).toContainText("No pool is known.");
+  await expect(page.locator('[data-agent="codex"]')).toContainText("Unknown");
+  await expect(card(page, "Running agents")).toContainText("Unknown");
+  for (const name of CARDS) {
+    await expect(card(page, name)).not.toContainText(/\b0\b/);
+    await expect(card(page, name).getByRole("progressbar")).toHaveCount(0);
+  }
+  await shot(page, testInfo, "world-unknown");
+});
+
+test("empty GPU list and unknown GPU memory values never show 0", async ({ page }) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    gpus: [],
+  }));
+  await page.goto("/world");
+  await expect(card(page, "Capacity").getByText("No GPU found.")).toBeVisible();
+
+  await page.unroute("**/api/world");
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    gpus: [
+      {
+        id: "0000:01:00.0",
+        name: "Example Unknown GPU",
+        total_bytes: null,
+        used_bytes: null,
+        reserved_bytes: 0,
+        measured: false,
+        workloads: [
+          {
+            name: "example-mystery",
+            bytes: null,
+            reserved_bytes: 0,
+            activity: null,
+            uses: [{ owner: "child:1", epic_id: null, changed: null }],
+            change: null,
+          },
+        ],
+      },
+    ],
+  }));
+  await page.reload();
+  const gpuCard = page.locator('[data-gpu="0000:01:00.0"]');
+  await expect(gpuCard).toContainText("Unknown");
+  await expect(gpuCard.locator('[data-workload="example-mystery"]')).toContainText("Unknown");
+  await expect(gpuCard).not.toContainText(/\b0\b/);
+});
+
+test("long observed and GPU names wrap inside the capacity card without horizontal overflow", async ({
+  page,
+}) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    observed: [
+      {
+        class: "emulators",
+        devices: [
+          {
+            name: "example_emulator_with_a_very_long_name_that_has_no_spaces_and_goes_on_and_on",
+            serial: "emulator-5554",
+            started_at: "2025-12-27T09:00:00.000Z",
+            holder: null,
+            unheld: "no-lease",
+          },
+          {
+            name: "example_emulator_2",
+            serial: "emulator-5556",
+            started_at: "2025-12-27T09:00:00.000Z",
+            holder: {
+              owner: "child-with-a-very-long-owner-identifier-example-1234567890-1234567890",
+              epic_id: "example-epic-with-a-long-id-that-goes-on-and-on",
+              source: "agent-world",
+            },
+            unheld: null,
+          },
+        ],
+      },
+    ],
+    gpus: [
+      {
+        id: "0000:01:00.0",
+        name: "Example Very Long Graphics Card Name That Wraps Cleanly On Narrow Phones",
+        total_bytes: 32 * 1024 ** 3,
+        used_bytes: 16 * 1024 ** 3,
+        reserved_bytes: 0,
+        measured: true,
+        workloads: [
+          {
+            name: "example-extremely-long-quantized-model-name-that-has-no-spaces",
+            bytes: 16 * 1024 ** 3,
+            reserved_bytes: 0,
+            activity: "active",
+            uses: [
+              {
+                owner: "child-with-a-very-long-owner-identifier-example-1234567890",
+                epic_id: "example-epic-with-a-long-id",
+                changed: null,
+              },
+            ],
+            change: {
+              owner: "coordinator-with-a-long-owner-name",
+              epic_id: "example-epic-with-a-long-id",
+              state: "held",
+              reason: "wedged",
+              note: "A very long note explaining why this workload is being restarted on the host right now.",
+            },
+          },
+        ],
+      },
+    ],
+  }));
+  await page.goto("/world");
+
+  const emuObserved = page.locator('[data-observed="emulators"]');
+  await expect(emuObserved.locator("[data-unleased]")).toHaveCount(1);
+  await expect(emuObserved.locator('[data-unheld="no-lease"]')).toContainText("Nobody holds it");
+  await expect(emuObserved).toContainText("child-with-a-very-long-owner-identifier");
+  await expect(page.locator('[data-gpu="0000:01:00.0"] [data-change="held"]')).toContainText(
+    "Being changed by coordinator-with-a-long-owner-name",
+  );
+  await expectNoOverflow(page);
+
+  const [panelBox, emuBox, gpuBox] = await Promise.all([
+    card(page, "Capacity").boundingBox(),
+    emuObserved.boundingBox(),
+    page.locator('[data-gpu="0000:01:00.0"]').boundingBox(),
+  ]);
+  if (!panelBox || !emuBox || !gpuBox) throw new Error("Observed or GPU row missing");
+  expect(emuBox.x + emuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+  expect(gpuBox.x + gpuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+
+  const clipped = await emuObserved.evaluate((el) =>
+    [el, ...el.querySelectorAll("li, div, p")]
+      .filter((part) => part.scrollWidth > part.clientWidth)
+      .map((part) => part.textContent),
+  );
+  expect(clipped).toEqual([]);
+
+  // Bottom-nav on mobile (and top-nav on desktop) must stay clickable without <main> intercepting.
+  await page.getByRole("navigation").getByRole("link", { name: "Dashboard", exact: true }).click();
+  await expect(page).toHaveURL("/");
+});
+
+test("an emulator without a holder says why, and only warns when it is sure", async ({
+  page,
+}, testInfo) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => {
+    const device = (name: string, unheld: string | null, more = {}) => ({
+      name,
+      serial: "emulator-5554",
+      started_at: "2026-01-05T09:00:00.000Z",
+      holder: unheld ? null : { owner: "child:43", epic_id: "example-app-42", source: "agent-world" },
+      unheld,
+      ...more,
+    });
+    const devices = [
+      device("held", null),
+      device("late", "expired"),
+      device("left", "holder-gone"),
+      device("outside", "no-lease"),
+      device("maybe", "unclear", { serial: null, started_at: null }),
+    ];
+    return { ...body, observed: [{ class: "emulators", devices }] };
+  });
+  await page.goto("/world");
+  const row = (name: string) => page.locator(`[data-emulator="${name}"]`);
+  await expect(row("held")).toContainText("held by child:43 (example-app-42)");
+  await expect(row("held")).toContainText(/up 2h 15m/);
+  for (const [name, reason, text] of [
+    ["late", "expired", "Its lease expired while it kept running."],
+    ["left", "holder-gone", "Left behind: the process that held it is gone."],
+    ["outside", "no-lease", "No lease names it. It was started outside the gate"],
+  ] as const) {
+    await expect(row(name)).toHaveAttribute("data-unheld", reason);
+    await expect(row(name)).toContainText("Nobody holds it");
+    await expect(row(name)).toContainText(text);
+    // A color alone would not tell everybody.
+    await expect(row(name).locator("svg")).toHaveCount(1);
+  }
+  await expect(row("maybe")).toContainText("serial unknown");
+  await expect(row("maybe")).toContainText("age unknown");
+  await expect(row("maybe")).toContainText(
+    "Holder unclear. A lease is held that does not say for which device.",
+  );
+  await expect(row("maybe").locator("svg")).toHaveCount(0);
+  await expect(page.locator("[data-unleased]")).toHaveCount(3);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "world-emulators");
+});
+
+test("a workload without a claim is a warning only while it works", async ({ page }, testInfo) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => {
+    const workload = (name: string, activity: string | null, more = {}) => ({
+      name,
+      bytes: 4 * 1024 ** 3,
+      reserved_bytes: 0,
+      activity,
+      uses: [],
+      change: null,
+      ...more,
+    });
+    const uses = [{ owner: "child:43", epic_id: null, changed: null }];
+    const workloads = [
+      workload("works", "active"),
+      workload("rests", "idle"),
+      workload("unknown", null),
+      workload("claimed", "active", { uses }),
+    ];
+    return { ...body, gpus: body.gpus?.slice(0, 1).map((gpu) => ({ ...gpu, workloads })) };
+  });
+  await page.goto("/world");
+  const row = (name: string) => page.locator(`[data-workload="${name}"]`);
+  await expect(row("works").locator('[data-unclaimed="active"]')).toHaveText("In use without a claim");
+  await expect(row("works").locator("svg")).toHaveCount(1);
+  await expect(row("rests")).toContainText("Loaded and idle");
+  await expect(row("unknown")).toContainText("No claim");
+  await expect(row("claimed")).toContainText("child:43");
+  await expect(page.locator("[data-unclaimed]")).toHaveCount(1);
+  await expect(page.locator("[data-workload] svg")).toHaveCount(1);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "world-gpu-activity");
+});
+
+test("a lease of an epic that Kaiba does not know has no link", async ({ page }) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    leases: body.leases.map((lease) => ({ ...lease, epic_id: "example-gone-1" })),
+  }));
+  await page.goto("/world");
+  await expect(card(page, "Leases").getByText("example-gone-1").first()).toBeVisible();
+  await expect(card(page, "Leases").getByRole("link")).toHaveCount(0);
+});
+
+test("every pool of the quota is there, also without a report of its usage", async ({
+  page,
+}, testInfo) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => {
+    const at = (hours: number) => new Date(Date.parse(body.ts) + hours * 3_600_000).toISOString();
+    const free = { exhausted_at: null, retry_after: null, note: "", state: "available" };
+    const usage = [{ used_percent: 46, window_minutes: 10_080, resets_at: at(120) }];
+    return {
+      ...body,
+      quota: [
+        { ...free, pool: "claude-code", provider: "claudeAgent" },
+        {
+          pool: "codex",
+          provider: "codex",
+          exhausted_at: at(-60),
+          retry_after: at(-3),
+          note: "usage limit reached",
+          state: "recovered",
+          usage,
+        },
+        {
+          pool: "antigravity-gemini",
+          provider: "antigravity",
+          exhausted_at: at(-1),
+          retry_after: at(50),
+          note: "individual quota reached, reset in about 51h",
+          state: "exhausted",
+        },
+        { ...free, pool: "made-by-hand", provider: "somebody" },
+      ],
+    };
+  });
+  await page.goto("/world");
+  const quota = card(page, "Model quota");
+  const pools = quota.locator("[data-quota]");
+  await expect(pools).toHaveCount(4);
+  await expect(pools.nth(0)).toContainText(
+    /Antigravity antigravity-gemini.*Exhausted.*Back in 2d 2h.*individual quota reached.*Usage not reported/s,
+  );
+  await expect(pools.nth(1)).toContainText(
+    /Codex codex.*Recovered.*Back since .*usage limit reached.*7d limit: 46% used, resets in 5d 0h/s,
+  );
+  await expect(pools.nth(2)).toContainText(/Claude Code claude-code.*Available.*Usage not reported/s);
+  await expect(pools.nth(3)).toContainText(/somebody made-by-hand/);
+  await expect(quota).toContainText("1 of 4 exhausted");
+  await expect(quota.getByRole("progressbar")).toHaveCount(1);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "world-quota");
+});
+
+test("placeholders stand in until the world is known, and the host does not wait", async ({
+  page,
+}) => {
+  const answer = Promise.withResolvers<void>();
+  await page.route("**/api/{world,stream}", async (route) => {
+    await answer.promise;
+    await route.continue();
+  });
+  await page.goto("/world");
+  await expect(page.getByLabel("Loading the world state")).toBeVisible();
+  await expect(host(page).getByText("37.0%")).toBeVisible();
+  await expect(page.locator("[data-lease]")).toHaveCount(0);
+  answer.resolve();
+  await expect(page.locator("[data-lease]")).toHaveCount(4);
+  await expect(page.getByLabel("Loading the world state")).toHaveCount(0);
+});
+
+test("on every screen the cards fill their columns without a hole or an overflow", async ({
+  page,
+}, testInfo) => {
+  test.skip(isMobile(testInfo));
+  await page.goto("/world");
+  await expect(page.locator("[data-lease]")).toHaveCount(4);
+  for (const width of [390, 767, 768, 1023, 1024, 1280, 1536, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectNoOverflow(page);
+    const cut = await page.getByRole("main").evaluate((main) =>
+      [...main.querySelectorAll("section, li, p")]
+        .filter((part) => part.scrollWidth > part.clientWidth + 1)
+        .map((part) => part.textContent),
+    );
+    expect(cut, `${width}`).toEqual([]);
+    await page.screenshot({
+      path: `.verify/screenshots/world-${width}-${isDark(testInfo) ? "dark" : "light"}.png`,
+      fullPage: true,
+      animations: "disabled",
+    });
+  }
 });
 
 test("the old address is replaced, and back never returns to it", async ({ page }) => {
@@ -340,6 +811,42 @@ test.describe("without the server", () => {
     down = false;
     await expect(host(page).getByText("37.0%")).toBeVisible({ timeout: 15_000 });
     if (!isMobile(testInfo)) await expect(strip(page)).toContainText("37.0%");
+  });
+});
+
+test.describe("without the world", () => {
+  test.use({ allowedProblems: [/Failed to load resource/] });
+
+  test("the host is still there, and the world can be tried again", async ({ page }) => {
+    let broken = true;
+    await muteStream(page);
+    await page.route("**/api/world", (route) =>
+      broken
+        ? route.fulfill({ status: 500, json: { error: "Internal server error" } })
+        : route.continue(),
+    );
+    await page.goto("/world");
+    await expect(page.getByRole("alert")).toContainText("The world state could not be loaded");
+    await expect(page.getByRole("alert")).toContainText("Internal server error");
+    await expect(host(page).getByText("37.0%")).toBeVisible();
+    broken = false;
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.locator("[data-lease]")).toHaveCount(4);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("the world is still there without the host, and says from when it is", async ({
+    page,
+  }, testInfo) => {
+    await page.route("**/api/{stream,system,system/stream}", (route) =>
+      route.fulfill({ status: 502 }),
+    );
+    await page.goto("/world");
+    await expect(page.getByText("Host readings are unavailable")).toBeVisible();
+    await expect(page.locator("[data-lease]")).toHaveCount(4);
+    await expect(page.getByText(/^No connection since/)).toBeVisible();
+    await expect(page.getByRole("main").getByText(/^As of \d\d:\d\d:\d\d$/)).toHaveCount(1);
+    await shot(page, testInfo, "world-stale");
   });
 });
 

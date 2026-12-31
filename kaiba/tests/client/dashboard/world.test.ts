@@ -123,21 +123,20 @@ describe("model quota", () => {
   });
 
   test("shows each reported limit until its window resets", () => {
+    const week = { window: "7d limit", usedPercent: 63.5 };
     expect(usageLines(available, now)).toEqual([
-      "5h limit: 42% used, resets in 2h 00m",
-      "7d limit: 64% used, resets in 3d 0h",
+      { window: "5h limit", usedPercent: 42, text: "42% used, resets in 2h 00m" },
+      { ...week, text: "64% used, resets in 3d 0h" },
     ]);
     expect(usageLines(available, now + 2 * 3_600_000)).toEqual([
-      "7d limit: 64% used, resets in 2d 22h",
+      { ...week, text: "64% used, resets in 2d 22h" },
     ]);
   });
 
-  test("says when no current limit is reported", () => {
-    expect(usageLines(exhausted, now)).toEqual(["Usage not reported"]);
-    expect(usageLines({ ...exhausted, usage: [] }, now)).toEqual(["Usage not reported"]);
-    expect(usageLines(available, Date.parse("2026-02-01T00:00:00.000Z"))).toEqual([
-      "Usage not reported",
-    ]);
+  test("has no line when no current limit is reported", () => {
+    expect(usageLines(exhausted, now)).toEqual([]);
+    expect(usageLines({ ...exhausted, usage: [] }, now)).toEqual([]);
+    expect(usageLines(available, Date.parse("2026-02-01T00:00:00.000Z"))).toEqual([]);
   });
 });
 

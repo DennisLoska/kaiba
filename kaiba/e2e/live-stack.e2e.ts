@@ -189,6 +189,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
   });
 
   await test.step("a lease is held, and then released", async () => {
+    await navLink(page, "World").click();
     const held = page.locator('[data-lease="heavy-tmp-db"]');
     const tmp = page.getByTestId("tmp");
     const lease = ["heavy-tmp-db", "--owner", "child:78", "--epic", EPIC];
@@ -209,7 +210,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await gate("lease", "acquire", ...emulator);
     await expect(page.locator('[data-lease="emulators"]')).toContainText("emulator-5554");
     await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 3 leased, 2 free");
-    await shot("dashboard");
+    await shot("world");
     await gate("lease", "release", ...emulator);
 
     await gate("lease", "acquire", "repo-release", "--scope", "example/app", "--owner", "me");
@@ -260,6 +261,8 @@ test("the page follows epic-gate from the first event to the summary, without a 
   });
 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {
+    await navLink(page, "Dashboard").click();
+    await shot("dashboard");
     await card.getByRole("link", { name: TITLE }).click();
     await expect(page).toHaveURL(`${url}/epics/${EPIC}/canvas`);
     const issue = page.locator('[data-node="issue:78"]');

@@ -36,7 +36,7 @@ import { HostProvider } from "./resources/host.tsx";
 import { EPIC_VIEW_TABS } from "./ui.tsx";
 
 const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
-const ResourcesView = lazy(() => import("./resources/ResourcesView.tsx"));
+const WorldView = lazy(() => import("./world/WorldView.tsx"));
 /** Each view gets a new instance per epic, so `epicId` never changes while it is mounted. */
 const EPIC_VIEW_COMPONENTS = {
   canvas: lazy(() => import("./canvas/CanvasView.tsx")),
@@ -124,7 +124,7 @@ function Shell() {
               <DashboardView />
             </Match>
             <Match when={route().name === "world"}>
-              <ResourcesView />
+              <WorldView />
             </Match>
             <Match when={epicId()} keyed>
               {(id) => (
@@ -180,7 +180,7 @@ function Centered(props: ParentProps) {
 
 function ViewLoading() {
   return (
-    <div class="mx-auto w-full max-w-6xl space-y-4 px-4 py-6 md:px-6" aria-busy="true">
+    <div class="mx-auto w-full max-w-[96rem] space-y-4 px-4 py-6 md:px-6" aria-busy="true">
       <Skeleton class="h-9 w-56" />
       <Skeleton class="h-40 w-full" />
     </div>

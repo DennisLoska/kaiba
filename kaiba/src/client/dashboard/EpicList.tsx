@@ -91,7 +91,7 @@ export function EpicList() {
         <Match when={!query.data()}>
           <Show when={!query.error()}>
             <div
-              class="grid gap-3 xl:grid-cols-2 xl:gap-4"
+              class="grid gap-3 lg:grid-cols-2 xl:gap-4 2xl:grid-cols-3"
               aria-busy="true"
               aria-label="Loading the epics"
             >
@@ -127,7 +127,7 @@ export function EpicList() {
           />
         </Match>
         <Match when={true}>
-          <ul ref={list} class="grid gap-3 xl:grid-cols-2 xl:gap-4">
+          <ul ref={list} class="grid gap-3 lg:grid-cols-2 xl:gap-4 2xl:grid-cols-3">
             <For each={shown()}>
               {(epic, index) => <EpicCard epic={epic} index={index()} now={now()} />}
             </For>
