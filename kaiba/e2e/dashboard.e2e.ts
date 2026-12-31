@@ -235,6 +235,299 @@ test("filters and the search narrow the list, and it stays so after a visit", as
   await expect(cards(page)).toHaveCount(6);
 });
 
+/** One epic in trouble for every reason there is, below healthy ones that are newer. */
+async function troubledEpics(page: Page): Promise<void> {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => {
+    const epic = (id: number, title: string, change: Partial<EpicListItem>): EpicListItem => ({
+      ...(golden as EpicListItem),
+      epic_id: `example-app-${id}`,
+      title,
+      status: "active",
+      phase: "execution",
+      has_summary: false,
+      closed_at: null,
+      nodes: { ...NONE, passed: 3, pending: 2 },
+      updated_at: ago(4),
+      ...change,
+    });
+    return {
+      epics: [
+        epic(70, "Healthy and new", {}),
+        epic(71, "Stuck in the queue", {
+          updated_at: ago(125),
+          nodes: { ...NONE, passed: 1, running: 2, waiting: 1 },
+        }),
+        epic(72, "Open hazards only", { open_hazards: 2 }),
+        epic(73, "Two nodes failed", {
+          open_hazards: 1,
+          nodes: { ...NONE, passed: 3, failed: 2, blocked: 1 },
+        }),
+        { ...(golden as EpicListItem), open_hazards: 1 },
+        epic(74, "Waits for a decision", { status: "blocked" }),
+      ],
+    };
+  });
+}
+
+const order = (page: Page) =>
+  cards(page).evaluateAll((all) => all.map((element) => element.getAttribute("data-epic")));
+
+test("epics with a problem come first, and say why", async ({ page }, testInfo) => {
+  await troubledEpics(page);
+  await page.goto("/");
+  await expect(cards(page)).toHaveCount(6);
+  const id = (number: number) => `example-app-${number}`;
+  expect(await order(page)).toEqual([73, 74, 71, 72, 70, 42].map(id));
+
+  const problem = (number: number) => card(page, id(number)).locator("[data-attention]");
+  await expect(problem(73)).toHaveAttribute("data-attention", "error");
+  await expect(problem(73)).toHaveText(/^Needs attention/);
+  for (const reason of ["2 nodes failed", "1 node blocked", "1 open hazard"]) {
+    await expect(problem(73)).toContainText(reason);
+  }
+  await expect(problem(74)).toHaveText(/^Needs attention.*Epic blocked$/);
+  await expect(problem(71)).toHaveAttribute("data-attention", "warning");
+  await expect(problem(71)).toHaveText(/^Warning.*3 nodes stuck, no update for 2h 0[56]m$/);
+  await expect(problem(72)).toHaveText(/^Warning.*2 open hazards$/);
+  await expect(problem(70)).toHaveCount(0);
+  // The reason has said it already. An epic that is over has no reason, so there the badge stays.
+  await expect(card(page, id(72)).getByText("2 open hazards")).toHaveCount(1);
+  await expect(problem(42)).toHaveCount(0);
+  await expect(card(page, id(42)).getByText("1 open hazard")).toHaveCount(1);
+  // Not by the color alone: another word, and another icon.
+  const icon = (number: number) => problem(number).locator("svg").first().innerHTML();
+  expect(await icon(73)).not.toBe(await icon(72));
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "dashboard-problems");
+
+  // The same order under a filter and in a search.
+  await filter(page, /^Active/).click();
+  await expect(cards(page)).toHaveCount(5);
+  expect(await order(page)).toEqual([73, 74, 71, 72, 70].map(id));
+  await page.getByRole("searchbox", { name: "Search epics" }).fill("a e s");
+  await expect(cards(page)).toHaveCount(4);
+  expect(await order(page)).toEqual([73, 74, 71, 72].map(id));
+});
+
+test("a card that moves up keeps its element and the focus", async ({ page }) => {
+  let failed = 0;
+  let send = () => {};
+  const news = new Promise<void>((resolve) => {
+    send = resolve;
+  });
+  let connections = 0;
+  await page.route("**/api/stream", async (route) => {
+    connections += 1;
+    if (connections > 1) return;
+    await news;
+    const changed = 'event: epic.changed\ndata: {"epic_id":"example-app-81","last_seq":81}\n\n';
+    await route.fulfill({ contentType: "text/event-stream", body: changed });
+  });
+  await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
+    epics: [80, 81].map((id) => ({
+      ...golden,
+      epic_id: `example-app-${id}`,
+      title: `Epic ${id}`,
+      status: "active",
+      nodes: { ...NONE, passed: 1, failed: id === 81 ? failed : 0 },
+    })),
+  }));
+  await page.goto("/");
+  await expect(cards(page)).toHaveCount(2);
+  expect(await order(page)).toEqual(["example-app-80", "example-app-81"]);
+  const moving = card(page, "example-app-81");
+  const link = moving.getByRole("link", { name: "Sequence of example-app-81" });
+  await link.focus();
+  await moving.evaluate((element) => element.setAttribute("data-same", ""));
+  failed = 1;
+  send();
+  await expect(moving).toContainText("1 node failed");
+  expect(await order(page)).toEqual(["example-app-81", "example-app-80"]);
+  await expect(moving).toHaveAttribute("data-same", "");
+  await expect(link).toBeFocused();
+});
+
+test.describe("the epic switcher", () => {
+  // The fixture server knows only one of the epics.
+  test.use({ allowedProblems: [/Failed to load resource/] });
+  const banner = (page: Page) => page.getByRole("banner");
+  const switcher = (page: Page) => banner(page).getByRole("button", { name: /^Epic: / });
+  const choices = (page: Page) => page.getByRole("menuitemradio");
+  const tab = (page: Page, name: string) =>
+    page.getByRole("navigation").getByRole("link", { name, exact: true });
+
+  test("lists every epic with its problem, and marks the selected one", async ({
+    page,
+  }, testInfo) => {
+    await troubledEpics(page);
+    await page.goto("/");
+    await expect(switcher(page)).toHaveAccessibleName(
+      "Epic: Two nodes failed. Needs attention: 2 nodes failed, 1 node blocked, 1 open hazard",
+    );
+    await expect(switcher(page)).toHaveAttribute("title", "Two nodes failed");
+    await switcher(page).click();
+    await expect(choices(page)).toHaveCount(6);
+    const titles = await choices(page).evaluateAll((all) =>
+      all.map((item) => item.querySelector("[data-title]")?.textContent),
+    );
+    expect(titles).toEqual([
+      "Two nodes failed",
+      "Waits for a decision",
+      "Stuck in the queue",
+      "Open hazards only",
+      "Healthy and new",
+      "Offline mode for the example app",
+    ]);
+    await expect(choices(page).nth(0)).toContainText("2 nodes failed");
+    await expect(choices(page).nth(2)).toContainText("3 nodes stuck, no update for 2h 0");
+    await expect(choices(page).nth(4)).toContainText("Active");
+    await expect(choices(page).nth(5)).toContainText("example-app-42");
+    await expect(page.getByRole("menuitemradio", { checked: true })).toHaveCount(1);
+    await expect(choices(page).nth(0)).toBeChecked();
+    await expectNoOverflow(page);
+    await page.screenshot({
+      path: `.verify/screenshots/switcher-${testInfo.project.name}.png`,
+      animations: "disabled",
+    });
+  });
+
+  test("keeps the view, drops the query, and back returns", async ({ page }) => {
+    await troubledEpics(page);
+    await page.goto("/epics/example-app-42/canvas?node=issue:43");
+    await expect(switcher(page)).toHaveAccessibleName("Epic: Offline mode for the example app");
+    await switcher(page).click();
+    await choices(page).filter({ hasText: "Healthy and new" }).click();
+    await expect(page).toHaveURL("/epics/example-app-70/canvas");
+    await expect(switcher(page)).toHaveAccessibleName("Epic: Healthy and new");
+    await expect(tab(page, "Summary")).toHaveAttribute("href", "/epics/example-app-70/summary");
+    await page.goBack();
+    await expect(page).toHaveURL("/epics/example-app-42/canvas?node=issue:43");
+    await expect(switcher(page)).toHaveAccessibleName("Epic: Offline mode for the example app");
+  });
+
+  test("stays on the dashboard and on the world, where the tabs follow it", async ({ page }) => {
+    await troubledEpics(page);
+    for (const [path, title, id] of [
+      ["/", "Healthy and new", "example-app-70"],
+      ["/world", "Open hazards only", "example-app-72"],
+    ] as const) {
+      if (path === "/") await page.goto(path);
+      else await tab(page, "World").click();
+      await switcher(page).click();
+      await choices(page).filter({ hasText: title }).click();
+      await expect(choices(page)).toHaveCount(0);
+      await expect(page).toHaveURL(path);
+      for (const view of ["Canvas", "Sequence", "Summary"]) {
+        await expect(tab(page, view)).toHaveAttribute("href", `/epics/${id}/${view.toLowerCase()}`);
+      }
+    }
+    // The epic visited last stays selected.
+    await page.getByRole("navigation").getByRole("link", { name: "Dashboard" }).click();
+    await page.getByRole("link", { name: "Summary of example-app-42" }).click();
+    await tab(page, "World").click();
+    await expect(tab(page, "Canvas")).toHaveAttribute("href", "/epics/example-app-42/canvas");
+  });
+
+  test("the first of the list, once chosen, stays when another one moves up", async ({ page }) => {
+    let failed = 0;
+    await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
+      epics: [80, 81].map((id) => ({
+        ...golden,
+        epic_id: `example-app-${id}`,
+        title: `Epic ${id}`,
+        status: "active",
+        nodes: { ...NONE, passed: 1, failed: id === 81 ? failed : 0 },
+      })),
+    }));
+    let down = true;
+    await page.route("**/api/stream", (route) =>
+      down ? route.fulfill({ status: 502 }) : route.continue(),
+    );
+    await page.goto("/");
+    await switcher(page).click();
+    await choices(page).first().click();
+    await expect(choices(page)).toHaveCount(0);
+    failed = 1;
+    down = false;
+    await expect(card(page, "example-app-81")).toContainText("1 node failed", { timeout: 10_000 });
+    expect(await order(page)).toEqual(["example-app-81", "example-app-80"]);
+    await expect(tab(page, "Canvas")).toHaveAttribute("href", "/epics/example-app-80/canvas");
+  });
+
+  test("works with the keyboard, and keeps its keys from the canvas", async ({ page }) => {
+    await troubledEpics(page);
+    await page.goto("/epics/example-app-42/canvas");
+    const node = page.locator('[data-node="issue:43"]');
+    await expect(node).toBeVisible();
+    // Until the opening flight has ended.
+    let last = await node.boundingBox();
+    await expect(async () => {
+      const now = await node.boundingBox();
+      const same = JSON.stringify(now) === JSON.stringify(last);
+      last = now;
+      expect(same).toBe(true);
+    }).toPass({ intervals: [150] });
+
+    await switcher(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(choices(page).first()).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(choices(page).nth(1)).toBeFocused();
+    for (const key of ["j", "l", "g", "+", "0"]) await page.keyboard.press(key);
+    await page.waitForTimeout(400);
+    expect(await node.boundingBox()).toEqual(last);
+    await page.keyboard.press("Escape");
+    await expect(choices(page)).toHaveCount(0);
+    await expect(switcher(page)).toBeFocused();
+    await expect(page).toHaveURL("/epics/example-app-42/canvas");
+
+    // The first letters of a title lead to it.
+    await page.keyboard.press("ArrowDown");
+    await expect(choices(page).first()).toBeFocused();
+    await page.keyboard.type("hea");
+    await expect(choices(page).filter({ hasText: "Healthy and new" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL("/epics/example-app-70/canvas");
+    await expect(switcher(page)).toBeFocused();
+  });
+
+  test("a long list scrolls, and stays on the screen", async ({ page }) => {
+    await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
+      epics: Array.from({ length: 40 }, (_, index) => ({
+        ...golden,
+        epic_id: `example-app-${100 + index}`,
+        title: `Epic number ${index} with a title that goes on for longer than the list is wide, and on`,
+      })),
+    }));
+    await page.goto("/");
+    await switcher(page).click();
+    await expect(choices(page)).toHaveCount(40);
+    const menu = await page.getByRole("menu").boundingBox();
+    const height = page.viewportSize()?.height ?? 0;
+    const width = page.viewportSize()?.width ?? 0;
+    if (!menu) throw new Error("The list is not visible");
+    expect(menu.y + menu.height).toBeLessThanOrEqual(height);
+    expect(menu.x).toBeGreaterThanOrEqual(0);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+    await page.keyboard.press("End");
+    await expect(choices(page).last()).toBeFocused();
+    await expect(choices(page).last()).toBeInViewport();
+    await expectNoOverflow(page);
+  });
+
+  test("on a phone it is large enough for a thumb", async ({ page }, testInfo) => {
+    test.skip(!isMobile(testInfo));
+    await troubledEpics(page);
+    await page.goto("/world");
+    expect((await switcher(page).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await switcher(page).tap();
+    for (const choice of await choices(page).all()) {
+      expect((await choice.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    }
+  });
+});
+
 test("an unavailable reading says so, and is never a zero", async ({ page }, testInfo) => {
   await muteStream(page);
   await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
@@ -395,8 +688,8 @@ test("long observed and GPU names wrap inside the world panel without horizontal
   expect(clipped).toEqual([]);
 
   // Bottom-nav on mobile (and top-nav on desktop) must stay clickable without <main> intercepting.
-  await page.getByRole("navigation").getByRole("link", { name: "Resources", exact: true }).click();
-  await expect(page).toHaveURL("/resources");
+  await page.getByRole("navigation").getByRole("link", { name: "World", exact: true }).click();
+  await expect(page).toHaveURL("/world");
 });
 
 test("an emulator without a holder says why, and only warns when it is sure", async ({

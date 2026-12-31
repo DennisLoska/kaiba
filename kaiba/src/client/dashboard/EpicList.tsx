@@ -5,11 +5,20 @@ import Import from "lucide-solid/icons/import";
 import Layers from "lucide-solid/icons/layers";
 import Radio from "lucide-solid/icons/radio";
 import SearchX from "lucide-solid/icons/search-x";
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import type { EpicListResponse } from "../../shared/contracts.ts";
+import {
+  createComputed,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  on,
+  Show,
+  Switch,
+} from "solid-js";
 import { FilterChips } from "../FilterChips.tsx";
 import type { Icon } from "../inspector/looks.tsx";
-import { createReconciledList, type LiveQuery } from "../lib/live.tsx";
+import { useEpics } from "../lib/epics.tsx";
 import { LoadAlert, SearchField } from "../ui.tsx";
 import { EpicCard } from "./EpicCard.tsx";
 import { countByFilter, EPIC_FILTERS, type EpicFilter, matchesFilter, matchesSearch } from "./epics.ts";
@@ -25,12 +34,26 @@ const FILTER_LOOKS: Record<EpicFilter, { label: string; icon: Icon }> = {
 const [filter, setFilter] = createSignal<EpicFilter>("all");
 const [search, setSearch] = createSignal("");
 
-export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number }) {
-  // Keeps the card of an epic when a new answer arrives, instead of drawing the list again.
-  const epics = createReconciledList(() => props.list.data()?.epics, "epic_id");
+export function EpicList() {
+  const { query, epics, now } = useEpics();
   const counts = createMemo(() => countByFilter(epics()));
   const shown = createMemo(() =>
     epics().filter((epic) => matchesFilter(epic, filter()) && matchesSearch(epic, search())),
+  );
+
+  // A card that moves to another place loses the focus on the way, so it gets it back.
+  let list: HTMLUListElement | undefined;
+  let focused: Element | null = null;
+  createComputed(
+    on(shown, () => {
+      focused = document.activeElement;
+    }),
+  );
+  createEffect(
+    on(shown, () => {
+      if (focused === document.activeElement || !list?.contains(focused)) return;
+      (focused as HTMLElement).focus({ preventScroll: true });
+    }),
   );
 
   return (
@@ -43,7 +66,7 @@ export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number
           chips={EPIC_FILTERS.map((value) => ({
             value,
             ...FILTER_LOOKS[value],
-            count: props.list.data() ? counts()[value] : undefined,
+            count: query.data() ? counts()[value] : undefined,
           }))}
         />
         <SearchField
@@ -56,19 +79,23 @@ export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number
         />
       </div>
 
-      <Show when={props.list.error()}>
+      <Show when={query.error()}>
         <LoadAlert
           title="The epics could not be loaded"
-          error={props.list.error()}
-          onRetry={props.list.refetch}
+          error={query.error()}
+          onRetry={query.refetch}
         />
       </Show>
 
       <Switch>
-        <Match when={!props.list.data()}>
-          <Show when={!props.list.error()}>
-            <div class="space-y-3" aria-busy="true" aria-label="Loading the epics">
-              <For each={[0, 1, 2]}>{() => <Skeleton class="h-40 w-full rounded-xl" />}</For>
+        <Match when={!query.data()}>
+          <Show when={!query.error()}>
+            <div
+              class="grid gap-3 xl:grid-cols-2 xl:gap-4"
+              aria-busy="true"
+              aria-label="Loading the epics"
+            >
+              <For each={[0, 1, 2, 3]}>{() => <Skeleton class="h-44 w-full rounded-xl" />}</For>
             </div>
           </Show>
         </Match>
@@ -100,9 +127,9 @@ export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number
           />
         </Match>
         <Match when={true}>
-          <ul class="grid gap-3">
+          <ul ref={list} class="grid gap-3 xl:grid-cols-2 xl:gap-4">
             <For each={shown()}>
-              {(epic, index) => <EpicCard epic={epic} index={index()} now={props.now} />}
+              {(epic, index) => <EpicCard epic={epic} index={index()} now={now()} />}
             </For>
           </ul>
         </Match>

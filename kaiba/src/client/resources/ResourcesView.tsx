@@ -6,7 +6,7 @@ export default function ResourcesView() {
   return (
     <div class="mx-auto w-full max-w-7xl space-y-5 px-4 py-6 md:px-6">
       <PageHeader
-        title="Resources"
+        title="World"
         description="The processor, memory, graphics cards and storage of this host, live."
       />
       <ConnectionBanner />

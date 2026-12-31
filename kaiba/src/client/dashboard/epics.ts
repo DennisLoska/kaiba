@@ -1,11 +1,14 @@
 import { type EpicListItem, NODE_STATUSES, type NodeStatus } from "../../shared/contracts.ts";
+import { formatCountdown } from "./time.ts";
 
 export const EPIC_FILTERS = ["all", "active", "closed", "imported"] as const;
 export type EpicFilter = (typeof EPIC_FILTERS)[number];
 
+const isOver = ({ status }: EpicListItem) => status === "closed" || status === "failed";
+
 /** An imported epic is also active or closed, so it can match two filters. */
 export function matchesFilter(epic: EpicListItem, filter: EpicFilter): boolean {
-  const over = epic.status === "closed" || epic.status === "failed";
+  const over = isOver(epic);
   switch (filter) {
     case "all":
       return true;
@@ -65,4 +68,65 @@ export function epicProgress(nodes: EpicListItem["nodes"]): Progress {
       ({ count }) => count > 0,
     ),
   };
+}
+
+export const ATTENTION_LEVELS = ["error", "warning", "none"] as const;
+export type AttentionLevel = (typeof ATTENTION_LEVELS)[number];
+
+export interface Attention {
+  level: AttentionLevel;
+  /** In words and with their number, errors before warnings. */
+  reasons: string[];
+}
+
+/** Without news for this long, work that is under way counts as stuck. */
+const STUCK_AFTER_MS = 60 * 60_000;
+
+const counted = (count: number, one: string, many = `${one}s`) =>
+  `${count} ${count === 1 ? one : many}`;
+
+/** Why somebody should look at an epic. `now` is the time of this browser. */
+export function epicAttention(epic: EpicListItem, now: number): Attention {
+  if (isOver(epic)) return { level: "none", reasons: [] };
+  const { failed, blocked, running, waiting } = epic.nodes;
+  const errors: string[] = [];
+  if (failed > 0) errors.push(`${counted(failed, "node")} failed`);
+  if (blocked > 0) errors.push(`${counted(blocked, "node")} blocked`);
+  if (epic.status === "blocked") errors.push("Epic blocked");
+
+  const warnings: string[] = [];
+  if (epic.open_hazards > 0) warnings.push(counted(epic.open_hazards, "open hazard"));
+  // The list has no time for each node, only the latest update of the whole epic. #156 adds one.
+  const quiet = now - Date.parse(epic.updated_at);
+  const underWay = running + waiting;
+  if (epic.status === "active" && underWay > 0 && quiet >= STUCK_AFTER_MS) {
+    warnings.push(`${counted(underWay, "node")} stuck, no update for ${formatCountdown(quiet)}`);
+  }
+  const level = errors.length > 0 ? "error" : warnings.length > 0 ? "warning" : "none";
+  return { level, reasons: [...errors, ...warnings] };
+}
+
+/** Errors first, then warnings. Within a level the order stays, which is the latest update first. */
+export function byAttention(epics: readonly EpicListItem[], now: number): EpicListItem[] {
+  const ranks = new Map(
+    epics.map((epic) => [epic, ATTENTION_LEVELS.indexOf(epicAttention(epic, now).level)]),
+  );
+  return [...epics].sort((a, b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0));
+}
+
+/** The epic that the switcher shows and that the tabs of the epic views lead to. */
+export function selectedEpic({
+  inAddress,
+  last,
+  epics,
+}: {
+  /** The list may not know it yet, or not any more. */
+  inAddress: string | undefined;
+  /** The one that was chosen or visited last. */
+  last: string | undefined;
+  /** In the order of the page. */
+  epics: readonly EpicListItem[];
+}): string | undefined {
+  if (inAddress !== undefined) return inAddress;
+  return epics.find(({ epic_id }) => epic_id === last)?.epic_id ?? epics[0]?.epic_id;
 }

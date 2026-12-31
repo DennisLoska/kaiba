@@ -1,9 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import {
   createSseParser,
+  LOST_AFTER_MS,
   openStream,
   type StreamMessage,
   type StreamStatus,
+  watchLoss,
 } from "../../../src/client/lib/stream.ts";
 
 const encoder = new TextEncoder();
@@ -198,4 +200,55 @@ test("closing stops the stream and further attempts", async () => {
   expect(aborted).toEqual([true]);
   expect(requests).toHaveLength(1);
   expect(statuses).toEqual(["live"]);
+});
+
+describe("a lost connection", () => {
+  let changes: boolean[];
+  let watch: ReturnType<typeof watchLoss>;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    changes = [];
+    watch = watchLoss((lost) => changes.push(lost));
+  });
+  afterEach(() => {
+    watch.stop();
+    jest.useRealTimers();
+  });
+
+  test("is reported after 30 seconds, also when there never was one", () => {
+    expect(LOST_AFTER_MS).toBe(30_000);
+    jest.advanceTimersByTime(29_999);
+    expect(changes).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(changes).toEqual([true]);
+  });
+
+  test("counts through the attempts in between", () => {
+    watch.onStatus("live");
+    jest.advanceTimersByTime(60_000);
+    watch.onStatus("reconnecting");
+    jest.advanceTimersByTime(20_000);
+    watch.onStatus("reconnecting");
+    jest.advanceTimersByTime(9_999);
+    expect(changes).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(changes).toEqual([true]);
+  });
+
+  test("is over as soon as the stream is live, and counts from the start again", () => {
+    jest.advanceTimersByTime(30_000);
+    watch.onStatus("live");
+    expect(changes).toEqual([true, false]);
+    watch.onStatus("reconnecting");
+    jest.advanceTimersByTime(29_999);
+    expect(changes).toEqual([true, false]);
+    jest.advanceTimersByTime(1);
+    expect(changes).toEqual([true, false, true]);
+  });
+
+  test("is not reported after stop", () => {
+    watch.stop();
+    jest.advanceTimersByTime(60_000);
+    expect(changes).toEqual([]);
+  });
 });

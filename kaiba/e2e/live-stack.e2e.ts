@@ -150,7 +150,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
   // The server reads the real hardware, which does not belong into a picture.
   const hardware = [
     page.getByRole("region", { name: "Host" }),
-    page.getByRole("link", { name: /^Resources of the host/ }),
+    page.getByRole("link", { name: /^World, with the resources of the host/ }),
     page.getByRole("region", { name: "Shared services" }),
   ];
   const shot = (name: string) =>
@@ -338,9 +338,9 @@ test("the page follows epic-gate from the first event to the summary, without a 
   await expect(card).toContainText("2 / 3 nodes done");
   await expect(live(page)).toBeVisible();
 
-  await test.step("the resources open from the tab, and after a hard reload", async () => {
-    await navLink(page, "Resources").click();
-    await expect(page).toHaveURL(`${url}/resources`);
+  await test.step("the world opens from the tab, and after a hard reload", async () => {
+    await navLink(page, "World").click();
+    await expect(page).toHaveURL(`${url}/world`);
     const cpu = page.getByRole("region", { name: "Host" }).getByText("Load avg");
     await expect(cpu).toBeVisible();
     expect(loads).toBe(1);
