@@ -164,7 +164,7 @@ test("a click on an event opens the inspector", async ({ page }, testInfo) => {
     "true",
   );
   const event = (seq: number) => drawer.locator(`[data-event="${seq}"]`);
-  await expect(event(26).locator("button")).toBeInViewport({ ratio: 1 });
+  await expect(event(26).locator("button").first()).toBeInViewport({ ratio: 1 });
   await expect(event(26).getByTestId("event-details")).toBeVisible();
   await expect(event(26)).toContainText("Selected");
   const panel = drawer.locator('[data-panel="events"]');
@@ -183,7 +183,7 @@ test("a click on an event opens the inspector", async ({ page }, testInfo) => {
   await button(page, 12).focus();
   await page.keyboard.press("Enter");
   await expect(event(12).getByTestId("event-details")).toBeVisible();
-  await expect(event(12).locator("button")).toBeInViewport({ ratio: 1 });
+  await expect(event(12).locator("button").first()).toBeInViewport({ ratio: 1 });
   await drawer.getByRole("tab", { name: "Overview" }).click();
   await expect(drawer.getByRole("heading", { name: "Pull request" })).toBeVisible();
   await page.keyboard.press("Escape");

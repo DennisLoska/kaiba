@@ -50,7 +50,7 @@ export function ReplayDock(props: {
           <button
             type="button"
             onClick={() => props.replay.goLive()}
-            class="press spring-in relative shrink-0 rounded-md bg-primary px-2.5 py-1 text-[11px] leading-4 font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover focus-visible:outline-none max-md:after:absolute max-md:after:-inset-2.5"
+            class="press spring-in relative shrink-0 rounded-md bg-primary px-2.5 py-1 text-[11px] leading-4 font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover focus-visible:outline-none max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-2.5"
           >
             Jump to live
           </button>

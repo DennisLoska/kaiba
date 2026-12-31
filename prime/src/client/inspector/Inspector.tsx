@@ -177,8 +177,8 @@ export function Inspector(props: InspectorProps) {
           <div class="flex flex-wrap items-center gap-1.5">
             <Show when={node()}>{(current) => <StatusBadge status={current().status} />}</Show>
             <Show when={type()}>{(look) => <Chip>{look().label}</Chip>}</Show>
-            <Show when={known()?.wave !== undefined}>
-              <Chip>Wave {known()?.wave}</Chip>
+            <Show when={(node() ?? known())?.wave !== undefined}>
+              <Chip>Wave {(node() ?? known())?.wave}</Chip>
             </Show>
           </div>
         </div>
@@ -228,6 +228,8 @@ export function Inspector(props: InspectorProps) {
                 value="overview"
                 forceMount
                 hidden={false}
+                // Fixed, because Kobalte only looks for links again when the content changes.
+                tabIndex={0}
                 data-panel="overview"
                 class={cn(TAB_PANEL, "space-y-5", tab() !== "overview" && "invisible")}
               >
@@ -241,13 +243,15 @@ export function Inspector(props: InspectorProps) {
                     </p>
                   }
                 >
-                  {(now) => <NodeDetails node={now()} hazards={hazards()} />}
+                  {(now) => <NodeDetails node={now()} title={known()?.label} hazards={hazards()} />}
                 </Show>
               </TabsContent>
               <TabsContent
                 value="events"
                 forceMount
                 hidden={false}
+                // Its buttons take the focus.
+                tabIndex={events().length > 0 ? -1 : 0}
                 data-panel="events"
                 class={cn(TAB_PANEL, tab() !== "events" && "invisible")}
               >
@@ -270,6 +274,7 @@ export function Inspector(props: InspectorProps) {
                               later={seq > props.seq}
                               replayPoint={seq === firstLater() ? props.seq : undefined}
                               onPick={() => pick(entry())}
+                              onToggle={() => open(seq, !opened().has(seq))}
                             />
                           )}
                         </Show>
@@ -286,7 +291,12 @@ export function Inspector(props: InspectorProps) {
   );
 }
 
-function NodeDetails(props: { node: EpicNode; hazards: readonly Hazard[] }) {
+function NodeDetails(props: {
+  node: EpicNode;
+  /** The title above, which is the last one the node had. */
+  title: string | undefined;
+  hazards: readonly Hazard[];
+}) {
   const took = () => {
     const { started_at: start, ended_at: end } = props.node;
     const ms = start && end ? Date.parse(end) - Date.parse(start) : Number.NaN;
@@ -302,6 +312,10 @@ function NodeDetails(props: { node: EpicNode; hazards: readonly Hazard[] }) {
 
       <Section title="Work">
         <dl class="facts">
+          <Fact
+            name="Title then"
+            value={props.node.label === props.title ? undefined : props.node.label}
+          />
           <Fact name="Role" value={props.node.role} />
           <Fact name="Model" value={props.node.model} mono />
           <Fact name="Repo" value={props.node.repo} mono />
@@ -523,6 +537,8 @@ function TimelineEntry(props: {
   /** Set on the first later event: the moment that the page shows. */
   replayPoint: number | undefined;
   onPick: () => void;
+  /** Opens or closes the details, and leaves the replay where it is. */
+  onToggle: () => void;
 }) {
   const detailsId = createUniqueId();
   const look = () => SEVERITY_LOOKS[props.event.severity];
@@ -540,58 +556,69 @@ function TimelineEntry(props: {
           <span class="bg-popover px-2">After replay point · seq {props.replayPoint}</span>
         </p>
       </Show>
-      <button
-        type="button"
-        onClick={() => props.onPick()}
-        aria-current={props.current ? "step" : undefined}
-        aria-expanded={props.open}
-        aria-controls={props.open ? detailsId : undefined}
+      <div
         class={cn(
-          "press group flex w-full items-start gap-2 rounded-[inherit] px-2 py-1 text-left text-xs leading-4 hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11",
+          "flex items-stretch rounded-[inherit] text-xs leading-4 hover:bg-accent hover:text-accent-foreground",
           props.open && "rounded-b-none",
           props.current && "bg-accent text-accent-foreground",
         )}
       >
-        <Dynamic
-          component={look().icon}
-          class={`mt-px size-3.5 shrink-0 ${look().text}`}
-          aria-label={look().label}
-        />
-        <span class="min-w-0 flex-1">
-          <span class="block">{props.event.summary}</span>
-          <span class="flex h-4 items-center gap-1.5">
-            <span class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-              {props.event.kind}
-            </span>
-            <Show
-              when={props.current}
-              fallback={
-                <Show when={props.later}>
-                  <Tag class="bg-muted text-muted-foreground">Later</Tag>
-                </Show>
-              }
-            >
-              <Tag class="bg-primary text-primary-foreground">
-                {props.open ? "Selected" : `At seq ${props.event.seq}`}
-              </Tag>
-            </Show>
-          </span>
-        </span>
-        <time
-          dateTime={props.event.ts}
-          title={props.event.ts}
-          class="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums"
+        <button
+          type="button"
+          onClick={() => props.onPick()}
+          aria-current={props.current ? "step" : undefined}
+          class="press flex min-w-0 flex-1 items-start gap-2 rounded-[inherit] py-1 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
         >
-          {formatClock(props.event.ts)}
-        </time>
-        <ChevronDown
-          class={cn(
-            "mt-px size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
-            props.open && "rotate-180",
-          )}
-          aria-hidden="true"
-        />
-      </button>
+          <Dynamic
+            component={look().icon}
+            class={`mt-px size-3.5 shrink-0 ${look().text}`}
+            aria-label={look().label}
+          />
+          <span class="min-w-0 flex-1">
+            <span class="block">{props.event.summary}</span>
+            <span class="flex h-4 items-center gap-1.5">
+              <span class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                {props.event.kind}
+              </span>
+              <Show
+                when={props.current}
+                fallback={
+                  <Show when={props.later}>
+                    <Tag class="bg-muted text-muted-foreground">Later</Tag>
+                  </Show>
+                }
+              >
+                <Tag class="bg-primary text-primary-foreground">
+                  {props.open ? "Selected" : `At seq ${props.event.seq}`}
+                </Tag>
+              </Show>
+            </span>
+          </span>
+          <time
+            dateTime={props.event.ts}
+            title={props.event.ts}
+            class="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums"
+          >
+            {formatClock(props.event.ts)}
+          </time>
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onToggle()}
+          aria-label={`Details of event ${props.event.seq}`}
+          aria-expanded={props.open}
+          aria-controls={props.open ? detailsId : undefined}
+          class="flex w-8 shrink-0 items-start justify-center rounded-[inherit] pt-1 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:w-11"
+        >
+          <ChevronDown
+            class={cn(
+              "mt-px size-3.5 transition-transform motion-reduce:transition-none",
+              props.open && "rotate-180",
+            )}
+            aria-hidden="true"
+          />
+        </button>
+      </div>
       <Show when={props.open}>
         <div id={detailsId} class="border-t border-border p-3" data-testid="event-details">
           <h3 class="mb-2 text-xs font-semibold text-muted-foreground">Event {props.event.seq}</h3>

@@ -274,6 +274,12 @@ test("the lanes run to the right or down, in both layouts", async ({ page }, tes
   await page.waitForTimeout(400);
   await settled(page);
   await shot(page, testInfo, "canvas-vertical-compact");
+  if (!isMobile(testInfo)) {
+    // Every phase and wave is below the one before. A phone has two columns in reading order.
+    const steps = ["phase:charter", "phase:discovery", "issue:43", "issue:44", "acceptance:app"];
+    const tops = await Promise.all(steps.map(async (id) => (await box(card(page, id))).y));
+    expect(tops).toEqual([...new Set(tops)].sort((a, b) => a - b));
+  }
 
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Phase / wave" }).click();
@@ -327,58 +333,87 @@ async function patchEvents(page: Page, change: (event: EpicEvent) => Partial<Epi
   });
 }
 
-for (const width of [undefined, 320, 360]) {
-  test(`a long summary never widens the dock${width ? `, ${width} px` : ""}`, async ({
-    page,
-  }, testInfo) => {
-    test.skip(width !== undefined && !isMobile(testInfo), "a width of a phone");
-    if (width) await page.setViewportSize({ width, height: 740 });
-    const long = "A summary that goes on and on. ".repeat(10) + "x".repeat(60);
-    await patchEvents(page, () => ({ summary: long }));
-    await open(page);
-    const expectInside = async () => {
-      const viewport = page.viewportSize();
-      if (!viewport) throw new Error("no viewport");
-      const bar = await box(dock(page));
-      expect(bar.x).toBeGreaterThanOrEqual(0);
-      expect(bar.x + bar.width).toBeLessThanOrEqual(viewport.width);
-      expect(bar.y + bar.height).toBeLessThanOrEqual(viewport.height);
-      expect(
-        await dock(page).evaluate((element) => element.scrollWidth - element.clientWidth),
-      ).toBeLessThanOrEqual(0);
-      for (const control of await dock(page).locator("button, input, time").all()) {
-        const at = await box(control);
-        expect(at.x).toBeGreaterThanOrEqual(bar.x);
-        expect(at.x + at.width).toBeLessThanOrEqual(bar.x + bar.width);
-      }
-      // The buttons are in the middle, below the slider, which has a row of its own.
-      const [play, track] = [
-        await box(page.getByRole("button", { name: "Play" })),
-        await box(scrubber(page)),
-      ];
-      expect(Math.abs(play.x + play.width / 2 - (bar.x + bar.width / 2))).toBeLessThan(1);
-      expect(track.width).toBeGreaterThan(bar.width - 30);
-      expect(play.y).toBeGreaterThanOrEqual(track.y + track.height);
-      const [moment, speeds] = [
-        await box(dock(page).locator(".replay-moment")),
-        await box(dock(page).getByRole("group", { name: "Speed" })),
-      ];
-      expect(moment.x + moment.width).toBeLessThanOrEqual(speeds.x);
-      expect(speeds.x + speeds.width).toBeCloseTo(track.x + track.width, 0);
-      expect(moment.x).toBeCloseTo(track.x, 0);
-      // A speed can be hit with a finger.
-      expect((await box(page.getByRole("button", { name: "0.5x" }))).width).toBeGreaterThanOrEqual(24);
-    };
-    await expectInside();
-    await scrubber(page).fill("36");
-    await expect(page.getByRole("button", { name: "Jump to live" })).toBeVisible();
-    await expect(page.getByTestId("caption")).toHaveAttribute("title", long);
-    await expect(page.getByTestId("caption")).toHaveCSS("text-overflow", "ellipsis");
-    await page.waitForTimeout(400);
-    await expectInside();
-    await shot(page, testInfo, `dock-long${width ?? ""}`);
+test("a long summary never widens the dock, which keeps its three rows", async ({
+  page,
+}, testInfo) => {
+  const long = "A summary that goes on and on. ".repeat(10) + "x".repeat(60);
+  await patchEvents(page, () => ({ summary: long }));
+  await open(page);
+  const expectInside = async (width: number) => {
+    const bar = await box(dock(page));
+    expect(bar.x).toBeGreaterThanOrEqual(0);
+    expect(bar.x + bar.width).toBeLessThanOrEqual(width);
+    expect(bar.y + bar.height).toBeLessThanOrEqual(page.viewportSize()?.height ?? 0);
+    expect(
+      await dock(page).evaluate((element) => element.scrollWidth - element.clientWidth),
+    ).toBeLessThanOrEqual(0);
+    for (const control of await dock(page).locator("button, input, time").all()) {
+      const at = await box(control);
+      expect(at.x).toBeGreaterThanOrEqual(bar.x);
+      expect(at.x + at.width).toBeLessThanOrEqual(bar.x + bar.width);
+    }
+    // The buttons are in the middle, below the slider, which has a row of its own.
+    const play = await box(dock(page).getByRole("button", { name: "Play" }));
+    const track = await box(scrubber(page));
+    const moment = await box(dock(page).locator(".replay-moment"));
+    const speeds = await box(dock(page).getByRole("group", { name: "Speed" }));
+    expect(Math.abs(play.x + play.width / 2 - (bar.x + bar.width / 2))).toBeLessThan(1);
+    expect(track.width).toBeGreaterThan(bar.width - 30);
+    expect(play.y).toBeGreaterThanOrEqual(track.y + track.height);
+    expect(moment.x).toBeCloseTo(track.x, 0);
+    expect(speeds.x + speeds.width).toBeCloseTo(track.x + track.width, 0);
+    expect(moment.x + moment.width).toBeLessThanOrEqual(speeds.x);
+    // Both sides share the row of the buttons. Only the smallest phones need one more.
+    const middle = play.y + play.height / 2;
+    for (const side of [moment, speeds]) {
+      if (width <= 320) expect(side.y).toBeGreaterThanOrEqual(play.y + play.height);
+      else expect(Math.abs(side.y + side.height / 2 - middle)).toBeLessThan(2);
+    }
+    // Every speed can be hit with a finger, and its text fits.
+    for (const speed of await dock(page).getByRole("group", { name: "Speed" }).locator("button").all()) {
+      expect((await box(speed)).width).toBeGreaterThanOrEqual(24);
+      expect(await speed.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    }
+  };
+  const widths = isMobile(testInfo) ? [320, 360, 375, 380, 385, 390] : [768, 1024, 1280];
+  await scrubber(page).fill("36");
+  await expect(page.getByTestId("caption")).toHaveAttribute("title", long);
+  await expect(page.getByTestId("caption")).toHaveCSS("text-overflow", "ellipsis");
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.waitForTimeout(500);
+    await expectInside(width);
+    await shot(page, testInfo, `dock-long-${width}`);
+  }
+  await page.getByRole("button", { name: "Jump to live" }).click();
+  await expectInside(widths.at(-1) ?? 0);
+  if (isMobile(testInfo)) return;
+  // The narrowest place: between the edge of a small window and the inspector.
+  await page.setViewportSize({ width: 768, height: 800 });
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  await expect(inspector(page)).toBeVisible();
+  await page.waitForTimeout(600);
+  await expectInside(768);
+});
+
+test("a node that was renamed shows its title of that moment", async ({ page }) => {
+  await patchEvents(page, (event) => {
+    if (event.seq !== 40) return {};
+    return { patch: { ...event.patch, nodes: { "issue:43": { label: "A new title", wave: 2 } } } };
   });
-}
+  await open(page);
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  const drawer = inspector(page);
+  await expect(drawer).toContainText("Wave 2");
+  await expect(drawer).not.toContainText("Title then");
+  await scrubber(page).fill("22");
+  await expect(drawer).toContainText("Wave 1");
+  await expect(drawer).toContainText("Title then");
+  await expect(drawer.locator("dl").first()).toContainText("Add a transactional note store");
+  await expect(drawer.getByRole("heading", { level: 2 })).toHaveText("A new title");
+});
 
 /** Where an event of the drawer is, and how far its list has scrolled. */
 const placeOf = (row: Locator) =>
@@ -416,10 +451,22 @@ test("a click on an event never moves it", async ({ page }, testInfo) => {
     expect(after.scrolled).toBe(before.scrolled);
   }
   await expect(drawer.getByTestId("event-details")).toHaveCount(7);
-  // The second click closes the details, and the event stays where it is.
+  // The arrow closes the details of any event, and leaves the replay where it is.
+  const other = drawer.locator(`[data-event="${seqs[1]}"]`);
+  const arrow = other.getByRole("button", { name: `Details of event ${seqs[1]}` });
+  await expect(arrow).toHaveAttribute("aria-expanded", "true");
+  await arrow.scrollIntoViewIfNeeded();
+  const place = await placeOf(other);
+  await arrow.click();
+  await expect(arrow).toHaveAttribute("aria-expanded", "false");
+  await expect(other.getByTestId("event-details")).toHaveCount(0);
+  await expect(dock(page)).toContainText(`${seqs[0]}/80`);
+  expect(await placeOf(other)).toEqual(place);
+  // The second click on an event closes its details too, and it stays where it is.
   const first = drawer.locator(`[data-event="${seqs[0]}"]`);
+  await first.locator("button").first().scrollIntoViewIfNeeded();
   const before = await placeOf(first);
-  await first.locator("button").click();
+  await first.locator("button").first().click();
   await expect(first.getByTestId("event-details")).toHaveCount(0);
   await expect(first).toContainText(`At seq ${seqs[0]}`);
   expect(await placeOf(first)).toEqual(before);
@@ -439,6 +486,18 @@ test("a click on an event never moves it", async ({ page }, testInfo) => {
   expect(
     await drawer.locator("[data-panel]").evaluateAll((all) => all.map((panel) => panel.scrollTop)),
   ).toEqual([0, 0]);
+});
+
+test("the Tab key goes from the tabs straight to the events", async ({ page }) => {
+  await open(page);
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  const drawer = inspector(page);
+  await drawer.getByRole("tab", { name: "Overview" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(drawer.getByRole("tab", { name: /^Events/ })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(drawer.locator("[data-event] button").first()).toBeFocused();
 });
 
 test("later events stay readable behind a line that says why", async ({ page }, testInfo) => {
@@ -471,7 +530,7 @@ test("later events stay readable behind a line that says why", async ({ page }, 
   await line.scrollIntoViewIfNeeded();
   await page.waitForTimeout(500);
   const pill = await box(line);
-  const texts = await drawer.locator("[data-event] button > span > span").evaluateAll((all) =>
+  const texts = await drawer.locator("[data-event] button > span > span:not(:empty)").evaluateAll((all) =>
     all.map((element) => {
       const { top, bottom } = element.getBoundingClientRect();
       return { top, bottom };
@@ -526,7 +585,7 @@ test("nothing makes the inspector scroll sideways", async ({ page }, testInfo) =
   await expectNarrow();
   await drawer.getByRole("tab", { name: /^Events/ }).click();
   for (const index of [2, 6]) {
-    await drawer.locator("[data-event] > button").nth(index).click();
+    await drawer.locator("[data-event]").nth(index).locator("button").first().click();
     await expect(drawer.getByTestId("event-details").first()).toBeVisible();
     await expectNarrow();
   }
