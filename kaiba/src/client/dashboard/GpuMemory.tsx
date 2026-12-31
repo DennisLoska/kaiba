@@ -1,7 +1,7 @@
 import { IconAlert } from "@pelen/kit/ui";
 import Hourglass from "lucide-solid/icons/hourglass";
 import RefreshCw from "lucide-solid/icons/refresh-cw";
-import { Index, Show } from "solid-js";
+import { createMemo, Index, Match, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { WorldGpu, WorldGpuWorkload } from "../../shared/contracts.ts";
 import { Pill, TINTS } from "../inspector/looks.tsx";
@@ -11,6 +11,7 @@ import {
   changeLabel,
   holderLabel,
   reservedLabel,
+  unclaimedState,
   usedShare,
   workloadSize,
 } from "./gpu.ts";
@@ -81,6 +82,7 @@ function Card(props: { gpu: WorldGpu }) {
 }
 
 function Workload(props: { workload: WorldGpuWorkload; total: number | null }) {
+  const unclaimed = createMemo(() => unclaimedState(props.workload));
   return (
     <li data-workload={props.workload.name} class="py-2 text-xs text-muted-foreground last:pb-0">
       <div class="flex items-baseline justify-between gap-2">
@@ -130,9 +132,19 @@ function Workload(props: { workload: WorldGpuWorkload; total: number | null }) {
           </div>
         )}
       </Show>
-      <Show when={props.workload.uses.length === 0 && !props.workload.change}>
-        <p class="mt-1">No claim</p>
-      </Show>
+      <Switch>
+        <Match when={unclaimed() === "active"}>
+          <p class="mt-1 flex" data-unclaimed="active">
+            <Pill look={{ icon: IconAlert, tint: TINTS.warn, label: "In use without a claim" }} />
+          </p>
+        </Match>
+        <Match when={unclaimed() === "idle"}>
+          <p class="mt-1">Loaded and idle</p>
+        </Match>
+        <Match when={unclaimed() === "unknown"}>
+          <p class="mt-1">No claim</p>
+        </Match>
+      </Switch>
     </li>
   );
 }

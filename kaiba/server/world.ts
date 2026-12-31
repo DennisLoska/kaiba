@@ -2,13 +2,15 @@ import { execFile } from "node:child_process";
 import { readFile, statfs } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
+  COUNTED_LEASE_CLASSES,
+  EMULATOR_SERIAL_PATTERN,
   LEASE_CLASSES,
   type LeaseClass,
   REPO_PATTERN,
   SCOPED_LEASE_CLASSES,
   type WorldGpu,
   type WorldLease,
-  type WorldObserved,
+  type WorldObservedDevice,
   type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import { leaseFileSchema, parse, worldSnapshotSchema } from "../src/shared/schemas.ts";
@@ -16,18 +18,24 @@ import { readRunningAgents } from "./agents.ts";
 import { DEFAULT_LEASE_CAPACITIES } from "./config.ts";
 import { listDir, normalizeIsoTimestamp, regularDirStat, regularFileStat } from "./fs-util.ts";
 import { gpuSteps, readGpus } from "./gpu.ts";
-import { readObservedUsage } from "./observed.ts";
+import { type RunningEmulator, readEmulators } from "./observed.ts";
 import { discoverQuotaLedgerPaths, readQuota } from "./quota.ts";
 
 const SCOPED_CLASSES: readonly string[] = SCOPED_LEASE_CLASSES;
 const UNSCOPED_CLASSES: readonly string[] = LEASE_CLASSES.filter(
   (leaseClass) => !SCOPED_CLASSES.includes(leaseClass),
 );
+const COUNTED_UNSCOPED_CLASSES: readonly string[] = COUNTED_LEASE_CLASSES.filter(
+  (leaseClass) => !SCOPED_CLASSES.includes(leaseClass),
+);
 const DEFAULT_EMU_TTL_MS = 30 * 60 * 1000;
 const PG_ISREADY_TIMEOUT_MS = 1_500;
 const MAX_OWNER_LENGTH = 100;
+/** What a temp database gets when its lease does not say how large it will be. */
+const DEFAULT_TMP_NEED_BYTES = 2 * 1024 ** 3;
 
 export type PostgresStatus = WorldSnapshot["postgres"];
+type TmpUsage = Pick<NonNullable<WorldSnapshot["tmp"]>, "total_bytes" | "used_bytes" | "used_percent">;
 
 export interface WorldReaderOptions {
   readonly leasesDir: string;
@@ -42,12 +50,13 @@ export interface WorldReaderOptions {
   readonly drmDir?: string;
   /** Without it, NVIDIA cards are not measured. */
   readonly nvidiaSmi?: string | null;
+  /** `AGENT_WORLD_TMP_PATH` of `env` by default, else `/tmp`. */
   readonly tmpPath?: string;
   readonly now?: () => number;
   readonly isPidAlive?: (pid: number) => boolean;
   readonly checkPostgres?: () => Promise<PostgresStatus>;
-  readonly readTmpUsage?: () => Promise<WorldSnapshot["tmp"]>;
-  readonly readObserved?: () => Promise<WorldObserved[]>;
+  readonly readTmpUsage?: () => Promise<TmpUsage | null>;
+  readonly readEmulators?: () => Promise<readonly RunningEmulator[] | null>;
   readonly readGpus?: () => Promise<WorldGpu[] | null>;
 }
 
@@ -83,7 +92,7 @@ export function defaultCheckPostgres(): Promise<PostgresStatus> {
   });
 }
 
-export async function defaultReadTmpUsage(tmpPath = "/tmp"): Promise<WorldSnapshot["tmp"]> {
+export async function defaultReadTmpUsage(tmpPath = "/tmp"): Promise<TmpUsage | null> {
   try {
     const stats = await statfs(tmpPath);
     const totalBytes = Math.trunc(stats.bsize * stats.blocks);
@@ -105,21 +114,26 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
   const ts = new Date(nowMs).toISOString();
   const capacities = options.capacities ?? DEFAULT_LEASE_CAPACITIES;
   const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+  const tmpPath = options.tmpPath ?? (options.env?.AGENT_WORLD_TMP_PATH?.trim() || "/tmp");
 
   const ledgerPaths =
     options.quotaLedgerPaths ??
     (options.homeDir ? await discoverQuotaLedgerPaths(options.homeDir, options.env) : []);
 
-  const [agentWorldResult, emuLeases, tmp, postgres, quota, observed, gpus, agents] =
+  const [agentWorldResult, emuLeases, tmpUsage, postgres, quota, emulators, gpus, agents] =
     await Promise.all([
       readAgentWorldLeases(options.leasesDir, ts),
       options.emuPoolDir ? readEmuPoolLeases(options.emuPoolDir, ts, isPidAlive) : [],
-      options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(options.tmpPath),
+      options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(tmpPath),
       (options.checkPostgres ?? defaultCheckPostgres)(),
       readQuota({ ledgerPaths, nowMs, homeDir: options.homeDir, env: options.env }),
-      options.readObserved
-        ? options.readObserved()
-        : readObservedUsage({ procDir: options.procDir, now: options.now }),
+      options.readEmulators
+        ? options.readEmulators()
+        : readEmulators({
+            procDir: options.procDir,
+            runtimeDir: options.env?.XDG_RUNTIME_DIR,
+            now: options.now,
+          }),
       options.readGpus
         ? options.readGpus()
         : readGpus({
@@ -153,22 +167,72 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
   const scopedKeys = [...usedCounts.keys()]
     .filter((key) => key.includes(":"))
     .sort((a, b) => a.localeCompare(b));
-  const capacity = [...UNSCOPED_CLASSES, ...scopedKeys].map((key) => ({
+  const capacity = [...COUNTED_UNSCOPED_CLASSES, ...scopedKeys].map((key) => ({
     class: key,
     used: usedCounts.get(key) ?? 0,
     total: capacities[key.split(":", 1)[0] as LeaseClass],
   }));
+  const devices = emulators && matchEmulators(emulators, leases, ts);
 
   return parse(worldSnapshotSchema, {
     ts,
     leases,
     capacity,
     gpus,
-    tmp,
+    tmp: tmpUsage && {
+      ...tmpUsage,
+      // systemd lets one user fill 80% of /tmp, and `df` does not show that.
+      limit_bytes: Math.floor((tmpUsage.total_bytes * 4) / 5),
+      reserved_bytes: reservedTmpBytes(agentWorldResult),
+    },
     postgres,
     quota,
-    observed,
+    observed: [{ class: "emulators", devices }],
     agents,
+  });
+}
+
+/** Stale leases count until they are reaped, and a broken one counts as one that does not say its size. */
+function reservedTmpBytes({ leases, orphanCapacityKeys }: AgentWorldLeases): number {
+  const orphans = orphanCapacityKeys.filter((key) => key === "heavy-tmp-db").length;
+  return leases.reduce(
+    (sum, lease) => sum + (lease.need_bytes ?? 0),
+    orphans * DEFAULT_TMP_NEED_BYTES,
+  );
+}
+
+/** Who holds each emulator, or why nobody does. */
+export function matchEmulators(
+  emulators: readonly RunningEmulator[],
+  leases: readonly WorldLease[],
+  nowIso: string,
+): WorldObservedDevice[] {
+  const own = leases.filter((lease) => lease.class === "emulators");
+  const live = own.filter(({ stale }) => !stale);
+  const stale = own.filter((lease) => lease.stale);
+  const running = new Set(emulators.map(({ serial }) => serial));
+  const saysNoDevice = live.some(({ device }) => device === null);
+  const namesUnseenDevice = live.some(({ device }) => device !== null && !running.has(device));
+
+  const whyUnheld = ({ serial, started_at }: RunningEmulator): WorldObservedDevice["unheld"] => {
+    const ends = stale
+      // One that ended before this emulator started was for another one on the same port.
+      .filter(({ device, expires_at }) => device === serial && expires_at >= (started_at ?? ""))
+      .map(({ expires_at }) => expires_at)
+      .sort();
+    const end = serial === null ? undefined : ends.at(-1);
+    // Stale with time left: the process of its holder is gone.
+    if (end !== undefined) return end > nowIso ? "holder-gone" : "expired";
+    return saysNoDevice || (serial === null && namesUnseenDevice) ? "unclear" : "no-lease";
+  };
+
+  return emulators.map((emulator) => {
+    const lease = live.find(({ device }) => device !== null && device === emulator.serial);
+    return {
+      ...emulator,
+      holder: lease ? { owner: lease.owner, epic_id: lease.epic_id, source: lease.source } : null,
+      unheld: lease ? null : whyUnheld(emulator),
+    };
   });
 }
 
@@ -181,10 +245,16 @@ function compareLeases(a: WorldLease, b: WorldLease): number {
   );
 }
 
+interface AgentWorldLeases {
+  readonly leases: readonly WorldLease[];
+  /** One for each lock directory without a valid lease. */
+  readonly orphanCapacityKeys: readonly string[];
+}
+
 async function readAgentWorldLeases(
   leasesDir: string,
   nowIso: string,
-): Promise<{ leases: WorldLease[]; orphanCapacityKeys: string[] }> {
+): Promise<AgentWorldLeases> {
   const leases: WorldLease[] = [];
   const orphanCapacityKeys: string[] = [];
 
@@ -206,6 +276,9 @@ async function readAgentWorldLeases(
           expires_at: parsed.expires_at,
           stale: parsed.expires_at <= nowIso,
           source: "agent-world",
+          device: parsed.class === "emulators" ? (parsed.device ?? null) : null,
+          need_bytes:
+            parsed.class === "heavy-tmp-db" ? (parsed.need_bytes ?? DEFAULT_TMP_NEED_BYTES) : null,
         });
         continue;
       } catch {
@@ -292,10 +365,18 @@ async function readEmuPoolLeases(
       expires_at: expiresAt,
       stale: expiresAt <= nowIso || pidDead,
       source: "emu-pool",
+      device: emuPoolDevice(rec),
+      need_bytes: null,
     });
   }
 
   return leases;
+}
+
+/** Its serial, or the one that adb gives its port. */
+function emuPoolDevice({ serial, port }: Record<string, unknown>): string | null {
+  const device = serial ?? (Number.isInteger(port) ? `emulator-${port}` : null);
+  return typeof device === "string" && EMULATOR_SERIAL_PATTERN.test(device) ? device : null;
 }
 
 function extractEmuOwner(worktree: unknown): string {

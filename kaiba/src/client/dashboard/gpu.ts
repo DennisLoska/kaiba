@@ -37,6 +37,20 @@ export function workloadSize({ bytes }: Pick<WorldGpuWorkload, "bytes">, total: 
 
 export const reservedLabel = (bytes: number): string => `${memorySize(bytes)} reserved`;
 
+/**
+ * What a workload without a claim does. Null when somebody has one. A change that is only requested
+ * explains memory that is still there, but not work.
+ */
+export function unclaimedState({
+  activity,
+  uses,
+  change,
+}: Pick<WorldGpuWorkload, "activity" | "uses" | "change">): "active" | "idle" | "unknown" | null {
+  if (uses.length > 0 || change?.state === "held") return null;
+  if (activity === "active") return "active";
+  return change ? null : (activity ?? "unknown");
+}
+
 export const holderLabel = ({ owner, epic_id: epicId }: Pick<Use, "owner" | "epic_id">): string =>
   epicId ? `${owner} (${epicId})` : owner;
 

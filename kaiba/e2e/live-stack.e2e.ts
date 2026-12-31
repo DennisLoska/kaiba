@@ -190,19 +190,27 @@ test("the page follows epic-gate from the first event to the summary, without a 
 
   await test.step("a lease is held, and then released", async () => {
     const held = page.locator('[data-lease="heavy-tmp-db"]');
-    const gauge = page.locator('[data-capacity="heavy-tmp-db"]');
+    const tmp = page.getByTestId("tmp");
     const lease = ["heavy-tmp-db", "--owner", "child:78", "--epic", EPIC];
+    const emulator = ["emulators", "--owner", "child:78", "--device", "emulator-5554"];
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
-    await expect(gauge).toContainText("0 / 2 leased, 2 free");
+    await expect(tmp).not.toContainText("reserved");
+    await expect(page.locator('[data-capacity="heavy-tmp-db"]')).toHaveCount(0);
     await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
     await expect(page.locator('[data-observed="emulators"]')).toContainText("Nothing running");
     await expect(page.locator("[data-unleased]")).toHaveCount(0);
-    await gate("lease", "acquire", ...lease, "--ttl-min", "10");
+    // Small, because it has to fit into the temp space of the machine that runs this.
+    await gate("lease", "acquire", ...lease, "--need", "256MiB", "--ttl-min", "10");
     await expect(held).toContainText("child:78");
     await expect(held.getByRole("link", { name: EPIC })).toBeVisible();
     await expect(held.locator("time")).toHaveText(/^(10m 00s|9m \d\ds)$/);
-    await expect(gauge).toContainText("1 / 2 leased, 1 free");
+    await expect(held).toContainText("0.3 GiB");
+    await expect(tmp).toContainText("0.3 GiB reserved");
+    await gate("lease", "acquire", ...emulator);
+    await expect(page.locator('[data-lease="emulators"]')).toContainText("emulator-5554");
+    await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 3 leased, 2 free");
     await shot("dashboard");
+    await gate("lease", "release", ...emulator);
 
     await gate("lease", "acquire", "repo-release", "--scope", "example/app", "--owner", "me");
     await expect(page.locator('[data-capacity="repo-release:example/app"]')).toContainText(
@@ -212,7 +220,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await gate("lease", "release", ...lease);
     await expect(held).toHaveCount(0);
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
-    await expect(gauge).toContainText("0 / 2 leased, 2 free");
+    await expect(tmp).not.toContainText("reserved");
     await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
     await expect(page.locator('[data-observed="emulators"]')).toContainText("Nothing running");
     await expect(page.locator("[data-unleased]")).toHaveCount(0);
@@ -222,7 +230,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
     const workload = page
       .locator('[data-gpu="0000:01:00.0"]')
       .locator('[data-workload="example-render"]');
-    await expect(workload).toContainText("No claim");
+    await expect(workload).toContainText("In use without a claim");
     await gate(
       "gpu",
       "use",
@@ -248,7 +256,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
       "--epic",
       EPIC,
     );
-    await expect(workload).toContainText("No claim");
+    await expect(workload).toContainText("In use without a claim");
   });
 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {

@@ -1,14 +1,15 @@
 import {
   type AgentProvider,
-  LEASE_CLASSES,
+  COUNTED_LEASE_CLASSES,
   type LeaseClass,
   SCOPED_LEASE_CLASSES,
   type WorldLease,
-  type WorldObserved,
+  type WorldObservedDevice,
   type WorldQuota,
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
 import type { ReceivedWorld } from "../lib/live.tsx";
+import { memorySize } from "./gpu.ts";
 import { formatCountdown } from "./time.ts";
 
 const CLASS_LABELS: Record<LeaseClass, string> = {
@@ -32,6 +33,10 @@ export const leaseKey = (lease: WorldLease) =>
   [lease.source, lease.class, lease.scope ?? "", lease.slot, lease.owner, lease.epic_id ?? ""].join(
     "|",
   );
+
+/** The emulator that a lease names, or the size that it declares. */
+export const leaseSubject = ({ device, need_bytes: need }: WorldLease): string | null =>
+  device ?? (need === null ? null : memorySize(need));
 
 export interface LeaseClock {
   /** A lease is stale from `expires_at` on, so this is also true before the server says so. */
@@ -61,9 +66,9 @@ export type Gauge = { key: string; label: string; scope: string | null } & (
   | { state: "unknown" }
 );
 
-/** One gauge per lease class, and one for every repo that holds a lease of a class with a scope. */
+/** One gauge per lease class that is counted, and one for every repo that holds a lease of a class with a scope. */
 export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
-  return LEASE_CLASSES.flatMap((leaseClass): Gauge[] => {
+  return COUNTED_LEASE_CLASSES.flatMap((leaseClass): Gauge[] => {
     const label = classLabel(leaseClass);
     const rows = capacity.filter(
       ({ class: key }) => key === leaseClass || key.startsWith(`${leaseClass}:`),
@@ -87,18 +92,18 @@ export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
   });
 }
 
-export interface ObservedLine {
-  text: string;
-  unleased: boolean;
-}
+/** Why nobody holds an emulator. Only `unclear` is no warning, as the lease can be the one. */
+export const UNHELD_TEXTS: Record<NonNullable<WorldObservedDevice["unheld"]>, string> = {
+  "no-lease":
+    "No lease names it. It was started outside the gate, or left running after its lease was released or reaped.",
+  expired: "Its lease expired while it kept running.",
+  "holder-gone": "Left behind: the process that held it is gone.",
+  unclear: "Holder unclear. A lease is held that does not say for which device.",
+};
 
-export function formatObserved(entry: WorldObserved, leasedCount: number | null): ObservedLine {
-  if (entry.names === null) return { text: "Use unknown", unleased: false };
-  if (entry.names.length === 0) return { text: "Nothing running", unleased: false };
-  const list = entry.names.join(", ");
-  if (leasedCount === 0) return { text: `Running without a lease: ${list}`, unleased: true };
-  return { text: `Running: ${list}`, unleased: false };
-}
+/** "up 9d 2h". `now` is the time of the server, see `serverTime`. */
+export const deviceAge = (startedAt: string | null, now: number): string =>
+  startedAt === null ? "age unknown" : `up ${formatCountdown(now - Date.parse(startedAt))}`;
 
 /** An exhausted pool is back from `retry_after` on, before the server says so. */
 export const quotaState = (pool: WorldQuota, now: number): WorldQuota["state"] =>

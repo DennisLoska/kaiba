@@ -126,7 +126,13 @@ test("world.json is what the lease files say at that time", async () => {
     const { v: _v, pid: _pid, renewed_at: _renewed, ...lease } = file;
     const scope = lease.scope === null ? [] : [encodeURIComponent(lease.scope)];
     expect(directory).toBe(`${[lease.class, ...scope, lease.slot].join("__")}.lock`);
-    leases.push({ ...lease, stale: lease.expires_at <= world.ts, source: "agent-world" });
+    leases.push({
+      ...lease,
+      stale: lease.expires_at <= world.ts,
+      source: "agent-world",
+      device: lease.device ?? null,
+      need_bytes: lease.need_bytes ?? null,
+    });
   }
   const emu = JSON.parse(
     await Bun.file(`${FIXTURES}/emu-pool/leases/slot-1.lock/lease.json`).text(),
@@ -140,6 +146,8 @@ test("world.json is what the lease files say at that time", async () => {
     acquired_at: emu.acquiredAt,
     expires_at: new Date(Date.parse(emu.lastHeartbeatAt) + emu.ttlMs).toISOString(),
     stale: false,
+    device: emu.serial,
+    need_bytes: null,
     source: "emu-pool",
   });
   const byClass = (a: WorldLease, b: WorldLease) => a.class.localeCompare(b.class);
@@ -223,33 +231,68 @@ test("LEASE_CLASSES has no GPU lease classes", () => {
   expect(LEASE_CLASSES).toEqual(["emulators", "heavy-tmp-db", "repo-release", "repo-migration"]);
 });
 
-test("worldSnapshotSchema requires valid observed entries for emulators only without device", async () => {
+test("a lease file of an older version needs neither of the new fields, but they must be right", async () => {
+  const file = await readJson(`${FIXTURES}/agent-world/leases/repo-release__example%2Fapp__0.lock/lease.json`);
+  expect(file).not.toHaveProperty("device");
+  parse(leaseFileSchema, file);
+  parse(leaseFileSchema, { ...(file as object), device: null, need_bytes: null });
+  for (const [change, field] of [
+    [{ device: "emulator-555" }, "device"],
+    [{ device: "192.168.0.7:5555" }, "device"],
+    [{ need_bytes: 0 }, "need_bytes"],
+    [{ need_bytes: 1.5 }, "need_bytes"],
+  ] as const) {
+    expect(() => parse(leaseFileSchema, { ...(file as object), ...change })).toThrow(`${field}: `);
+  }
+});
+
+test("worldSnapshotSchema requires device and need_bytes of a lease, and both limits of tmp", async () => {
+  const base = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+  for (const field of ["device", "need_bytes"]) {
+    const leases = [{ ...base.leases[0], [field]: undefined }];
+    expect(() => parse(worldSnapshotSchema, { ...base, leases })).toThrow(`leases[0].${field}: `);
+  }
+  for (const field of ["limit_bytes", "reserved_bytes"]) {
+    const tmp = { ...base.tmp, [field]: undefined };
+    expect(() => parse(worldSnapshotSchema, { ...base, tmp })).toThrow(`tmp.${field}: `);
+  }
+});
+
+test("worldSnapshotSchema requires valid observed devices, for emulators only", async () => {
   const base = (await readJson(`${FIXTURES}/world.json`)) as Record<string, unknown>;
-  const valid = {
-    ...base,
-    observed: [{ class: "emulators", names: ["example-avd"] }],
+  const holder = { owner: "child:43", epic_id: null, source: "agent-world" };
+  const device = {
+    name: "example-avd",
+    serial: "emulator-5554",
+    started_at: "2026-01-05T11:06:00.000Z",
+    holder: null,
+    unheld: "no-lease",
   };
-  expect(parse(worldSnapshotSchema, valid)).toHaveProperty("observed");
+  const observe = (devices: unknown, leaseClass = "emulators") =>
+    parse(worldSnapshotSchema, { ...base, observed: [{ class: leaseClass, devices }] });
+  const at = "observed[0].devices";
+
+  observe(null);
+  observe([]);
+  observe([device, { ...device, serial: null, started_at: null, holder, unheld: null }]);
 
   expect(() => parse(worldSnapshotSchema, { ...base, observed: undefined })).toThrow("observed: ");
-  expect(() =>
-    parse(worldSnapshotSchema, {
-      ...base,
-      observed: [{ class: "heavy-tmp-db", names: [] }],
-    }),
-  ).toThrow("observed[0].class: ");
-  expect(() =>
-    parse(worldSnapshotSchema, {
-      ...base,
-      observed: [{ class: "emulators", names: ["x".repeat(101)] }],
-    }),
-  ).toThrow("observed[0].names[0]: ");
-  expect(() =>
-    parse(worldSnapshotSchema, {
-      ...base,
-      observed: [{ class: "emulators", names: Array.from({ length: 21 }, (_, i) => `p${i}`) }],
-    }),
-  ).toThrow("observed[0].names: ");
+  expect(() => observe([], "heavy-tmp-db")).toThrow("observed[0].class: ");
+  expect(() => observe(undefined)).toThrow(`${at}: `);
+  expect(() => observe(Array.from({ length: 21 }, () => device))).toThrow(`${at}: `);
+  for (const [change, field] of [
+    [{ name: "x".repeat(101) }, "name"],
+    [{ name: "" }, "name"],
+    [{ serial: "5554" }, "serial"],
+    [{ started_at: "yesterday" }, "started_at"],
+    [{ holder: { ...holder, source: "adb" } }, "holder.source"],
+    [{ unheld: "lost" }, "unheld"],
+    // There is a reason exactly when there is no holder.
+    [{ unheld: null }, "unheld"],
+    [{ holder }, "unheld"],
+  ] as const) {
+    expect(() => observe([{ ...device, ...change }])).toThrow(`${at}[0].${field}: `);
+  }
 });
 
 test("worldSnapshotSchema validates gpus, nullability, enums, and non-negative bytes", async () => {
@@ -270,6 +313,7 @@ test("worldSnapshotSchema validates gpus, nullability, enums, and non-negative b
         name: "example-render",
         bytes: 512,
         reserved_bytes: 0,
+        activity: "active",
         uses: [{ owner: "child:43", epic_id: "example-app-42", changed: "shrunk" }],
         change: {
           owner: "coordinator",
@@ -284,6 +328,15 @@ test("worldSnapshotSchema validates gpus, nullability, enums, and non-negative b
   parse(worldSnapshotSchema, { ...base, gpus: [sampleGpu] });
 
   const [workload] = sampleGpu.workloads;
+  for (const activity of ["idle", null]) {
+    parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, workloads: [{ ...workload, activity }] }] });
+  }
+  for (const activity of ["busy", undefined]) {
+    const workloads = [{ ...workload, activity }];
+    expect(() => parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, workloads }] })).toThrow(
+      "gpus[0].workloads[0].activity: ",
+    );
+  }
   for (const note of ["", " \n"]) {
     const workloads = [{ ...workload, change: { ...workload?.change, note } }];
     expect(() => parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, workloads }] })).toThrow(

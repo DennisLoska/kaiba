@@ -4,6 +4,7 @@ import {
   ASSET_NAME_PATTERN,
   CI_STATES,
   EDGE_KINDS,
+  EMULATOR_SERIAL_PATTERN,
   EPIC_ID_PATTERN,
   EPIC_STATUSES,
   EVENT_KINDS,
@@ -425,6 +426,8 @@ const shortText = check<string>(
   "a string of 1 to 100 characters",
   (value) => typeof value === "string" && value.length >= 1 && [...value].length <= 100,
 );
+const emulatorSerial = matching("a serial like emulator-5554", EMULATOR_SERIAL_PATTERN);
+const leaseSource = oneOf(["agent-world", "emu-pool"]);
 const baseLeaseFields = {
   class: oneOf(LEASE_CLASSES),
   /** `<owner>/<repo>` for the two repo classes, otherwise null. */
@@ -454,6 +457,10 @@ const leaseFields = object({
   acquired_at: time,
   renewed_at: time,
   expires_at: time,
+  /** Only for `emulators`. Files of older versions have neither this nor the next one. */
+  device: optional(nullable(emulatorSerial)),
+  /** Only for `heavy-tmp-db`. */
+  need_bytes: optional(nullable(positive)),
 });
 /** `lease.json` in a directory below `agent-world/leases/`. */
 export type LeaseFile = Infer<typeof leaseFields>;
@@ -510,7 +517,11 @@ const worldLeaseFields = object({
   acquired_at: time,
   expires_at: time,
   stale: boolean,
-  source: oneOf(["agent-world", "emu-pool"]),
+  source: leaseSource,
+  /** The emulator that the lease is for, or null when it does not say. */
+  device: nullable(emulatorSerial),
+  /** The size of a temp database, and null for every other class. */
+  need_bytes: nullable(positive),
 });
 
 export type WorldUsageWindow = Infer<typeof worldUsageWindow>;
@@ -539,10 +550,30 @@ const worldAgents = object({
   running: nullable(count),
 });
 
+export type WorldObservedDevice = Infer<typeof observedDeviceFields>;
+const observedDeviceFields = object({
+  /** The AVD. */
+  name: shortText,
+  serial: nullable(emulatorSerial),
+  started_at: nullable(time),
+  holder: nullable(object({ owner: shortText, epic_id: nullable(slug), source: leaseSource })),
+  /** Why nobody holds it: null exactly when there is a holder. */
+  unheld: nullable(oneOf(["no-lease", "expired", "holder-gone", "unclear"])),
+});
+const observedDevice: Schema<WorldObservedDevice> = (value, path) => {
+  observedDeviceFields(value, path);
+  const { holder, unheld } = value as WorldObservedDevice;
+  if ((holder === null) === (unheld === null)) {
+    const expected = holder === null ? "a reason without a holder" : "null with a holder";
+    throw new SchemaError(`${at(path, "unheld")}: expected ${expected}`);
+  }
+};
+
 export type WorldObserved = Infer<typeof worldObserved>;
 const worldObserved = object({
   class: oneOf(OBSERVED_CLASSES),
-  names: nullable(array(shortText, 20)),
+  /** `null` when the processes cannot be read, and empty when none runs. */
+  devices: nullable(array(observedDevice, 20)),
 });
 
 export type WorldGpuWorkload = Infer<typeof worldGpuWorkload>;
@@ -551,6 +582,8 @@ const worldGpuWorkload = object({
   /** `null` when not measured, and 0 when not loaded. */
   bytes: nullable(count),
   reserved_bytes: count,
+  /** Whether it used the card in the last 60 seconds, or null when that is unknown. */
+  activity: nullable(oneOf(["active", "idle"])),
   uses: array(object({ ...gpuHolderFields, changed: nullable(oneOf(["gone", "shrunk"])) })),
   change: nullable(object(gpuChangeFields)),
 });
@@ -576,7 +609,16 @@ export const worldSnapshotSchema = object({
   capacity: array(object({ class: string, used: count, total: count })),
   /** `null` when this host cannot be read, and empty without a card. */
   gpus: nullable(array(worldGpu)),
-  tmp: nullable(object({ total_bytes: count, used_bytes: count, used_percent: number })),
+  tmp: nullable(
+    object({
+      total_bytes: count,
+      used_bytes: count,
+      used_percent: number,
+      /** Up to here, leases for temp databases are given. */
+      limit_bytes: count,
+      reserved_bytes: count,
+    }),
+  ),
   postgres: oneOf(["accepting", "rejecting", "no-response", "unknown"]),
   quota: array(worldQuota),
   observed: array(worldObserved),

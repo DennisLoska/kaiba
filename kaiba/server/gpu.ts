@@ -10,6 +10,7 @@ import type {
 import { gpuClaimSchema, parse } from "../src/shared/schemas.ts";
 import { listDir, regularFileStat } from "./fs-util.ts";
 import {
+  type ClientWork,
   type GpuMeasurement,
   type GpuOptions,
   type MeasuredCard,
@@ -21,6 +22,10 @@ export { type GpuOptions, measureGpus, workloadName } from "./gpu-measure.ts";
 const MEASUREMENT_TTL_MS = 5_000;
 /** From this age on, a measurement is not shown as the current one any more. */
 const MEASUREMENT_MAX_AGE_MS = 30_000;
+/** So long, a workload counts as active after it worked, and two measurements belong together. */
+const ACTIVITY_WINDOW_MS = 60_000;
+/** The desktop itself keeps a card busy for about 1% of the time. */
+const MIN_BUSY_SHARE = 0.1;
 /** Smaller workloads are not worth a row, and smaller movements are not worth a message. */
 const STEP_BYTES = 256 * 1024 ** 2;
 
@@ -28,11 +33,11 @@ export const gpuSteps = (bytes: number): number => Math.floor(bytes / STEP_BYTES
 
 /** The cards of this host, what holds their memory, and who has a claim on it. */
 export async function readGpus(options: GpuOptions): Promise<WorldGpu[] | null> {
-  const [measurement, claims] = await Promise.all([
-    latestMeasurement(options),
+  const [reading, claims] = await Promise.all([
+    latestReading(options),
     readGpuClaims(options.gpuDir),
   ]);
-  return gpuView(measurement, claims, new Date((options.now ?? Date.now)()).toISOString());
+  return gpuView(reading, claims, new Date((options.now ?? Date.now)()).toISOString());
 }
 
 /** Every valid claim, also those that are over. */
@@ -54,7 +59,7 @@ export async function readGpuClaims(gpuDir: string): Promise<GpuClaim[]> {
 }
 
 export function gpuView(
-  measurement: GpuMeasurement,
+  { measurement, activity }: GpuReading,
   claims: readonly GpuClaim[],
   nowIso: string,
 ): WorldGpu[] | null {
@@ -72,7 +77,7 @@ export function gpuView(
   return cards
     .map((card) => ({
       optional: card.optional,
-      gpu: cardView(card, live.get(card.id) ?? [], measurement.at),
+      gpu: cardView(card, live.get(card.id) ?? [], measurement.at, activity),
     }))
     .filter(({ optional, gpu }) => !optional || gpu.workloads.length > 0)
     .map(({ gpu }) => gpu)
@@ -87,16 +92,27 @@ const unlistedCard = (id: string): MeasuredCard => ({
   measured: false,
   optional: true,
   workloads: new Map(),
+  work: { kind: "now", busy: new Map() },
 });
 
-function cardView(card: MeasuredCard, claims: readonly GpuClaim[], measuredAt: number): WorldGpu {
+function cardView(
+  card: MeasuredCard,
+  claims: readonly GpuClaim[],
+  measuredAt: number,
+  activity: GpuActivity,
+): WorldGpu {
   const byTarget = Map.groupBy(claims, (claim) => claim.target);
   const names = new Set(byTarget.keys());
   if (card.measured) {
     for (const [name, bytes] of card.workloads) if (bytes >= STEP_BYTES) names.add(name);
   }
   const workloads = [...names]
-    .map((name) => workloadView(card, name, byTarget.get(name) ?? [], measuredAt))
+    .map((name) => {
+      const workload = workloadView(card, name, byTarget.get(name) ?? [], measuredAt);
+      // What is not loaded cannot work, and without a size nobody knows whether it is.
+      const state = workload.bytes ? activity.get(activityKey(card.id, name))?.state : null;
+      return { ...workload, activity: state ?? null };
+    })
     .sort(
       (a, b) => gpuSteps(b.bytes ?? 0) - gpuSteps(a.bytes ?? 0) || compareText(a.name, b.name),
     );
@@ -116,7 +132,7 @@ function workloadView(
   name: string,
   claims: readonly GpuClaim[],
   measuredAt: number,
-): WorldGpuWorkload {
+): Omit<WorldGpuWorkload, "activity"> {
   const bytes = card.measured ? (card.workloads.get(name) ?? 0) : null;
   const uses = claims.filter((claim): claim is GpuUseClaim => claim.type === "use");
   const changes = claims.filter((claim): claim is GpuChangeClaim => claim.type === "change");
@@ -158,10 +174,83 @@ function workloadView(
 /** The same order on every machine, and in epic-gate. */
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+interface WorkloadActivity {
+  readonly state: WorldGpuWorkload["activity"];
+  /** When a measurement last found it at work, on the steady clock. */
+  readonly busyAt: number | null;
+}
+export type GpuActivity = ReadonlyMap<string, WorkloadActivity>;
+export interface GpuReading {
+  readonly measurement: GpuMeasurement;
+  readonly activity: GpuActivity;
+}
+
+const activityKey = (card: string, workload: string) => `${card} ${workload}`;
+
+/**
+ * What each workload did in the last 60 seconds. Work that was seen counts for that long, so a pause
+ * between two batches does not flicker. What could not be seen is unknown, and never idle.
+ */
+export function nextActivity(last: GpuReading | null, current: GpuMeasurement): GpuActivity {
+  const elapsed = last ? current.steadyAt - last.measurement.steadyAt : Number.NaN;
+  const before = elapsed > 0 && elapsed <= ACTIVITY_WINDOW_MS ? last : null;
+  // Also of a workload that this measurement does not list, because the next one may list it again.
+  const activity = new Map<string, WorkloadActivity>();
+  for (const [key, { busyAt }] of last?.activity ?? []) {
+    const age = busyAt === null ? Number.NaN : current.steadyAt - busyAt;
+    if (age >= 0 && age <= ACTIVITY_WINDOW_MS) activity.set(key, { state: "active", busyAt });
+  }
+  for (const card of current.cards) {
+    const earlier = before?.measurement.cards.find(({ id }) => id === card.id);
+    const work =
+      card.work.kind === "now"
+        ? card.work.busy
+        : earlier?.measured && earlier.work.kind === "counters"
+          ? busyByCounters(card.work.clients, earlier.work.clients, before?.measurement.unread, elapsed)
+          : new Map<string, boolean | null>();
+
+    for (const name of card.workloads.keys()) {
+      const key = activityKey(card.id, name);
+      const busy = work.get(name) ?? null;
+      if (busy) activity.set(key, { state: "active", busyAt: current.steadyAt });
+      else if (!activity.has(key)) {
+        activity.set(key, { state: busy === false ? "idle" : null, busyAt: null });
+      }
+    }
+  }
+  return activity;
+}
+
+/** Which workloads worked for a tenth of the time between two measurements, by what their clients count. */
+function busyByCounters(
+  clients: ReadonlyMap<string, ClientWork>,
+  earlier: ReadonlyMap<string, ClientWork>,
+  unreadBefore: ReadonlySet<number> | undefined,
+  elapsedMs: number,
+): Map<string, boolean | null> {
+  const workedNs = new Map<string, number>();
+  const unsure = new Set<string>();
+  for (const [id, { workload, pid, engineNs, hidesWork }] of clients) {
+    const before = earlier.get(id);
+    // A client that was only unreadable before is not new, and what it did may be long ago.
+    const from = before ? before.engineNs : unreadBefore?.has(pid) ? null : 0;
+    const grown = engineNs === null || from === null ? null : engineNs - from;
+    if (hidesWork || grown === null || grown < 0) unsure.add(workload);
+    workedNs.set(workload, (workedNs.get(workload) ?? 0) + Math.max(0, grown ?? 0));
+  }
+  // What a client did just before it was closed is lost.
+  for (const [id, { workload }] of earlier) if (!clients.has(id)) unsure.add(workload);
+
+  const enough = elapsedMs * 1e6 * MIN_BUSY_SHARE;
+  return new Map(
+    [...workedNs].map(([name, ns]) => [name, ns >= enough ? true : unsure.has(name) ? null : false]),
+  );
+}
+
 interface Meter {
   readonly options: GpuOptions;
-  last: GpuMeasurement | null;
-  running: Promise<GpuMeasurement> | null;
+  last: GpuReading | null;
+  running: Promise<GpuReading> | null;
 }
 
 let meter: Meter | null = null;
@@ -177,20 +266,21 @@ const sameHost = (a: GpuOptions, b: GpuOptions) =>
  * Measures at most every 5 seconds, and once at a time. While it measures, callers get the last result
  * if that is younger than 30 seconds. Otherwise they wait, as after a time in which nobody asked.
  */
-async function latestMeasurement(options: GpuOptions): Promise<GpuMeasurement> {
+async function latestReading(options: GpuOptions): Promise<GpuReading> {
   if (!meter || !sameHost(meter.options, options)) meter = { options, last: null, running: null };
   const current = meter;
   const { last } = current;
 
-  const age = last ? (options.now ?? Date.now)() - last.at : Number.POSITIVE_INFINITY;
+  const age = last ? (options.now ?? Date.now)() - last.measurement.at : Number.POSITIVE_INFINITY;
   // Below 0, the clock was set back, and nobody knows how old it is.
   const isYoungerThan = (ms: number) => age >= 0 && age < ms;
   if (last && isYoungerThan(MEASUREMENT_TTL_MS)) return last;
 
   current.running ??= measureGpus(options)
     .then((measurement) => {
-      current.last = measurement;
-      return measurement;
+      const reading = { measurement, activity: nextActivity(current.last, measurement) };
+      current.last = reading;
+      return reading;
     })
     .finally(() => {
       current.running = null;
