@@ -63,7 +63,7 @@ The worst reading decides the tier.
 | **Red** | `< 10 GiB`, or swap growing fast | `> 1.0 * nproc` | `>= 80%` | Pause launches, let heavy tasks finish, look for leaked browsers, build daemons and stale temp directories |
 
 - **Postgres (`pg_isready`):** `accepting` is healthy. `rejecting` or `no response` holds only work that needs the database, and is reported. Not installed or not probed is `unknown`: say so, and never count it as healthy or as down.
-- **GPU:** when GPU workloads share the host, check their memory too and never starve an active one.
+- **GPU:** when GPU workloads share the host, check `epic-gate gpu status` and follow the GPU memory claim rules in `verify`.
 - **Unavailable readings are unknown, never zero.**
 - **Disk pressure:** remove only what this run created. In an epic use `epic-gate tmp cleanup`, which refuses directories that are foreign or in use.
 
@@ -73,7 +73,7 @@ Before starting work on a scarce resource, take its lease, and release it right 
 
 `epic-gate lease acquire <class> [--scope <owner>/<repo>] --owner <owner> [--epic <epic-id>]`
 
-- Classes and capacity: `emulators` 3, `heavy-tmp-db` 2, `gpu-lmstudio` 1, `gpu-nvidia` 1, `repo-release` 1 per repo, `repo-migration` 1 per repo.
+- Classes and capacity: `emulators` 3, `heavy-tmp-db` 2, `repo-release` 1 per repo, `repo-migration` 1 per repo.
 - Without an epic, the owner must be unique on the host, such as the thread ID.
 - Exit 3 means wait for the next tick. Reap expired leases with `epic-gate lease reap`; never delete a lease by hand.
 - Without `epic-gate`, count the running heavy tasks and use the local merge lock of the reference.

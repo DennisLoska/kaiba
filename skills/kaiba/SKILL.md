@@ -171,11 +171,11 @@ Then pass the approval gate of Coordinator Contract Step 2.
 Each child, in its own worktree:
 
 1. Opens its workspace with `epic-gate tmp init` and exports the printed path as `TMPDIR`. A refusal stops it.
-2. Takes a lease before using a shared resource, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `gpu-lmstudio`, `gpu-nvidia`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`. Acquiring again as the same holder renews the lease, which expires after 30 minutes by default.
+2. Takes a lease before using a shared emulator or database, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`. Acquiring again as the same holder renews the lease, which expires after 30 minutes by default. For shared GPU workloads, follow the GPU memory claim rules in `verify` and release claims right after.
 3. Verifies, commits, and opens the PR with a `## Verification evidence` section and a `## Backlog` section. Emits `pr.opened` with the complete `pr` object, then gets CI green. Council comes after CI, because a CI fix moves HEAD and voids a review.
 4. Runs `epic-gate pre-council` on the exact pushed SHA before any reviewer is dispatched.
 5. Emits `council.started` with `"verdict":null`, which clears the verdict of an earlier round, then `council.finished` with verdict and seats. Without that null, an old PASS would stand next to the new SHA.
-6. Stops its processes, releases its leases, and writes its handoff with `epic-gate handoff write`.
+6. Stops its processes, releases its leases and GPU claims, and writes its handoff with `epic-gate handoff write`.
 7. Only then runs `epic-gate tmp cleanup` for its issue, because the handoff input may live there, and emits `child.finished`.
 
 **A moved HEAD voids the evidence.** For any push after the PR is open, including a rebase, the child repeats the whole sequence in this order: `tmp init` if the workspace is gone, verify, push, emit the new `pr.head_sha` in a `child.checkpoint`, CI green, `pre-council`, a fresh council round, a new handoff, `tmp cleanup`.

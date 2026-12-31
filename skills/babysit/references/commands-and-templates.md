@@ -34,7 +34,13 @@ Leases held on this host, when `epic-gate` is installed:
 epic-gate lease list
 ```
 
-Optional GPU check on a host with an NVIDIA GPU that other workloads share:
+Optional GPU check when GPU workloads share the host:
+
+```bash
+epic-gate gpu status
+```
+
+Fallback without `epic-gate`, when the host provides it:
 
 ```bash
 nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu --format=csv,noheader

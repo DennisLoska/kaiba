@@ -48,7 +48,8 @@ Skip any step = lying, not verifying
 ### Ownership & Scope Rules
 
 - Before launching or acquiring a runtime resource, establish ownership by the current session, worktree, or run and identify a scoped teardown or release mechanism.
-- Shared host GPU and emulator leases: before running work on the NVIDIA GPU (ComfyUI, Voicebox, training, CUDA renders), on the LM Studio GPU, or booting an Android emulator, acquire a lease via `epic-gate lease acquire gpu-nvidia|gpu-lmstudio|emulators --owner <thread id>` (resolve `epic-gate` as in `skills/babysit`: `command -v epic-gate`, then `../../bin/epic-gate` relative to the skill directory), renew while running, and release right after with `epic-gate lease release`; exit 3 means wait. Emulators already leased via a repo's own pool tool (`emu-pool`) need no second lease.
+- Shared emulator leases: before booting a shared emulator, run `epic-gate lease acquire emulators --owner <thread id>` (resolve `epic-gate` as in `skills/babysit`: `command -v epic-gate`, then `../../bin/epic-gate` relative to the skill directory), renew while running, and release right after with `epic-gate lease release emulators --owner <thread id>`; exit 3 means wait. An emulator already leased through a repo's own pool tool needs no second lease.
+- Shared GPU workloads: follow the GPU memory claims rules below before running, loading, unloading, reconfiguring or restarting a GPU workload.
 - Record sufficient identity to stop, release, and verify the resource (task handles, process identities, daemon instances, lease identifiers, device session identifiers, browser tab identifiers).
 - Persist `runtime_resource:` handle records outside the working tree under `$(git rev-parse --git-dir)/info/runtime-resources/` scoped per run as `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/<task-id>.log` (or a driver-supplied durable absolute path outside the working tree, which is **required** when dispatching isolated worktree children with `isolation: "worktree"` so handles stay in the driver's git dir; never inside the repository working tree and never committed or `git add -f`'d). Define `<run-id>` as the persisted `run_id:` from `oneshot-state.md` during a pipeline run, or a session-/worktree-scoped identifier (such as a session ID or timestamp-slug) during standalone `verify` runs. Include run/session/worktree identity, resource class, handle/identity, and the scoped teardown and status-check mechanism before/upon acquisition, record release/reconciliation status, remove reconciled per-run handle files on verified final cleanup while preserving any blocked or explicitly retained records, and on resume positively re-establish ownership and current identity before teardown (never trust a stale PID or release a reassigned resource).
 - Discover project-native lifecycle and teardown hooks from target-repository documentation, manifests, scripts, or build-tool configuration. Never assume a fixed OS, language, framework, or build tool.
@@ -57,14 +58,39 @@ Skip any step = lying, not verifying
 - If ownership cannot be positively established, do not terminate the resource; report the uncertainty as a cleanup blocker.
 - Prefer graceful shutdown/release. If graceful teardown fails, use only permitted, targeted escalation against a positively identified run-owned resource. A failing cleanup hook never authorizes broader termination, and a project-documented command never overrides the ownership boundary.
 
+### GPU memory claims
+
+A workload is a program that holds GPU memory. Claim a `use` to work with it or to load it. Claim a `change` to unload, reload or restart it, or to free its memory. Resolve `epic-gate` as above.
+
+- Claim before using or loading a workload, renew while working (at least every 5 minutes with the default 10-minute TTL), and release right after. Before a single step that takes longer than the TTL, renew with a longer `--ttl-min`.
+- When loading, pass `--need` with the size that the whole workload will have, including what it already holds. Then check `epic-gate gpu status` to confirm the workload appears under the name you claimed. If the name differs, release and claim the real one.
+- Take a `change` claim only when what you need does not fit (`no-room`), other settings are needed (`reconfigure`), or the server does not respond (`wedged`). Never as housekeeping.
+- Before a change, check the server's own activity (its status or queue), because people and apps take no claims.
+- Never work around a refusal. Ask again every few minutes, which keeps a pending request alive. If the workload has not drained after 15 minutes, message the holder's thread when the host can (`t3_thread_send` when the owner is a thread ID), else ask the user.
+- When a `use` renewal says a change is waiting (`data.change`), finish the current batch and release.
+- When a `use` renewal fails with `gone` or `shrunk`, stop, look at `epic-gate gpu status`, release, and claim again before going on. Nobody is blamed for it.
+- After a change, restore the previous model and settings, then release.
+- Claims coordinate agents that follow them. They are not a security boundary.
+
+```bash
+epic-gate gpu status
+epic-gate gpu use --pool <card> --target <workload> --owner <owner> --need <size>
+epic-gate gpu change --pool <card> --target <workload> --owner <owner> --reason no-room --note "<note>"
+epic-gate gpu release --pool <card> --target <workload> --owner <owner>
+```
+
+Omit `--need` when the workload is already loaded. `--need 0` frees the rest of a reservation once everything is loaded, and claims a server whose memory cannot be read. Add `--epic <epic-id>` inside an epic and `--ttl-min <minutes>` up to 60 (default 10). `--pool` takes a card ID or a unique part of its name; `--reason` is `no-room`, `reconfigure` or `wedged`.
+
+Exit codes: `0` granted or renewed (`gpu change` is `held`), `1` error that waiting will not fix (`gone` or `shrunk` on renewal, missing workload, `--need` larger than the card, or nothing to release: stop and fix or re-claim), `3` busy (another change, another loader, not enough free memory, or `gpu change` queued as `pending`: wait and ask again), `6` GPU or process memory cannot be measured (a new reservation cannot be checked).
+
 ### Four Leak Classes
 
 | Resource class | Binding behavior |
 | --- | --- |
 | **Background tasks & dev/test servers** | Stop run-owned background tasks, file watchers, and temporary dev/test servers via their recorded task handles or scoped process identities, then verify termination. |
 | **Build daemons** | Prefer non-daemon or one-shot build invocations in non-interactive runs when supported by the project's build tool. When a daemonized build ran for this session/worktree, execute its scoped project-native stop/shutdown command and verify shutdown. Never stop an unrelated or shared daemon serving another active run. |
-| **Virtual devices, device sessions & browser preview tabs** | Release run-owned virtual-device/emulator/simulator leases via repo-declared release/cleanup hooks when present. Close device sessions (such as `device_*` sessions) and browser preview tabs (such as `preview_*` tabs) opened by this run using their owning session/tab mechanism. Leave physical devices, unrelated sessions, and pre-existing tabs untouched. |
-| **Verification & one-line reporting** | Confirm via scoped status checks that no unretained run-owned background tasks, temporary servers, build daemons, virtual-device leases, device sessions, or preview tabs remain, and emit a one-line `Runtime cleanup:` report in the finish/stop summary. |
+| **Virtual devices, device sessions & browser preview tabs** | Release run-owned virtual-device/emulator/simulator leases via repo-declared release/cleanup hooks when present, and release run-owned GPU memory claims. Close device sessions (such as `device_*` sessions) and browser preview tabs (such as `preview_*` tabs) opened by this run using their owning session/tab mechanism. Leave physical devices, unrelated sessions, and pre-existing tabs untouched. |
+| **Verification & one-line reporting** | Confirm via scoped status checks that no unretained run-owned background tasks, temporary servers, build daemons, virtual-device leases, GPU claims, device sessions, or preview tabs remain, and emit a one-line `Runtime cleanup:` report in the finish/stop summary. |
 
 Explicit user retention: a device session or browser preview tab may remain open only when the user explicitly asked to keep it open, together with any run-owned backing resources required for that retained session or preview tab to function (such as its backing dev/test server or underlying virtual-device lease). Name every retained resource in the `Runtime cleanup:` line, leaving unrelated resources subject to cleanup; do not keep an underlying lease unless required for that explicitly retained session, nor keep any other backing resource not required for an explicitly retained session or preview tab.
 
