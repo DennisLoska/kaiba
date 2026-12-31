@@ -1,16 +1,8 @@
 import { createMemo, Show } from "solid-js";
-import type { EdgeKind, NodeStatus } from "../../shared/contracts.ts";
+import type { EdgeKind } from "../../shared/contracts.ts";
 import type { Point, Size } from "./camera.ts";
+import type { EdgeTone } from "./edge-tone.ts";
 import { type EdgeCurve, edgeCurve, type Orientation } from "./layout.ts";
-
-export type EdgeTone = "idle" | "done" | "active" | "stuck";
-
-/** What an edge says follows from the node that waits at its end. */
-export function edgeTone(from: NodeStatus, to: NodeStatus): EdgeTone {
-  if (to === "running") return "active";
-  if (to === "blocked" || to === "failed" || from === "failed") return "stuck";
-  return ["passed", "merged", "waiting"].includes(to) ? "done" : "idle";
-}
 
 export function EdgeLine(props: {
   id: string;
