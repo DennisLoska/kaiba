@@ -1300,4 +1300,96 @@ PATH="$FAKE_GH_R2:$PATH" "$GATE" import-github --repo example/corrupt --issue 1 
 rm -f "$XDG_STATE_HOME/agent-world/registry/example-corrupt-1.json"
 pass "14: Council R2 regression checks (mixed checklists, --no-renames, Test plan, 1e999, mergeable, 410/422)"
 
+# ---------------------------------------------------------------------------
+# 15. Refactor council R1 regression checks (JSON boundary, pinned tmp root, Python 3.8 floor)
+# ---------------------------------------------------------------------------
+# 15a. A message that strict UTF-8 stdout cannot encode still yields exactly one JSON object
+python3 - "$GATE" "$TMPROOT/r1-state" <<'PY' || fail "15a: unencodable error message keeps the JSON boundary"
+import json, os, subprocess, sys
+gate, state = sys.argv[1:3]
+env = dict(os.environ, XDG_STATE_HOME=state, PYTHONIOENCODING="utf-8:strict")
+problems = []
+for argv in (
+    [b"lease", b"release", b"gpu-lmstudio", b"--owner", b"\xff"],
+    [b"pre-council", b"--repo-dir", b"\xff", b"--head", b"1" * 40],
+):
+    res = subprocess.run([os.fsencode(gate)] + argv, capture_output=True, env=env)
+    label = argv[0].decode()
+    try:
+        obj = json.loads(res.stdout)
+    except ValueError:
+        problems.append(f"{label}: rc={res.returncode} stdout={res.stdout!r}")
+        continue
+    if res.returncode != 1 or obj["ok"] is not False or "codec can't encode" not in obj["errors"][0]:
+        problems.append(f"{label}: rc={res.returncode} {obj}")
+assert not problems, problems
+PY
+
+# 15b. tmp cleanup pins the real tmp root once: swapping the root mid-run must not redirect deletion
+python3 - "$GATE" "$TMPROOT/r1-swap" <<'PY' || fail "15b: tmp cleanup compares every issue with the pinned tmp root"
+import contextlib, importlib.machinery, importlib.util, io, json, os, sys
+gate_path, base = sys.argv[1:3]
+loader = importlib.machinery.SourceFileLoader("epic_gate", gate_path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("epic_gate", loader))
+loader.exec_module(mod)
+
+os.environ["XDG_STATE_HOME"] = base
+troot = os.path.join(base, "agent-world", "tmp")
+lookalike = os.path.join(base, "lookalike")
+for root in (troot, lookalike):
+    for issue in ("1", "2"):
+        issue_dir = os.path.join(root, "e1", issue)
+        os.makedirs(issue_dir)
+        with open(os.path.join(issue_dir, ".owner.json"), "w") as fh:
+            json.dump({"v": 1, "epic_id": "e1", "issue": issue}, fh)
+        with open(os.path.join(issue_dir, "data.txt"), "w") as fh:
+            fh.write("precious\n")
+
+remove_tree = mod.remove_tree_no_follow
+
+def remove_then_swap(path):
+    remove_tree(path)
+    if not os.path.islink(troot):
+        os.rename(troot, troot + ".moved")
+        os.symlink(lookalike, troot)
+
+mod.remove_tree_no_follow = remove_then_swap
+out = io.StringIO()
+code = None
+try:
+    with contextlib.redirect_stdout(out):
+        mod.main(["tmp", "cleanup", "--epic", "e1"])
+except SystemExit as exc:
+    code = exc.code
+data = json.loads(out.getvalue())["data"]
+assert os.path.isfile(os.path.join(lookalike, "e1", "2", "data.txt")), ("look-alike deleted", data)
+assert data["removed"] == [os.path.join(troot, "e1", "1")], data
+assert [k["reason"] for k in data["kept"]] == ["realpath escapes tmp root"], data
+assert code == 1, code
+PY
+
+# 15c. Python 3.8 floor: no runtime builtin generics (annotations are lazy) and no 3.9 str methods
+python3 - "$GATE" <<'PY' || fail "15c: no Python 3.9+ runtime constructs"
+import ast, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    tree = ast.parse(fh.read(), feature_version=(3, 8))
+lazy = set()
+for node in ast.walk(tree):
+    for field in ("annotation", "returns"):
+        annotation = getattr(node, field, None)
+        if annotation is not None:
+            lazy.update(id(sub) for sub in ast.walk(annotation))
+builtin_containers = {"tuple", "list", "dict", "set", "frozenset", "type"}
+bad = []
+for node in ast.walk(tree):
+    if id(node) in lazy:
+        continue
+    if isinstance(node, ast.Subscript) and getattr(node.value, "id", None) in builtin_containers:
+        bad.append((node.lineno, f"{node.value.id}[...]"))
+    if isinstance(node, ast.Attribute) and node.attr in ("removeprefix", "removesuffix"):
+        bad.append((node.lineno, node.attr))
+assert not bad, bad
+PY
+pass "15: Refactor R1 regression checks (JSON boundary, pinned tmp root, Python 3.8 floor)"
+
 printf 'all epic-gate tests passed (%d passed, 0 failed)\n' "$passed"
