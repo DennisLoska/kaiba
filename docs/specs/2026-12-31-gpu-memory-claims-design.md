@@ -88,7 +88,7 @@ One file per claim in `agent-world/gpu/`, written atomically under the host-wide
 
 - The holder is `owner` and `epic_id` together, as for leases.
 - A claim is over from `expires_at` on. Every `gpu use`, `gpu change` and `gpu release` removes expired claims, and so does `lease reap`. Readers ignore them.
-- A program can have memory on several cards. A workload counts as **one program** on two cards when a process is on both, or when neither card shows a process of that name. A change claim on one of them then waits for the use claims of other holders on the other and lets no new one in there, and a change claim that is held stays held when it is renewed. Memory, reservations and releases stay per card.
+- A program can have memory on several cards. A workload counts as **one program** on two cards when a process is on both, when neither card shows a process of that name, or when the processes of one of them are unknown (`measured: false`, or the card is missing). A change claim on one of them then waits for the use claims of other holders on the other and lets no new one in there, and a change claim that is held stays held when it is renewed. Memory, reservations and releases stay per card.
 - The TTL is 10 minutes by default and 60 at most.
 - `need_bytes` is the size that the whole workload will have when loaded. What is **reserved** for a workload is its largest `need_bytes` of any live use claim minus its measured bytes, or 0. The sum over a card is its `reserved_bytes`.
 - `measured_bytes` is the largest measurement of the workload when the claim was made or renewed, or null while there was none.

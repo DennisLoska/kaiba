@@ -2083,6 +2083,47 @@ use("example-render", "a")
 os.environ["AGENT_WORLD_NVIDIA_SMI"] = "/bin/false"
 assert owners(change("example-render", "b", pool=E, code=3)) == ["a"]
 
+
+
+def nvidia_and_drm(name):
+    """One process on both cards, and only that on the DRM card I can be measured."""
+    two_cards(name, (D, 4301))
+    os.environ["AGENT_WORLD_NVIDIA_SMI"] = "/bin/false"
+    assert (card(D)["measured"], card(I)["measured"]) == (False, True)
+
+
+nvidia_and_drm("cards-unknown-change")
+use("example-browser", "a", pool=I)
+assert owners(change("example-browser", "b", pool=D, code=3)) == ["a"]
+
+nvidia_and_drm("cards-unknown-use")
+use("example-browser", "a", pool=D)
+assert owners(change("example-browser", "b", pool=I, code=3)) == ["a"]
+
+nvidia_and_drm("cards-unknown-held")
+change("example-browser", "b", pool=D)
+assert use("example-browser", "a", pool=I, code=3)["change"]["owner"] == "b"
+
+nvidia_and_drm("cards-known-held")
+change("example-browser", "b", pool=I)
+assert use("example-browser", "a", pool=D, code=3)["change"]["owner"] == "b"
+
+two_cards("cards-missing", (D, 4301))
+use("example-browser", "a", pool=D)
+(host / "gpus.csv").write_text("")
+shutil.rmtree(host / "drm/card0")
+assert owners(change("example-browser", "b", pool=I, code=3)) == ["a"]
+
+nvidia_and_drm("cards-unknown-free")
+use("example-render", "a", pool=D)
+assert change("example-browser", "b", pool=I)["claim"]["state"] == "held", "that is another program"
+use("example-browser", "b", pool=D)
+assert change("example-browser", "b", pool=D)["claim"]["state"] == "held", "both claims are its own"
+
+two_cards("cards-one-side")
+use("example-browser", "a", "--need", "1GiB")
+assert change("example-browser", "b", pool=I)["claim"]["state"] == "held", "a is loading another one"
+
 two_cards("cards-separate", (D, 4101), (E, 4105))
 use("example-render", "a")
 assert change("example-render", "b", pool=E)["claim"]["state"] == "held"

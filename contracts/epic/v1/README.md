@@ -305,8 +305,9 @@ Each claim is one file in `gpu/`. Only `epic-gate` writes there, atomically and 
   and `gpu release` removes expired claims, and so does `lease reap`, which also removes files without a
   valid claim once their mtime is 60 seconds old.
 - A program can have memory on several cards. A workload counts as **one program** on two cards when a
-  process is on both, or when neither card shows a process of that name. A change claim on one of them
-  then waits for the use claims on the other and lets no new one in there. Memory stays per card.
+  process is on both, when neither card shows a process of that name, or when the processes of one of
+  them are unknown. A change claim on one of them then waits for the use claims on the other and lets no
+  new one in there. Memory stays per card.
 - `need_bytes` is the size that the whole workload has when it is loaded, or null. What is **reserved**
   for a workload is the largest `need_bytes` of its live use claims minus its measured memory (nothing
   when that is unknown), and never below 0. Its users load it once, so it counts once.

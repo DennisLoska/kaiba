@@ -3102,11 +3102,15 @@ def resolve_pool(
 def is_one_program(target: str, pool: str, other: str, cards: list[dict[str, Any]]) -> bool:
     """Whether a workload counts as the same program on two cards, so that a restart hits both.
 
-    A shared process proves it. When neither card shows a process, the program is restarting or
-    cannot be measured, and nobody can tell that there are two of them.
+    A shared process proves it. When the processes of a card are unknown, or neither card has one
+    because the program is restarting, nobody can tell that there are two programs.
     """
-    pids = {c["id"]: set(c["workloads"].get(target, {"pids": []})["pids"]) for c in cards}
-    here, there = pids.get(pool, set()), pids.get(other, set())
+    pids = {
+        c["id"]: set(c["workloads"].get(target, {"pids": []})["pids"]) for c in cards if c["measured"]
+    }
+    here, there = pids.get(pool), pids.get(other)
+    if here is None or there is None:
+        return True
     return bool(here & there) or not (here or there)
 
 
