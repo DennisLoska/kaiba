@@ -264,6 +264,10 @@ def t_gpu_claims():
     """verify has the GPU claim rules and says that claims are not a security boundary"""
     has(verify, r"epic-gate gpu use", r"epic-gate gpu change", r"epic-gate gpu release",
         r"claims[^\n]*not a security boundary")
+    has(verify, r"`--owner` is your thread ID[^\n]*unique on the host", r"`gpu use` does not extend it",
+        r"right before every unload, reload, restart or restore", r"Never hold a change[^\n]*while you wait",
+        r"on several cards, claim it on each")
+    require("--owner <owner>" not in section(verify, "### GPU memory claims"), "GPU templates name the thread ID")
 
 
 def t_child_order():

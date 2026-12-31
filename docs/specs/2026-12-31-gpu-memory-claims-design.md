@@ -88,6 +88,7 @@ One file per claim in `agent-world/gpu/`, written atomically under the host-wide
 
 - The holder is `owner` and `epic_id` together, as for leases.
 - A claim is over from `expires_at` on. Every `gpu use`, `gpu change` and `gpu release` removes expired claims, and so does `lease reap`. Readers ignore them.
+- A program can have memory on several cards. A workload counts as **one program** on two cards when a process is on both, or when neither card shows a process of that name. A change claim on one of them then waits for the use claims of other holders on the other and lets no new one in there, and a change claim that is held stays held when it is renewed. Memory, reservations and releases stay per card.
 - The TTL is 10 minutes by default and 60 at most.
 - `need_bytes` is the size that the whole workload will have when loaded. What is **reserved** for a workload is its largest `need_bytes` of any live use claim minus its measured bytes, or 0. The sum over a card is its `reserved_bytes`.
 - `measured_bytes` is the largest measurement of the workload when the claim was made or renewed, or null while there was none.
@@ -183,7 +184,11 @@ interface WorldGpu {
 - Never work around a refusal. Ask again every few minutes, which keeps the request alive. If it has not drained after 15 minutes, message the holder's thread when the host can (`t3_thread_send` when the owner is a thread ID), else ask the user.
 - When a renewal says a change is waiting, finish the current batch and release.
 - When a renewal fails with `gone` or `shrunk`, stop, look at `gpu status`, release, and claim again before going on. Nobody is blamed for it.
-- After a change, restore the previous model and settings, then release.
+- `--owner` is the thread ID, or another name that is unique on the host. A shared name makes two agents one holder.
+- A held change expires too, and `gpu use` does not extend it. Renew it with `gpu change`, also right before every unload, reload, restart or restore, and go on only with exit 0.
+- A workload that is listed on several cards is claimed on each of them.
+- For `no-room`, claim the needed workload once the memory is free, then release the change. Never hold a change while waiting for a claim on another workload, because two agents could wait for each other.
+- When done, restore the previous model and settings under a change claim. If others use them by then, leave everything and report it.
 - Claims bind agents that follow them. They are not a security boundary.
 
 `skills/babysit`, `skills/kaiba` with its templates, the contract and `README.md` match this. Emulators stay leases with capacity 3. An emulator from a repo's own pool tool needs no second lease.

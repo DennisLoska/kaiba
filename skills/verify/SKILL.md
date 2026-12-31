@@ -62,21 +62,25 @@ Skip any step = lying, not verifying
 
 A workload is a program that holds GPU memory. Claim a `use` to work with it or to load it. Claim a `change` to unload, reload or restart it, or to free its memory. Resolve `epic-gate` as above.
 
+- `--owner` is your thread ID, or another name that is unique on the host. The same owner and epic count as one holder, so with a shared name another agent can change what you are using and release your claims.
 - Claim before using or loading a workload, renew while working (at least every 5 minutes with the default 10-minute TTL), and release right after. Before a single step that takes longer than the TTL, renew with a longer `--ttl-min`.
+- When `gpu status` lists the workload on several cards, claim it on each of them. The gate connects the cards only when one process is on both.
 - When loading, pass `--need` with the size that the whole workload will have, including what it already holds. Then check `epic-gate gpu status` to confirm the workload appears under the name you claimed. If the name differs, release and claim the real one.
 - Take a `change` claim only when what you need does not fit (`no-room`), other settings are needed (`reconfigure`), or the server does not respond (`wedged`). Never as housekeeping.
 - Before a change, check the server's own activity (its status or queue), because people and apps take no claims.
 - Never work around a refusal. Ask again every few minutes, which keeps a pending request alive. If the workload has not drained after 15 minutes, message the holder's thread when the host can (`t3_thread_send` when the owner is a thread ID), else ask the user.
 - When a `use` renewal says a change is waiting (`data.change`), finish the current batch and release.
 - When a `use` renewal fails with `gone` or `shrunk`, stop, look at `epic-gate gpu status`, release, and claim again before going on. Nobody is blamed for it.
-- After a change, restore the previous model and settings, then release.
+- A held change expires like every claim, and `gpu use` does not extend it. Renew it by running the same `gpu change` again. Also do that right before every unload, reload, restart or restore, and go on only when it exits with 0.
+- For `no-room`, claim the workload you need with `--need` as soon as the memory is free, then release the change. Never hold a change on one workload while you wait for a claim on another: release it first.
+- When you are done, restore the previous model and settings. That is a change too: hold one on every workload that has to be unloaded or reloaded for it. If others use one of them by then, leave everything as it is and say so in your report.
 - Claims coordinate agents that follow them. They are not a security boundary.
 
 ```bash
 epic-gate gpu status
-epic-gate gpu use --pool <card> --target <workload> --owner <owner> --need <size>
-epic-gate gpu change --pool <card> --target <workload> --owner <owner> --reason no-room --note "<note>"
-epic-gate gpu release --pool <card> --target <workload> --owner <owner>
+epic-gate gpu use --pool <card> --target <workload> --owner <thread id> --need <size>
+epic-gate gpu change --pool <card> --target <workload> --owner <thread id> --reason no-room --note "<note>"
+epic-gate gpu release --pool <card> --target <workload> --owner <thread id>
 ```
 
 Omit `--need` when the workload is already loaded. `--need 0` frees the rest of a reservation once everything is loaded, and claims a server whose memory cannot be read. Add `--epic <epic-id>` inside an epic and `--ttl-min <minutes>` up to 60 (default 10). `--pool` takes a card ID or a unique part of its name; `--reason` is `no-room`, `reconfigure` or `wedged`.
