@@ -26,7 +26,13 @@ function world(overrides: Partial<WorldSnapshot> = {}): WorldSnapshot {
 }
 
 function tmp(usedPercent: number): WorldSnapshot["tmp"] {
-  return { total_bytes: 100, used_bytes: usedPercent, used_percent: usedPercent };
+  return {
+    total_bytes: 100,
+    used_bytes: usedPercent,
+    used_percent: usedPercent,
+    limit_bytes: 80,
+    reserved_bytes: 0,
+  };
 }
 
 function quota(pool: string, overrides: Partial<WorldQuota> = {}): WorldQuota {

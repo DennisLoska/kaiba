@@ -2326,6 +2326,14 @@ const DISK: Hazard = {
 };
 const DISK_ID = `epic:example-app-42:${DISK.hazard_id}`;
 const QUOTA_ID = "host:quota:example-large";
+/** A /tmp of 100 GiB. Leases for temp databases may fill it up to 80 %. */
+const tmpAt = (percent: number): NonNullable<WorldSnapshot["tmp"]> => ({
+  total_bytes: 100 * 1024 ** 3,
+  used_bytes: percent * 1024 ** 3,
+  used_percent: percent,
+  limit_bytes: 80 * 1024 ** 3,
+  reserved_bytes: 0,
+});
 /** The world of the fixture, a bit later each time, because an older snapshot is ignored. */
 async function worldAfter(page: Page, minutes: number, change: Partial<WorldSnapshot> = {}) {
   const base = (await (await page.request.get("/api/world")).json()) as WorldSnapshot;
@@ -2418,26 +2426,23 @@ test("a dismissed alert about /tmp stays away after a reload just below the limi
   page,
 }) => {
   const live = await serveLive(page, 36);
-  const tmp = (percent: number) => ({
-    tmp: { total_bytes: 100 * 1024 ** 3, used_bytes: percent * 1024 ** 3, used_percent: percent },
-  });
-  await serveWorld(page, tmp(91));
+  await serveWorld(page, { tmp: tmpAt(91) });
   await open(page);
   await openAlerts(page);
   await alertOf(page, "host:tmp").getByRole("button", { name: /^Dismiss/ }).click();
   await expect(alertOf(page, "host:tmp")).toHaveCount(0);
-  await serveWorld(page, tmp(88));
+  await serveWorld(page, { tmp: tmpAt(88) });
   await page.reload();
   await appears(page, "phase:charter");
   // The quota says that the world arrived.
   await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 1, warning");
-  await live.world(await worldAfter(page, 1, { ...tmp(90), postgres: "rejecting" }));
+  await live.world(await worldAfter(page, 1, { tmp: tmpAt(90), postgres: "rejecting" }));
   await expect(news(page)).toHaveText("New alert: Postgres rejects connections");
   await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 2, highest warning");
   // Enough space is the end of it, so the next time is a new one.
-  await live.world(await worldAfter(page, 2, tmp(80)));
+  await live.world(await worldAfter(page, 2, { tmp: tmpAt(80) }));
   await expect.poll(() => dismissed(page)).toBeNull();
-  await live.world(await worldAfter(page, 3, tmp(90)));
+  await live.world(await worldAfter(page, 3, { tmp: tmpAt(90) }));
   await expect(news(page)).toHaveText("New alert: /tmp is almost full");
 });
 
@@ -2507,7 +2512,7 @@ test("a tab forgets only what it knew, and not what another tab just dismissed",
   page,
 }) => {
   const live = await serveLive(page, 36);
-  const tmp = { total_bytes: 100 * 1024 ** 3, used_bytes: 88 * 1024 ** 3, used_percent: 88 };
+  const tmp = tmpAt(88);
   await serveWorld(page, { tmp });
   await open(page);
   await openAlerts(page);
@@ -2521,7 +2526,7 @@ test("a tab forgets only what it knew, and not what another tab just dismissed",
   });
   await live.world(await worldAfter(page, 1, { tmp, quota: [] }));
   await expect.poll(() => dismissed(page)).toBe('{"host:tmp":"full"}');
-  await live.world(await worldAfter(page, 2, { tmp: { ...tmp, used_percent: 92 }, quota: [] }));
+  await live.world(await worldAfter(page, 2, { tmp: tmpAt(92), quota: [] }));
   await page.waitForTimeout(300);
   await expect(alertsButton(page)).toHaveAccessibleName("No alerts");
 });
@@ -2572,7 +2577,7 @@ test("a new alert is read out and never takes the focus", async ({ page }, testI
   await live.world(
     await worldAfter(page, 5, {
       postgres: "no-response",
-      tmp: { total_bytes: 50 * 1024 ** 3, used_bytes: 48 * 1024 ** 3, used_percent: 96 },
+      tmp: tmpAt(96),
     }),
   );
   await expect(alertOf(page, "host:tmp")).toContainText("96% used");
