@@ -500,15 +500,26 @@ test("200 nodes and 2,000 events stay usable", async ({ page }, testInfo) => {
   await settled(page);
   await shot(page, testInfo, "canvas-large");
 
-  // From one frame to the next while the history moves and while the canvas zooms.
-  const longest = await page.evaluate(async () => {
+  // The history moves and the canvas zooms, one step per frame. The limit is on the time that the
+  // page itself works: the wall clock also counts the turns that other processes get.
+  const TURNS = 40;
+  const session = await page.context().newCDPSession(page);
+  await session.send("Performance.enable", { timeDomain: "threadTicks" });
+  const worked = async () => {
+    const { metrics } = await session.send("Performance.getMetrics");
+    const task = metrics.find(({ name }) => name === "TaskDuration");
+    if (!task) throw new Error("no TaskDuration");
+    return task.value * 1_000;
+  };
+  const before = await worked();
+  const longest = await page.evaluate(async (turns) => {
     const input = document.querySelector<HTMLInputElement>(".replay-range");
     const stage = document.querySelector<HTMLElement>(".canvas-stage");
     if (!input || !stage) throw new Error("not ready");
     const frame = () => new Promise<number>(requestAnimationFrame);
     const times: number[] = [];
     let last = await frame();
-    for (let turn = 0; turn < 40; turn += 1) {
+    for (let turn = 0; turn < turns; turn += 1) {
       input.value = String(300 + ((turn * 389) % 1_600));
       input.dispatchEvent(new InputEvent("input", { bubbles: true }));
       stage.dispatchEvent(
@@ -524,10 +535,15 @@ test("200 nodes and 2,000 events stay usable", async ({ page }, testInfo) => {
       last = now;
     }
     return times.sort((a, b) => a - b)[Math.floor(times.length * 0.9)] ?? 0;
-  });
-  console.log(`${testInfo.project.name}: 90 % of the frames took at most ${longest.toFixed(0)} ms`);
-  // Generous, because other tests share the machine and it has no GPU here.
-  expect(longest).toBeLessThan(400);
+  }, TURNS);
+  const perTurn = ((await worked()) - before) / TURNS;
+  console.log(
+    `${testInfo.project.name}: ${perTurn.toFixed(0)} ms of work per step, ` +
+      `90 % of the frames took at most ${longest.toFixed(0)} ms`,
+  );
+  // More than nothing, so a metric that stops counting does not pass.
+  expect(perTurn).toBeGreaterThan(1);
+  expect(perTurn).toBeLessThan(300);
 });
 
 test("new events arrive while the page is open, and a replay stays where it is", async ({
@@ -637,6 +653,26 @@ test("a new event is added to what is there, also while a card is in the hand", 
   await page.mouse.up();
   await expect(card(page, "deploy:app")).toHaveCount(1);
   expect(live.asked.at(-1)).toBe(35);
+});
+
+test("the links of the inspector keep the focus when the history is loaded again", async ({
+  page,
+}) => {
+  const live = await serveLive(page, 79);
+  await open(page);
+  // The keyboard also reaches a card that a phone does not show at first.
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  const links = inspector(page).locator("dd a");
+  await expect(links).toHaveCount(4);
+  const before = await links.elementHandles();
+  for (const [index, seq] of [80, 78, 80, 79].entries()) {
+    await links.nth(index).focus();
+    await live.rewrite(seq);
+    await expect(dock(page)).toContainText(`${seq}/${seq}`);
+    await expect(links.nth(index)).toBeFocused();
+  }
+  for (const link of before) expect(await link.evaluate((a) => a.isConnected)).toBe(true);
 });
 
 test("a history that got shorter does not leave a replay behind", async ({ page }) => {

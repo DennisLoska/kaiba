@@ -87,10 +87,16 @@ test("a short epic plays at a readable pace, and a long one does not take foreve
 test("200 nodes and 2,000 events stay fast", () => {
   const large = syntheticEpic(200, 2_000);
   expect(large).toHaveLength(2_000);
+  // The best of five: other work on the machine can only make a run slower, never faster.
   const measure = <T>(task: () => T): { result: T; ms: number } => {
-    const start = performance.now();
-    const result = task();
-    return { result, ms: performance.now() - start };
+    let result = task();
+    let ms = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < 5; run += 1) {
+      const start = performance.now();
+      result = task();
+      ms = Math.min(ms, performance.now() - start);
+    }
+    return { result, ms };
   };
   const built = measure(() => new Timeline(large));
   const timeline = built.result;
@@ -108,9 +114,9 @@ test("200 nodes and 2,000 events stay fast", () => {
     `200 nodes, 2,000 events: fold ${built.ms.toFixed(1)} ms, layout ${layout.ms.toFixed(1)} ms, ` +
       `seek ${(scrub.ms / seeks.length).toFixed(2)} ms, pairs ${pairs.ms.toFixed(1)} ms`,
   );
-  // Generous, because other work may share the machine. A frame has 16 ms.
-  expect(built.ms).toBeLessThan(1_500);
-  expect(layout.ms).toBeLessThan(150);
+  // A frame has 16 ms.
+  expect(built.ms).toBeLessThan(500);
+  expect(layout.ms).toBeLessThan(50);
   expect(scrub.ms / seeks.length).toBeLessThan(16);
-  expect(pairs.ms).toBeLessThan(150);
+  expect(pairs.ms).toBeLessThan(50);
 });

@@ -15,6 +15,7 @@ import {
   createMemo,
   createSignal,
   For,
+  Index,
   Match,
   onCleanup,
   onMount,
@@ -478,13 +479,14 @@ function EventRow(props: {
                 </span>
               )}
             </Show>
-            <For each={links()}>
+            {/* By place, so a link keeps the focus when the history is loaded again. */}
+            <Index each={links()}>
               {(link) => (
-                <ExternalLink href={link.href} class="relative z-10 shrink-0 font-medium">
-                  {link.label}
+                <ExternalLink href={link().href} class="relative z-10 shrink-0 font-medium">
+                  {link().label}
                 </ExternalLink>
               )}
-            </For>
+            </Index>
           </span>
         </span>
       </div>

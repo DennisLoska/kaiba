@@ -444,19 +444,20 @@ function Section(props: ParentProps<{ title: string; count?: number }>) {
   );
 }
 
-/** A row of a list of facts. A fact that is not known has no row. Give it text, so a link survives
- * a load that changes nothing. */
+/** A row of a list of facts. A fact that is not known has no row. Give it text: its content is only
+ * made again when the value differs, so a link keeps the focus while the epic changes. */
 function Fact<T extends {}>(props: {
   name: string;
   value: T | undefined;
   mono?: boolean;
   children?: (value: T) => JSX.Element;
 }) {
+  const value = createMemo(() => props.value);
   return (
-    <Show when={props.value !== undefined}>
+    <Show when={value() !== undefined}>
       <dt class="text-muted-foreground">{props.name}</dt>
       <dd class={cn("min-w-0 break-words", props.mono && "font-mono text-xs leading-5")}>
-        {props.children ? props.children(props.value as T) : String(props.value)}
+        {props.children ? props.children(value() as T) : String(value())}
       </dd>
     </Show>
   );

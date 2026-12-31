@@ -237,3 +237,37 @@ test("a new event keeps the rows and the focus", async ({ page }) => {
   await page.keyboard.press("ArrowDown");
   await expect(button(page, 4)).toBeFocused();
 });
+
+test("the links of a row keep the focus when the history is loaded again", async ({ page }) => {
+  let served = 79;
+  await page.route("**/api/epics/example-app-42/events?**", async (route) => {
+    const body = await (await route.fetch()).json();
+    const events = body.events.filter(({ seq }: { seq: number }) => seq <= served);
+    await route.fulfill({ json: { events, last_seq: served, has_more: false } });
+  });
+  const news = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let connections = 0;
+  await page.route("**/api/stream", async (route) => {
+    const next = news[connections];
+    connections += 1;
+    if (!next) return;
+    await next.promise;
+    const changed = 'event: epic.changed\ndata: {"epic_id":"example-app-42","last_seq":80}\n\n';
+    await route.fulfill({ contentType: "text/event-stream", body: changed });
+  });
+  await open(page);
+  await expect(rows(page)).toHaveCount(79);
+  const links = [
+    row(page, 28).getByRole("link", { name: "PR #51" }),
+    row(page, 12).getByRole("link", { name: "Issue" }),
+  ];
+  for (const [index, link] of links.entries()) {
+    await link.focus();
+    const before = await link.elementHandle();
+    served = index === 0 ? 80 : 79;
+    news[index]?.resolve();
+    await expect(rows(page)).toHaveCount(served);
+    await expect(link).toBeFocused();
+    expect(await before?.evaluate((a) => a.isConnected)).toBe(true);
+  }
+});
