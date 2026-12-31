@@ -17,14 +17,13 @@ import math
 import os
 import re
 import secrets
-import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.parse
 import uuid
-from typing import Any, NoReturn, Optional
+from typing import Any, Callable, NamedTuple, NoReturn, Optional
 
 # ---------------------------------------------------------------------------
 # Contract v1 constants and patterns
@@ -339,6 +338,10 @@ def is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def is_text(v: Any) -> bool:
+    return isinstance(v, str)
+
+
 def is_actor(v: Any) -> bool:
     if not isinstance(v, str):
         return False
@@ -347,694 +350,445 @@ def is_actor(v: Any) -> bool:
     return v in FIXED_ACTORS
 
 
+def is_node_id(v: Any) -> bool:
+    return isinstance(v, str) and bool(NODE_ID_RE.match(v))
+
+
 def is_edge_id(v: Any) -> bool:
     if not isinstance(v, str):
         return False
     parts = v.split("->")
-    return len(parts) == 2 and all(bool(NODE_ID_RE.match(p)) for p in parts)
+    return len(parts) == 2 and all(is_node_id(p) for p in parts)
 
 
-def req_str(obj: dict[str, Any], key: str, path: str) -> str:
-    v = obj.get(key)
-    if not isinstance(v, str):
-        raise GateError(f"{path}.{key}: expected string", EXIT_USAGE)
-    return v
+# Schema combinators. Fields are declared in validation order, so the first error reported for a
+# document with several problems is the first declared one. Unknown keys are always tolerated.
 
 
-def req_v1(obj: dict[str, Any], path: str) -> None:
-    v = obj.get("v")
-    if not (is_int(v) and v == 1):
-        raise GateError(f"{path}.v: expected 1", EXIT_USAGE)
+class Rule(NamedTuple):
+    """check(value, path) raises GateError; project(value) copies only the declared fields."""
+
+    check: Callable[[Any, str], None]
+    project: Callable[[Any], Any] = copy.deepcopy
+    optional: bool = False
+    missing: Optional[str] = None  # problem text for an absent key; by default it checks as null
 
 
-def req_time(obj: dict[str, Any], key: str, path: str) -> str:
-    v = obj.get(key)
-    try:
-        parse_iso_strict(v)
-    except ValueError as exc:
-        raise GateError(f"{path}.{key}: {exc}", EXIT_USAGE) from exc
-    return v
+def reject(path: str, problem: str) -> NoReturn:
+    raise GateError(f"{path}: {problem}")
 
 
-def opt_time(obj: dict[str, Any], key: str, path: str) -> None:
-    if key in obj:
-        req_time(obj, key, path)
+def pred(problem: str, test: Callable[[Any], bool]) -> Rule:
+    """Leaf value accepted by test, otherwise reported as `<path>: <problem>`."""
+
+    def check(value: Any, path: str) -> None:
+        if not test(value):
+            reject(path, problem)
+
+    return Rule(check)
 
 
-def nullable_time(obj: dict[str, Any], key: str, path: str) -> None:
-    if key not in obj:
-        raise GateError(f"{path}.{key}: required (or null)", EXIT_USAGE)
-    if obj[key] is not None:
-        req_time(obj, key, path)
+def pat(regex: re.Pattern[str], desc: str) -> Rule:
+    return pred(f"expected {desc}", lambda v: isinstance(v, str) and bool(regex.match(v)))
 
 
-def req_pattern(
-    obj: dict[str, Any], key: str, pattern: re.Pattern[str], desc: str, path: str
-) -> str:
-    v = obj.get(key)
-    if not isinstance(v, str) or not pattern.match(v):
-        raise GateError(f"{path}.{key}: expected {desc}", EXIT_USAGE)
-    return v
+def one_of(*allowed: str) -> Rule:
+    problem = f"expected one of {', '.join(sorted(allowed))}"
+    return pred(problem, lambda v: isinstance(v, str) and v in allowed)
 
 
-def req_one_of(
-    obj: dict[str, Any], key: str, allowed: tuple[str, ...] | frozenset[str], path: str
-) -> str:
-    v = obj.get(key)
-    if not isinstance(v, str) or v not in allowed:
-        raise GateError(
-            f"{path}.{key}: expected one of {', '.join(sorted(allowed))}", EXIT_USAGE
-        )
-    return v
+def opt(rule: Rule) -> Rule:
+    """The key may be absent, but a present null still fails."""
+    return rule._replace(optional=True)
 
 
-def req_pos_int(obj: dict[str, Any], key: str, path: str) -> int:
-    v = obj.get(key)
-    if not (is_int(v) and v >= 1):
-        raise GateError(f"{path}.{key}: expected integer >= 1", EXIT_USAGE)
-    return v
+def nullable(rule: Rule, missing: str = "required (or null)") -> Rule:
+    """The key must be present and may be null."""
+
+    def check(value: Any, path: str) -> None:
+        if value is not None:
+            rule.check(value, path)
+
+    return Rule(check, lambda v: None if v is None else rule.project(v), missing=missing)
 
 
-def req_nonneg_int(obj: dict[str, Any], key: str, path: str) -> int:
-    v = obj.get(key)
-    if not (is_int(v) and v >= 0):
-        raise GateError(f"{path}.{key}: expected integer >= 0", EXIT_USAGE)
-    return v
+def rec(
+    fields: dict[str, Rule],
+    after: Optional[dict[str, Callable[[dict[str, Any], str], None]]] = None,
+    problem: str = "expected object",
+) -> Rule:
+    """Object with declared fields. after[key](record, field_path) runs right after that field."""
+    hooks = after or {}
+
+    def check(value: Any, path: str) -> None:
+        if not isinstance(value, dict):
+            reject(path, problem)
+        for key, rule in fields.items():
+            field_path = f"{path}.{key}"
+            if key not in value:
+                if rule.optional:
+                    continue
+                if rule.missing is not None:
+                    reject(field_path, rule.missing)
+            rule.check(value.get(key), field_path)
+            if key in hooks:
+                hooks[key](value, field_path)
+
+    return Rule(check, lambda v: {k: r.project(v[k]) for k, r in fields.items() if k in v})
 
 
-def check_no_null_in_arrays(value: Any, path: str, in_array: bool = False) -> None:
-    if value is None and in_array:
-        raise GateError(f"{path}: null is not allowed inside arrays", EXIT_USAGE)
+def obj(key_ok: Callable[[Any], bool], key_desc: str, item: Rule) -> Rule:
+    """Object keyed by validated IDs, every value following the same rule."""
+
+    def check(value: Any, path: str) -> None:
+        OBJECT.check(value, path)
+        for key, entry in value.items():
+            if not key_ok(key):
+                reject(f"{path}.{key}", f"invalid {key_desc}")
+            item.check(entry, f"{path}.{key}")
+
+    return Rule(check)
+
+
+def arr(item: Rule, limit: Optional[int] = None, noun: str = "items") -> Rule:
+    def check(value: Any, path: str) -> None:
+        if not isinstance(value, list):
+            reject(path, "expected array")
+        if limit is not None and len(value) > limit:
+            reject(path, f"at most {limit} {noun} allowed (got {len(value)})")
+        for i, entry in enumerate(value):
+            item.check(entry, f"{path}[{i}]")
+
+    return Rule(check, lambda v: [item.project(entry) for entry in v])
+
+
+def reject_null(value: Any, path: str, problem: str, banned: bool) -> None:
+    """Fail on the first banned null. Inside an array, nulls are banned at every depth below it."""
+    if value is None and banned:
+        reject(path, problem)
     if isinstance(value, list):
         for idx, item in enumerate(value):
-            check_no_null_in_arrays(item, f"{path}[{idx}]", True)
+            reject_null(item, f"{path}[{idx}]", problem, True)
     elif isinstance(value, dict):
-        for k, item in value.items():
-            check_no_null_in_arrays(item, f"{path}.{k}", in_array)
+        for key, item in value.items():
+            reject_null(item, f"{path}.{key}", problem, banned)
+
+
+def check_time(value: Any, path: str) -> None:
+    try:
+        parse_iso_strict(value)
+    except ValueError as exc:
+        raise GateError(f"{path}: {exc}") from exc
+
+
+V1 = pred("expected 1", lambda v: is_int(v) and v == 1)
+TEXT = pred("expected string", is_text)
+TEXT_OR_NULL = pred("expected string or null", lambda v: v is None or is_text(v))
+NULL_TEXT = nullable(TEXT_OR_NULL, missing="expected string or null")
+TEXTS = pred("expected string array", lambda v: isinstance(v, list) and all(map(is_text, v)))
+NUMBER = pred("expected finite number", is_num)
+POS_INT = pred("expected integer >= 1", lambda v: is_int(v) and v >= 1)
+NONNEG_INT = pred("expected integer >= 0", lambda v: is_int(v) and v >= 0)
+OBJECT = pred("expected object", lambda v: isinstance(v, dict))
+OBJECT_OR_NULL = pred("expected object or null", lambda v: v is None or isinstance(v, dict))
+ACTOR = pred("invalid actor", is_actor)
+TIME = Rule(check_time)
+UUID = pat(UUID_RE, "lowercase UUID")
+EPIC_ID = pat(EPIC_ID_RE, "epic ID")
+ISSUE_KEY = pat(EPIC_ID_RE, "issue key")
+NODE_ID = pat(NODE_ID_RE, "node ID")
+REPO = pat(REPO_RE, "lowercase owner/repo")
+SHA = pat(SHA_RE, "40-hex SHA")
+ASSET_NAME = pat(ASSET_NAME_RE, "asset name")
+SEVERITY = one_of(*SEVERITIES)
+PROVENANCE = one_of(*PROVENANCES)
+CI_STATE = one_of(*CI_STATES)
+VERDICT = one_of(*VERDICTS)
+
+PATCH_PARTS = {
+    "epic": OBJECT,
+    "nodes": obj(is_node_id, "node ID", OBJECT_OR_NULL),
+    "edges": obj(is_edge_id, "edge ID", OBJECT_OR_NULL),
+}
 
 
 def validate_patch(patch: Any, path: str = "patch") -> None:
-    if not isinstance(patch, dict):
-        raise GateError(f"{path}: expected object", EXIT_USAGE)
-    for key, val in patch.items():
-        if key == "epic":
-            if not isinstance(val, dict):
-                raise GateError(f"{path}.epic: expected object", EXIT_USAGE)
-        elif key == "nodes":
-            if not isinstance(val, dict):
-                raise GateError(f"{path}.nodes: expected object", EXIT_USAGE)
-            for nid, nval in val.items():
-                if not NODE_ID_RE.match(nid):
-                    raise GateError(
-                        f"{path}.nodes.{nid}: invalid node ID", EXIT_USAGE
-                    )
-                if nval is not None and not isinstance(nval, dict):
-                    raise GateError(
-                        f"{path}.nodes.{nid}: expected object or null", EXIT_USAGE
-                    )
-        elif key == "edges":
-            if not isinstance(val, dict):
-                raise GateError(f"{path}.edges: expected object", EXIT_USAGE)
-            for eid, eval_ in val.items():
-                if not is_edge_id(eid):
-                    raise GateError(
-                        f"{path}.edges.{eid}: invalid edge ID", EXIT_USAGE
-                    )
-                if eval_ is not None and not isinstance(eval_, dict):
-                    raise GateError(
-                        f"{path}.edges.{eid}: expected object or null", EXIT_USAGE
-                    )
-        else:
-            raise GateError(
-                f"{path}.{key}: expected only epic, nodes, and edges", EXIT_USAGE
-            )
-    check_no_null_in_arrays(patch, path, False)
+    OBJECT.check(patch, path)
+    # Parts are checked in document order; the null scan always comes last.
+    for key, part in patch.items():
+        if key not in PATCH_PARTS:
+            reject(f"{path}.{key}", "expected only epic, nodes, and edges")
+        PATCH_PARTS[key].check(part, f"{path}.{key}")
+    reject_null(patch, path, "null is not allowed inside arrays", False)
+
+
+EVENT_RULE = rec({
+    "v": V1,
+    "id": UUID,
+    "epic_id": EPIC_ID,
+    "seq": POS_INT,
+    "ts": TIME,
+    "kind": one_of(*EVENT_KINDS),
+    "actor": ACTOR,
+    "target": opt(ACTOR),
+    "node": opt(NODE_ID),
+    "severity": SEVERITY,
+    "summary": TEXT,
+    "provenance": PROVENANCE,
+    "patch": Rule(validate_patch),
+    "data": OBJECT,
+})
+
+STATE_EPIC_RULE = rec({
+    "title": TEXT,
+    "repo": REPO,
+    "issue": POS_INT,
+    "url": TEXT,
+    "status": one_of(*EPIC_STATUSES),
+    "phase": pat(EPIC_ID_RE, "phase slug"),
+    "risk_tier": opt(one_of(*RISK_TIERS)),
+    "default_branch": opt(TEXT),
+    "safety_tag": opt(TEXT),
+    "final_sha": opt(SHA),
+    "started_at": opt(TIME),
+    "closed_at": opt(TIME),
+    "provenance": PROVENANCE,
+    "charter": opt(OBJECT),
+    "baselines": opt(OBJECT),
+})
+
+STATE_NODE_RULE = rec({
+    "type": one_of(*NODE_TYPES),
+    "label": TEXT,
+    "status": one_of(*NODE_STATUSES),
+    "wave": opt(NONNEG_INT),
+    "repo": opt(REPO),
+    "url": opt(TEXT),
+    "role": opt(TEXT),
+    "model": opt(TEXT),
+    "activity": opt(TEXT),
+    "owned_paths": opt(TEXTS),
+    "started_at": opt(TIME),
+    "ended_at": opt(TIME),
+    "thread": opt(rec({"url": TEXT, "status": TEXT})),
+    "pr": opt(rec({
+        "number": POS_INT,
+        "url": TEXT,
+        "head_sha": SHA,
+        "merge_sha": opt(SHA),
+        "state": one_of(*PR_STATES),
+    })),
+    "council": opt(rec({
+        "round": POS_INT,
+        "cap": opt(POS_INT),
+        "verdict": opt(VERDICT),
+        "head_sha": opt(SHA),
+        "seats": opt(arr(rec({"seat": TEXT, "model": TEXT, "vote": opt(one_of(*VOTES))}))),
+    })),
+    "ci": opt(rec({"state": CI_STATE, "url": opt(TEXT), "head_sha": opt(SHA)})),
+})
+
+STATE_RULE = rec({
+    "v": V1,
+    "epic_id": EPIC_ID,
+    "seq": POS_INT,
+    "updated_at": TIME,
+    "epic": STATE_EPIC_RULE,
+    "nodes": obj(is_node_id, "node ID", STATE_NODE_RULE),
+    "edges": obj(is_edge_id, "edge ID", rec({"kind": one_of(*EDGE_KINDS)})),
+})
+
+HAZARD_RULE = rec({
+    "v": V1,
+    "hazard_id": UUID,
+    "epic_id": EPIC_ID,
+    "ts": TIME,
+    "category": pat(EPIC_ID_RE, "category slug"),
+    "severity": SEVERITY,
+    "status": one_of("open", "resolved"),
+    "node": nullable(NODE_ID),
+    "summary": TEXT,
+    "evidence": OBJECT,
+    "mitigation": nullable(TEXT_OR_NULL),
+})
+
+HANDOFF_PR_RULE = rec({
+    "number": POS_INT,
+    "url": TEXT,
+    "head_sha": SHA,
+    "verification": arr(rec({
+        "cmd": TEXT,
+        "exit_code": pred("expected integer", is_int),
+        "summary": TEXT,
+    })),
+    "council": nullable(rec(
+        {"round": POS_INT, "verdict": VERDICT, "head_sha": SHA},
+        problem="expected object or null",
+    )),
+    "ci": rec({"state": CI_STATE, "url": NULL_TEXT}),
+    "backlog": TEXTS,
+})
+
+HANDOFF_RULE = rec({
+    "v": V1,
+    "epic_id": EPIC_ID,
+    "issue": ISSUE_KEY,
+    "repo": REPO,
+    "status": one_of("ready", "blocked", "interrupted"),
+    "thread_url": NULL_TEXT,
+    "prs": arr(HANDOFF_PR_RULE, limit=2, noun="PRs"),
+    "blockers": TEXTS,
+    "resources_released": pred("expected boolean", lambda v: isinstance(v, bool)),
+    "notes": TEXT,
+    "ts": TIME,
+})
+
+
+def summary_rule() -> Rule:
+    """Build a rule for one summary: the asset names it has seen drive the cross-field checks."""
+    asset_names: set[str] = set()
+
+    def name_is_unique(asset: dict[str, Any], path: str) -> None:
+        if asset["name"] in asset_names:
+            reject(path, f"duplicate asset name {asset['name']}")
+        asset_names.add(asset["name"])
+
+    def mime_fits_extension(asset: dict[str, Any], path: str) -> None:
+        expected = MIME_BY_EXT[asset["name"].rsplit(".", 1)[1]]
+        if asset["mime"] != expected:
+            reject(path, f"expected {expected}")
+
+    def asset_is_listed(item: dict[str, Any], path: str) -> None:
+        if item["asset"] not in asset_names:
+            reject(path, f"{item['asset']!r} is not present in assets")
+
+    return rec({
+        "v": V1,
+        "epic_id": EPIC_ID,
+        "title": TEXT,
+        "status": one_of("shipped", "partial", "aborted"),
+        "provenance": PROVENANCE,
+        "pitch": TEXT,
+        "repos": pred(
+            "expected array of owner/repo",
+            lambda v: isinstance(v, list) and all(is_text(r) and REPO_RE.match(r) for r in v),
+        ),
+        "safety_tag": NULL_TEXT,
+        "final_sha": nullable(SHA),
+        "closed_at": nullable(TIME),
+        "kpis": arr(rec({
+            "label": TEXT,
+            "value": pred("expected string or finite number", lambda v: is_text(v) or is_num(v)),
+            "unit": NULL_TEXT,
+            "tone": one_of("neutral", "good", "warn", "bad"),
+        })),
+        "deltas": arr(rec({
+            "metric": TEXT,
+            "before": NUMBER,
+            "after": NUMBER,
+            "unit": NULL_TEXT,
+            "better": one_of("lower", "higher", "neutral"),
+        })),
+        "merged_prs": arr(rec({
+            "issue": nullable(ISSUE_KEY),
+            "repo": REPO,
+            "number": POS_INT,
+            "url": TEXT,
+            "title": TEXT,
+            "merge_sha": nullable(SHA),
+            "council_rounds": nullable(NONNEG_INT),
+            "ci": CI_STATE,
+            "backlog": TEXTS,
+        })),
+        "breakthroughs": arr(rec({"title": TEXT, "body": TEXT})),
+        "health": arr(rec({
+            "service": TEXT,
+            "url": NULL_TEXT,
+            "status": one_of("ok", "down", "unknown"),
+            "checked_at": nullable(TIME),
+        })),
+        # Assets are validated before the showcase entries that refer to them.
+        "assets": arr(rec(
+            {
+                "name": ASSET_NAME,
+                "sha256": pat(SHA256_RE, "64-hex sha256"),
+                "mime": one_of(*MIME_BY_EXT.values()),
+                "bytes": NONNEG_INT,
+                "width": nullable(NONNEG_INT),
+                "height": nullable(NONNEG_INT),
+            },
+            after={"name": name_is_unique, "mime": mime_fits_extension},
+        )),
+        "showcase": arr(rec(
+            {
+                "asset": ASSET_NAME,
+                "caption": TEXT,
+                "alt": TEXT,
+                "theme": one_of("light", "dark", "any"),
+            },
+            after={"asset": asset_is_listed},
+        )),
+        "owner_notes": TEXTS,
+    })
+
+
+LEASE_RULE = rec({
+    "v": V1,
+    "class": one_of(*LEASE_CLASSES),
+    "scope": nullable(REPO),
+    "slot": NONNEG_INT,
+    "owner": pred("expected 1..100 characters", lambda v: is_text(v) and 1 <= len(v) <= 100),
+    "epic_id": nullable(EPIC_ID),
+    "pid": nullable(POS_INT),
+    "acquired_at": TIME,
+    "renewed_at": TIME,
+    "expires_at": TIME,
+})
 
 
 def validate_event(ev: Any, path: str = "event") -> None:
-    if not isinstance(ev, dict):
-        raise GateError(f"{path}: expected object", EXIT_USAGE)
-    req_v1(ev, path)
-    req_pattern(ev, "id", UUID_RE, "lowercase UUID", path)
-    req_pattern(ev, "epic_id", EPIC_ID_RE, "epic ID", path)
-    req_pos_int(ev, "seq", path)
-    req_time(ev, "ts", path)
-    req_one_of(ev, "kind", EVENT_KINDS, path)
-    if not is_actor(ev.get("actor")):
-        raise GateError(f"{path}.actor: invalid actor", EXIT_USAGE)
-    if "target" in ev and not is_actor(ev["target"]):
-        raise GateError(f"{path}.target: invalid actor", EXIT_USAGE)
-    if "node" in ev:
-        req_pattern(ev, "node", NODE_ID_RE, "node ID", path)
-    req_one_of(ev, "severity", SEVERITIES, path)
-    req_str(ev, "summary", path)
-    req_one_of(ev, "provenance", PROVENANCES, path)
-    validate_patch(ev.get("patch"), f"{path}.patch")
-    if not isinstance(ev.get("data"), dict):
-        raise GateError(f"{path}.data: expected object", EXIT_USAGE)
-
-
-def check_no_null_anywhere(value: Any, path: str) -> None:
-    if value is None:
-        raise GateError(f"{path}: state must never contain null", EXIT_USAGE)
-    if isinstance(value, list):
-        for i, item in enumerate(value):
-            check_no_null_anywhere(item, f"{path}[{i}]")
-    elif isinstance(value, dict):
-        for k, item in value.items():
-            check_no_null_anywhere(item, f"{path}.{k}")
+    EVENT_RULE.check(ev, path)
 
 
 def validate_state(st: Any, path: str = "state") -> None:
-    if not isinstance(st, dict):
-        raise GateError(f"{path}: expected object", EXIT_USAGE)
-    check_no_null_anywhere(st, path)
-    req_v1(st, path)
-    req_pattern(st, "epic_id", EPIC_ID_RE, "epic ID", path)
-    req_pos_int(st, "seq", path)
-    req_time(st, "updated_at", path)
-
-    epic = st.get("epic")
-    if not isinstance(epic, dict):
-        raise GateError(f"{path}.epic: expected object", EXIT_USAGE)
-    ep = f"{path}.epic"
-    req_str(epic, "title", ep)
-    req_pattern(epic, "repo", REPO_RE, "lowercase owner/repo", ep)
-    req_pos_int(epic, "issue", ep)
-    req_str(epic, "url", ep)
-    req_one_of(epic, "status", EPIC_STATUSES, ep)
-    req_pattern(epic, "phase", EPIC_ID_RE, "phase slug", ep)
-    if "risk_tier" in epic:
-        req_one_of(epic, "risk_tier", RISK_TIERS, ep)
-    if "default_branch" in epic:
-        req_str(epic, "default_branch", ep)
-    if "safety_tag" in epic:
-        req_str(epic, "safety_tag", ep)
-    if "final_sha" in epic:
-        req_pattern(epic, "final_sha", SHA_RE, "40-hex SHA", ep)
-    opt_time(epic, "started_at", ep)
-    opt_time(epic, "closed_at", ep)
-    req_one_of(epic, "provenance", PROVENANCES, ep)
-    if "charter" in epic and not isinstance(epic["charter"], dict):
-        raise GateError(f"{ep}.charter: expected object", EXIT_USAGE)
-    if "baselines" in epic and not isinstance(epic["baselines"], dict):
-        raise GateError(f"{ep}.baselines: expected object", EXIT_USAGE)
-
-    nodes = st.get("nodes")
-    if not isinstance(nodes, dict):
-        raise GateError(f"{path}.nodes: expected object", EXIT_USAGE)
-    for nid, node in nodes.items():
-        np = f"{path}.nodes.{nid}"
-        if not NODE_ID_RE.match(nid):
-            raise GateError(f"{np}: invalid node ID", EXIT_USAGE)
-        if not isinstance(node, dict):
-            raise GateError(f"{np}: expected object", EXIT_USAGE)
-        req_one_of(node, "type", NODE_TYPES, np)
-        req_str(node, "label", np)
-        req_one_of(node, "status", NODE_STATUSES, np)
-        if "wave" in node:
-            req_nonneg_int(node, "wave", np)
-        if "repo" in node:
-            req_pattern(node, "repo", REPO_RE, "lowercase owner/repo", np)
-        for opt_s in ("url", "role", "model", "activity"):
-            if opt_s in node:
-                req_str(node, opt_s, np)
-        if "owned_paths" in node:
-            op = node["owned_paths"]
-            if not isinstance(op, list) or not all(isinstance(x, str) for x in op):
-                raise GateError(f"{np}.owned_paths: expected string array", EXIT_USAGE)
-        opt_time(node, "started_at", np)
-        opt_time(node, "ended_at", np)
-        if "thread" in node:
-            th = node["thread"]
-            if not isinstance(th, dict):
-                raise GateError(f"{np}.thread: expected object", EXIT_USAGE)
-            req_str(th, "url", f"{np}.thread")
-            req_str(th, "status", f"{np}.thread")
-        if "pr" in node:
-            pr = node["pr"]
-            if not isinstance(pr, dict):
-                raise GateError(f"{np}.pr: expected object", EXIT_USAGE)
-            pp = f"{np}.pr"
-            req_pos_int(pr, "number", pp)
-            req_str(pr, "url", pp)
-            req_pattern(pr, "head_sha", SHA_RE, "40-hex SHA", pp)
-            if "merge_sha" in pr:
-                req_pattern(pr, "merge_sha", SHA_RE, "40-hex SHA", pp)
-            req_one_of(pr, "state", PR_STATES, pp)
-        if "council" in node:
-            cn = node["council"]
-            if not isinstance(cn, dict):
-                raise GateError(f"{np}.council: expected object", EXIT_USAGE)
-            cp = f"{np}.council"
-            req_pos_int(cn, "round", cp)
-            if "cap" in cn:
-                req_pos_int(cn, "cap", cp)
-            if "verdict" in cn:
-                req_one_of(cn, "verdict", VERDICTS, cp)
-            if "head_sha" in cn:
-                req_pattern(cn, "head_sha", SHA_RE, "40-hex SHA", cp)
-            if "seats" in cn:
-                seats = cn["seats"]
-                if not isinstance(seats, list):
-                    raise GateError(f"{cp}.seats: expected array", EXIT_USAGE)
-                for si, seat in enumerate(seats):
-                    sp = f"{cp}.seats[{si}]"
-                    if not isinstance(seat, dict):
-                        raise GateError(f"{sp}: expected object", EXIT_USAGE)
-                    req_str(seat, "seat", sp)
-                    req_str(seat, "model", sp)
-                    if "vote" in seat:
-                        req_one_of(seat, "vote", VOTES, sp)
-        if "ci" in node:
-            ci = node["ci"]
-            if not isinstance(ci, dict):
-                raise GateError(f"{np}.ci: expected object", EXIT_USAGE)
-            cip = f"{np}.ci"
-            req_one_of(ci, "state", CI_STATES, cip)
-            if "url" in ci:
-                req_str(ci, "url", cip)
-            if "head_sha" in ci:
-                req_pattern(ci, "head_sha", SHA_RE, "40-hex SHA", cip)
-
-    edges = st.get("edges")
-    if not isinstance(edges, dict):
-        raise GateError(f"{path}.edges: expected object", EXIT_USAGE)
-    for eid, edge in edges.items():
-        edp = f"{path}.edges.{eid}"
-        if not is_edge_id(eid):
-            raise GateError(f"{edp}: invalid edge ID", EXIT_USAGE)
-        if not isinstance(edge, dict):
-            raise GateError(f"{edp}: expected object", EXIT_USAGE)
-        req_one_of(edge, "kind", EDGE_KINDS, edp)
+    OBJECT.check(st, path)
+    reject_null(st, path, "state must never contain null", True)
+    STATE_RULE.check(st, path)
 
 
 def validate_hazard(hz: Any, path: str = "hazard") -> None:
-    if not isinstance(hz, dict):
-        raise GateError(f"{path}: expected object", EXIT_USAGE)
-    req_v1(hz, path)
-    req_pattern(hz, "hazard_id", UUID_RE, "lowercase UUID", path)
-    req_pattern(hz, "epic_id", EPIC_ID_RE, "epic ID", path)
-    req_time(hz, "ts", path)
-    req_pattern(hz, "category", EPIC_ID_RE, "category slug", path)
-    req_one_of(hz, "severity", SEVERITIES, path)
-    req_one_of(hz, "status", ("open", "resolved"), path)
-    if "node" not in hz:
-        raise GateError(f"{path}.node: required (or null)", EXIT_USAGE)
-    if hz["node"] is not None:
-        req_pattern(hz, "node", NODE_ID_RE, "node ID", path)
-    req_str(hz, "summary", path)
-    if not isinstance(hz.get("evidence"), dict):
-        raise GateError(f"{path}.evidence: expected object", EXIT_USAGE)
-    if "mitigation" not in hz:
-        raise GateError(f"{path}.mitigation: required (or null)", EXIT_USAGE)
-    if hz["mitigation"] is not None and not isinstance(hz["mitigation"], str):
-        raise GateError(f"{path}.mitigation: expected string or null", EXIT_USAGE)
+    HAZARD_RULE.check(hz, path)
 
 
 def validate_handoff(hf: Any, path: str = "handoff") -> None:
-    if not isinstance(hf, dict):
-        raise GateError(f"{path}: expected object", EXIT_USAGE)
-    req_v1(hf, path)
-    req_pattern(hf, "epic_id", EPIC_ID_RE, "epic ID", path)
-    req_pattern(hf, "issue", EPIC_ID_RE, "issue key", path)
-    req_pattern(hf, "repo", REPO_RE, "lowercase owner/repo", path)
-    req_one_of(hf, "status", ("ready", "blocked", "interrupted"), path)
-    if "thread_url" not in hf or (
-        hf["thread_url"] is not None and not isinstance(hf["thread_url"], str)
-    ):
-        raise GateError(f"{path}.thread_url: expected string or null", EXIT_USAGE)
-    prs = hf.get("prs")
-    if not isinstance(prs, list):
-        raise GateError(f"{path}.prs: expected array", EXIT_USAGE)
-    if len(prs) > 2:
-        raise GateError(
-            f"{path}.prs: at most 2 PRs allowed (got {len(prs)})", EXIT_USAGE
-        )
-    for i, pr in enumerate(prs):
-        pp = f"{path}.prs[{i}]"
-        if not isinstance(pr, dict):
-            raise GateError(f"{pp}: expected object", EXIT_USAGE)
-        req_pos_int(pr, "number", pp)
-        req_str(pr, "url", pp)
-        req_pattern(pr, "head_sha", SHA_RE, "40-hex SHA", pp)
-        ver = pr.get("verification")
-        if not isinstance(ver, list):
-            raise GateError(f"{pp}.verification: expected array", EXIT_USAGE)
-        for vi, item in enumerate(ver):
-            vp = f"{pp}.verification[{vi}]"
-            if not isinstance(item, dict):
-                raise GateError(f"{vp}: expected object", EXIT_USAGE)
-            req_str(item, "cmd", vp)
-            if not is_int(item.get("exit_code")):
-                raise GateError(f"{vp}.exit_code: expected integer", EXIT_USAGE)
-            req_str(item, "summary", vp)
-        if "council" not in pr:
-            raise GateError(f"{pp}.council: required (or null)", EXIT_USAGE)
-        if pr["council"] is not None:
-            cn = pr["council"]
-            cp = f"{pp}.council"
-            if not isinstance(cn, dict):
-                raise GateError(f"{cp}: expected object or null", EXIT_USAGE)
-            req_pos_int(cn, "round", cp)
-            req_one_of(cn, "verdict", VERDICTS, cp)
-            req_pattern(cn, "head_sha", SHA_RE, "40-hex SHA", cp)
-        ci = pr.get("ci")
-        if not isinstance(ci, dict):
-            raise GateError(f"{pp}.ci: expected object", EXIT_USAGE)
-        req_one_of(ci, "state", CI_STATES, f"{pp}.ci")
-        if "url" not in ci or (ci["url"] is not None and not isinstance(ci["url"], str)):
-            raise GateError(f"{pp}.ci.url: expected string or null", EXIT_USAGE)
-        bl = pr.get("backlog")
-        if not isinstance(bl, list) or not all(isinstance(x, str) for x in bl):
-            raise GateError(f"{pp}.backlog: expected string array", EXIT_USAGE)
-    blockers = hf.get("blockers")
-    if not isinstance(blockers, list) or not all(isinstance(x, str) for x in blockers):
-        raise GateError(f"{path}.blockers: expected string array", EXIT_USAGE)
-    if not isinstance(hf.get("resources_released"), bool):
-        raise GateError(f"{path}.resources_released: expected boolean", EXIT_USAGE)
-    req_str(hf, "notes", path)
-    req_time(hf, "ts", path)
+    HANDOFF_RULE.check(hf, path)
 
 
 def validate_executive_summary(sm: Any, path: str = "summary") -> None:
-    if not isinstance(sm, dict):
-        raise GateError(f"{path}: expected object", EXIT_USAGE)
-    req_v1(sm, path)
-    req_pattern(sm, "epic_id", EPIC_ID_RE, "epic ID", path)
-    req_str(sm, "title", path)
-    req_one_of(sm, "status", ("shipped", "partial", "aborted"), path)
-    req_one_of(sm, "provenance", PROVENANCES, path)
-    req_str(sm, "pitch", path)
-    repos = sm.get("repos")
-    if not isinstance(repos, list) or not all(
-        isinstance(r, str) and REPO_RE.match(r) for r in repos
-    ):
-        raise GateError(f"{path}.repos: expected array of owner/repo", EXIT_USAGE)
-    if "safety_tag" not in sm or (
-        sm["safety_tag"] is not None and not isinstance(sm["safety_tag"], str)
-    ):
-        raise GateError(f"{path}.safety_tag: expected string or null", EXIT_USAGE)
-    if "final_sha" not in sm:
-        raise GateError(f"{path}.final_sha: required (or null)", EXIT_USAGE)
-    if sm["final_sha"] is not None:
-        req_pattern(sm, "final_sha", SHA_RE, "40-hex SHA", path)
-    nullable_time(sm, "closed_at", path)
-
-    kpis = sm.get("kpis")
-    if not isinstance(kpis, list):
-        raise GateError(f"{path}.kpis: expected array", EXIT_USAGE)
-    for i, item in enumerate(kpis):
-        kp = f"{path}.kpis[{i}]"
-        if not isinstance(item, dict):
-            raise GateError(f"{kp}: expected object", EXIT_USAGE)
-        req_str(item, "label", kp)
-        v = item.get("value")
-        if not (isinstance(v, str) or is_num(v)):
-            raise GateError(f"{kp}.value: expected string or finite number", EXIT_USAGE)
-        if "unit" not in item or (
-            item["unit"] is not None and not isinstance(item["unit"], str)
-        ):
-            raise GateError(f"{kp}.unit: expected string or null", EXIT_USAGE)
-        req_one_of(item, "tone", ("neutral", "good", "warn", "bad"), kp)
-
-    deltas = sm.get("deltas")
-    if not isinstance(deltas, list):
-        raise GateError(f"{path}.deltas: expected array", EXIT_USAGE)
-    for i, item in enumerate(deltas):
-        dp = f"{path}.deltas[{i}]"
-        if not isinstance(item, dict):
-            raise GateError(f"{dp}: expected object", EXIT_USAGE)
-        req_str(item, "metric", dp)
-        if not is_num(item.get("before")):
-            raise GateError(f"{dp}.before: expected finite number", EXIT_USAGE)
-        if not is_num(item.get("after")):
-            raise GateError(f"{dp}.after: expected finite number", EXIT_USAGE)
-        if "unit" not in item or (
-            item["unit"] is not None and not isinstance(item["unit"], str)
-        ):
-            raise GateError(f"{dp}.unit: expected string or null", EXIT_USAGE)
-        req_one_of(item, "better", ("lower", "higher", "neutral"), dp)
-
-    mprs = sm.get("merged_prs")
-    if not isinstance(mprs, list):
-        raise GateError(f"{path}.merged_prs: expected array", EXIT_USAGE)
-    for i, item in enumerate(mprs):
-        mp = f"{path}.merged_prs[{i}]"
-        if not isinstance(item, dict):
-            raise GateError(f"{mp}: expected object", EXIT_USAGE)
-        if "issue" not in item:
-            raise GateError(f"{mp}.issue: required (or null)", EXIT_USAGE)
-        if item["issue"] is not None:
-            req_pattern(item, "issue", EPIC_ID_RE, "issue key", mp)
-        req_pattern(item, "repo", REPO_RE, "lowercase owner/repo", mp)
-        req_pos_int(item, "number", mp)
-        req_str(item, "url", mp)
-        req_str(item, "title", mp)
-        if "merge_sha" not in item:
-            raise GateError(f"{mp}.merge_sha: required (or null)", EXIT_USAGE)
-        if item["merge_sha"] is not None:
-            req_pattern(item, "merge_sha", SHA_RE, "40-hex SHA", mp)
-        if "council_rounds" not in item:
-            raise GateError(f"{mp}.council_rounds: required (or null)", EXIT_USAGE)
-        if item["council_rounds"] is not None:
-            req_nonneg_int(item, "council_rounds", mp)
-        req_one_of(item, "ci", CI_STATES, mp)
-        bl = item.get("backlog")
-        if not isinstance(bl, list) or not all(isinstance(x, str) for x in bl):
-            raise GateError(f"{mp}.backlog: expected string array", EXIT_USAGE)
-
-    bts = sm.get("breakthroughs")
-    if not isinstance(bts, list):
-        raise GateError(f"{path}.breakthroughs: expected array", EXIT_USAGE)
-    for i, item in enumerate(bts):
-        bp = f"{path}.breakthroughs[{i}]"
-        if not isinstance(item, dict):
-            raise GateError(f"{bp}: expected object", EXIT_USAGE)
-        req_str(item, "title", bp)
-        req_str(item, "body", bp)
-
-    health = sm.get("health")
-    if not isinstance(health, list):
-        raise GateError(f"{path}.health: expected array", EXIT_USAGE)
-    for i, item in enumerate(health):
-        hp = f"{path}.health[{i}]"
-        if not isinstance(item, dict):
-            raise GateError(f"{hp}: expected object", EXIT_USAGE)
-        req_str(item, "service", hp)
-        if "url" not in item or (
-            item["url"] is not None and not isinstance(item["url"], str)
-        ):
-            raise GateError(f"{hp}.url: expected string or null", EXIT_USAGE)
-        req_one_of(item, "status", ("ok", "down", "unknown"), hp)
-        nullable_time(item, "checked_at", hp)
-
-    assets = sm.get("assets")
-    if not isinstance(assets, list):
-        raise GateError(f"{path}.assets: expected array", EXIT_USAGE)
-    asset_names: set[str] = set()
-    for i, item in enumerate(assets):
-        ap = f"{path}.assets[{i}]"
-        if not isinstance(item, dict):
-            raise GateError(f"{ap}: expected object", EXIT_USAGE)
-        name = req_pattern(item, "name", ASSET_NAME_RE, "asset name", ap)
-        if name in asset_names:
-            raise GateError(f"{ap}.name: duplicate asset name {name}", EXIT_USAGE)
-        asset_names.add(name)
-        req_pattern(item, "sha256", SHA256_RE, "64-hex sha256", ap)
-        ext = name.rsplit(".", 1)[1]
-        expected_mime = MIME_BY_EXT[ext]
-        mime = req_one_of(item, "mime", tuple(MIME_BY_EXT.values()), ap)
-        if mime != expected_mime:
-            raise GateError(f"{ap}.mime: expected {expected_mime}", EXIT_USAGE)
-        req_nonneg_int(item, "bytes", ap)
-        for dim in ("width", "height"):
-            if dim not in item:
-                raise GateError(f"{ap}.{dim}: required (or null)", EXIT_USAGE)
-            if item[dim] is not None:
-                req_nonneg_int(item, dim, ap)
-
-    showcase = sm.get("showcase")
-    if not isinstance(showcase, list):
-        raise GateError(f"{path}.showcase: expected array", EXIT_USAGE)
-    for i, item in enumerate(showcase):
-        sp = f"{path}.showcase[{i}]"
-        if not isinstance(item, dict):
-            raise GateError(f"{sp}: expected object", EXIT_USAGE)
-        aname = req_pattern(item, "asset", ASSET_NAME_RE, "asset name", sp)
-        if aname not in asset_names:
-            raise GateError(
-                f"{sp}.asset: {aname!r} is not present in assets", EXIT_USAGE
-            )
-        req_str(item, "caption", sp)
-        req_str(item, "alt", sp)
-        req_one_of(item, "theme", ("light", "dark", "any"), sp)
-
-    notes = sm.get("owner_notes")
-    if not isinstance(notes, list) or not all(isinstance(x, str) for x in notes):
-        raise GateError(f"{path}.owner_notes: expected string array", EXIT_USAGE)
+    summary_rule().check(sm, path)
 
 
-def validate_lease_file(obj: Any) -> bool:
-    if not isinstance(obj, dict):
-        return False
-    for required_key in ("scope", "epic_id", "pid"):
-        if required_key not in obj:
-            return False
+def validate_lease_file(lease: Any) -> bool:
     try:
-        req_v1(obj, "lease")
-        cls = req_one_of(obj, "class", tuple(LEASE_CLASSES.keys()), "lease")
-        scope_req, _ = LEASE_CLASSES[cls]
-        scope = obj["scope"]
-        if scope_req:
-            if not isinstance(scope, str) or not REPO_RE.match(scope):
-                return False
-        else:
-            if scope is not None:
-                return False
-        req_nonneg_int(obj, "slot", "lease")
-        owner = obj.get("owner")
-        if not isinstance(owner, str) or not (1 <= len(owner) <= 100):
-            return False
-        epic_id = obj["epic_id"]
-        if epic_id is not None and (
-            not isinstance(epic_id, str) or not EPIC_ID_RE.match(epic_id)
-        ):
-            return False
-        pid = obj["pid"]
-        if pid is not None and not (is_int(pid) and pid >= 1):
-            return False
-        req_time(obj, "acquired_at", "lease")
-        req_time(obj, "renewed_at", "lease")
-        req_time(obj, "expires_at", "lease")
+        LEASE_RULE.check(lease, "lease")
     except GateError:
         return False
-    return True
+    scope_required, _ = LEASE_CLASSES[lease["class"]]
+    return (lease["scope"] is not None) == scope_required
 
 
 def canonical_handoff(hf: dict[str, Any]) -> dict[str, Any]:
     """Return a copy containing only contract-listed handoff fields."""
-    return {
-        "v": 1,
-        "epic_id": hf["epic_id"],
-        "issue": hf["issue"],
-        "repo": hf["repo"],
-        "status": hf["status"],
-        "thread_url": hf["thread_url"],
-        "prs": [
-            {
-                "number": pr["number"],
-                "url": pr["url"],
-                "head_sha": pr["head_sha"],
-                "verification": [
-                    {
-                        "cmd": v["cmd"],
-                        "exit_code": v["exit_code"],
-                        "summary": v["summary"],
-                    }
-                    for v in pr["verification"]
-                ],
-                "council": (
-                    None
-                    if pr["council"] is None
-                    else {
-                        "round": pr["council"]["round"],
-                        "verdict": pr["council"]["verdict"],
-                        "head_sha": pr["council"]["head_sha"],
-                    }
-                ),
-                "ci": {"state": pr["ci"]["state"], "url": pr["ci"]["url"]},
-                "backlog": list(pr["backlog"]),
-            }
-            for pr in hf["prs"]
-        ],
-        "blockers": list(hf["blockers"]),
-        "resources_released": hf["resources_released"],
-        "notes": hf["notes"],
-        "ts": hf["ts"],
-    }
+    return HANDOFF_RULE.project(hf)
 
 
 def canonical_summary(sm: dict[str, Any]) -> dict[str, Any]:
     """Return a copy containing only contract-listed executive summary fields."""
-    return {
-        "v": 1,
-        "epic_id": sm["epic_id"],
-        "title": sm["title"],
-        "status": sm["status"],
-        "provenance": sm["provenance"],
-        "pitch": sm["pitch"],
-        "repos": list(sm["repos"]),
-        "safety_tag": sm["safety_tag"],
-        "final_sha": sm["final_sha"],
-        "closed_at": sm["closed_at"],
-        "kpis": [
-            {
-                "label": k["label"],
-                "value": k["value"],
-                "unit": k["unit"],
-                "tone": k["tone"],
-            }
-            for k in sm["kpis"]
-        ],
-        "deltas": [
-            {
-                "metric": d["metric"],
-                "before": d["before"],
-                "after": d["after"],
-                "unit": d["unit"],
-                "better": d["better"],
-            }
-            for d in sm["deltas"]
-        ],
-        "merged_prs": [
-            {
-                "issue": p["issue"],
-                "repo": p["repo"],
-                "number": p["number"],
-                "url": p["url"],
-                "title": p["title"],
-                "merge_sha": p["merge_sha"],
-                "council_rounds": p["council_rounds"],
-                "ci": p["ci"],
-                "backlog": list(p["backlog"]),
-            }
-            for p in sm["merged_prs"]
-        ],
-        "breakthroughs": [
-            {"title": b["title"], "body": b["body"]} for b in sm["breakthroughs"]
-        ],
-        "health": [
-            {
-                "service": h["service"],
-                "url": h["url"],
-                "status": h["status"],
-                "checked_at": h["checked_at"],
-            }
-            for h in sm["health"]
-        ],
-        "showcase": [
-            {
-                "asset": s["asset"],
-                "caption": s["caption"],
-                "alt": s["alt"],
-                "theme": s["theme"],
-            }
-            for s in sm["showcase"]
-        ],
-        "assets": [
-            {
-                "name": a["name"],
-                "sha256": a["sha256"],
-                "mime": a["mime"],
-                "bytes": a["bytes"],
-                "width": a["width"],
-                "height": a["height"],
-            }
-            for a in sm["assets"]
-        ],
-        "owner_notes": list(sm["owner_notes"]),
-    }
+    out = summary_rule().project(sm)
+    # The published file lists showcase before assets, the reverse of the validation order.
+    for key in ("assets", "owner_notes"):
+        out[key] = out.pop(key)
+    return out
 
 
 # ---------------------------------------------------------------------------
