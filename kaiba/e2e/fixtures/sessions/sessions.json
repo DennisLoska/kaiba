@@ -1,0 +1,114 @@
+{
+  "issue:43": [
+    {
+      "session": {
+        "id": "43000000000000000000000000000001",
+        "provider": "claudeAgent",
+        "title": "Add a transactional note store",
+        "matchType": "thread",
+        "branch": "feat/note-store",
+        "updatedAt": "2026-01-05T10:48:00.000Z",
+        "sendMode": "when-idle",
+        "sendReason": "Kaiba resumes the session with this message"
+      },
+      "held": false,
+      "entries": [
+        {
+          "id": "1",
+          "role": "user",
+          "text": "Implement issue #43 of epic #42: add a transactional note store.",
+          "truncated": false,
+          "ts": "2026-01-05T09:37:01.000Z"
+        },
+        {
+          "id": "2",
+          "role": "assistant",
+          "text": "I start with a failing test for a write that is interrupted halfway.",
+          "truncated": false,
+          "ts": "2026-01-05T09:37:20.000Z"
+        },
+        {
+          "id": "3",
+          "role": "tool",
+          "text": "Write: tests/store/transaction.test.ts",
+          "truncated": false,
+          "ts": "2026-01-05T09:38:02.000Z"
+        },
+        {
+          "id": "4",
+          "role": "assistant",
+          "text": "The store keeps its token in `NOTES_TOKEN=[redacted]`, so the test sets its own.\n\n```ts\nawait store.write(note);\n```",
+          "truncated": false,
+          "ts": "2026-01-05T10:47:58.000Z"
+        }
+      ]
+    },
+    {
+      "session": {
+        "id": "43000000000000000000000000000002",
+        "provider": "codex",
+        "title": null,
+        "matchType": "worktree",
+        "branch": "feat/note-store",
+        "updatedAt": "2026-01-05T10:40:00.000Z",
+        "sendMode": "unsupported",
+        "sendReason": "The folder of this session no longer exists"
+      },
+      "held": false,
+      "entries": [
+        {
+          "id": "1",
+          "role": "user",
+          "text": "Review the note store.",
+          "truncated": false,
+          "ts": "2026-01-05T10:31:00.000Z"
+        },
+        {
+          "id": "2",
+          "role": "assistant",
+          "text": "PASS. The transaction covers both tables.",
+          "truncated": true,
+          "ts": "2026-01-05T10:40:00.000Z"
+        }
+      ]
+    }
+  ],
+  "issue:44": [
+    {
+      "session": {
+        "id": "44000000000000000000000000000001",
+        "provider": "t3code",
+        "title": "Queue edits while offline",
+        "matchType": "thread",
+        "branch": "feat/offline-queue",
+        "updatedAt": "2026-01-05T11:20:00.000Z",
+        "sendMode": "live",
+        "sendReason": null
+      },
+      "held": null,
+      "entries": [
+        {
+          "id": "a",
+          "role": "user",
+          "text": "Implement issue #44 of epic #42.",
+          "truncated": false,
+          "ts": "2026-01-05T10:50:00.000Z"
+        }
+      ]
+    },
+    {
+      "session": {
+        "id": "44000000000000000000000000000002",
+        "provider": "antigravity",
+        "title": "Offline queue review",
+        "matchType": "mention",
+        "branch": null,
+        "updatedAt": "2026-01-05T11:10:00.000Z",
+        "sendMode": "when-idle",
+        "sendReason": "A process holds this session, so Kaiba sends when that process ends or is idle"
+      },
+      "held": true,
+      "entries": []
+    }
+  ]
+}

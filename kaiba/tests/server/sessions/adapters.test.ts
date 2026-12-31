@@ -1,0 +1,483 @@
+import { describe, expect, test } from "bun:test";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { NotReadyError, type SessionAdapter } from "../../../server/sessions/adapter.ts";
+import { createAntigravityAdapter, readField } from "../../../server/sessions/antigravity.ts";
+import { createClaudeAdapter } from "../../../server/sessions/claude.ts";
+import { createCodexAdapter } from "../../../server/sessions/codex.ts";
+import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
+import { isFileLocked, runCli } from "../../../server/sessions/processes.ts";
+import { createT3CodeAdapter } from "../../../server/sessions/t3code.ts";
+import {
+  claudeAssistant,
+  claudeUser,
+  codexItem,
+  makeHost,
+  makeTempDir,
+  nodeQuery,
+  type ProtobufField,
+  protobuf,
+  uuid,
+  writeDatabase,
+  writeLines,
+} from "./helpers.ts";
+
+const PROMPT = "Implement issue #43 of epic #42";
+const signal = new AbortController().signal;
+
+async function setUp() {
+  const root = await makeTempDir();
+  const repo = join(root, "repo");
+  await mkdir(repo);
+  const host = await makeHost(root);
+  return { root, repo, host };
+}
+
+const roleAndText = async (adapter: SessionAdapter, id: string) =>
+  (await adapter.tail(id, null))?.entries.map(({ role, text }) => `${role}: ${text}`);
+
+describe("Claude Code", () => {
+  async function setUpClaude() {
+    const { root, repo, host } = await setUp();
+    const dir = join(root, "claude");
+    await writeLines(join(dir, "projects", "-repo", `${uuid(1)}.jsonl`), [
+      { type: "custom-title", customTitle: "Store" },
+      claudeUser("<system-reminder>", { isMeta: true }),
+      claudeUser(PROMPT, { cwd: repo, gitBranch: "feat/store" }),
+      claudeAssistant(
+        { type: "thinking", thinking: "private" },
+        { type: "text", text: "On it" },
+        { type: "tool_use", name: "Read", input: { file_path: "/repo/a.ts" } },
+      ),
+      claudeUser("", { message: { content: [{ type: "tool_result", content: "file content" }] } }),
+      claudeUser("from a subagent", { isSidechain: true }),
+    ]);
+    await mkdir(join(dir, "sessions"));
+    return { dir, repo, host, adapter: createClaudeAdapter(dir, host.options) };
+  }
+
+  test("lists and tails a session without thinking, tool output and subagents", async () => {
+    const { adapter, repo } = await setUpClaude();
+    expect(await adapter.list(nodeQuery())).toMatchObject([
+      { nativeId: uuid(1), title: "Store", branch: "feat/store", cwd: repo, matchType: "mention" },
+    ]);
+    expect(await roleAndText(adapter, uuid(1))).toEqual([
+      `user: ${PROMPT}`,
+      "assistant: On it",
+      "tool: Read: /repo/a.ts",
+    ]);
+  });
+
+  test("is held only by a running process with the recorded start time", async () => {
+    const { adapter, dir, host } = await setUpClaude();
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+    await writeFile(
+      join(dir, "sessions", "77.json"),
+      JSON.stringify({ pid: 77, sessionId: uuid(1), procStart: "500" }),
+    );
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+    await host.startProcess(77, "500");
+    expect(await adapter.isHeld(uuid(1))).toBe(true);
+    expect(await adapter.isHeld(uuid(2))).toBe(false);
+    await host.startProcess(77, "501");
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+  });
+
+  test("does not call a session free when it cannot be certain", async () => {
+    const { adapter, dir, host } = await setUpClaude();
+    const entry = join(dir, "sessions", "77.json");
+    await writeFile(entry, `{"sessionId":"${uuid(1)}`);
+    // The process has ended, so its broken entry does not matter.
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+    await host.startProcess(77, "500");
+    expect(await adapter.isHeld(uuid(1))).toBeNull();
+    await writeFile(entry, " ".repeat(70_000));
+    expect(await adapter.isHeld(uuid(1))).toBeNull();
+
+    await writeFile(entry, JSON.stringify({ sessionId: uuid(1), procStart: "500" }));
+    const procDir = join(dir, "no-proc");
+    expect(await createClaudeAdapter(dir, { ...host.options, procDir }).isHeld(uuid(1))).toBeNull();
+  });
+
+  test("resumes with an argument array and the text on stdin", async () => {
+    const { adapter, repo, host } = await setUpClaude();
+    expect((await adapter.sendMode(uuid(1))).sendMode).toBe("when-idle");
+    await adapter.send(uuid(1), "--help; $(id)", signal);
+    expect(host.calls).toMatchObject([
+      {
+        command: join(host.bin, "claude"),
+        args: ["-p", "--permission-prompts", "none", "--resume", uuid(1)],
+        cwd: repo,
+        input: "--help; $(id)",
+      },
+    ]);
+  });
+
+  test("says why it cannot send", async () => {
+    const { dir, host } = await setUpClaude();
+    const withoutCli = createClaudeAdapter(dir, { ...host.options, env: { PATH: "" } });
+    expect(await withoutCli.sendMode(uuid(1))).toEqual({
+      sendMode: "unsupported",
+      sendReason: "`claude` is not on the PATH of Kaiba",
+    });
+    const adapter = createClaudeAdapter(dir, host.options);
+    expect(await adapter.sendMode(uuid(2))).toMatchObject({ sendMode: "unsupported" });
+    // Without the registry of a newer version, nobody can tell whether the session is free.
+    const old = join(dir, "old");
+    await writeLines(join(old, "projects", "a", `${uuid(3)}.jsonl`), [claudeUser(PROMPT, { cwd: dir })]);
+    expect(await createClaudeAdapter(old, host.options).sendMode(uuid(3))).toEqual({
+      sendMode: "unsupported",
+      sendReason: "Kaiba cannot tell whether a process holds this session",
+    });
+  });
+});
+
+describe("Codex", () => {
+  async function setUpCodex() {
+    const { root, repo, host } = await setUp();
+    const home = join(root, "codex");
+    const day = join(home, "sessions", "2026", "01", "05");
+    await writeLines(join(day, `rollout-2026-01-05T10-00-00-${uuid(1)}.jsonl`), [
+      { type: "session_meta", payload: { id: uuid(1), cwd: repo, git: { branch: "feat/store" } } },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ text: "AGENTS.md" }] } },
+      codexItem({ type: "UserMessage", content: [{ type: "text", text: PROMPT }] }),
+      codexItem({ type: "Reasoning", text: "private" }),
+      codexItem({ type: "CommandExecution", command: ["bash", "-lc", "ls"], aggregated_output: "x" }),
+      codexItem({ type: "McpToolCall", tool: "search", arguments: { query: "store" }, result: "x" }),
+      codexItem({ type: "AgentMessage", content: [{ type: "Text", text: "Done" }] }),
+    ]);
+    await writeLines(join(day, `rollout-2026-01-05T11-00-00-${uuid(2)}.jsonl`), [
+      { type: "session_meta", payload: { id: uuid(2), cwd: repo } },
+      { type: "event_msg", payload: { type: "user_message", message: PROMPT } },
+      { type: "event_msg", payload: { type: "agent_message", message: "Old format" } },
+    ]);
+    return { home, repo, host, adapter: createCodexAdapter(home, host.options) };
+  }
+
+  test("lists and tails both event formats without reasoning and output", async () => {
+    const { adapter, repo } = await setUpCodex();
+    const found = await adapter.list(nodeQuery());
+    expect(found).toHaveLength(2);
+    expect(found.find(({ nativeId }) => nativeId === uuid(1))).toMatchObject({
+      cwd: repo,
+      branch: "feat/store",
+      prompt: PROMPT,
+    });
+    expect(await roleAndText(adapter, uuid(1))).toEqual([
+      `user: ${PROMPT}`,
+      "tool: Command: ls",
+      "tool: search: store",
+      "assistant: Done",
+    ]);
+    expect(await roleAndText(adapter, uuid(2))).toEqual([`user: ${PROMPT}`, "assistant: Old format"]);
+  });
+
+  test("is held while the writer lock is taken, and resumes over stdin", async () => {
+    const { adapter, home, repo, host } = await setUpCodex();
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+    const lock = join(home, "thread-writer-locks", `${uuid(1)}.lock`);
+    await writeLines(lock, []);
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+    await host.lock(lock);
+    expect(await adapter.isHeld(uuid(1))).toBe(true);
+    await adapter.send(uuid(1), "next", signal);
+    expect(host.calls).toMatchObject([
+      { args: ["exec", "resume", "--skip-git-repo-check", uuid(1), "-"], cwd: repo, input: "next" },
+    ]);
+  });
+});
+
+describe("OpenCode", () => {
+  const SCHEMA = `
+    CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER,
+      time_busy INTEGER, time_idle INTEGER);
+    CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+    CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+      time_created INTEGER, data TEXT);`;
+  const session = "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?)";
+  const message = "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)";
+  const part = "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?)";
+
+  async function setUpOpenCode() {
+    const { root, repo, host } = await setUp();
+    const dir = join(root, "opencode");
+    await mkdir(dir);
+    writeDatabase(join(dir, "opencode.db"), SCHEMA, [
+      [session, "ses_a", null, repo, "Store", 5_000, 10, 20],
+      [session, "ses_busy", null, repo, "Busy", 5_000, 30, 20],
+      [session, "ses_child", "ses_a", repo, "Child", 5_000, null, null],
+      [session, "ses_old", null, repo, "Old", 10, null, null],
+      [message, "m1", "ses_a", "user", 1, 1_000, JSON.stringify({ text: PROMPT })],
+      [message, "m2", "ses_a", "assistant", 2, 2_000, JSON.stringify({ content: [] })],
+      [part, "m2", "ses_a", 0, "reasoning", 2_000, JSON.stringify({ text: "private" })],
+      [part, "m2", "ses_a", 1, "tool", 2_000, JSON.stringify({ name: "shell", state: { input: { command: "ls" }, output: "x" } })],
+      [part, "m2", "ses_a", 2, "text", 2_000, JSON.stringify({ text: "Done" })],
+      [message, "m3", "ses_busy", "user", 1, 1_000, JSON.stringify({ text: PROMPT })],
+    ]);
+    return { dir, repo, host, adapter: createOpenCodeAdapter(dir, host.options) };
+  }
+
+  test("lists top-level sessions of the epic and tails them", async () => {
+    const { adapter } = await setUpOpenCode();
+    const found = await adapter.list(nodeQuery({ sinceMs: 1_000 }));
+    expect(found.map(({ nativeId }) => nativeId).sort()).toEqual(["ses_a", "ses_busy"]);
+    expect(await roleAndText(adapter, "ses_a")).toEqual([
+      `user: ${PROMPT}`,
+      "tool: shell: ls",
+      "assistant: Done",
+    ]);
+  });
+
+  test("sends only changed entries after the first tail", async () => {
+    const { adapter, dir } = await setUpOpenCode();
+    const first = await adapter.tail("ses_a", null);
+    expect(first?.reset).toBe(true);
+    expect(await adapter.tail("ses_a", first?.cursor)).toMatchObject({ reset: false, entries: [] });
+    writeDatabase(join(dir, "opencode.db"), "", [
+      ["UPDATE session_part SET data = ? WHERE ordinal = 2", JSON.stringify({ text: "Done, really" })],
+    ]);
+    expect(await adapter.tail("ses_a", first?.cursor)).toMatchObject({
+      reset: false,
+      entries: [{ id: "m2.2", text: "Done, really" }],
+    });
+  });
+
+  test("notices that a session was deleted", async () => {
+    const { adapter, dir } = await setUpOpenCode();
+    const first = await adapter.tail("ses_a", null);
+    writeDatabase(join(dir, "opencode.db"), "", [["DELETE FROM session_v2 WHERE id = ?", "ses_a"]]);
+    expect(await adapter.tail("ses_a", first?.cursor)).toBeNull();
+    expect(await adapter.sendMode("ses_a")).toEqual({
+      sendMode: "unsupported",
+      sendReason: "Kaiba cannot read this session",
+    });
+    expect(adapter.send("ses_a", "next", signal)).rejects.toBeInstanceOf(NotReadyError);
+  });
+
+  test("waits for the end of a turn, as another server can run it", async () => {
+    const { adapter, repo, host } = await setUpOpenCode();
+    expect(await adapter.isHeld("ses_a")).toBe(false);
+    expect(await adapter.isHeld("ses_busy")).toBe(true);
+    expect(await adapter.isHeld("ses_missing")).toBeNull();
+    await adapter.send("ses_a", "next", signal);
+    expect(host.calls).toMatchObject([{ args: ["run", "--session", "ses_a"], cwd: repo, input: "next" }]);
+  });
+
+  test("a missing, linked or different database only means no sessions", async () => {
+    const { root, host } = await setUp();
+    const { dir } = await setUpOpenCode();
+    const linked = join(root, "linked");
+    await mkdir(linked);
+    await symlink(join(dir, "opencode.db"), join(linked, "opencode.db"));
+    const other = join(root, "other");
+    await mkdir(other);
+    writeDatabase(join(other, "opencode.db"), "CREATE TABLE a (b)", []);
+    for (const path of [join(root, "missing"), linked, other]) {
+      const adapter = createOpenCodeAdapter(path, host.options);
+      expect(await adapter.list(nodeQuery())).toEqual([]);
+      expect(await adapter.tail("ses_a", null)).toBeNull();
+      expect((await adapter.sendMode("ses_a")).sendMode).toBe("unsupported");
+    }
+  });
+});
+
+describe("Antigravity", () => {
+  const step = (time: number, ...fields: ProtobufField[]) =>
+    protobuf([5, protobuf([1, protobuf([1, time])])], ...fields);
+
+  async function setUpAntigravity() {
+    const { root, repo, host } = await setUp();
+    const dir = join(root, "agy");
+    await mkdir(join(dir, "conversations"), { recursive: true });
+    await mkdir(join(dir, "presence"));
+    const summary = "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)";
+    const uris = JSON.stringify([pathToFileURL(repo).href]);
+    writeDatabase(
+      join(dir, "conversation_summaries.db"),
+      `CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT,
+        last_modified_time TEXT, parent_conversation_id TEXT)`,
+      [
+        [summary, uuid(1), "Store", uris, "2026-01-05 10:00:00.123456789+00:00", ""],
+        [summary, uuid(2), "Child", uris, "2026-01-05 10:00:00+00:00", uuid(1)],
+        [summary, "../../secret", "Bad", uris, "2026-01-05 10:00:00+00:00", ""],
+      ],
+    );
+    const tool = protobuf(
+      [1, protobuf([1, 1_767_607_200])],
+      [4, protobuf([2, "run_command"], [3, '{"CommandLine":"ls","toolSummary":"List files"}'])],
+    );
+    const insert = "INSERT INTO steps VALUES (?, ?, ?)";
+    writeDatabase(
+      join(dir, "conversations", `${uuid(1)}.db`),
+      "CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)",
+      [
+        [insert, 0, 14, step(1_767_607_200, [19, protobuf([2, PROMPT])])],
+        [insert, 1, 132, protobuf([5, tool], [140, "output"])],
+        [insert, 2, 101, step(1_767_607_201, [114, "system"])],
+        [insert, 3, 15, step(1_767_607_202, [20, protobuf([1, "Done"])])],
+      ],
+    );
+    await writeFile(join(dir, "presence", `${uuid(1)}.lock`), "");
+    return { dir, repo, host, adapter: createAntigravityAdapter(dir, host.options) };
+  }
+
+  test("lists conversations and decodes their steps", async () => {
+    const { adapter, repo } = await setUpAntigravity();
+    expect(await adapter.list(nodeQuery())).toMatchObject([
+      { nativeId: uuid(1), title: "Store", cwd: repo, prompt: PROMPT, matchType: "mention" },
+    ]);
+    expect(await roleAndText(adapter, uuid(1))).toEqual([
+      `user: ${PROMPT}`,
+      "tool: run_command: List files",
+      "assistant: Done",
+    ]);
+    expect((await adapter.tail(uuid(1), null))?.entries[0]?.ts).toBe("2026-01-05T10:00:00.000Z");
+    expect(await adapter.tail("../../secret", null)).toBeNull();
+  });
+
+  test("is held while the presence lock is taken, and passes the text as one argument", async () => {
+    const { adapter, dir, repo, host } = await setUpAntigravity();
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+    await host.lock(join(dir, "presence", `${uuid(1)}.lock`));
+    expect(await adapter.isHeld(uuid(1))).toBe(true);
+    await adapter.send(uuid(1), "--help me", signal);
+    expect(host.calls).toMatchObject([
+      { args: ["--conversation", uuid(1), "--print=--help me"], cwd: repo },
+    ]);
+  });
+
+  test("readField survives broken payloads", () => {
+    const message = protobuf([1, 300], [2, protobuf([3, "text"])]);
+    expect(readField(message, [1])).toBe(300);
+    expect(readField(message, [9])).toBeNull();
+    for (let length = 0; length < message.length; length += 1) {
+      expect(() => readField(message.subarray(0, length), [2, 3])).not.toThrow();
+    }
+    expect(readField(new Uint8Array([0xff, 0xff, 0xff]), [1])).toBeNull();
+  });
+});
+
+describe("T3 Code", () => {
+  const THREAD = "mcp:launch:0123456789abcdef";
+
+  async function setUpT3() {
+    const { root, repo, host } = await setUp();
+    const dir = join(root, "t3", "userdata");
+    await mkdir(dir, { recursive: true });
+    const thread = "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)";
+    const time = "2026-01-05T10:00:00.000Z";
+    const inWorktree = JSON.stringify({ worktreePath: repo, branch: "feat/store", lineage: {} });
+    const message = "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)";
+    writeDatabase(
+      join(dir, "statev2.sqlite"),
+      `CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, updated_at TEXT,
+         deleted_at TEXT, payload_json TEXT);
+       CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, payload_json TEXT);
+       CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, role TEXT,
+         created_at TEXT, payload_json TEXT);`,
+      [
+        [thread, THREAD, "Store", time, null, inWorktree],
+        [thread, "in-project", "Coordinator", time, null, JSON.stringify({ branch: "feat/other" })],
+        [thread, "sub", "Child", time, null, JSON.stringify({ worktreePath: repo, lineage: { relationshipToParent: "subagent" } })],
+        ["INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)", THREAD, "codex",
+          JSON.stringify({ nativeThreadRef: { nativeId: uuid(1) } })],
+        [message, "a", THREAD, "user", "2026-01-05T10:00:00.000Z", JSON.stringify({ text: PROMPT })],
+        [message, "b", THREAD, "assistant", "2026-01-05T10:01:00.000Z", JSON.stringify({ text: "Done" })],
+      ],
+    );
+    return { dir, repo, host, adapter: createT3CodeAdapter(dir, host.options) };
+  }
+
+  test("links a thread to its native session, worktree and branch", async () => {
+    const { adapter, repo } = await setUpT3();
+    expect(await adapter.resolveThreads(new Set([THREAD]))).toEqual({
+      sessions: [`codex:${uuid(1)}`],
+      worktrees: [repo],
+      branches: ["feat/store"],
+    });
+    expect((await adapter.resolveThreads(new Set(["in-project"]))).branches).toEqual([]);
+  });
+
+  test("lists, tails and sends live", async () => {
+    const { adapter, dir, host } = await setUpT3();
+    const found = await adapter.list(nodeQuery({ threadIds: new Set([THREAD]) }));
+    expect(found).toMatchObject([{ nativeId: THREAD, matchType: "thread" }]);
+    expect(await roleAndText(adapter, THREAD)).toEqual([`user: ${PROMPT}`, "assistant: Done"]);
+    expect(await adapter.sendMode(THREAD)).toEqual({ sendMode: "live", sendReason: null });
+    await adapter.send(THREAD, "next", signal);
+    expect(host.calls).toMatchObject([
+      { args: ["thread", "send", "--base-dir", join(dir, ".."), THREAD, "-"], input: "next" },
+    ]);
+  });
+});
+
+test("a deleted T3 Code thread takes no messages and has no entries", async () => {
+  const { root, host } = await setUp();
+  writeDatabase(
+    join(root, "statev2.sqlite"),
+    `CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, deleted_at TEXT);
+     CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, role TEXT,
+       created_at TEXT, payload_json TEXT);`,
+    [
+      ["INSERT INTO orchestration_v2_projection_threads VALUES ('gone', '2026-01-05')"],
+      ["INSERT INTO orchestration_v2_projection_messages VALUES ('a', 'gone', 'user', '2026', '{}')"],
+    ],
+  );
+  const adapter = createT3CodeAdapter(root, host.options);
+  for (const id of ["gone", "never"]) {
+    expect(await adapter.tail(id, null)).toBeNull();
+    expect(await adapter.sendMode(id)).toEqual({
+      sendMode: "unsupported",
+      sendReason: "This thread no longer exists",
+    });
+  }
+});
+
+describe("processes", () => {
+  test("isFileLocked is unknown without the table of the kernel", async () => {
+    const root = await makeTempDir();
+    expect(await isFileLocked(join(root, "a.lock"), join(root, "no-proc"))).toBeNull();
+  });
+
+  test("runCli uses no shell, writes stdin and reports a redacted error", async () => {
+    const root = await makeTempDir();
+    const call = { cwd: root, env: { PATH: process.env.PATH }, signal };
+    const script = 'printf "%s|" "$@" > args; cat > input';
+    await runCli({ ...call, command: "/bin/sh", args: ["-c", script, "sh", "$(id)", "a b"], input: "x; y" });
+    expect(await Bun.file(join(root, "args")).text()).toBe("$(id)|a b|");
+    expect(await Bun.file(join(root, "input")).text()).toBe("x; y");
+
+    const failing = runCli({ ...call, command: "/bin/sh", args: ["-c", "echo password=hunter2 >&2; exit 3"] });
+    const error = await failing.catch((reason: Error) => reason.message);
+    expect(error).toBe("The agent ended with code 3. password=[redacted]");
+    expect(runCli({ ...call, command: join(root, "missing"), args: [] })).rejects.toThrow("did not start");
+  });
+
+  test("runCli leaves out a line that is cut, as it can hold a part of a secret", async () => {
+    const root = await makeTempDir();
+    const run = (script: string) =>
+      runCli({ command: "/bin/sh", args: ["-c", script], cwd: root, env: { PATH: process.env.PATH }, signal })
+        .catch((reason: Error) => reason.message);
+    const long = "printf 'password=%05000d' 7 >&2";
+    expect(await run(`${long}; exit 3`)).toBe("The agent ended with code 3.");
+    expect(await run(`${long}; echo >&2; echo No quota >&2; exit 3`)).toBe(
+      "The agent ended with code 3. No quota",
+    );
+  });
+
+  test("runCli ends the process when Kaiba stops", async () => {
+    const root = await makeTempDir();
+    const stop = new AbortController();
+    const running = runCli({
+      command: "/bin/sleep",
+      args: ["30"],
+      cwd: root,
+      env: {},
+      signal: stop.signal,
+    });
+    setTimeout(() => stop.abort(), 20);
+    expect(running).rejects.toThrow("Kaiba stopped");
+    await running.catch(() => {});
+  });
+});

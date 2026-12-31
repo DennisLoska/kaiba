@@ -94,13 +94,66 @@ export function originGuard(): MiddlewareHandler {
   };
 }
 
-/** Rejects every HTTP method other than GET and HEAD with 405 Method Not Allowed. */
-export function readOnlyGuard(): MiddlewareHandler {
+interface AllowedWrite {
+  readonly method: string;
+  /** Has to match the whole path. */
+  readonly path: RegExp;
+}
+
+/** Every write that Kaiba accepts. Anything else is answered with 405. */
+export const ALLOWED_WRITES: readonly AllowedWrite[] = [
+  { method: "POST", path: /^\/api\/sessions\/[0-9a-f]{32}\/messages$/ },
+];
+
+/**
+ * Rejects every method other than GET and HEAD with 405, except for `ALLOWED_WRITES`. Those need:
+ *
+ * - an `Origin`, which `originGuard` has compared with the host by then. A browser sends it with every
+ *   POST, so a request without one is no page of Kaiba.
+ * - a JSON body, which another site cannot send without a preflight.
+ * - over Tailscale, a user that is in `operators`.
+ */
+export function writeGuard(operators: readonly string[]): MiddlewareHandler {
+  const allowedUsers = new Set(operators.map((operator) => operator.toLowerCase()));
   return async (c, next) => {
-    if (c.req.method === "GET" || c.req.method === "HEAD") return next();
-    c.header("Allow", "GET, HEAD");
-    return c.json({ error: "Kaiba is read-only" } satisfies ErrorResponse, 405);
+    const { method } = c.req;
+    if (method === "GET" || method === "HEAD") return next();
+    const { pathname } = new URL(c.req.url);
+    if (!ALLOWED_WRITES.some((write) => write.method === method && write.path.test(pathname))) {
+      c.header("Allow", "GET, HEAD");
+      return c.json({ error: "Kaiba is read-only" } satisfies ErrorResponse, 405);
+    }
+    const forbidden = (error: string) => c.json({ error } satisfies ErrorResponse, 403);
+    if (!isSameOriginHost(c.req.header("origin") ?? "", c.req.header("host"))) {
+      return forbidden("This request needs the Origin of Kaiba");
+    }
+    if (isProxied(c.req.raw.headers)) {
+      const user = c.req.header("tailscale-user-login")?.trim().toLowerCase();
+      if (!user || !allowedUsers.has(user)) {
+        return forbidden("Only a user in KAIBA_OPERATORS can send from another device");
+      }
+    }
+    const [mediaType] = (c.req.header("content-type") ?? "").split(";");
+    if (mediaType?.trim().toLowerCase() !== "application/json") {
+      return c.json({ error: "The body must be application/json" } satisfies ErrorResponse, 415);
+    }
+    return next();
   };
+}
+
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Whether the request came through Tailscale Serve or another proxy. Kaiba only listens on loopback, so
+ * a direct request is from this machine. Serve sets the forwarding headers itself and removes the
+ * identity headers of the client, so one header is enough and its value does not matter.
+ */
+function isProxied(headers: Headers): boolean {
+  const host = parseHostPort(headers.get("host") ?? undefined);
+  if (!host || !LOOPBACK_HOSTNAMES.has(host.hostname)) return true;
+  return [...headers.keys()].some(
+    (name) => name === "forwarded" || name.startsWith("x-forwarded-") || name.startsWith("tailscale-"),
+  );
 }
 
 function isSameOriginHost(origin: string, hostHeader: string | undefined): boolean {

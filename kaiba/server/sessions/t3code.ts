@@ -1,0 +1,124 @@
+import type { Database } from "bun:sqlite";
+import { dirname, join } from "node:path";
+import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
+import { changedEntries, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
+import { readDatabase } from "./database.ts";
+import { matchSessions } from "./match.ts";
+import { findCommand, runCli } from "./processes.ts";
+import { type AdapterOptions, resume, UNREADABLE, unsupported } from "./resume.ts";
+
+interface ThreadRow {
+  readonly thread_id: string;
+  readonly title: string;
+  readonly worktree: string | null;
+  readonly branch: string | null;
+  readonly updated_at: string;
+}
+
+/** What T3 Code knows about the threads of a node, so the sessions of the other providers match, too. */
+export interface ThreadLinks {
+  /** As `<provider>:<native ID>`. */
+  readonly sessions: readonly string[];
+  readonly worktrees: readonly string[];
+  readonly branches: readonly string[];
+}
+
+export interface T3CodeAdapter extends SessionAdapter {
+  resolveThreads(threadIds: ReadonlySet<string>): Promise<ThreadLinks>;
+}
+
+/** Only for `KAIBA_T3_SESSIONS=1`. Everything else works without T3 Code. */
+export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions): T3CodeAdapter {
+  const { env, run = runCli } = options;
+  const path = join(userdataDir, "statev2.sqlite");
+  const threadColumns = `thread_id, title, updated_at,
+    json_extract(payload_json, '$.worktreePath') AS worktree,
+    json_extract(payload_json, '$.branch') AS branch`;
+
+  const exists = (db: Database, id: string) =>
+    db
+      .query(
+        `SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL`,
+      )
+      .get(id) !== null;
+
+  return {
+    provider: "t3code",
+    async resolveThreads(threadIds) {
+      const links = await readDatabase(path, userdataDir, (db) => {
+        const thread = db.query<ThreadRow, [string]>(
+          `SELECT ${threadColumns} FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
+        );
+        const native = db.query<{ driver: string; native_id: string | null }, [string]>(
+          `SELECT driver, json_extract(payload_json, '$.nativeThreadRef.nativeId') AS native_id
+           FROM orchestration_v2_projection_provider_threads WHERE thread_id = ?`,
+        );
+        const rows = [...threadIds].flatMap((id) => thread.get(id) ?? []);
+        return {
+          sessions: [...threadIds]
+            .flatMap((id) => native.all(id))
+            .filter(({ driver }) => (SESSION_PROVIDERS as readonly string[]).includes(driver))
+            .flatMap(({ driver, native_id }) => (native_id ? [`${driver}:${native_id}`] : [])),
+          worktrees: rows.flatMap(({ worktree }) => worktree ?? []),
+          // Without a worktree, the branch is that of a checkout that other threads use, too.
+          branches: rows.flatMap(({ worktree, branch }) => (worktree && branch ? [branch] : [])),
+        };
+      });
+      return links ?? { sessions: [], worktrees: [], branches: [] };
+    },
+    async list(node) {
+      const threads = await readDatabase(path, userdataDir, (db) =>
+        db
+          .query<ThreadRow, [string]>(
+            `SELECT ${threadColumns} FROM orchestration_v2_projection_threads
+             WHERE deleted_at IS NULL AND updated_at >= ?
+               AND json_extract(payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'`,
+          )
+          .all(new Date(node.sinceMs).toISOString())
+          .map(
+            (row): SessionRecord => ({
+              nativeId: row.thread_id,
+              cwd: row.worktree,
+              branch: row.worktree ? row.branch : null,
+              title: row.title,
+              prompt: row.title,
+              updatedMs: Date.parse(row.updated_at),
+            }),
+          ),
+      );
+      return matchSessions("t3code", threads ?? [], node);
+    },
+    async tail(sessionId, cursor) {
+      const entries = await readDatabase(path, userdataDir, (db) => {
+        if (!exists(db, sessionId)) return null;
+        return db
+          .query<{ message_id: string; role: string; created_at: string; text: string | null }, [string, number]>(
+            `SELECT message_id, role, created_at, json_extract(payload_json, '$.text') AS text
+             FROM orchestration_v2_projection_messages
+             WHERE thread_id = ? AND role IN ('user', 'assistant')
+             ORDER BY created_at DESC, message_id DESC LIMIT ?`,
+          )
+          .all(sessionId, MAX_TAIL_ENTRIES)
+          .reverse()
+          .map(({ message_id, role, created_at, text }) =>
+            toEntry(message_id, role === "user" ? "user" : "assistant", text ?? "", created_at),
+          );
+      });
+      return entries && changedEntries(entries.filter((entry) => entry !== null), cursor);
+    },
+    // T3 Code queues a message for a busy thread by itself.
+    isHeld: async () => null,
+    async sendMode(sessionId) {
+      if (!findCommand("t3", env)) return unsupported("`t3` is not on the PATH of Kaiba");
+      const found = await readDatabase(path, userdataDir, (db) => exists(db, sessionId));
+      if (found === null) return unsupported(UNREADABLE);
+      return found
+        ? { sendMode: "live", sendReason: null }
+        : unsupported("This thread no longer exists");
+    },
+    async send(sessionId, text, signal) {
+      const args = ["thread", "send", "--base-dir", dirname(userdataDir), sessionId, "-"];
+      await resume(run, { command: "t3", args, cwd: userdataDir, env, input: text, signal });
+    },
+  };
+}
