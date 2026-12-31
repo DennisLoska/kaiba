@@ -8,8 +8,8 @@ import {
   isDismissed,
   knownIds,
   loadDismissals,
+  openDismissals,
   pruneDismissals,
-  saveDismissals,
 } from "./dismissals.ts";
 
 export interface Alerts {
@@ -36,11 +36,16 @@ export function createAlerts(options: {
     knownIds({ epicId: options.epicId, live: options.live(), world: options.world() }),
   );
   const ofEpic = createMemo(() => epicAlerts(options.epicId, options.hazards()));
+  const record = openDismissals(options.store);
+  const [dismissals, setDismissals] = createSignal(loadDismissals(options.store));
+  const update = (change: (all: Dismissals) => Dismissals) => setDismissals(record.update(change));
   const ofHost = createMemo(
     (before: { raised: readonly Alert[]; standing: readonly Alert[] }) => {
       const world = options.world();
       if (!world) return before;
-      const raised = hostAlerts(world, options.now(), before.standing);
+      // Whatever was dismissed was raised, also before a reload or in another tab.
+      const dismissed = Object.keys(dismissals()).map((id) => ({ id }));
+      const raised = hostAlerts(world, options.now(), [...before.standing, ...dismissed]);
       // One that is unknown for a moment did not end.
       const unknown = before.standing.filter(({ id }) => !isKnown()(id));
       return { raised, standing: [...raised, ...unknown] };
@@ -49,16 +54,14 @@ export function createAlerts(options: {
   );
   const present = createMemo(() => sortAlerts([...ofEpic(), ...ofHost().raised]));
 
-  const [dismissals, setDismissals] = createSignal(loadDismissals(options.store));
-  /** Other tabs write too, so theirs are read again first. Without a storage, only ours are left. */
-  const update = (change: (all: Dismissals) => Dismissals) => {
-    const next = change({ ...dismissals(), ...loadDismissals(options.store) });
-    saveDismissals(options.store, next);
-    setDismissals(next);
-  };
   createEffect(() => {
-    const prune = (all: Dismissals) => pruneDismissals(all, present(), isKnown());
-    if (prune(dismissals()) !== dismissals()) update(prune);
+    const before = dismissals();
+    const left = pruneDismissals(before, present(), isKnown());
+    if (left === before) return;
+    // Another tab may have dismissed more since, which this one has not judged yet.
+    const isOver = ([id, signature]: [string, string]) =>
+      before[id] === signature && !Object.hasOwn(left, id);
+    update((all) => Object.fromEntries(Object.entries(all).filter((entry) => !isOver(entry))));
   });
 
   const [message, setMessage] = createSignal("");

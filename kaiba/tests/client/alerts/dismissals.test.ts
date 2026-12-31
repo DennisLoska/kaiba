@@ -5,6 +5,7 @@ import {
   isDismissed,
   knownIds,
   loadDismissals,
+  openDismissals,
   pruneDismissals,
   saveDismissals,
 } from "../../../src/client/alerts/dismissals.ts";
@@ -85,6 +86,42 @@ describe("storage", () => {
     expect(store.map.has(KEY)).toBe(true);
     saveDismissals(store, {});
     expect(store.map.has(KEY)).toBe(false);
+  });
+});
+
+describe("the dismissals of a page", () => {
+  const add = (id: string) => (all: Dismissals) => ({ ...all, [id]: "sig" });
+  const forget = (id: string) => (all: Dismissals) =>
+    Object.fromEntries(Object.entries(all).filter(([key]) => key !== id));
+
+  test("a change keeps what another tab dismissed, and does not bring back what it forgot", () => {
+    const store = memory();
+    const [a, b] = [openDismissals(store), openDismissals(store)];
+    a.update(add("a"));
+    expect(b.update(add("b"))).toEqual({ a: "sig", b: "sig" });
+    a.update(forget("a"));
+    expect(b.update(add("c"))).toEqual({ b: "sig", c: "sig" });
+    expect(loadDismissals(store)).toEqual({ b: "sig", c: "sig" });
+  });
+
+  test("without a storage that works, the page remembers its own", () => {
+    const fail = () => {
+      throw new Error("denied");
+    };
+    const works = memory();
+    for (const store of [
+      undefined,
+      { getItem: fail, setItem: fail, removeItem: fail },
+      // Full, but it can be read.
+      { ...works, setItem: fail },
+      { ...works, getItem: fail },
+    ]) {
+      const page = openDismissals(store);
+      page.update(add("a"));
+      page.update(add("b"));
+      expect(page.update(add("c"))).toEqual({ a: "sig", b: "sig", c: "sig" });
+      expect(page.update(forget("b"))).toEqual({ a: "sig", c: "sig" });
+    }
   });
 });
 

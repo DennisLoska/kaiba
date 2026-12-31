@@ -8,27 +8,57 @@ export type Dismissals = Readonly<Record<string, string>>;
 
 const KEY = "kaiba:alerts:dismissed";
 
-export function loadDismissals(store: Store | undefined): Dismissals {
+export const loadDismissals = (store: Store | undefined): Dismissals => read(store) ?? {};
+
+/** `undefined` when the storage cannot be read. */
+function read(store: Store | undefined): Dismissals | undefined {
+  let text: string | null;
   try {
-    const saved: unknown = JSON.parse(store?.getItem(KEY) ?? "{}");
+    if (!store) return undefined;
+    text = store.getItem(KEY);
+  } catch {
+    return undefined;
+  }
+  try {
+    const saved: unknown = JSON.parse(text ?? "{}");
     if (!isRecord(saved)) return {};
     const texts = Object.entries(saved).filter(
       (entry): entry is [string, string] => typeof entry[1] === "string",
     );
     return Object.fromEntries(texts);
   } catch {
-    // Someone else's data under this key, or storage that cannot be read.
+    // Someone else's data under this key.
     return {};
   }
 }
 
-export function saveDismissals(store: Store | undefined, all: Dismissals): void {
+/** Whether it worked. If not, the page remembers them only until it is closed. */
+export function saveDismissals(store: Store | undefined, all: Dismissals): boolean {
   try {
-    if (Object.keys(all).length > 0) store?.setItem(KEY, JSON.stringify(all));
-    else store?.removeItem(KEY);
+    if (!store) return false;
+    if (Object.keys(all).length > 0) store.setItem(KEY, JSON.stringify(all));
+    else store.removeItem(KEY);
+    return true;
   } catch {
-    // Then the page remembers it only until it is closed.
+    return false;
   }
+}
+
+/** The dismissals as this page knows them. */
+export function openDismissals(store: Store | undefined) {
+  let all = loadDismissals(store);
+  let isSaved = true;
+  return {
+    /**
+     * Changes what is stored now, because other tabs dismiss and forget too. Only a storage that does
+     * not work makes the page rely on its own memory.
+     */
+    update(change: (all: Dismissals) => Dismissals): Dismissals {
+      all = change((isSaved ? read(store) : undefined) ?? all);
+      isSaved = saveDismissals(store, all);
+      return all;
+    },
+  };
 }
 
 export const isDismissed = (all: Dismissals, { id, signature }: Alert) =>

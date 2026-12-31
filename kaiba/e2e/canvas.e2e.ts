@@ -2413,6 +2413,56 @@ test("a dismissed alert stays away until its trouble changes or comes back", asy
   await expect(alertOf(page, QUOTA_ID)).toHaveCount(1);
 });
 
+test("a dismissed alert about /tmp stays away after a reload just below the limit", async ({
+  page,
+}) => {
+  const live = await serveLive(page, 36);
+  const tmp = (percent: number) => ({
+    tmp: { total_bytes: 100 * 1024 ** 3, used_bytes: percent * 1024 ** 3, used_percent: percent },
+  });
+  await serveWorld(page, tmp(91));
+  await open(page);
+  await openAlerts(page);
+  await alertOf(page, "host:tmp").getByRole("button", { name: /^Dismiss/ }).click();
+  await expect(alertOf(page, "host:tmp")).toHaveCount(0);
+  await serveWorld(page, tmp(88));
+  await page.reload();
+  await appears(page, "phase:charter");
+  // The quota says that the world arrived.
+  await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 1, warning");
+  await live.world(await worldAfter(page, 1, { ...tmp(90), postgres: "rejecting" }));
+  await expect(news(page)).toHaveText("New alert: Postgres rejects connections");
+  await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 2, highest warning");
+  // Enough space is the end of it, so the next time is a new one.
+  await live.world(await worldAfter(page, 2, tmp(80)));
+  await expect.poll(() => dismissed(page)).toBeNull();
+  await live.world(await worldAfter(page, 3, tmp(90)));
+  await expect(news(page)).toHaveText("New alert: /tmp is almost full");
+});
+
+test("a tab forgets only what it knew, and not what another tab just dismissed", async ({
+  page,
+}) => {
+  const live = await serveLive(page, 36);
+  const tmp = { total_bytes: 100 * 1024 ** 3, used_bytes: 88 * 1024 ** 3, used_percent: 88 };
+  await serveWorld(page, { tmp });
+  await open(page);
+  await openAlerts(page);
+  await alertOf(page, QUOTA_ID).getByRole("button", { name: /^Dismiss/ }).click();
+  await expect.poll(() => dismissed(page)).toContain(QUOTA_ID);
+  // The other tab was open at 91 %, so there the alert still stood.
+  await page.evaluate(() => {
+    const key = "kaiba:alerts:dismissed";
+    const all = JSON.parse(localStorage.getItem(key) ?? "{}");
+    localStorage.setItem(key, JSON.stringify({ ...all, "host:tmp": "full" }));
+  });
+  await live.world(await worldAfter(page, 1, { tmp, quota: [] }));
+  await expect.poll(() => dismissed(page)).toBe('{"host:tmp":"full"}');
+  await live.world(await worldAfter(page, 2, { tmp: { ...tmp, used_percent: 92 }, quota: [] }));
+  await page.waitForTimeout(300);
+  await expect(alertsButton(page)).toHaveAccessibleName("No alerts");
+});
+
 test("a replay shows the hazards of its moment, and the host as it is now", async ({
   page,
 }, testInfo) => {

@@ -46,11 +46,14 @@ export function epicAlerts(epicId: string, hazards: readonly Hazard[]): Alert[] 
     }));
 }
 
-/** `before` is the last result, and `now` the time of the server. An unknown value raises nothing. */
+/**
+ * `before` is what was raised already, and `now` the time of the server. An unknown value raises
+ * nothing.
+ */
 export function hostAlerts(
   { tmp, postgres, quota }: WorldSnapshot,
   now: number,
-  before: readonly Alert[],
+  before: readonly Pick<Alert, "id">[],
 ): Alert[] {
   const alerts: Alert[] = [];
   const wasFull = before.some(({ id }) => id === TMP_ID);
