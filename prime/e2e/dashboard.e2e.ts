@@ -1,0 +1,295 @@
+import type { Page } from "@playwright/test";
+import type { EpicListItem, EpicListResponse, WorldSnapshot } from "../src/shared/contracts.ts";
+import { expectNoOverflow, isMobile, muteStream, patchJson, shot } from "./pages.ts";
+import { expect, test } from "./problems.ts";
+
+const card = (page: Page, id: string) => page.locator(`[data-epic="${id}"]`);
+const cards = (page: Page) => page.locator("[data-epic]");
+const filter = (page: Page, name: RegExp) =>
+  page.getByRole("group", { name: "Filter epics" }).getByRole("button", { name });
+const world = (page: Page) => page.getByRole("region", { name: "World state" });
+const host = (page: Page) => page.getByRole("region", { name: "Host" });
+
+test("shows the epic, the host and the world", async ({ page }, testInfo) => {
+  await page.goto("/");
+  const epic = card(page, "example-app-42");
+  await expect(epic).toContainText("Closed");
+  await expect(epic).toContainText("13 / 13 nodes done");
+  await expect(epic).toContainText("1 skipped");
+  await expect(epic).toContainText("4 / 4 PRs merged");
+  await expect(epic.locator("time")).toHaveAttribute("datetime", "2026-01-05T13:23:00.960Z");
+  await expect(epic).not.toContainText("hazard");
+
+  // Both GPUs, and the readings of the fixture.
+  for (const text of ["37.0%", "Example dedicated GPU", "Example integrated GPU", "62.5%"]) {
+    await expect(host(page).getByText(text).first()).toBeVisible();
+  }
+  await expect(host(page).getByRole("progressbar", { name: /Example/ })).toHaveCount(2);
+
+  const leases = world(page).locator("[data-lease]");
+  await expect(leases).toHaveCount(4);
+  await expect(page.locator('[data-lease="gpu-lmstudio"]')).toContainText("Stale");
+  await expect(page.locator('[data-lease="emulators"]')).toContainText("emu-pool");
+  await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 2 used, 1 free");
+  await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("none free");
+  await expect(page.locator('[data-capacity="repo-migration"]')).toContainText("No repo holds it");
+  await expect(world(page).getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
+  await expect(world(page).getByTestId("postgres")).toContainText("Accepting");
+  await expect(page.locator('[data-quota="example-large"]')).toContainText(/Exhausted.*Back in 4h/s);
+  await expect(page.locator('[data-quota="example-small"]')).toContainText("Recovered");
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "dashboard-full");
+});
+
+test("a lease counts down on the clock of the server", async ({ page }) => {
+  await page.goto("/");
+  const left = page.locator('[data-lease="heavy-tmp-db"] time');
+  // The fixture is from January, so the clock of this browser would call every lease stale.
+  await expect(left).toHaveText(/^(17m 00s|16m \d\ds)$/);
+  const first = await left.textContent();
+  await expect(left).not.toHaveText(first ?? "");
+  await expect(page.locator("[data-lease][data-stale]")).toHaveCount(1);
+});
+
+test("the links of a card and of a lease lead to the epic", async ({ page }) => {
+  await page.goto("/");
+  for (const view of ["Canvas", "Sequence", "Summary"]) {
+    await page.getByRole("link", { name: `${view} of example-app-42` }).click();
+    await expect(page).toHaveURL(`/epics/example-app-42/${view.toLowerCase()}`);
+    await page.goBack();
+  }
+  // The card is one big link to the canvas.
+  await card(page, "example-app-42").click({ position: { x: 12, y: 60 } });
+  await expect(page).toHaveURL("/epics/example-app-42/canvas");
+  await page.goBack();
+  await page.locator('[data-lease="repo-release"]').getByRole("link").click();
+  await expect(page).toHaveURL("/epics/example-app-42/canvas");
+});
+
+test("the strip leads to the details of the host", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /CPU.*37\.0%/ }).click();
+  await expect(host(page)).toBeFocused();
+  await expect(host(page).getByRole("heading", { name: "Host", exact: true })).toBeInViewport();
+});
+
+const NONE = {
+  pending: 0,
+  running: 0,
+  waiting: 0,
+  passed: 0,
+  merged: 0,
+  failed: 0,
+  blocked: 0,
+  skipped: 0,
+};
+
+/** Synthetic epics in every state, next to the golden one. */
+async function severalEpics(page: Page): Promise<void> {
+  await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => {
+    const epic = (id: number, change: Partial<EpicListItem>): EpicListItem => ({
+      ...(golden as EpicListItem),
+      epic_id: `example-app-${id}`,
+      has_summary: false,
+      closed_at: null,
+      ...change,
+    });
+    return {
+      epics: [
+        epic(60, {
+          title: "Share notes with a link",
+          status: "active",
+          phase: "execution",
+          updated_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          open_hazards: 2,
+          nodes: { ...NONE, passed: 4, merged: 1, running: 2, waiting: 1, pending: 6 },
+          prs: { open: 2, merged: 1, closed: 0 },
+        }),
+        epic(61, {
+          title: "Move the search index",
+          status: "blocked",
+          phase: "blueprint",
+          open_hazards: 1,
+          nodes: { ...NONE, passed: 2, blocked: 1, failed: 1, pending: 3 },
+          prs: { open: 0, merged: 0, closed: 0 },
+        }),
+        epic(62, {
+          title: "An epic that has only begun",
+          status: "planned",
+          phase: "charter",
+          nodes: NONE,
+          prs: { open: 0, merged: 0, closed: 0 },
+        }),
+        golden,
+        epic(12, {
+          title: "The first public release",
+          status: "closed",
+          provenance: "imported-github",
+          has_summary: true,
+        }),
+        epic(13, { title: "A rewrite nobody needed", status: "failed" }),
+      ],
+    };
+  });
+}
+
+test("filters and the search narrow the list, and it stays so after a visit", async ({
+  page,
+}, testInfo) => {
+  await severalEpics(page);
+  await page.goto("/");
+  await expect(cards(page)).toHaveCount(6);
+  const live = card(page, "example-app-60");
+  for (const text of ["Active", "2 open hazards", "5 / 14 nodes done", "2 running", "1 / 3 PRs"]) {
+    await expect(live).toContainText(text);
+  }
+  await expect(live).toContainText("Updated 5 minutes ago");
+  await expect(card(page, "example-app-61")).toContainText("1 open hazard");
+  await expect(card(page, "example-app-62")).toContainText("No nodes yet");
+  await expect(card(page, "example-app-12")).toContainText("Reconstructed from GitHub");
+  await expect(cards(page).getByText("Reconstructed from GitHub")).toHaveCount(1);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "dashboard-many");
+
+  await filter(page, /^Active 3$/).click();
+  await expect(filter(page, /^Active/)).toHaveAttribute("aria-pressed", "true");
+  await expect(cards(page)).toHaveCount(3);
+  await filter(page, /^Imported 1$/).click();
+  await expect(cards(page)).toHaveCount(1);
+  await filter(page, /^Closed 3$/).click();
+  await expect(cards(page)).toHaveCount(3);
+
+  const search = page.getByRole("searchbox", { name: "Search epics" });
+  await search.fill("OFFLINE app");
+  await expect(cards(page)).toHaveCount(1);
+  await page.getByRole("link", { name: "Sequence of example-app-42" }).click();
+  await page.goBack();
+  await expect(search).toHaveValue("OFFLINE app");
+  await expect(cards(page)).toHaveCount(1);
+
+  await search.fill("nothing like this");
+  await expect(page.getByText("No epic matches")).toBeVisible();
+  await page.getByRole("button", { name: "Show all epics" }).click();
+  await expect(cards(page)).toHaveCount(6);
+});
+
+test("an unavailable reading says so, and is never a zero", async ({ page }, testInfo) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    leases: [],
+    capacity: [],
+    tmp: null,
+    postgres: "unknown",
+    quota: [],
+  }));
+  await page.goto("/");
+  await expect(world(page).getByTestId("tmp")).toContainText("Unavailable");
+  await expect(world(page).getByTestId("postgres")).toContainText("Unknown");
+  await expect(page.locator('[data-capacity="emulators"]')).toContainText("Unknown");
+  await expect(world(page)).toContainText("Nobody holds a lease.");
+  await expect(world(page)).toContainText("No pool has run out.");
+  await expect(world(page)).not.toContainText(/\b0\b/);
+  await expect(world(page).getByRole("progressbar")).toHaveCount(0);
+  await shot(page, testInfo, "dashboard-unknown");
+});
+
+test("a lease of an epic that Prime does not know has no link", async ({ page }) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    leases: body.leases.map((lease) => ({ ...lease, epic_id: "example-gone-1" })),
+  }));
+  await page.goto("/");
+  await expect(world(page).getByText("example-gone-1").first()).toBeVisible();
+  await expect(world(page).getByRole("link")).toHaveCount(0);
+});
+
+test("without an epic the list says what will happen", async ({ page }) => {
+  await page.route("**/api/epics", (route) => route.fulfill({ json: { epics: [] } }));
+  await page.goto("/");
+  await expect(page.getByText("No epics yet")).toBeVisible();
+});
+
+test("placeholders stand in until the first answer", async ({ page }) => {
+  const answer = Promise.withResolvers<void>();
+  await page.route("**/api/{epics,world,system/stream,stream}", async (route) => {
+    await answer.promise;
+    await route.continue();
+  });
+  await page.goto("/");
+  await expect(page.getByLabel("Loading the epics")).toBeVisible();
+  await expect(page.getByLabel("Loading the world state")).toBeVisible();
+  await expect(cards(page)).toHaveCount(0);
+  answer.resolve();
+  await expect(cards(page)).toHaveCount(1);
+  await expect(page.getByLabel("Loading the epics")).toHaveCount(0);
+});
+
+test("reduced motion stops every animation of the page", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await severalEpics(page);
+  await page.goto("/");
+  await expect(cards(page)).toHaveCount(6);
+  const moving = await page
+    .getByRole("main")
+    .evaluate((main) =>
+      main.getAnimations({ subtree: true }).map((item) => (item as CSSAnimation).animationName),
+    );
+  expect(moving.filter((name) => name?.startsWith("prime-"))).toEqual([]);
+});
+
+test("on a phone everything to tap is large enough", async ({ page }, testInfo) => {
+  test.skip(!isMobile(testInfo));
+  await page.goto("/");
+  await expect(cards(page)).toHaveCount(1);
+  const targets = page.getByRole("main").locator("button, input, article a:not(.epic-title)");
+  for (const target of await targets.all()) {
+    const box = await target.boundingBox();
+    expect(box?.height, await target.innerText()).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test.describe("without the server", () => {
+  test.use({ allowedProblems: [/Failed to load resource/] });
+
+  test("the page keeps what it knows and says since when", async ({ page }, testInfo) => {
+    let down = false;
+    await page.goto("/");
+    await expect(page.locator("[data-lease]")).toHaveCount(4);
+    // A new page load that gets its answers over REST, and then no stream.
+    await page.route("**/api/stream", (route) =>
+      down ? route.fulfill({ status: 502 }) : route.continue(),
+    );
+    await page.route("**/api/system/stream", (route) =>
+      down ? route.fulfill({ status: 502 }) : route.continue(),
+    );
+    down = true;
+    await page.reload();
+    const banner = page.getByText(/^No connection since \d\d:\d\d:\d\d\.$/);
+    await expect(banner).toBeVisible();
+    await expect(cards(page)).toHaveCount(1);
+    await expect(page.locator("[data-lease]")).toHaveCount(4);
+    await expect(world(page)).toContainText(/As of \d\d:\d\d:\d\d/);
+    await expect(page.getByText("Host readings are unavailable")).toBeVisible();
+    await shot(page, testInfo, "dashboard-lost");
+    down = false;
+    await expect(banner).toHaveCount(0, { timeout: 15_000 });
+    await expect(host(page).getByText("37.0%")).toBeVisible({ timeout: 15_000 });
+  });
+
+  test("a list that cannot be loaded can be tried again", async ({ page }) => {
+    let broken = true;
+    await page.route("**/api/epics", (route) =>
+      broken
+        ? route.fulfill({ status: 500, json: { error: "Internal server error" } })
+        : route.continue(),
+    );
+    await page.goto("/");
+    await expect(page.getByRole("alert")).toContainText("Internal server error");
+    broken = false;
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(cards(page)).toHaveCount(1);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+});

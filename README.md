@@ -74,7 +74,7 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 | [`epic-orchestrate`](skills/epic-orchestrate/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
 | `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages leases on shared resources |
-| Prime | A read-only web app, in development in [`prime/`](prime/), that shows epics from those files: an interactive graph, a replayable sequence, and the executive summary |
+| [Prime](#prime) | A read-only web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, and the executive summary |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
 
@@ -83,6 +83,48 @@ Each child thread chooses its own method, full `oneshot` or individual roles, an
 > Babysit my open PRs until they are merged.
 
 The files, commands and API are specified in the [epic contract](contracts/epic/v1/README.md).
+
+## Prime
+
+Mission control for epics. Prime follows the files that `epic-gate` writes and updates every open page by itself. It never writes to an epic.
+
+<p align="center">
+  <a href="docs/assets/prime-dashboard-dark.png">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/prime-dashboard-dark.png">
+      <img src="docs/assets/prime-dashboard-light.png" alt="The Prime dashboard: an epic with its progress, CPU, memory, two GPUs and storage of the host, held leases, free capacity and model quota" width="860">
+    </picture>
+  </a>
+</p>
+
+| View | What it shows |
+| --- | --- |
+| **Dashboard** ([light](docs/assets/prime-dashboard-light.png), [dark](docs/assets/prime-dashboard-dark.png)) | Every live, closed and imported epic, the hardware of the host, who holds which lease and for how long, free capacity, `/tmp`, Postgres and model quota |
+| [**Canvas**](docs/assets/prime-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
+| [**Sequence**](docs/assets/prime-sequence.png) | Who did what and when, from top to bottom, with search and filters |
+| [**Summary**](docs/assets/prime-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
+
+<p align="center">
+  <a href="docs/assets/prime-canvas.png"><img src="docs/assets/prime-canvas.png" alt="The canvas during a replay: issue 44 has an open hazard after its first council round" width="860"></a>
+</p>
+
+<p align="center">
+  <a href="docs/assets/prime-sequence.png"><img src="docs/assets/prime-sequence.png" alt="The sequence diagram: events of the charter and discovery phases between twelve actors" width="426"></a>
+  <a href="docs/assets/prime-summary.png"><img src="docs/assets/prime-summary.png" alt="The executive summary: status, key figures and the change of three metrics" width="426"></a>
+</p>
+
+All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures).
+
+Prime needs [Bun](https://bun.sh) 1.3 or newer. Try it with the synthetic epic, or start it on the epics of this host:
+
+```bash
+cd prime
+bun install
+bun run build:e2e && bun run dev:fixture   # the synthetic epic, on http://127.0.0.1:3030
+bun run build && bun run start             # your epics, on http://127.0.0.1:3030
+```
+
+To keep it running, `prime/scripts/deploy-local.sh` installs it as a systemd user service. The service only listens on this machine. When Tailscale is running, the script also offers it to your own tailnet over HTTPS, and never to the public internet.
 
 ## Risk Tiers
 

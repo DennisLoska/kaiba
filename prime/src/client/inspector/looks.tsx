@@ -45,12 +45,16 @@ export type Icon = Component<{
   "aria-label"?: string;
 }>;
 
-interface StatusLook {
+/** What a badge needs. Its icon and word say the same as its color. */
+export interface PillLook {
   label: string;
   icon: Icon;
-  text: string;
   /** A tinted ground with a matching line, for badges and the corner of a card. */
   tint: string;
+}
+
+interface StatusLook extends PillLook {
+  text: string;
 }
 
 /** Every status has its own icon and word, so none depends on its color. */
@@ -173,17 +177,33 @@ export function actorIcon(actor: Actor): Icon {
   }
 }
 
-export function StatusBadge(props: { status: NodeStatus; class?: string }) {
-  const look = () => STATUS_LOOKS[props.status];
+export function Pill(props: { look: PillLook; class?: string; iconClass?: string }) {
   return (
     <span
-      class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-4 font-semibold ${look().tint} ${props.class ?? ""}`}
+      class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-4 font-semibold ${props.look.tint} ${props.class ?? ""}`}
     >
-      <Dynamic component={look().icon} class="size-3" aria-hidden="true" />
-      {look().label}
+      <Dynamic
+        component={props.look.icon}
+        class={`size-3 ${props.iconClass ?? ""}`}
+        aria-hidden="true"
+      />
+      {props.look.label}
     </span>
   );
 }
+
+export function StatusBadge(props: { status: NodeStatus; class?: string }) {
+  return <Pill look={STATUS_LOOKS[props.status]} class={props.class} />;
+}
+
+/** Grounds for badges that are not about a node. */
+export const TINTS = {
+  good: "border-success/40 bg-success/10 text-success",
+  info: "border-info/40 bg-info/10 text-info",
+  warn: "border-warning/50 bg-warning/10 text-warning",
+  bad: "border-destructive/45 bg-destructive/10 text-destructive",
+  quiet: "border-border bg-muted/60 text-muted-foreground",
+} as const;
 
 /** Shown for an epic that was rebuilt from GitHub, whose history is therefore incomplete. */
 export function ProvenanceBadge(props: { provenance: Provenance }) {

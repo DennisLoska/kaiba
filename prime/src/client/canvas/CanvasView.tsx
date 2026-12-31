@@ -109,6 +109,13 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const replay = createReplay(() => props.timeline);
   const nodes = createMemo(() => replay.state()?.nodes ?? {});
   const hazards = createMemo(() => hazardsAt(props.timeline, props.hazards, replay.seq()));
+  const openHazards = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { node, status } of hazards()) {
+      if (node !== null && status === "open") counts.set(node, (counts.get(node) ?? 0) + 1);
+    }
+    return counts;
+  });
   const epic = () => (replay.state() ?? props.timeline.latest)?.epic;
 
   // The layout, of everything that ever existed, so a replay does not move anything
@@ -542,6 +549,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                     current={!replay.live() && replay.event()?.node === id}
                     faded={isFaded(id)}
                     held={gestures.held() === id}
+                    openHazards={openHazards().get(id) ?? 0}
                   />
                 )}
               </Show>

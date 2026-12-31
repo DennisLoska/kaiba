@@ -1,4 +1,5 @@
 import { cn } from "@pelen/kit/ui";
+import Flame from "lucide-solid/icons/flame";
 import GitPullRequest from "lucide-solid/icons/git-pull-request";
 import Scale from "lucide-solid/icons/scale";
 import { Show } from "solid-js";
@@ -20,6 +21,8 @@ export interface NodeCardProps {
   /** A filter leaves it out. */
   faded: boolean;
   held: boolean;
+  /** How many hazards of it are open. */
+  openHazards: number;
 }
 
 /** The stage handles the pointer, so a card only has to look right and to be a button. */
@@ -30,6 +33,9 @@ export function NodeCard(props: NodeCardProps) {
   const name = () =>
     props.node.type === "issue" ? `#${slug().replace(/^.*-(?=\d+$)/, "")}` : type().label;
 
+  const hazards = () =>
+    props.openHazards === 1 ? "1 open hazard" : `${props.openHazards} open hazards`;
+
   return (
     <button
       type="button"
@@ -38,7 +44,7 @@ export function NodeCard(props: NodeCardProps) {
       data-current={props.current ? "" : undefined}
       data-held={props.held ? "" : undefined}
       aria-expanded={props.selected}
-      aria-label={`${props.node.label}, ${type().label}, ${status().label}`}
+      aria-label={`${props.node.label}, ${type().label}, ${status().label}${props.openHazards > 0 ? `, ${hazards()}` : ""}`}
       tabindex={props.faded ? -1 : 0}
       class={cn("node-card", props.selected && "is-selected", props.faded && "is-faded")}
       style={{
@@ -92,6 +98,12 @@ export function NodeCard(props: NodeCardProps) {
           </Show>
         </span>
       </span>
+      <Show when={props.openHazards > 0}>
+        <span class="node-hazards spring-in" title={hazards()}>
+          <Flame class="size-3.5" aria-hidden="true" />
+          {props.openHazards}
+        </span>
+      </Show>
     </button>
   );
 }

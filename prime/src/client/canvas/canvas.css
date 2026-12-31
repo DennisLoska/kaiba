@@ -245,6 +245,30 @@
   line-height: 16px;
 }
 
+/* On the corner of the card, so it stands out in every layout and at every zoom. */
+.node-hazards {
+  position: absolute;
+  top: -9px;
+  right: -7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px 2px 6px;
+  border: 2px solid var(--background);
+  border-radius: 999px;
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.is-far .node-hazards {
+  padding-block: 3px;
+  font-size: 17px;
+  line-height: 20px;
+}
+
 /* From far away only what still can be read is left, and that in larger letters. */
 .is-far .node-kind,
 .is-far .node-activity,

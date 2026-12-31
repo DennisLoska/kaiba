@@ -1,0 +1,251 @@
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
+import type { Page } from "@playwright/test";
+import type { ExecutiveSummary } from "../src/shared/contracts.ts";
+import { GOLDEN } from "../tests/fixtures.ts";
+import { expectNoOverflow } from "./pages.ts";
+import { expect, test as base } from "./problems.ts";
+
+// The real server, the real client and the real epic-gate, on a state directory of their own. What the
+// command writes has to reach the open page through the ingestor, SQLite and the stream.
+
+const run = promisify(execFile);
+const PRIME = join(import.meta.dirname, "..");
+const GATE = join(PRIME, "../bin/epic-gate");
+const EPIC = "example-app-77";
+const TITLE = "Share notes with a link";
+
+interface Stack {
+  url: string;
+  /** Runs `epic-gate`, and returns the `data` of its answer. */
+  gate: (...args: string[]) => Promise<Record<string, unknown>>;
+  /** A directory for the files that a command reads. */
+  work: string;
+}
+
+const test = base.extend<{ stack: Stack }>({
+  stack: async ({ page }, use) => {
+    const root = await mkdtemp(join(tmpdir(), "live-"));
+    const [home, repo, work, drm] = ["home", "repo", "work", "drm"].map((name) =>
+      join(root, name),
+    ) as [string, string, string, string];
+    let server: ChildProcess | undefined;
+    try {
+      for (const directory of [home, repo, work, drm]) await mkdir(directory);
+      // Only what both programs need, so nothing of this machine gets into the page.
+      const env: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: work,
+        XDG_STATE_HOME: join(root, "state"),
+      };
+      await run("git", ["init", "--quiet", "--initial-branch=main", repo], { env });
+      server = spawn("bun", ["run", "server/main.ts"], {
+        cwd: PRIME,
+        env: {
+          ...env,
+          PRIME_PORT: "0",
+          PRIME_POLL_MS: "100",
+          PRIME_DIST_DIR: join(PRIME, ".verify/dist-e2e"),
+          PRIME_DRM_DIR: drm,
+          PRIME_QUOTA_LEDGERS: "",
+        },
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const url = await listening(server);
+      await use({
+        url,
+        work,
+        async gate(...args) {
+          const { stdout } = await run("python3", [GATE, ...args], { cwd: repo, env });
+          const answer = JSON.parse(stdout);
+          expect(answer.ok, stdout).toBe(true);
+          return answer.data;
+        },
+      });
+      // Closes the streams of the page, which would otherwise complain when the server goes away.
+      await page.goto("about:blank");
+    } finally {
+      if (server && server.exitCode === null) {
+        const gone = once(server, "exit");
+        server.kill("SIGTERM");
+        await gone;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+});
+
+/** The address that the server prints when it is ready. */
+async function listening(server: ChildProcess): Promise<string> {
+  if (!server.stdout) throw new Error("The server has no output");
+  for await (const line of createInterface({ input: server.stdout })) {
+    const url = /^prime listening on (http:\S+)$/.exec(line)?.[1];
+    if (url) return url;
+  }
+  throw new Error(`The server stopped with code ${server.exitCode}`);
+}
+
+const node = (type: string, label: string, status: string, more = {}) => ({
+  type,
+  label,
+  status,
+  ...more,
+});
+const START = {
+  epic: {
+    title: TITLE,
+    repo: "example/app",
+    issue: 77,
+    url: "https://github.com/example/app/issues/77",
+    status: "active",
+    phase: "execution",
+    provenance: "live",
+  },
+  nodes: {
+    "phase:charter": node("phase", "Charter", "passed"),
+    "issue:78": node("issue", "Create the link", "pending", { wave: 0, repo: "example/app" }),
+    "issue:79": node("issue", "Show who opened it", "pending", { wave: 1, repo: "example/app" }),
+  },
+  edges: {
+    "phase:charter->issue:78": { kind: "feeds" },
+    "issue:78->issue:79": { kind: "depends_on" },
+  },
+};
+
+const live = (page: Page) => page.getByRole("banner").getByText("Live", { exact: true });
+const navLink = (page: Page, name: string) =>
+  page.getByRole("navigation").getByRole("link", { name, exact: true });
+
+test("the page follows epic-gate from the first event to the summary, without a reload", async ({
+  page,
+  stack,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  const { gate, url, work } = stack;
+  const shot = (name: string) =>
+    page.screenshot({
+      path: `.verify/screenshots/live-${name}-${testInfo.project.name}.png`,
+      animations: "disabled",
+    });
+  let loads = 0;
+  page.on("domcontentloaded", () => {
+    loads += 1;
+  });
+  await page.goto(url);
+  await expect(live(page)).toBeVisible();
+  await expect(page.getByText("No epics yet")).toBeVisible();
+  const card = page.locator(`[data-epic="${EPIC}"]`);
+
+  await test.step("an epic appears on the dashboard and moves on", async () => {
+    await gate(
+      ...["event", "emit", "--epic", EPIC, "--kind", "epic.started", "--actor", "coordinator"],
+      ...["--summary", "Epic opened", "--patch", JSON.stringify(START)],
+    );
+    await expect(card).toContainText(TITLE);
+    await expect(card).toContainText("Active");
+    await expect(card).toContainText("1 / 3 nodes done");
+    await gate(
+      ...["event", "emit", "--epic", EPIC, "--kind", "child.launched", "--actor", "coordinator"],
+      ...["--target", "child:78", "--node", "issue:78", "--status", "running"],
+      ...["--summary", "Child 78 launched"],
+    );
+    await expect(card).toContainText("1 running");
+  });
+
+  await test.step("a lease is held, and then released", async () => {
+    const held = page.locator('[data-lease="heavy-tmp-db"]');
+    const gauge = page.locator('[data-capacity="heavy-tmp-db"]');
+    const lease = ["heavy-tmp-db", "--owner", "child:78", "--epic", EPIC];
+    await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
+    await expect(gauge).toContainText("0 / 2 used, 2 free");
+    await gate("lease", "acquire", ...lease, "--ttl-min", "10");
+    await expect(held).toContainText("child:78");
+    await expect(held.getByRole("link", { name: EPIC })).toBeVisible();
+    await expect(held.locator("time")).toHaveText(/^(10m 00s|9m \d\ds)$/);
+    await expect(gauge).toContainText("1 / 2 used, 1 free");
+    await shot("dashboard");
+
+    await gate("lease", "acquire", "repo-release", "--scope", "example/app", "--owner", "me");
+    await expect(page.locator('[data-capacity="repo-release:example/app"]')).toContainText(
+      "none free",
+    );
+    await gate("lease", "release", "repo-release", "--scope", "example/app", "--owner", "me");
+    await gate("lease", "release", ...lease);
+    await expect(held).toHaveCount(0);
+    await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
+    await expect(gauge).toContainText("0 / 2 used, 2 free");
+  });
+
+  await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {
+    await card.getByRole("link", { name: TITLE }).click();
+    await expect(page).toHaveURL(`${url}/epics/${EPIC}/canvas`);
+    const issue = page.locator('[data-node="issue:78"]');
+    await expect(issue).toHaveAttribute("data-status", "running");
+    await gate(
+      ...["event", "emit", "--epic", EPIC, "--kind", "child.stalled", "--actor", "coordinator"],
+      ...["--node", "issue:78", "--status", "blocked", "--severity", "warn"],
+      ...["--summary", "Child 78 waits for a decision"],
+    );
+    await expect(issue).toHaveAttribute("data-status", "blocked");
+    await expect(issue).toContainText("Blocked");
+
+    const { hazard_id: hazard } = await gate(
+      ...["hazard", "emit", "--epic", EPIC, "--category", "data-loss", "--severity", "error"],
+      ...["--node", "issue:78", "--summary", "A link can outlive its note"],
+    );
+    await expect(issue).toHaveAccessibleName(/Blocked, 1 open hazard$/);
+    await expect(issue.locator(".node-hazards")).toHaveText("1");
+    await shot("canvas");
+    await gate("hazard", "emit", "--epic", EPIC, "--resolve", String(hazard));
+    await expect(issue.locator(".node-hazards")).toHaveCount(0);
+    await gate(
+      ...["event", "emit", "--epic", EPIC, "--kind", "pr.merged", "--actor", "github"],
+      ...["--node", "issue:78", "--status", "merged", "--summary", "PR 80 merged"],
+    );
+    await expect(issue).toHaveAttribute("data-status", "merged");
+  });
+
+  await test.step("the summary replaces its placeholder when it is published", async () => {
+    await navLink(page, "Summary").click();
+    await expect(page.getByText("Executive summary not published yet")).toBeVisible();
+
+    const golden: ExecutiveSummary = JSON.parse(
+      await readFile(`${GOLDEN}/summary/executive-summary.json`, "utf8"),
+    );
+    const input = join(work, "summary.json");
+    const assets = join(work, "assets");
+    await cp(`${GOLDEN}/summary/assets`, assets, { recursive: true });
+    await writeFile(input, JSON.stringify({ ...golden, epic_id: EPIC, title: TITLE }));
+    await gate("summary", "publish", "--epic", EPIC, "--input", input, "--assets-dir", assets);
+
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { level: 1 })).toHaveText(TITLE);
+    await expect(main).toContainText("Issues shipped");
+    await expect(page.locator('[data-delta="Cold start"]')).toContainText("-59.3%");
+    await expect(
+      main.getByRole("link", { name: "Pull request 51 of example/app" }),
+    ).toHaveAttribute("href", "https://github.com/example/app/pull/51");
+    // Both an SVG and a PNG, as the server stored them.
+    const pictures = main.locator("figure img");
+    await expect(pictures).toHaveCount(2);
+    for (const picture of await pictures.all()) {
+      await picture.scrollIntoViewIfNeeded();
+      await expect
+        .poll(() => picture.evaluate((element) => (element as HTMLImageElement).naturalWidth))
+        .toBeGreaterThan(0);
+    }
+    await expectNoOverflow(page);
+    await shot("summary");
+  });
+
+  await navLink(page, "Dashboard").click();
+  await expect(card).toContainText("2 / 3 nodes done");
+  await expect(live(page)).toBeVisible();
+  expect(loads).toBe(1);
+});
