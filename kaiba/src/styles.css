@@ -44,6 +44,18 @@ html {
   }
 }
 
+/* Panels that slide in from an edge; callers set --slide-off for the closed offset. */
+.slide-panel {
+  visibility: hidden;
+  opacity: 0;
+  translate: var(--slide-off, 0 0);
+  &[data-open] {
+    visibility: visible;
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
 @layer utilities {
   /* The rows of ThemeSwitcher in @pelen/kit are 36px high, too low for a thumb. */
   @media (width < 48rem) {
@@ -55,29 +67,32 @@ html {
 
 /* All motion is opt-in, so reduced motion needs no exceptions. */
 @media (prefers-reduced-motion: no-preference) {
+  /* Leaves quickly, and arrives with some weight. */
+  .slide-panel {
+    transition: translate 200ms ease-in, opacity 160ms ease-in, visibility 0s 200ms;
+    &[data-open] {
+      transition: translate 460ms var(--ease-spring), opacity 160ms ease-out, visibility 0s;
+    }
+  }
+
   /* Gives way under the finger. */
   .press {
     transition: scale 260ms var(--ease-spring);
-  }
-
-  .press:active {
-    scale: 0.97;
-    transition-duration: 60ms;
+    &:active {
+      scale: 0.97;
+      transition-duration: 60ms;
+    }
   }
 
   /* Rises toward the pointer. */
   @media (hover: hover) {
     .lift {
-      transition:
-        translate 260ms var(--ease-spring),
-        border-color 160ms,
-        box-shadow 260ms;
-    }
-
-    .lift:hover {
-      translate: 0 -2px;
-      border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
-      box-shadow: 0 10px 28px -14px color-mix(in oklab, var(--primary) 55%, transparent);
+      transition: translate 260ms var(--ease-spring), border-color 160ms, box-shadow 260ms;
+      &:hover {
+        translate: 0 -2px;
+        border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+        box-shadow: 0 10px 28px -14px color-mix(in oklab, var(--primary) 55%, transparent);
+      }
     }
   }
 
@@ -88,32 +103,18 @@ html {
   }
 
   /* Pops into place, for badges and small panels. */
-  .spring-in {
-    animation: kaiba-spring-in 360ms var(--ease-spring) backwards;
-  }
+  .spring-in { animation: kaiba-spring-in 360ms var(--ease-spring) backwards; }
 
   /* Breathes while something is running. */
-  .pulse-live {
-    animation: kaiba-pulse 2.4s ease-in-out infinite;
-  }
+  .pulse-live { animation: kaiba-pulse 2.4s ease-in-out infinite; }
 }
 
 @keyframes kaiba-rise {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
+  from { opacity: 0; transform: translateY(12px); }
 }
-
 @keyframes kaiba-spring-in {
-  from {
-    opacity: 0;
-    transform: scale(0.92);
-  }
+  from { opacity: 0; transform: scale(0.92); }
 }
-
 @keyframes kaiba-pulse {
-  50% {
-    opacity: 0.45;
-  }
+  50% { opacity: 0.45; }
 }

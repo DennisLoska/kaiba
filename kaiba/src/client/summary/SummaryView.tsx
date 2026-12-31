@@ -1,11 +1,4 @@
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  Button,
-  buttonVariants,
-  Skeleton,
-} from "@pelen/kit/ui";
+import { buttonVariants, Skeleton } from "@pelen/kit/ui";
 import CalendarCheck from "lucide-solid/icons/calendar-check";
 import FileClock from "lucide-solid/icons/file-clock";
 import FolderGit2 from "lucide-solid/icons/folder-git-2";
@@ -28,12 +21,12 @@ import { ProgressLine } from "../dashboard/EpicCard.tsx";
 import { epicProgress } from "../dashboard/epics.ts";
 import { EPIC_STATUS_LOOKS } from "../dashboard/looks.ts";
 import { ExternalLink } from "../inspector/ExternalLink.tsx";
-import { formatClock, formatDay, shortSha } from "../inspector/format.ts";
 import { type Icon, Pill, ProvenanceBadge } from "../inspector/looks.tsx";
 import { ApiError, api } from "../lib/api.ts";
 import { aboutEpic, createLiveQuery } from "../lib/live.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { epicPath } from "../lib/route.ts";
+import { LoadAlert, Moment, Sha } from "../ui.tsx";
 import { Deltas } from "./Deltas.tsx";
 import { HEALTH_LOOKS, SUMMARY_STATUS_LOOKS, TONE_LOOKS } from "./looks.ts";
 import { Linked, MergedPrs } from "./MergedPrs.tsx";
@@ -73,15 +66,11 @@ export default function SummaryView(props: { epicId: string }) {
     <div class="mx-auto w-full max-w-6xl space-y-8 px-4 py-6 md:px-6">
       <ConnectionBanner />
       <Show when={page.error()}>
-        <Alert variant="destructive">
-          <AlertTitle>The summary could not be loaded</AlertTitle>
-          <AlertDescription>
-            <p>{String(page.error())}</p>
-            <Button variant="outline" size="sm" class="mt-2" onClick={() => page.refetch()}>
-              Try again
-            </Button>
-          </AlertDescription>
-        </Alert>
+        <LoadAlert
+          title="The summary could not be loaded"
+          error={page.error()}
+          onRetry={page.refetch}
+        />
       </Show>
       <Switch>
         <Match when={page.data()?.summary}>
@@ -244,20 +233,12 @@ function Hero(props: { summary: ExecutiveSummary; epic: EpicState["epic"] }) {
         </Fact>
         <Fact icon={GitCommitHorizontal} label="Final commit">
           <Show when={finalSha()} fallback="Not recorded">
-            {(sha) => (
-              <code class="font-mono text-[13px]" title={sha()}>
-                {shortSha(sha())}
-              </code>
-            )}
+            {(sha) => <Sha sha={sha()} class="text-[13px]" />}
           </Show>
         </Fact>
         <Fact icon={CalendarCheck} label="Closed">
           <Show when={closedAt()} fallback={isOver() ? "Not recorded" : "Not closed yet"}>
-            {(ts) => (
-              <time dateTime={ts()} title={ts()}>
-                {formatDay(ts())}, {formatClock(ts())}
-              </time>
-            )}
+            {(ts) => <Moment ts={ts()} />}
           </Show>
         </Fact>
       </dl>
@@ -311,11 +292,7 @@ function Health(props: { check: SummaryHealth }) {
             when={props.check.checked_at}
             fallback={props.check.status === "unknown" ? "Not checked" : "Time not recorded"}
           >
-            {(ts) => (
-              <time dateTime={ts()} title={ts()}>
-                Checked {formatDay(ts())}, {formatClock(ts())}
-              </time>
-            )}
+            {(ts) => <Moment ts={ts()} prefix="Checked" />}
           </Show>
         </p>
       </div>

@@ -1,24 +1,14 @@
-import FileText from "lucide-solid/icons/file-text";
 import Flame from "lucide-solid/icons/flame";
 import GitMerge from "lucide-solid/icons/git-merge";
-import ListTree from "lucide-solid/icons/list-tree";
-import Workflow from "lucide-solid/icons/workflow";
 import { createMemo, For, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { EpicListItem, NodeStatus } from "../../shared/contracts.ts";
-import { formatClock, formatDay } from "../inspector/format.ts";
-import { type Icon, Pill, ProvenanceBadge, STATUS_LOOKS, TINTS } from "../inspector/looks.tsx";
+import { Pill, ProvenanceBadge, STATUS_LOOKS, TINTS } from "../inspector/looks.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { type EpicView, epicPath } from "../lib/route.ts";
+import { EPIC_VIEW_TABS, Moment } from "../ui.tsx";
 import { epicProgress, type Progress } from "./epics.ts";
 import { EPIC_STATUS_LOOKS } from "./looks.ts";
-import { timeAgo } from "./time.ts";
-
-const VIEW_LINKS: { view: EpicView; label: string; icon: Icon }[] = [
-  { view: "canvas", label: "Canvas", icon: Workflow },
-  { view: "sequence", label: "Sequence", icon: ListTree },
-  { view: "summary", label: "Summary", icon: FileText },
-];
 
 const PART_FILLS: Partial<Record<NodeStatus, string>> = {
   merged: "bg-status-merged",
@@ -56,13 +46,12 @@ export function EpicCard(props: { epic: EpicListItem; index: number; now: number
             />
           </Show>
           <ProvenanceBadge provenance={props.epic.provenance} />
-          <time
-            dateTime={props.epic.updated_at}
-            title={`${formatDay(props.epic.updated_at)}, ${formatClock(props.epic.updated_at)} (${props.epic.updated_at})`}
+          <Moment
+            ts={props.epic.updated_at}
+            prefix="Updated"
+            relativeTo={props.now}
             class="ml-auto text-xs text-muted-foreground"
-          >
-            Updated {timeAgo(props.epic.updated_at, props.now)}
-          </time>
+          />
         </div>
 
         <h2 class="mt-2.5 text-base leading-6 font-semibold tracking-tight">
@@ -99,7 +88,7 @@ export function EpicCard(props: { epic: EpicListItem; index: number; now: number
           </p>
           {/* A phone needs targets that a thumb can hit. */}
           <div class="relative flex gap-1 max-md:-mx-1 max-md:w-full">
-            <For each={VIEW_LINKS}>
+            <For each={EPIC_VIEW_TABS}>
               {(link) => (
                 <AppLink
                   href={epicPath(props.epic.epic_id, link.view)}

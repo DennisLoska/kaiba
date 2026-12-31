@@ -20,16 +20,9 @@
     color-mix(in oklab, var(--muted-foreground) 38%, transparent) 1px,
     transparent 1.5px
   );
-}
-
-.canvas-stage:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-.canvas-stage[data-grip="pan"],
-.canvas-stage[data-grip="pan"] .node-card {
-  cursor: grabbing;
+  &:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+  &[data-grip="pan"],
+  &[data-grip="pan"] .node-card { cursor: grabbing; }
 }
 
 .canvas-world {
@@ -39,11 +32,8 @@
   width: 0;
   height: 0;
   transform-origin: 0 0;
-}
-
-/* Moving a finished picture is cheap. At rest it is drawn anew, so text is sharp at every zoom. */
-.canvas-world[data-moving] {
-  will-change: transform;
+  /* Moving a finished picture is cheap. At rest it is drawn anew, so text is sharp at every zoom. */
+  &[data-moving] { will-change: transform; }
 }
 
 /* Lanes */
@@ -53,6 +43,24 @@
   border: 1px solid var(--border);
   border-radius: 1.25rem;
   background: color-mix(in oklab, var(--surface) 72%, transparent);
+
+  /* A lane that is a row has its name in front of its cards. As wide as LANE_SIDE in layout.ts. */
+  &[data-header="left"] {
+    .lane-title {
+      inset: 0 auto 0 0;
+      width: 176px;
+      height: auto;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 0.125rem;
+      padding-inline: 1.125rem 0.75rem;
+      line-height: 1.2;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+    .lane-count { margin-left: 0; }
+  }
 }
 
 .lane-title {
@@ -75,24 +83,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A lane that is a row has its name in front of its cards. As wide as LANE_SIDE in layout.ts. */
-.lane[data-header="left"] .lane-title {
-  inset: 0 auto 0 0;
-  width: 176px;
-  height: auto;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 0.125rem;
-  padding-inline: 1.125rem 0.75rem;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-.lane[data-header="left"] .lane-count {
-  margin-left: 0;
-}
-
 /* Cards */
 
 .node-card {
@@ -106,10 +96,24 @@
   text-align: left;
   cursor: pointer;
   contain: layout style;
-}
 
-.node-card:focus {
-  outline: none;
+  &:focus { outline: none; }
+  &[data-status="running"] { --card-border: color-mix(in oklab, var(--info) 65%, var(--border)); }
+  &[data-status="waiting"] { --card-border: color-mix(in oklab, var(--warning) 50%, var(--border)); }
+  &:is([data-status="failed"], [data-status="blocked"]) { --card-border: color-mix(in oklab, var(--destructive) 65%, var(--border)); }
+  &:is([data-status="blocked"], [data-status="skipped"]) { --card-border-style: dashed; }
+  &:focus-visible .node-face,
+  &.is-selected .node-face { outline: 2px solid var(--ring); outline-offset: 2px; }
+  /* The card that the replay is talking about. */
+  &[data-current] .node-face {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 28%, transparent), var(--elevation-md);
+  }
+  &.is-faded { opacity: 0.16; pointer-events: none; }
+  &[data-held] {
+    z-index: 1;
+    cursor: grabbing;
+    .node-face { scale: 1.045; box-shadow: var(--elevation-lg); }
+  }
 }
 
 .node-face {
@@ -121,52 +125,22 @@
   padding: 12px;
   grid-template: "icon kind" auto "icon label" 1fr "facts facts" auto / 32px minmax(0, 1fr);
   gap: 2px 10px;
-  border: 1px solid var(--border);
+  border: 1px var(--card-border-style, solid) var(--card-border, var(--border));
   border-radius: 14px;
   background: var(--card);
   box-shadow: var(--elevation-sm);
   color: var(--card-foreground);
-}
 
-.node-card[data-status="running"] .node-face {
-  border-color: color-mix(in oklab, var(--info) 65%, var(--border));
-}
-.node-card[data-status="waiting"] .node-face {
-  border-color: color-mix(in oklab, var(--warning) 50%, var(--border));
-}
-.node-card:is([data-status="failed"], [data-status="blocked"]) .node-face {
-  border-color: color-mix(in oklab, var(--destructive) 65%, var(--border));
-}
-.node-card[data-status="blocked"] .node-face,
-.node-card[data-status="skipped"] .node-face {
-  border-style: dashed;
-}
-
-.node-card:focus-visible .node-face,
-.node-card.is-selected .node-face {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-/* The card that the replay is talking about. */
-.node-card[data-current] .node-face {
-  box-shadow:
-    0 0 0 4px color-mix(in oklab, var(--primary) 28%, transparent),
-    var(--elevation-md);
-}
-
-.node-card.is-faded {
-  opacity: 0.16;
-  pointer-events: none;
-}
-
-.node-card[data-held] {
-  z-index: 1;
-  cursor: grabbing;
-}
-.node-card[data-held] .node-face {
-  scale: 1.045;
-  box-shadow: var(--elevation-lg);
+  &.is-compact {
+    padding: 8px 10px;
+    grid-template: "icon label" 1fr "icon facts" auto / 28px minmax(0, 1fr);
+    gap: 2px 9px;
+    .node-kind,
+    .node-activity,
+    .node-chip { display: none; }
+    .node-icon { width: 28px; height: 28px; }
+    .node-label { font-size: 13px; line-height: 16px; }
+  }
 }
 
 .node-icon {
@@ -177,10 +151,7 @@
   place-items: center;
   border-radius: 10px;
 }
-.node-glyph {
-  width: 17px;
-  height: 17px;
-}
+.node-glyph { width: 17px; height: 17px; }
 
 .node-kind {
   display: flex;
@@ -194,11 +165,7 @@
   line-height: 15px;
 }
 
-.node-text {
-  min-width: 0;
-  overflow: hidden;
-  grid-area: label;
-}
+.node-text { min-width: 0; overflow: hidden; grid-area: label; }
 
 .node-activity {
   display: block;
@@ -244,25 +211,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.node-face.is-compact {
-  padding: 8px 10px;
-  grid-template: "icon label" 1fr "icon facts" auto / 28px minmax(0, 1fr);
-  gap: 2px 9px;
-}
-.is-compact .node-kind,
-.is-compact .node-activity,
-.is-compact .node-chip {
-  display: none;
-}
-.is-compact .node-icon {
-  width: 28px;
-  height: 28px;
-}
-.is-compact .node-label {
-  font-size: 13px;
-  line-height: 16px;
-}
-
 /* On the corner of the card, so it stands out in every layout and at every zoom. */
 .node-hazards {
   position: absolute;
@@ -281,36 +229,21 @@
   line-height: 17px;
   font-variant-numeric: tabular-nums;
 }
-.is-far .node-hazards {
-  padding-block: 3px;
-  font-size: 17px;
-  line-height: 20px;
-}
 
 /* From far away only what still can be read is left, and that in larger letters. */
-.is-far .node-kind,
-.is-far .node-activity,
-.is-far .node-chip,
-.is-far .node-face:not(.is-compact) .node-icon {
-  display: none;
-}
-.is-far .node-face:not(.is-compact) {
-  padding: 10px 13px 11px;
-  grid-template: "label" 1fr "facts" auto / minmax(0, 1fr);
-}
-.is-far .node-face:not(.is-compact) .node-label {
-  font-size: 21px;
-  line-height: 24px;
-  -webkit-line-clamp: 3;
-}
-.is-far .node-face:not(.is-compact) .node-facts > * {
-  padding-block: 1px;
-  font-size: 17px;
-  line-height: 20px;
-}
-.is-far .node-face:not(.is-compact) .node-facts svg {
-  width: 17px;
-  height: 17px;
+.is-far {
+  .node-hazards { padding-block: 3px; font-size: 17px; line-height: 20px; }
+  .node-kind,
+  .node-activity,
+  .node-chip { display: none; }
+  .node-face:not(.is-compact) {
+    padding: 10px 13px 11px;
+    grid-template: "label" 1fr "facts" auto / minmax(0, 1fr);
+    .node-icon { display: none; }
+    .node-label { font-size: 21px; line-height: 24px; -webkit-line-clamp: 3; }
+    .node-facts > * { padding-block: 1px; font-size: 17px; line-height: 20px; }
+    .node-facts svg { width: 17px; height: 17px; }
+  }
 }
 
 /* Edges */
@@ -325,46 +258,22 @@
 
 .edge {
   --edge: color-mix(in oklab, var(--muted-foreground) 45%, var(--background));
-
   color: var(--edge);
-}
-.edge[data-tone="done"] {
-  --edge: color-mix(in oklab, var(--muted-foreground) 85%, var(--background));
-}
-.edge[data-tone="active"] {
-  --edge: var(--info);
-}
-.edge[data-tone="stuck"] {
-  --edge: var(--destructive);
-}
-.edge[data-faded] {
-  opacity: 0.12;
+  &[data-tone="done"] { --edge: color-mix(in oklab, var(--muted-foreground) 85%, var(--background)); }
+  &[data-tone="active"] { --edge: var(--info); --edge-width: 2; --edge-opacity: 0.55; }
+  &[data-tone="stuck"] { --edge: var(--destructive); --edge-width: 2.25; }
+  &[data-faded] { opacity: 0.12; }
+  &[data-kind="feeds"] .edge-line { stroke-dasharray: 7 5; }
 }
 
 .edge-line {
   fill: none;
   stroke: currentcolor;
-  stroke-width: 1.75;
+  stroke-width: var(--edge-width, 1.75);
+  stroke-opacity: var(--edge-opacity, 1);
 }
-.edge[data-kind="feeds"] .edge-line {
-  stroke-dasharray: 7 5;
-}
-.edge[data-tone="active"] .edge-line {
-  stroke-width: 2;
-  stroke-opacity: 0.55;
-}
-.edge[data-tone="stuck"] .edge-line {
-  stroke-width: 2.25;
-}
-.edge-head {
-  fill: currentcolor;
-}
-.edge-gate {
-  fill: var(--background);
-  stroke: currentcolor;
-  stroke-width: 1.75;
-}
-
+.edge-head { fill: currentcolor; }
+.edge-gate { fill: var(--background); stroke: currentcolor; stroke-width: 1.75; }
 .edge-pulse {
   display: none;
   fill: none;
@@ -377,19 +286,12 @@
 /* Panels */
 
 .canvas-settings {
+  --slide-off: calc(-100% - 1.5rem) 0;
   position: absolute;
   top: 3.75rem;
   left: 0.75rem;
   width: 17.5rem;
   max-height: calc(100% - 4.5rem);
-  visibility: hidden;
-  opacity: 0;
-  translate: calc(-100% - 1.5rem) 0;
-}
-.canvas-settings[data-open] {
-  visibility: visible;
-  opacity: 1;
-  translate: 0 0;
 }
 
 .canvas > .replay-dock {
@@ -409,11 +311,11 @@
 }
 
 /* Next to the dock there is no room, so it goes above. */
-.canvas[data-narrow] .canvas-zoom {
-  bottom: calc(var(--dock-height, 0px) + 1.25rem);
-}
-.canvas[data-narrow] > .replay-dock {
-  width: min(45rem, calc(100% - var(--cover-left, 0px) - var(--cover-right, 0px) - 1.5rem));
+.canvas[data-narrow] {
+  .canvas-zoom { bottom: calc(var(--dock-height, 0px) + 1.25rem); }
+  > .replay-dock {
+    width: min(45rem, calc(100% - var(--cover-left, 0px) - var(--cover-right, 0px) - 1.5rem));
+  }
 }
 
 @media (width < 48rem) {
@@ -433,19 +335,6 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .canvas-settings {
-    transition:
-      translate 200ms ease-in,
-      opacity 160ms ease-in,
-      visibility 0s 200ms;
-  }
-  .canvas-settings[data-open] {
-    transition:
-      translate 460ms var(--ease-spring),
-      opacity 160ms ease-out,
-      visibility 0s;
-  }
-
   .canvas > .replay-dock,
   .canvas-zoom {
     transition:
@@ -455,35 +344,19 @@
   }
 
   .node-face {
-    transition:
-      scale 320ms var(--ease-spring),
-      border-color 240ms,
-      box-shadow 240ms;
+    transition: scale 320ms var(--ease-spring), border-color 240ms, box-shadow 240ms;
   }
-  .node-card:active:not([data-held]) .node-face {
-    scale: 0.975;
-    transition-duration: 80ms;
-  }
+  .node-card:active:not([data-held]) .node-face { scale: 0.975; transition-duration: 80ms; }
   .node-card,
-  .edge {
-    transition: opacity 200ms;
-  }
+  .edge { transition: opacity 200ms; }
 
   @media (hover: hover) {
-    .node-card:hover:not([data-held]) .node-face {
-      scale: 1.02;
-      box-shadow: var(--elevation-md);
-    }
+    .node-card:hover:not([data-held]) .node-face { scale: 1.02; box-shadow: var(--elevation-md); }
   }
 
   .canvas:not([data-calm]) {
-    .edge-pulse {
-      display: inline;
-      animation: canvas-flow 1.5s linear infinite;
-    }
-    .node-spin {
-      animation: canvas-spin 1.6s linear infinite;
-    }
+    .edge-pulse { display: inline; animation: canvas-flow 1.5s linear infinite; }
+    .node-spin { animation: canvas-spin 1.6s linear infinite; }
     .node-card[data-status="running"] .node-face::after {
       position: absolute;
       border-radius: inherit;
@@ -495,29 +368,13 @@
       animation: canvas-breathe 2.4s ease-in-out infinite;
     }
     /* A card arrives when its first event does. */
-    .node-face {
-      animation: kaiba-spring-in 360ms var(--ease-spring) backwards;
-    }
+    .node-face { animation: kaiba-spring-in 360ms var(--ease-spring) backwards; }
   }
 }
 
 @keyframes canvas-flow {
-  from {
-    stroke-dashoffset: 100;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
+  from { stroke-dashoffset: 100; }
+  to { stroke-dashoffset: 0; }
 }
-
-@keyframes canvas-spin {
-  to {
-    rotate: 360deg;
-  }
-}
-
-@keyframes canvas-breathe {
-  50% {
-    opacity: 0.09;
-  }
-}
+@keyframes canvas-spin { to { rotate: 360deg; } }
+@keyframes canvas-breathe { 50% { opacity: 0.09; } }

@@ -46,7 +46,6 @@
 .sequence-lanes,
 .sequence-body {
   --lane: calc((100% - var(--gutter)) / var(--lanes));
-
   position: relative;
   min-width: calc(var(--gutter) + var(--lanes) * var(--lane-min));
 }
@@ -82,9 +81,7 @@
   padding: 0 0.25rem;
 }
 
-.sequence-body {
-  padding-bottom: 2rem;
-}
+.sequence-body { padding-bottom: 2rem; }
 
 /* The place of lane --at, in the middle of it. */
 .lifeline,
@@ -94,11 +91,7 @@
   left: calc(var(--gutter) + var(--lane) * (var(--at) + 0.5));
 }
 
-.sequence-lines {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
+.sequence-lines { position: absolute; inset: 0; pointer-events: none; }
 
 .lifeline {
   top: 0;
@@ -144,12 +137,17 @@
   align-items: flex-start;
   content-visibility: auto;
   contain-intrinsic-size: auto var(--row);
-}
-.step:hover {
-  background: color-mix(in oklab, var(--accent) 45%, transparent);
-}
-.step[data-selected] {
-  background: color-mix(in oklab, var(--primary) 10%, transparent);
+
+  &:hover { background: color-mix(in oklab, var(--accent) 45%, transparent); }
+  &[data-selected] { background: color-mix(in oklab, var(--primary) 10%, transparent); }
+  &[data-severity="warn"] {
+    --step-border: color-mix(in oklab, var(--warning) 55%, var(--border));
+    --step-ink: var(--warning);
+  }
+  &:is([data-severity="error"], [data-severity="critical"]) {
+    --step-border: color-mix(in oklab, var(--destructive) 60%, var(--border));
+    --step-ink: var(--destructive);
+  }
 }
 
 .step-time {
@@ -171,10 +169,7 @@
 }
 
 /* Moves the card to its actor. The card itself may then stick to either side of the window. */
-.step-gap {
-  width: calc(var(--lane) * (var(--at) + 0.5) - 0.875rem);
-  flex-shrink: 0;
-}
+.step-gap { width: calc(var(--lane) * (var(--at) + 0.5) - 0.875rem); flex-shrink: 0; }
 
 .step-card {
   position: sticky;
@@ -189,22 +184,14 @@
   flex-shrink: 0;
   align-items: center;
   padding: 0 0.75rem 0 0.625rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--step-border, var(--border));
   border-radius: 0.625rem;
   margin-top: 8px;
   background: var(--card);
   box-shadow: var(--elevation-sm);
   color: var(--card-foreground);
   gap: 0.5rem;
-}
-.step[data-severity="warn"] .step-card {
-  border-color: color-mix(in oklab, var(--warning) 55%, var(--border));
-}
-.step:is([data-severity="error"], [data-severity="critical"]) .step-card {
-  border-color: color-mix(in oklab, var(--destructive) 60%, var(--border));
-}
-.step-card.is-selected {
-  border-color: var(--primary);
+  &.is-selected { border-color: var(--primary); }
 }
 /* The whole card, below the links on it. */
 .step-button {
@@ -212,98 +199,63 @@
   border-radius: inherit;
   cursor: pointer;
   inset: -1px;
-}
-.step-button:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  &:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 }
 
 .arrow {
-  --ink: color-mix(in oklab, var(--foreground) 62%, var(--background));
-
+  --ink: var(--step-ink, color-mix(in oklab, var(--foreground) 62%, var(--background)));
   top: var(--arrow);
   width: calc(var(--lane) * var(--reach));
   height: 0;
   border-top: 2px solid var(--ink);
   color: var(--ink);
-}
-.step[data-severity="warn"] .arrow {
-  --ink: var(--warning);
-}
-.step:is([data-severity="error"], [data-severity="critical"]) .arrow {
-  --ink: var(--destructive);
-}
-/* It starts with a dot. */
-.arrow::before {
-  position: absolute;
-  top: -5px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentcolor;
-  content: "";
-}
-.arrow[data-to="right"]::before,
-.arrow[data-to="self"]::before {
-  left: -4px;
-}
-.arrow[data-to="left"]::before {
-  right: -4px;
-}
-/* And ends with a head. */
-.arrow::after {
-  position: absolute;
-  top: -6px;
-  border-block: 5px solid transparent;
-  content: "";
-}
-.arrow[data-to="right"]::after {
-  right: 0;
-  border-left: 9px solid currentcolor;
-}
-.arrow[data-to="left"]::after {
-  left: 0;
-  border-right: 9px solid currentcolor;
-}
-.arrow[data-to="self"] {
-  border: 0;
-}
-.arrow[data-to="self"]::before {
-  top: -3px;
-  outline: 2px solid currentcolor;
-  outline-offset: 2px;
-}
-.arrow[data-to="self"]::after {
-  display: none;
+
+  /* Starts with a dot and ends with a head. */
+  &::before {
+    position: absolute;
+    top: -5px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentcolor;
+    content: "";
+  }
+  &::after {
+    position: absolute;
+    top: -6px;
+    border-block: 5px solid transparent;
+    content: "";
+  }
+  &[data-to="right"] {
+    &::before { left: -4px; }
+    &::after { right: 0; border-left: 9px solid currentcolor; }
+  }
+  &[data-to="left"] {
+    &::before { right: -4px; }
+    &::after { left: 0; border-right: 9px solid currentcolor; }
+  }
+  &[data-to="self"] {
+    border: 0;
+    &::before {
+      top: -3px;
+      left: -4px;
+      outline: 2px solid currentcolor;
+      outline-offset: 2px;
+    }
+    &::after { display: none; }
+  }
 }
 
 @media (width < 48rem) {
-  .sequence {
-    --gutter: 4.25rem;
-  }
+  .sequence { --gutter: 4.25rem; }
   .sequence-corner,
-  .step-time {
-    padding-left: 0.625rem;
-  }
-  .step-time {
-    font-size: 0.6875rem;
-  }
-  .sequence-bar {
-    gap: 0.5rem;
-    padding-block: 0.5rem;
-  }
-  .sequence-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .sequence-search {
-    grid-column: 1 / -1;
-  }
+  .step-time { padding-left: 0.625rem; }
+  .step-time { font-size: 0.6875rem; }
+  .sequence-bar { gap: 0.5rem; padding-block: 0.5rem; }
+  .sequence-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sequence-search { grid-column: 1 / -1; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .step-card {
-    transition:
-      scale 260ms var(--ease-spring),
-      border-color 160ms;
-  }
+  .step-card { transition: scale 260ms var(--ease-spring), border-color 160ms; }
 }

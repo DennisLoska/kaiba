@@ -7,6 +7,7 @@ import {
   MAX_EVENT_PAGE,
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
+import { isRecord } from "./util.ts";
 
 export class ApiError extends Error {
   override name = "ApiError";
@@ -60,6 +61,6 @@ export const api = createApi();
 
 async function errorMessage(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
-  const message = body && typeof body === "object" ? Reflect.get(body, "error") : undefined;
+  const message = isRecord(body) ? body.error : undefined;
   return typeof message === "string" ? message : `Kaiba answered with status ${response.status}`;
 }

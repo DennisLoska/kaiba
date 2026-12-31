@@ -25,6 +25,8 @@ export interface Lane {
 export interface Layout {
   size: Size;
   lanes: Lane[];
+  /** Node IDs in canonical reading and Tab order, even in compact mode where `lanes` is empty. */
+  order: string[];
   positions: Record<string, Point>;
   bounds: Rect;
   /** Where a lane has its name. Beside the cards it costs no height, but a phone has no room there. */
@@ -92,10 +94,13 @@ export function layoutEpic(
 ): Layout {
   const lanes = groupIntoLanes(nodes);
   orderLanes(lanes, nodes, edges);
-  if (direction === "down" && !narrow) {
-    return mode === "compact" ? stackTight(lanes) : stackLanes(lanes, nodes);
+  const order = lanes.flatMap((lane) => lane.nodeIds);
+  if (mode === "compact") {
+    const positions = direction === "down" && !narrow ? stackTight(lanes) : packTight(order, direction);
+    return { size: CARD.compact, lanes: [], order, positions, bounds: boundsOf(positions, CARD.compact), header: "top" };
   }
-  return mode === "compact" ? packTight(lanes, direction) : placeLanes(lanes, nodes, direction);
+  const placed = direction === "down" && !narrow ? stackLanes(lanes, nodes) : placeLanes(lanes, nodes, direction);
+  return { ...placed, order };
 }
 
 function groupIntoLanes(nodes: Nodes): Lane[] {
@@ -166,65 +171,77 @@ function isMilestone(node: EpicNode | undefined): boolean {
   return node !== undefined && !["scout", "architect", "issue"].includes(node.type);
 }
 
-function placeLanes(lanes: Lane[], nodes: Nodes, direction: Direction): Layout {
+type PlacedLayout = Omit<Layout, "order">;
+
+const TIGHT_GAP: Size = { width: 36, height: 30 };
+const STEP: Record<LayoutMode, Size> = {
+  lanes: { width: CARD.lanes.width + COLUMN_GAP, height: CARD.lanes.height + ROW_GAP },
+  compact: { width: CARD.compact.width + TIGHT_GAP.width, height: CARD.compact.height + TIGHT_GAP.height },
+};
+
+/** Places `ids` into rows of at most `columns`, centered in `span` columns (left-aligned if `span <= 0`). */
+function placeRows(
+  positions: Record<string, Point>,
+  ids: readonly string[],
+  columns: number,
+  span: number,
+  origin: Point,
+  step: Size,
+): number {
+  ids.forEach((id, index) => {
+    const row = Math.floor(index / columns);
+    const inRow = Math.min(columns, ids.length - row * columns);
+    const indent = span > 0 ? (span - inRow) / 2 : 0;
+    positions[id] = {
+      x: origin.x + (indent + (index % columns)) * step.width,
+      y: origin.y + row * step.height,
+    };
+  });
+  return Math.ceil(ids.length / columns);
+}
+
+function placeLanes(lanes: Lane[], nodes: Nodes, direction: Direction): PlacedLayout {
   const size = CARD.lanes;
+  const step = STEP.lanes;
   const positions: Record<string, Point> = {};
-  const stepX = size.width + COLUMN_GAP;
-  const stepY = size.height + ROW_GAP;
   const hasSpine = Object.values(nodes).some(isMilestone);
+  const isDown = direction === "down";
   let along = 0;
   let across = 0;
 
   for (const lane of lanes) {
     const milestones = lane.nodeIds.filter((id) => isMilestone(nodes[id]));
     const work = lane.nodeIds.filter((id) => !isMilestone(nodes[id]));
-    const isDown = direction === "down";
     const columns = isDown
       ? NARROW_COLUMNS
       : Math.max(1, Math.ceil(work.length / MAX_ROWS), Math.ceil(milestones.length / MAX_ROWS));
     // To the right, the first row belongs to the spine in every lane, so the spine is a straight line.
     const spineRows = Math.ceil(milestones.length / columns) || (isDown || !hasSpine ? 0 : 1);
     const rows = spineRows + Math.ceil(work.length / columns);
-    const width = columns * stepX - COLUMN_GAP + 2 * LANE_PADDING;
-    const height = LANE_HEADER + rows * stepY - ROW_GAP + LANE_PADDING;
+    const width = columns * step.width - COLUMN_GAP + 2 * LANE_PADDING;
+    const height = LANE_HEADER + rows * step.height - ROW_GAP + LANE_PADDING;
     const origin = isDown ? { x: 0, y: along } : { x: along, y: 0 };
+    const x = origin.x + LANE_PADDING;
 
-    const put = (ids: string[], firstRow: number) => {
-      ids.forEach((id, index) => {
-        const row = Math.floor(index / columns);
-        const inRow = Math.min(columns, ids.length - row * columns);
-        // A row that is not full is centered.
-        const indent = ((columns - inRow) * stepX) / 2;
-        positions[id] = {
-          x: origin.x + LANE_PADDING + indent + (index % columns) * stepX,
-          y: origin.y + LANE_HEADER + (firstRow + row) * stepY,
-        };
-      });
-    };
-    put(milestones, 0);
-    put(work, spineRows);
+    placeRows(positions, milestones, columns, columns, { x, y: origin.y + LANE_HEADER }, step);
+    placeRows(positions, work, columns, columns, { x, y: origin.y + LANE_HEADER + spineRows * step.height }, step);
     lane.rect = { ...origin, width, height };
     along += (isDown ? height : width) + LANE_GAP;
     across = Math.max(across, isDown ? width : height);
   }
-  for (const { rect } of lanes) {
-    if (direction === "down") rect.width = across;
-    else rect.height = across;
-  }
+  for (const { rect } of lanes) rect[isDown ? "width" : "height"] = across;
   const length = Math.max(along - LANE_GAP, 1);
-  const bounds =
-    direction === "down"
-      ? { x: 0, y: 0, width: Math.max(across, 1), height: length }
-      : { x: 0, y: 0, width: length, height: Math.max(across, 1) };
+  const bounds = isDown
+    ? { x: 0, y: 0, width: Math.max(across, 1), height: length }
+    : { x: 0, y: 0, width: length, height: Math.max(across, 1) };
   return { size, lanes, positions, bounds, header: "top" };
 }
 
 /** Lanes as rows from top to bottom, with their names on the left. */
-function stackLanes(lanes: Lane[], nodes: Nodes): Layout {
+function stackLanes(lanes: Lane[], nodes: Nodes): PlacedLayout {
   const size = CARD.lanes;
+  const step = STEP.lanes;
   const positions: Record<string, Point> = {};
-  const stepX = size.width + COLUMN_GAP;
-  const stepY = size.height + ROW_GAP;
   // The first column belongs to the spine in every lane, so the spine is a straight line.
   const indent = Object.values(nodes).some(isMilestone) ? 1 : 0;
   let y = 0;
@@ -240,30 +257,21 @@ function stackLanes(lanes: Lane[], nodes: Nodes): Layout {
         column = first;
       }
       column = Math.max(column, first);
-      positions[id] = {
-        x: LANE_SIDE + column * stepX,
-        y: y + LANE_PADDING + row * stepY,
-      };
-      column += 1;
-      columns = Math.max(columns, column);
+      positions[id] = { x: LANE_SIDE + column * step.width, y: y + LANE_PADDING + row * step.height };
+      columns = Math.max(columns, ++column);
     }
-    const height = 2 * LANE_PADDING + (row + 1) * stepY - ROW_GAP;
+    const height = 2 * LANE_PADDING + (row + 1) * step.height - ROW_GAP;
     lane.rect = { x: 0, y, width: 0, height };
     y += height + LANE_GAP;
   }
-  const width = LANE_SIDE + columns * stepX - COLUMN_GAP + LANE_PADDING;
+  const width = LANE_SIDE + columns * step.width - COLUMN_GAP + LANE_PADDING;
   for (const { rect } of lanes) rect.width = width;
-  const bounds = { x: 0, y: 0, width, height: Math.max(y - LANE_GAP, 1) };
-  return { size, lanes, positions, bounds, header: "left" };
+  return { size, lanes, positions, bounds: { x: 0, y: 0, width, height: Math.max(y - LANE_GAP, 1) }, header: "left" };
 }
 
-const TIGHT_GAP: Size = { width: 36, height: 30 };
-
 /** Every phase and wave on lines of its own around one axis, so nearly all edges run down. */
-function stackTight(lanes: Lane[]): Layout {
-  const size = CARD.compact;
-  const stepX = size.width + TIGHT_GAP.width;
-  const stepY = size.height + TIGHT_GAP.height;
+function stackTight(lanes: Lane[]): Record<string, Point> {
+  const step = STEP.compact;
   const count = lanes.reduce((total, { nodeIds }) => total + nodeIds.length, 0);
   // A large epic gets wider lines, or it would become a tower.
   const columns = Math.max(MAX_COLUMNS, Math.ceil(Math.sqrt(count)));
@@ -271,36 +279,21 @@ function stackTight(lanes: Lane[]): Layout {
   const positions: Record<string, Point> = {};
   let line = 0;
   for (const { nodeIds } of lanes) {
-    nodeIds.forEach((id, index) => {
-      const row = Math.floor(index / columns);
-      const inRow = Math.min(columns, nodeIds.length - row * columns);
-      positions[id] = {
-        x: ((widest - inRow) / 2 + (index % columns)) * stepX,
-        y: (line + row) * stepY,
-      };
-    });
-    line += Math.ceil(nodeIds.length / columns);
+    line += placeRows(positions, nodeIds, columns, widest, { x: 0, y: line * step.height }, step);
   }
-  return { size, lanes: [], positions, bounds: boundsOf(positions, size), header: "top" };
+  return positions;
 }
 
 /** Everything in reading order in one grid, for an epic that is too large to see at once. */
-function packTight(lanes: Lane[], direction: Direction): Layout {
-  const size = CARD.compact;
-  const ids = lanes.flatMap(({ nodeIds }) => nodeIds);
-  const stepX = size.width + TIGHT_GAP.width;
-  const stepY = size.height + TIGHT_GAP.height;
+function packTight(ids: readonly string[], direction: Direction): Record<string, Point> {
+  const step = STEP.compact;
   const columns =
     direction === "down"
       ? NARROW_COLUMNS
-      : Math.max(1, Math.ceil(Math.sqrt((ids.length * 1.7 * stepY) / stepX)));
-  const positions = Object.fromEntries(
-    ids.map((id, index) => [
-      id,
-      { x: (index % columns) * stepX, y: Math.floor(index / columns) * stepY },
-    ]),
-  );
-  return { size, lanes: [], positions, bounds: boundsOf(positions, size), header: "top" };
+      : Math.max(1, Math.ceil(Math.sqrt((ids.length * 1.7 * step.height) / step.width)));
+  const positions: Record<string, Point> = {};
+  placeRows(positions, ids, columns, 0, { x: 0, y: 0 }, step);
+  return positions;
 }
 
 /** The smallest rectangle around cards at these positions. */
@@ -370,40 +363,39 @@ export function edgeCurve(
   const { width, height } = size;
   const gapX = Math.abs(to.x - from.x) - width;
   const gapY = Math.abs(to.y - from.y) - height;
-  const forwardX = to.x >= from.x;
-  const forwardY = to.y >= from.y;
 
   if (crowded && gapX > width && Math.abs(to.y - from.y) < height / 2) {
-    const start = { x: from.x + width / 2, y: from.y };
-    const end = { x: to.x + width / 2, y: to.y };
-    const y = Math.min(start.y, end.y) - 26;
-    return curve(start, { x: start.x, y }, { x: end.x, y }, end, 90);
+    const [a, b] = [{ x: from.x + width / 2, y: from.y }, { x: to.x + width / 2, y: to.y }];
+    const y = Math.min(a.y, b.y) - 26;
+    return curve(a, { x: a.x, y }, { x: b.x, y }, b, 90);
   }
-  if (gapX >= 0 && (direction === "right" || gapY < 0)) {
-    const start = { x: forwardX ? from.x + width : from.x, y: from.y + height / 2 };
-    const end = { x: forwardX ? to.x : to.x + width, y: to.y + height / 2 };
-    const reach = Math.max(28, Math.abs(end.x - start.x) * 0.5) * (forwardX ? 1 : -1);
-    const heading = forwardX ? 0 : 180;
-    return curve(
-      start,
-      { ...start, x: start.x + reach },
-      { ...end, x: end.x - reach },
-      end,
-      heading,
-    );
-  }
+  if (gapX >= 0 && (direction === "right" || gapY < 0)) return sCurve(from, to, size, "x");
   // Another card may lie between two cards of the same column, so the curve goes around it.
   if (!clear && gapY > height && Math.abs(to.x - from.x) < width / 2) {
-    const start = { x: from.x, y: from.y + height / 2 };
-    const end = { x: to.x, y: to.y + height / 2 };
-    const x = Math.min(start.x, end.x) - 34;
-    return curve(start, { x, y: start.y }, { x, y: end.y }, end, 0);
+    const [a, b] = [{ x: from.x, y: from.y + height / 2 }, { x: to.x, y: to.y + height / 2 }];
+    const x = Math.min(a.x, b.x) - 34;
+    return curve(a, { x, y: a.y }, { x, y: b.y }, b, 0);
   }
-  const start = { x: from.x + width / 2, y: forwardY ? from.y + height : from.y };
-  const end = { x: to.x + width / 2, y: forwardY ? to.y : to.y + height };
-  const reach = Math.max(14, Math.abs(end.y - start.y) * 0.5) * (forwardY ? 1 : -1);
-  const heading = forwardY ? 90 : 270;
-  return curve(start, { ...start, y: start.y + reach }, { ...end, y: end.y - reach }, end, heading);
+  return sCurve(from, to, size, "y");
+}
+
+function sCurve(from: Point, to: Point, { width, height }: Size, axis: "x" | "y"): EdgeCurve {
+  const h = axis === "x";
+  const fwd = to[axis] >= from[axis];
+  const start: Point = h
+    ? { x: from.x + (fwd ? width : 0), y: from.y + height / 2 }
+    : { x: from.x + width / 2, y: from.y + (fwd ? height : 0) };
+  const end: Point = h
+    ? { x: to.x + (fwd ? 0 : width), y: to.y + height / 2 }
+    : { x: to.x + width / 2, y: to.y + (fwd ? 0 : height) };
+  const reach = Math.max(h ? 28 : 14, Math.abs(end[axis] - start[axis]) * 0.5) * (fwd ? 1 : -1);
+  return curve(
+    start,
+    { ...start, [axis]: start[axis] + reach },
+    { ...end, [axis]: end[axis] - reach },
+    end,
+    (h ? 0 : 90) + (fwd ? 0 : 180),
+  );
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;

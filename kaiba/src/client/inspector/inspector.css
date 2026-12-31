@@ -1,29 +1,20 @@
 .inspector {
+  --slide-off: calc(100% + 1.5rem) 0;
   position: absolute;
   inset: 0.75rem 0.75rem 0.75rem auto;
   width: 23.5rem;
-  visibility: hidden;
-  translate: calc(100% + 1.5rem) 0;
-  opacity: 0;
-}
-
-.inspector[data-open] {
-  visibility: visible;
-  translate: 0 0;
-  opacity: 1;
-}
-
-.inspector:focus {
-  outline: none;
+  &:focus {
+    outline: none;
+  }
 }
 
 @media (width < 48rem) {
   .inspector {
+    --slide-off: 0 calc(100% + 1.5rem);
     inset: auto 0.5rem calc(var(--dock-height, 0px) + 0.5rem);
     width: auto;
     /* A short screen shows less of the canvas, but always a few lines of what was chosen. */
     height: min(max(46%, 16.5rem), 100% - var(--dock-height, 0px) - 1rem);
-    translate: 0 calc(100% + 1.5rem);
   }
 }
 
@@ -44,23 +35,6 @@
   }
   .inspector-full-title {
     display: block;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  /* Leaves quickly, and arrives with some weight. */
-  .inspector {
-    transition:
-      translate 200ms ease-in,
-      opacity 160ms ease-in,
-      visibility 0s 200ms;
-  }
-
-  .inspector[data-open] {
-    transition:
-      translate 460ms var(--ease-spring),
-      opacity 160ms ease-out,
-      visibility 0s;
   }
 }
 
@@ -90,12 +64,12 @@
   align-items: center;
   pointer-events: none;
   translate: 0 -50%;
-}
-.replay-divider::before,
-.replay-divider::after {
-  height: 1px;
-  flex: 1;
-  background: var(--muted-foreground);
-  content: "";
-  opacity: 0.6;
+  &::before,
+  &::after {
+    height: 1px;
+    flex: 1;
+    background: var(--muted-foreground);
+    content: "";
+    opacity: 0.6;
+  }
 }

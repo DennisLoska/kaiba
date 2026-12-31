@@ -10,21 +10,55 @@ import {
   createUniqueId,
   For,
   type JSX,
-  Match,
   on,
+  onCleanup,
+  onMount,
   type ParentProps,
   Show,
-  Switch,
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { CiState, EpicEvent, EpicNode, Hazard, Json } from "../../shared/contracts.ts";
+import type { EpicEvent, EpicNode, Hazard, Json } from "../../shared/contracts.ts";
+import { toggleSet } from "../lib/util.ts";
 import type { Timeline } from "../replay/timeline.ts";
 import { formatDuration } from "../sequence/model.ts";
+import { CI_LOOKS } from "../summary/looks.ts";
+import { Moment, PanelGroup, Sha } from "../ui.tsx";
 import { firstAfter, scrollToReveal } from "./events.ts";
 import { ExternalLink } from "./ExternalLink.tsx";
-import { formatClock, formatDay, shortSha } from "./format.ts";
 import "./inspector.css";
-import { SEVERITY_LOOKS, StatusBadge, TYPE_LOOKS } from "./looks.tsx";
+import { type Icon, SEVERITY_LOOKS, StatusBadge, TYPE_LOOKS } from "./looks.tsx";
+
+/**
+ * Moves keyboard focus into the inspector on open, returns it on close, and handles Escape while
+ * focus is inside `root` or on `document.body`.
+ */
+export function createInspectorFocus(options: {
+  root: () => HTMLElement | undefined;
+  inspector: () => HTMLElement | undefined;
+  onEscape: () => void;
+  onKeyDown?: (event: KeyboardEvent) => void;
+}) {
+  onMount(() => {
+    const handle = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        const focus = event.target as HTMLElement;
+        if (focus === document.body || options.root()?.contains(focus)) options.onEscape();
+        return;
+      }
+      options.onKeyDown?.(event);
+    };
+    window.addEventListener("keydown", handle);
+    onCleanup(() => window.removeEventListener("keydown", handle));
+  });
+  return {
+    focusInspector: () => options.inspector()?.focus({ preventScroll: true }),
+    returnFocus: (target: HTMLElement | null | undefined) => {
+      if (options.inspector()?.contains(document.activeElement)) {
+        target?.focus({ preventScroll: true });
+      }
+    },
+  };
+}
 
 /** What the inspector shows: a node, an event, or an event together with its node. */
 export interface Selection {
@@ -64,13 +98,7 @@ export function Inspector(props: InspectorProps) {
   /** Whether the last selection was about something else than the one before. */
   let isOther = false;
 
-  const open = (seq: number, isOpen = true) =>
-    setOpened((before) => {
-      const next = new Set(before);
-      if (isOpen) next.add(seq);
-      else next.delete(seq);
-      return next;
-    });
+  const open = (seq: number, isOpen = true) => setOpened((before) => toggleSet(before, seq, isOpen));
   createEffect(
     on(
       () => props.selection,
@@ -118,38 +146,27 @@ export function Inspector(props: InspectorProps) {
     return id === undefined ? undefined : props.timeline.stateAt(props.seq)?.nodes[id];
   });
   /** As it was last known, so the title stays the same at every moment, also before the node existed. */
-  const known = () => {
-    const id = nodeId();
-    return id === undefined ? undefined : props.timeline.nodes[id];
-  };
+  const known = () => (nodeId() === undefined ? undefined : props.timeline.nodes[nodeId() as string]);
   const wasRemoved = () => {
     const id = nodeId();
-    const mentions = ({ seq, patch }: EpicEvent) =>
-      seq <= props.seq && id !== undefined && Object.hasOwn(Object(patch.nodes), id);
-    return props.timeline.events.some(mentions);
+    return (
+      id !== undefined &&
+      props.timeline.events.some(({ seq, patch }) => seq <= props.seq && Object.hasOwn(Object(patch.nodes), id))
+    );
   };
-  const event = createMemo(() => {
-    const { seq } = shown();
-    return seq === undefined ? undefined : props.timeline.eventAt(seq);
-  });
+  const event = createMemo(() => (shown().seq === undefined ? undefined : props.timeline.eventAt(shown().seq as number)));
   const hazards = () => props.hazards.filter((hazard) => hazard.node === nodeId());
-  const events = createMemo(() => {
-    const id = nodeId();
-    return id === undefined
-      ? []
-      : props.timeline.events.filter((entry) => entry.node === id).map(({ seq }) => seq);
-  });
+  const events = createMemo(() =>
+    nodeId() === undefined ? [] : props.timeline.events.filter((e) => e.node === nodeId()).map((e) => e.seq),
+  );
   const current = () => shown().seq ?? props.seq;
   const firstLater = createMemo(() => firstAfter(events(), props.seq));
-  const type = () => {
-    const current = known();
-    return current && TYPE_LOOKS[current.type];
-  };
+  const type = () => (known() ? TYPE_LOOKS[known()!.type] : undefined);
 
   return (
     <aside
       ref={(element) => props.ref?.(element)}
-      class="inspector z-20 flex flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
+      class="inspector slide-panel z-20 flex flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
       data-open={props.selection ? "" : undefined}
       inert={!props.selection}
       aria-labelledby={titleId}
@@ -190,22 +207,17 @@ export function Inspector(props: InspectorProps) {
         </IconButton>
       </header>
 
-      <div
-        ref={(element) => {
-          content = element;
-        }}
-        class="flex min-h-0 flex-1 flex-col"
-      >
+      <div ref={content} class="flex min-h-0 flex-1 flex-col">
         <Show
           when={nodeId() !== undefined}
           fallback={
             <div class={PANEL} data-panel="event">
               <Show when={event()}>
                 {(entry) => (
-                  <Section title={`Event ${entry().seq}`}>
+                  <PanelGroup title={`Event ${entry().seq}`}>
                     <p class="mb-3 text-sm font-medium">{entry().summary}</p>
                     <EventFacts event={entry()} />
-                  </Section>
+                  </PanelGroup>
                 )}
               </Show>
             </div>
@@ -218,12 +230,8 @@ export function Inspector(props: InspectorProps) {
           >
             <div class="border-b border-border px-4 py-2 max-md:py-1">
               <TabsList class="grid w-full grid-cols-2 max-md:p-0.5" aria-label="About this node">
-                <TabsTrigger value="overview" class="sm:text-xs">
-                  Overview
-                </TabsTrigger>
-                <TabsTrigger value="events" class="sm:text-xs">
-                  Events ({events().length})
-                </TabsTrigger>
+                <TabsTrigger value="overview" class="sm:text-xs">Overview</TabsTrigger>
+                <TabsTrigger value="events" class="sm:text-xs">Events ({events().length})</TabsTrigger>
               </TabsList>
             </div>
             <div class="relative min-h-0 flex-1">
@@ -309,26 +317,22 @@ function NodeDetails(props: {
   return (
     <>
       <Show when={props.node.activity}>
-        <Section title="Activity">
+        <PanelGroup title="Activity">
           <p class="text-sm">{props.node.activity}</p>
-        </Section>
+        </PanelGroup>
       </Show>
 
-      <Section title="Work">
+      <PanelGroup title="Work">
         <dl class="facts">
           <Fact
             name="Title then"
             value={props.node.label === props.title ? undefined : props.node.label}
           />
           <Fact name="Role" value={props.node.role} />
-          <Fact name="Model" value={props.node.model} mono />
-          <Fact name="Repo" value={props.node.repo} mono />
-          <Fact name="Started" value={props.node.started_at}>
-            {(ts) => <Moment ts={ts} />}
-          </Fact>
-          <Fact name="Ended" value={props.node.ended_at}>
-            {(ts) => <Moment ts={ts} />}
-          </Fact>
+          <Fact name="Model" value={props.node.model} kind="mono" />
+          <Fact name="Repo" value={props.node.repo} kind="mono" />
+          <Fact name="Started" value={props.node.started_at} kind="time" />
+          <Fact name="Ended" value={props.node.ended_at} kind="time" />
           <Fact name="Duration" value={took()} />
           <Fact name="Link" value={props.node.url}>
             {(url) => (
@@ -360,11 +364,11 @@ function NodeDetails(props: {
             </ul>
           </div>
         </Show>
-      </Section>
+      </PanelGroup>
 
       <Show when={props.node.pr}>
         {(pr) => (
-          <Section title="Pull request">
+          <PanelGroup title="Pull request">
             <dl class="facts">
               <Fact name="PR" value={pr().url}>
                 {(url) => (
@@ -374,20 +378,16 @@ function NodeDetails(props: {
                   </span>
                 )}
               </Fact>
-              <Fact name="HEAD" value={pr().head_sha}>
-                {(sha) => <Sha sha={sha} />}
-              </Fact>
-              <Fact name="Merge" value={pr().merge_sha}>
-                {(sha) => <Sha sha={sha} />}
-              </Fact>
+              <Fact name="HEAD" value={pr().head_sha} kind="sha" />
+              <Fact name="Merge" value={pr().merge_sha} kind="sha" />
             </dl>
-          </Section>
+          </PanelGroup>
         )}
       </Show>
 
       <Show when={props.node.council}>
         {(council) => (
-          <Section title="Council">
+          <PanelGroup title="Council">
             <dl class="facts">
               <Fact name="Round" value={council().round}>
                 {(round) =>
@@ -397,9 +397,7 @@ function NodeDetails(props: {
               <Fact name="Verdict" value={council().verdict ?? "None yet"}>
                 {(verdict) => <Verdict value={verdict} />}
               </Fact>
-              <Fact name="HEAD" value={council().head_sha}>
-                {(sha) => <Sha sha={sha} />}
-              </Fact>
+              <Fact name="HEAD" value={council().head_sha} kind="sha" />
             </dl>
             <Show when={council().seats?.length}>
               <ul class="mt-3 divide-y divide-border rounded-lg border border-border">
@@ -418,72 +416,66 @@ function NodeDetails(props: {
                 </For>
               </ul>
             </Show>
-          </Section>
+          </PanelGroup>
         )}
       </Show>
 
       <Show when={props.node.ci}>
         {(ci) => (
-          <Section title="CI">
+          <PanelGroup title="CI">
             <dl class="facts">
               <Fact name="Checks" value={ci().state}>
-                {(state) => <Verdict value={CI_LABELS[state]} tone={CI_TONES[state]} />}
+                {(state) => (
+                  <Verdict
+                    value={CI_LOOKS[state].detail ?? CI_LOOKS[state].label}
+                    text={CI_LOOKS[state].text}
+                    icon={state === "passed" || state === "failed" ? CI_LOOKS[state].icon : undefined}
+                  />
+                )}
               </Fact>
               <Fact name="Run" value={ci().url}>
                 {(url) => <ExternalLink href={url}>Open the run</ExternalLink>}
               </Fact>
-              <Fact name="HEAD" value={ci().head_sha}>
-                {(sha) => <Sha sha={sha} />}
-              </Fact>
+              <Fact name="HEAD" value={ci().head_sha} kind="sha" />
             </dl>
-          </Section>
+          </PanelGroup>
         )}
       </Show>
 
       <Show when={props.hazards.length > 0}>
-        <Section title="Hazards" count={props.hazards.length}>
+        <PanelGroup title="Hazards" count={props.hazards.length}>
           <ul class="space-y-2">
             <For each={props.hazards}>{(hazard) => <HazardCard hazard={hazard} />}</For>
           </ul>
-        </Section>
+        </PanelGroup>
       </Show>
     </>
   );
 }
 
-const CI_LABELS: Record<CiState, string> = {
-  pending: "Pending",
-  passed: "Passed",
-  failed: "Failed",
-  none: "No workflow applies",
-};
-const CI_TONES: Record<CiState, Tone> = {
-  pending: "open",
-  passed: "good",
-  failed: "bad",
-  none: "neutral",
+const SeverityLabel = (props: { severity: EpicEvent["severity"]; class?: string }) => {
+  const look = () => SEVERITY_LOOKS[props.severity];
+  return (
+    <span class={cn("inline-flex items-center gap-1", look().text, props.class)}>
+      <Dynamic component={look().icon} class="size-3.5" aria-hidden="true" />
+      {look().label}
+    </span>
+  );
 };
 
 function EventFacts(props: { event: EpicEvent }) {
   const data = () => Object.entries(props.event.data).filter(([, value]) => value !== null);
   return (
     <dl class="facts">
-      <Fact name="Kind" value={props.event.kind} mono />
+      <Fact name="Kind" value={props.event.kind} kind="mono" />
       <Fact name="Severity" value={props.event.severity}>
-        {(severity) => (
-          <span class={`inline-flex items-center gap-1 ${SEVERITY_LOOKS[severity].text}`}>
-            <Dynamic component={SEVERITY_LOOKS[severity].icon} class="size-3.5" aria-hidden="true" />
-            {SEVERITY_LOOKS[severity].label}
-          </span>
-        )}
+        {(severity) => <SeverityLabel severity={severity} />}
       </Fact>
-      <Fact name="Time" value={props.event.ts}>
-        {(ts) => <Moment ts={ts} />}
-      </Fact>
-      <Fact name="From" value={props.event.actor} mono />
-      <Fact name="To" value={props.event.target} mono />
+      <Fact name="Time" value={props.event.ts} kind="time" />
+      <Fact name="From" value={props.event.actor} kind="mono" />
+      <Fact name="To" value={props.event.target} kind="mono" />
       <For each={data()}>
-        {([key, value]) => <Fact name={key.replaceAll("_", " ")} value={toText(value)} mono />}
+        {([key, value]) => <Fact name={key.replaceAll("_", " ")} value={toText(value)} kind="mono" />}
       </For>
     </dl>
   );
@@ -492,7 +484,6 @@ function EventFacts(props: { event: EpicEvent }) {
 const toText = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value));
 
 function HazardCard(props: { hazard: Hazard }) {
-  const look = () => SEVERITY_LOOKS[props.hazard.severity];
   const isOpen = () => props.hazard.status === "open";
   return (
     <li
@@ -502,10 +493,7 @@ function HazardCard(props: { hazard: Hazard }) {
       )}
     >
       <div class="mb-1 flex items-center gap-2 text-xs">
-        <span class={`inline-flex items-center gap-1 font-semibold ${look().text}`}>
-          <Dynamic component={look().icon} class="size-3.5" aria-hidden="true" />
-          {look().label}
-        </span>
+        <SeverityLabel severity={props.hazard.severity} class="font-semibold" />
         <span class="min-w-0 truncate text-muted-foreground">{props.hazard.category}</span>
         <span
           class={cn(
@@ -598,13 +586,11 @@ function TimelineEntry(props: {
               </Show>
             </span>
           </span>
-          <time
-            dateTime={props.event.ts}
-            title={props.event.ts}
+          <Moment
+            ts={props.event.ts}
+            clockOnly
             class="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums"
-          >
-            {formatClock(props.event.ts)}
-          </time>
+          />
         </button>
         <button
           type="button"
@@ -633,97 +619,58 @@ function TimelineEntry(props: {
   );
 }
 
-function Tag(props: ParentProps<{ class: string }>) {
-  return (
-    <span
-      class={`shrink-0 rounded-full px-1.5 text-[10px] leading-4 font-semibold ${props.class}`}
-    >
-      {props.children}
-    </span>
-  );
-}
-
-function Section(props: ParentProps<{ title: string; count?: number }>) {
-  return (
-    <section>
-      <h3 class="mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-        {props.title}
-        <Show when={props.count !== undefined}>
-          <span class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums">{props.count}</span>
-        </Show>
-      </h3>
-      {props.children}
-    </section>
-  );
-}
+const Tag = (props: ParentProps<{ class: string }>) => (
+  <span class={`shrink-0 rounded-full px-1.5 text-[10px] leading-4 font-semibold ${props.class}`}>
+    {props.children}
+  </span>
+);
 
 /** A row of a list of facts. A fact that is not known has no row. Give it text: its content is only
  * made again when the value differs, so a link keeps the focus while the epic changes. */
 function Fact<T extends {}>(props: {
   name: string;
   value: T | undefined;
-  mono?: boolean;
+  kind?: "mono" | "sha" | "time";
   children?: (value: T) => JSX.Element;
 }) {
   const value = createMemo(() => props.value);
+  const render = (v: T) =>
+    props.children
+      ? props.children(v)
+      : props.kind === "sha"
+        ? <Sha sha={String(v)} />
+        : props.kind === "time"
+          ? <Moment ts={String(v)} class="tabular-nums" />
+          : String(v);
   return (
     <Show when={value() !== undefined}>
       <dt class="min-w-0 text-muted-foreground">{props.name}</dt>
-      <dd class={cn("min-w-0", props.mono && "font-mono text-xs leading-5")}>
-        {props.children ? props.children(value() as T) : String(value())}
+      <dd class={cn("min-w-0", props.kind === "mono" && "font-mono text-xs leading-5")}>
+        {render(value() as T)}
       </dd>
     </Show>
   );
 }
 
-function Moment(props: { ts: string }) {
-  return (
-    <time dateTime={props.ts} title={props.ts} class="tabular-nums">
-      {formatDay(props.ts)}, {formatClock(props.ts)}
-    </time>
-  );
-}
+const Chip = (props: ParentProps) => (
+  <span class="inline-flex shrink-0 items-center rounded-full border border-border px-2 py-0.5 text-[11px] leading-4 text-muted-foreground">
+    {props.children}
+  </span>
+);
 
-function Sha(props: { sha: string }) {
-  return (
-    <code title={props.sha} class="font-mono text-xs">
-      {shortSha(props.sha)}
-    </code>
-  );
-}
-
-function Chip(props: ParentProps) {
-  return (
-    <span class="inline-flex shrink-0 items-center rounded-full border border-border px-2 py-0.5 text-[11px] leading-4 text-muted-foreground">
-      {props.children}
-    </span>
-  );
-}
-
-type Tone = "good" | "bad" | "open" | "neutral";
-const TONES: Record<Tone, string> = {
-  good: "text-success",
-  bad: "text-destructive",
-  open: "text-warning",
-  neutral: "text-muted-foreground",
+const VERDICT_LOOKS: Record<string, { text: string; icon?: Icon }> = {
+  PASS: { text: "text-success", icon: CircleCheck },
+  FAIL: { text: "text-destructive", icon: SEVERITY_LOOKS.error.icon },
 };
 
-function Verdict(props: { value: string; tone?: Tone }) {
-  const tone = (): Tone => {
-    if (props.tone) return props.tone;
-    if (props.value === "PASS") return "good";
-    return props.value === "FAIL" ? "bad" : "neutral";
-  };
+function Verdict(props: { value: string; text?: string; icon?: Icon }) {
+  const look = () => VERDICT_LOOKS[props.value];
+  const icon = () => props.icon ?? look()?.icon;
   return (
-    <span class={`inline-flex items-center gap-1 text-xs font-semibold ${TONES[tone()]}`}>
-      <Switch>
-        <Match when={tone() === "good"}>
-          <CircleCheck class="size-3.5" aria-hidden="true" />
-        </Match>
-        <Match when={tone() === "bad"}>
-          <Dynamic component={SEVERITY_LOOKS.error.icon} class="size-3.5" aria-hidden="true" />
-        </Match>
-      </Switch>
+    <span class={`inline-flex items-center gap-1 text-xs font-semibold ${props.text ?? look()?.text ?? "text-muted-foreground"}`}>
+      <Show when={icon()}>
+        {(Glyph) => <Dynamic component={Glyph()} class="size-3.5" aria-hidden="true" />}
+      </Show>
       {props.value}
     </span>
   );
