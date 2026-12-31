@@ -29,6 +29,44 @@ const SECRETS: Record<string, [text: string, secret: string]> = {
     String.raw`{"text":"DB_PASS=\\\"x run DB_PASSWORD=\"\\\"),hunter2\""}`,
     "hunter2",
   ],
+  "YAML below a secret name": ["credentials:\n  password: hunter2\n  user: me", "hunter2"],
+  "a YAML map of keys": ["secrets:\n  first: a\n\n  second: hunter2\nport: 1", "hunter2"],
+  "a YAML list": ["secrets:\n- a\n- hunter2", "hunter2"],
+  "a YAML block": ["private_key: |\n  abc\n  hunter2\nport: 1", "hunter2"],
+  "a value on the next line": ["Password:\nhunter2", "hunter2"],
+  "a name below a heading": ["Here are the credentials:\n\nPassword: hunter2\nUser: me", "hunter2"],
+  "a name behind a name": ["password: token: hunter2", "hunter2"],
+  "a bold label": ["**User:** admin\n**Password:** hunter2", "hunter2"],
+  "a bold name": ["- **Password**: `hunter2`", "hunter2"],
+  "a name in backticks": ["`password`: `hunter2` and `Cookie`: `hunter2`", "hunter2"],
+  "PASS in JSON": ['{"env":{"USER":"me","PASS":"hunter2"}}', "hunter2"],
+  "PASS in YAML": ["env:\n  PASS: hunter2\n  USER: me", "hunter2"],
+  "a long object": [
+    `{"credentials": {${Array.from({ length: 400 }, (_, i) => `"service${i}": "abcdef"`).join(", ")}, "x": "hunter2"}, "a": 1}`,
+    "hunter2",
+  ],
+  "text behind a list": ["Cookie: [a]hunter2", "hunter2"],
+  "a command as the value": ['AUTH_TOKEN=$(echo -n "me:hunter2" | base64)', "hunter2"],
+  "a default value": ['const JWT_SECRET = process.env.JWT_SECRET || "hunter2";', "hunter2"],
+  "a value in two parts": ['{"Authorization": "Basic " + "hunter2"}', "hunter2"],
+  "a comparison": ['if (password != "hunter2") {', "hunter2"],
+  "an appended value": ["PASSWORD += hunter2", "hunter2"],
+  "a typed constant": ['const password: string = "hunter2"', "hunter2"],
+  "an item of the environment": ['os.environ["DB_PASSWORD"] = "hunter2"', "hunter2"],
+  "a flag behind an escaped line break": [String.raw`{"cmd":"mysql \\\n--password hunter2"}`, "hunter2"],
+  "a name behind an escaped line break": [String.raw`{"text":"a\npwd: hunter2"}`, "hunter2"],
+  "an LDAP hash": ["userPassword: {SSHA}hunter2/BfQ=", "hunter2"],
+  "text behind a bracket": ["mysql --password (abc)hunter2 -u me", "hunter2"],
+  "a long object on many lines": [
+    `{\n  "credentials": {\n    "cert": "${"A".repeat(4_100)}",\n    "x": "hunter2"\n  }\n}`,
+    "hunter2",
+  ],
+  "a long list that was cut": [`tokens: [\n${'  "abcdef",\n'.repeat(500)}  "hunter2`, "hunter2"],
+  "PASS in code": ['const env = { USER: "root", PASS: "hunter2" };', "hunter2"],
+  "a word that goes on behind an apostrophe": [`echo "don't" DB_PASSWORD=a' hunter2' ./deploy.sh`, "hunter2"],
+  "a header with a line break": ['"Cookie:\nsid=hunter2"', "hunter2"],
+  "a shell list": ['TOKENS=(\n  "first"\n  "hunter2"\n)', "hunter2"],
+  "an object with a template": ['credentials = {\n  a: `if (x) {\n}\n`,\n  db: "hunter2"\n}', "hunter2"],
   JSON: ['{"api_key": "hunter2", "a": 1}', "hunter2"],
   "escaped JSON": [String.raw`"{\"client_secret\": \"hunter2 and more\"}"`, "hunter2"],
   flag: ["mysql --password hunter2 -u me", "hunter2"],
@@ -96,6 +134,11 @@ describe("redactSecrets", () => {
     expect(redactSecrets("DB_HOST=db\nDB_PASSWORD=hunter2\nPORT=1")).toBe(
       "DB_HOST=db\nDB_PASSWORD=[redacted]\nPORT=1",
     );
+  });
+
+  test("keeps the lines behind a nested value", () => {
+    expect(redactSecrets("a: 1\nsecrets:\n  x: abc\n  y: def\nport: 1")).toBe("a: 1\nsecrets:\n  [redacted]\nport: 1");
+    expect(redactSecrets("Password: abc\nUser: me")).toBe("Password: [redacted]\nUser: me");
   });
 
   test("keeps the shape of JSON and of a command", () => {

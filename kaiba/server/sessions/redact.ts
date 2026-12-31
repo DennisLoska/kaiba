@@ -29,10 +29,14 @@ const KNOWN_TOKENS = new RegExp(
 const BEARER = /\b(bearer\s{1,8})[\w.~+/=-]{16,}/gi;
 const URL_USERINFO =
   /\b([a-z][a-z0-9+.-]{1,20}:\/\/)(?:[^\s/:@"']{0,256}:[^\s/@"']{1,256}|[^\s/:@"']{20,256})@/gi;
-/** `DB_PASSWORD=`, `"api_key": `, `\"token\": ` and `secret := `, up to the start of the value. A shell can escape the sign. */
-const ASSIGNED_NAME = /([\w.-]{1,128})\\{0,3}["']?\s{0,8}\\{0,7}([:=]{1,3}>?)\s{0,8}/g;
+/**
+ * `DB_PASSWORD=`, `"api_key": `, `\"token\": `, `secret := ` and `**Password:** `, up to the start of
+ * the value. A shell can escape the sign, and a type can stand before it.
+ */
+const ASSIGNED_NAME =
+  /([\w.-]{1,128})\\{0,3}(?:["'`]\]?|\*{1,3})?\s{0,8}\\{0,7}(:\s{0,2}&?[Ss]tr(?:ing)?\s{0,2}=|[!+?|]{0,2}[:=]{1,3}>?)\*{0,3}\s{0,8}/g;
 /** `--password `, up to the start of the value. */
-const FLAG_NAME = /(?<![\w-])(--?[\w-]{1,64})\s{1,8}(?!-)/g;
+const FLAG_NAME = /(?<=^|[^\w-]|\\[nrt])(--?[\w-]{1,64})\s{1,8}(?!-)/g;
 
 const SECRET_PART =
   /secret|token|passwd|password|passphrase|credential|api[_-]?key|access[_-]?key|private[_-]?key/i;
@@ -68,11 +72,10 @@ function isSecretName(name: string): boolean {
 /** Values that a program or a type annotation has next to such a name, and never a secret. */
 const HARMLESS_VALUE = /^(?:true|false|null|undefined|string|number|boolean)[;,:)\]}]*$/i;
 
-function isHarmless(name: string, sign: string, value: string): boolean {
+function isHarmless(name: string, value: string): boolean {
   if (/tokens$/i.test(name) && /^\d+[;,)\]}]*$/.test(value)) return true;
-  // The shell keeps the current folder in PWD, and a review starts with "PASS: ".
+  // The shell keeps the current folder in PWD.
   if (/^(?:OLD)?PWD$/.test(name) && value.startsWith("/")) return true;
-  if (name === "PASS" && sign === ":") return true;
   return HARMLESS_VALUE.test(value);
 }
 
@@ -123,7 +126,11 @@ function groupEnd(text: string): number | null {
     if (at > line) line = lineEnd(text, at);
     const quote = quoteAt(text, at);
     if (quote !== "") {
-      at = quotedEnd(text, at, quote, line);
+      // A text can only go on over lines in backticks. Any other open quote makes the end unknown.
+      const limit = quote === "`" ? text.length : line;
+      const end = quotedEnd(text, at, quote, limit);
+      if (end === limit && limit < text.length && text[end - 1] !== quote.slice(-1)) return null;
+      at = end;
       continue;
     }
     const char = text[at] ?? "";
@@ -143,38 +150,82 @@ function lineEnd(text: string, start: number): number {
 }
 
 /** What can follow a value that has ended. */
-const DELIMITER = /^(?:$|[\s,;:)\]}])/;
+const DELIMITER = /^(?:$|[\s,;)\]}])/;
+/** A list in a shell script, with one item on each line. */
+const OPEN_LIST = /^\([ \t]{0,8}[\r\n]/;
+/** An operator that adds a second part to a value, as in `env.TOKEN || "abc"`. */
+const CONTINUED = /^\s{0,3}(?:\+|\|\||\?)/;
 
 /**
  * The length of the value at the start of `text`: an object, a list, a quoted text or a bare word. When
  * a value could go on in a way that only a shell understands, it takes the rest of the line.
  *
- * `before` is the line up to the value.
+ * `outer` is the quote directly before the name, which can also end the value.
  */
-function valueLength(text: string, before: string): number {
+function valueLength(text: string, outer: string): number {
   const line = lineEnd(text, 0);
+  const whole = (end: number) => {
+    const next = text.slice(end, end + 8);
+    return end > line || (DELIMITER.test(next) && !CONTINUED.test(next)) ? end : line;
+  };
   // An open bracket in a sentence hides its line, and an object that was cut hides everything.
-  if (text[0] === "(") return groupEnd(text.slice(0, line)) ?? line;
-  if (CLOSING[text[0] ?? ""]) return groupEnd(text) ?? text.length;
-  const quote = quoteAt(text, 0);
-  if (quote !== "") {
-    const end = quotedEnd(text, 0, quote, line);
-    return DELIMITER.test(text.slice(end, end + 1)) ? end : line;
+  if (text[0] === "(" && !OPEN_LIST.test(text)) return whole(groupEnd(text.slice(0, line)) ?? line);
+  if (CLOSING[text[0] ?? ""]) {
+    const end = groupEnd(text) ?? text.length;
+    return DELIMITER.test(text.slice(end, end + 1)) ? end : lineEnd(text, end);
   }
+  const quote = quoteAt(text, 0);
+  if (quote !== "") return whole(quotedEnd(text, 0, quote, line));
   const end = text.search(/[\s\\"'`]/);
-  if (end === -1 || end >= line || /\s/.test(text[end] ?? "")) return end === -1 ? line : end;
+  if (end === -1 || end >= line) return line;
+  // `$(cat file)` goes on behind the space, and so does `password: token: abc`.
+  const word = text.slice(0, end);
+  if (/[([{][^)\]}]*$|[:=]$/.test(word) && !HARMLESS_VALUE.test(word)) return line;
+  if (/\s/.test(text[end] ?? "")) return whole(end);
   // `"token: abc" ` ends with the quote that opened before the name.
-  const outer = quoteAt(text, end);
   const next = end + outer.length;
-  const isOuter = outer !== "" && isInside(before, outer) && DELIMITER.test(text.slice(next, next + 1));
+  const isOuter = outer !== "" && quoteAt(text, end) === outer && DELIMITER.test(text.slice(next, next + 1));
   return isOuter ? end : line;
 }
 
-/** Whether `quote` has opened in `line` and not closed again. */
-function isInside(line: string, quote: string): boolean {
-  let count = 0;
-  for (const [found] of line.matchAll(/\\*["'`]/g)) if (found === quote) count += 1;
-  return count % 2 === 1;
+/**
+ * The end of a value on the lines below its name: every line that is indented deeper than the name, or
+ * a list, or else one line. `start` when that line has a name of its own, which counts for itself.
+ */
+function blockEnd(text: string, nameStart: number, start: number, isHeader: boolean): number {
+  const nameLine = text.lastIndexOf("\n", nameStart - 1) + 1;
+  const indent = indentAt(text, nameLine);
+  const first = text.lastIndexOf("\n", start - 1) + 1;
+  const isNested = indentAt(text, first) > indent;
+  const isList = LIST_ITEM.test(text.slice(start, start + 8));
+  if (!isNested && !isList) {
+    const isNamed = !isHeader && NAMED_LINE.test(text.slice(start, start + 160));
+    return isNamed ? start : lineEnd(text, start);
+  }
+  let end = lineEnd(text, start);
+  while (end < text.length) {
+    const next = end + 1;
+    const nextEnd = lineEnd(text, next);
+    const line = text.slice(next, Math.min(nextEnd, next + 200));
+    const isPart = line.trim() === "" || indentAt(text, next) > indent || (isList && LIST_ITEM.test(line.trimStart()));
+    if (!isPart) break;
+    end = nextEnd;
+  }
+  return end;
+}
+
+const LIST_ITEM = /^(?:[-*+]|\d{1,3}[.)])\s/;
+const NAMED_LINE = /^[*_`"']{0,3}[\w. -]{1,64}[*_`"']{0,3}\s?[:=]/;
+const INDENT = /[ \t]{0,200}/y;
+
+function indentAt(text: string, line: number): number {
+  INDENT.lastIndex = line;
+  return INDENT.exec(text)?.[0].length ?? 0;
+}
+
+/** The quote directly before a name. */
+function outerQuote(text: string, nameStart: number): string {
+  return /\\{0,3}["'`]$/.exec(text.slice(Math.max(0, nameStart - 4), nameStart))?.[0] ?? "";
 }
 
 /**
@@ -183,8 +234,8 @@ function isInside(line: string, quote: string): boolean {
  */
 function headerEnd(text: string, nameStart: number, sign: string, start: number): number | null {
   const line = lineEnd(text, start);
-  const isKey = /["']/.test(sign);
-  const outer = isKey ? "" : (/\\{0,3}["'`]$/.exec(text.slice(Math.max(0, nameStart - 4), nameStart))?.[0] ?? "");
+  const isKey = /["'`]/.test(sign);
+  const outer = isKey ? "" : outerQuote(text, nameStart);
   if (outer !== "") {
     // The word can go on behind the quote, as in `'Cookie: a='\''b'`.
     const word = text.slice(nameStart - outer.length, line).slice(0, MAX_VALUE_CHARS);
@@ -197,16 +248,35 @@ function headerEnd(text: string, nameStart: number, sign: string, start: number)
   return CLOSING[text[start] ?? ""] || quoteAt(text, start) !== "" ? null : line;
 }
 
+/** A value that starts on the next line, or a block of lines in YAML. */
+const BLOCK_START = /^[ \t]*(?:[|>][+-]?\d?[ \t]*)?(?:\r?\n[ \t]*)+/;
+
 function redactValues(text: string, names: RegExp): string {
   let result = "";
   let copied = 0;
   names.lastIndex = 0;
   for (let match = names.exec(text); match; match = names.exec(text)) {
     const [all, name = "", sign = ""] = match;
-    if (!isSecretName(name)) continue;
+    // In `\nPASS=`, the first letter belongs to the line break.
+    const isEscape = text[match.index - 1] === "\\" && /^[nrt]/.test(name);
+    if (!isSecretName(name) && !(isEscape && isSecretName(name.slice(1)))) continue;
     const start = names.lastIndex;
+    const between = all.slice(name.length);
+    const isKey = /["'`]/.test(between);
+    // A review starts with "PASS: " and a sentence.
+    if (name === "PASS" && sign === ":" && !isKey && /^[\w./-]+ +[\w(]/.test(text.slice(start, start + 200))) continue;
+    const block = sign !== "" && !isKey ? BLOCK_START.exec(text.slice(match.index + all.trimEnd().length, start + 16)) : null;
+    if (block && !CLOSING[text[start] ?? ""]) {
+      const from = match.index + all.trimEnd().length + block[0].length;
+      const end = blockEnd(text, match.index, from, HEADER_NAME.test(name));
+      if (end <= from) continue;
+      result += text.slice(copied, from) + REDACTED;
+      copied = end;
+      names.lastIndex = end;
+      continue;
+    }
     if (sign !== "" && HEADER_NAME.test(name)) {
-      const end = headerEnd(text, match.index, all.slice(name.length), start);
+      const end = headerEnd(text, match.index, between, start);
       if (end !== null) {
         if (end <= start) continue;
         result += text.slice(copied, start) + REDACTED;
@@ -215,12 +285,13 @@ function redactValues(text: string, names: RegExp): string {
         continue;
       }
     }
-    const near = text.slice(start, start + MAX_VALUE_CHARS);
-    const lineStart = Math.max(text.lastIndexOf("\n", start - 1) + 1, start - MAX_VALUE_CHARS);
-    const isEscaped = all.slice(name.length).includes(`\\${sign}`) && sign !== "";
-    const length = isEscaped ? lineEnd(near, 0) : valueLength(near, text.slice(lineStart, start));
+    // A group is read once: either it closes and is skipped, or everything behind it is hidden.
+    const isGroup = /[[{]/.test(text[start] ?? "") || OPEN_LIST.test(text.slice(start, start + 10));
+    const near = isGroup ? text.slice(start) : text.slice(start, start + MAX_VALUE_CHARS);
+    const isEscaped = between.includes(`\\${sign}`) && sign !== "";
+    const length = isEscaped ? lineEnd(near, 0) : valueLength(near, outerQuote(text, match.index));
     // A longer value goes on to the end of its line.
-    const isLong = length === MAX_VALUE_CHARS;
+    const isLong = !isGroup && length === MAX_VALUE_CHARS;
     const whole = isLong ? text.slice(start, lineEnd(text, start + length)) : near.slice(0, length);
     // Keeps the quotes around a value, so JSON still looks like JSON.
     const quote = quoteAt(whole, 0);
@@ -229,7 +300,7 @@ function redactValues(text: string, names: RegExp): string {
     const from = isQuoted ? quote.length : 0;
     const to = whole.length - (isClosed ? quote.length : 0);
     const value = whole.slice(from, to);
-    if (value === "" || isHarmless(name, sign, value)) continue;
+    if (value === "" || (!isLong && isHarmless(name, value))) continue;
     result += text.slice(copied, start + from) + REDACTED;
     copied = start + to;
     names.lastIndex = copied;
