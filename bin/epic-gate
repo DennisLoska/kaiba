@@ -23,7 +23,7 @@ import tempfile
 import time
 import urllib.parse
 import uuid
-from typing import Any, Callable, NamedTuple, NoReturn, Optional
+from typing import Any, Callable, Iterator, NamedTuple, NoReturn, Optional
 
 # ---------------------------------------------------------------------------
 # Contract v1 constants and patterns
@@ -1224,7 +1224,7 @@ def gh_api_json(
         ) from exc
 
 
-GREEN_CONCLUSIONS = frozenset(("success", "neutral", "skipped"))
+GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
 
 
 def gh_api_items(
@@ -1288,7 +1288,7 @@ def fetch_commit_ci(
 
 def _iter_ci_outcomes(
     check_runs: list[dict[str, Any]], statuses: list[dict[str, Any]]
-) -> Any:
+) -> Iterator[tuple[bool, str]]:
     for cr in check_runs:
         cstatus, cconc = cr.get("status"), cr.get("conclusion")
         if cstatus != "completed" or cconc not in GREEN_CONCLUSIONS:
@@ -3176,6 +3176,7 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
                 continue
             ikey = make_issue_key(repo, src_repo, src_num)
             if EPIC_ID_RE.match(ikey) and ikey not in child_nodes:
+                # Result unused; calls only reject malformed timestamps.
                 iso_or(src_issue.get("created_at"), tev_ts)
                 iso_or_none(src_issue.get("closed_at"))
                 child_nodes[ikey] = {
@@ -3202,6 +3203,7 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
             ch["url"] = str(fetched["html_url"])
         if fetched.get("state"):
             ch["state"] = str(fetched["state"]).lower()
+        # Result unused; call only rejects malformed timestamps.
         for ts_key in ("created_at", "closed_at"):
             if fetched.get(ts_key):
                 iso_or(fetched[ts_key])
