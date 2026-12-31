@@ -232,7 +232,7 @@ test("long observed names wrap inside the world panel without horizontal overflo
       {
         class: "emulators",
         device: null,
-        names: ["lothendil_emu_2", "lothendil_emu_3", "musy_emu_1"],
+        names: ["example_emulator_2", "example_emulator_3", "example_emulator_1"],
       },
       {
         class: "gpu-lmstudio",
@@ -251,7 +251,7 @@ test("long observed names wrap inside the world panel without horizontal overflo
   const emuObserved = page.locator('[data-observed="emulators"]');
   const lmObserved = page.locator('[data-observed="gpu-lmstudio"]');
   await expect(emuObserved).toContainText(
-    "Running without a lease: lothendil_emu_2, lothendil_emu_3, musy_emu_1",
+    "Running without a lease: example_emulator_2, example_emulator_3, example_emulator_1",
   );
   await expect(emuObserved).toHaveAttribute("data-unleased", "");
   await expect(lmObserved).toContainText(
