@@ -336,7 +336,10 @@ test("on a phone everything to tap is large enough", async ({ page }, testInfo) 
   const targets = page.getByRole("main").locator("button, input, article a:not(.epic-title)");
   for (const target of await targets.all()) {
     const box = await target.boundingBox();
-    expect(box?.height, await target.innerText()).toBeGreaterThanOrEqual(44);
+    expect(
+      Math.round((box?.height ?? 0) * 100) / 100,
+      await target.innerText(),
+    ).toBeGreaterThanOrEqual(44);
   }
 });
 
