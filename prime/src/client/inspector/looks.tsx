@@ -1,0 +1,201 @@
+import { IconAlert } from "@pelen/kit/ui";
+import Ban from "lucide-solid/icons/ban";
+import Bot from "lucide-solid/icons/bot";
+import CircleCheck from "lucide-solid/icons/circle-check";
+import CircleDashed from "lucide-solid/icons/circle-dashed";
+import CircleX from "lucide-solid/icons/circle-x";
+import DraftingCompass from "lucide-solid/icons/drafting-compass";
+import FileText from "lucide-solid/icons/file-text";
+import Flag from "lucide-solid/icons/flag";
+import Flame from "lucide-solid/icons/flame";
+import GitMerge from "lucide-solid/icons/git-merge";
+import GitPullRequest from "lucide-solid/icons/git-pull-request";
+import Handshake from "lucide-solid/icons/handshake";
+import Hourglass from "lucide-solid/icons/hourglass";
+import Info from "lucide-solid/icons/info";
+import KeyRound from "lucide-solid/icons/key-round";
+import Layers from "lucide-solid/icons/layers";
+import LoaderCircle from "lucide-solid/icons/loader-circle";
+import LockOpen from "lucide-solid/icons/lock-open";
+import MessageSquare from "lucide-solid/icons/message-square";
+import Package from "lucide-solid/icons/package";
+import Radar from "lucide-solid/icons/radar";
+import Rocket from "lucide-solid/icons/rocket";
+import Scale from "lucide-solid/icons/scale";
+import Server from "lucide-solid/icons/server";
+import ShieldCheck from "lucide-solid/icons/shield-check";
+import Siren from "lucide-solid/icons/siren";
+import SkipForward from "lucide-solid/icons/skip-forward";
+import User from "lucide-solid/icons/user";
+import Workflow from "lucide-solid/icons/workflow";
+import { type Component, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import type {
+  Actor,
+  EventKind,
+  NodeStatus,
+  NodeType,
+  Provenance,
+  Severity,
+} from "../../shared/contracts.ts";
+
+export type Icon = Component<{
+  class?: string;
+  "aria-hidden"?: "true";
+  "aria-label"?: string;
+}>;
+
+interface StatusLook {
+  label: string;
+  icon: Icon;
+  text: string;
+  /** A tinted ground with a matching line, for badges and the corner of a card. */
+  tint: string;
+}
+
+/** Every status has its own icon and word, so none depends on its color. */
+export const STATUS_LOOKS: Record<NodeStatus, StatusLook> = {
+  pending: {
+    label: "Pending",
+    icon: CircleDashed,
+    text: "text-status-pending",
+    tint: "border-status-pending/35 bg-status-pending/10 text-status-pending",
+  },
+  running: {
+    label: "Running",
+    icon: LoaderCircle,
+    text: "text-status-running",
+    tint: "border-status-running/40 bg-status-running/10 text-status-running",
+  },
+  waiting: {
+    label: "Waiting",
+    icon: Hourglass,
+    text: "text-status-waiting",
+    tint: "border-status-waiting/40 bg-status-waiting/10 text-status-waiting",
+  },
+  passed: {
+    label: "Passed",
+    icon: CircleCheck,
+    text: "text-status-passed",
+    tint: "border-status-passed/40 bg-status-passed/10 text-status-passed",
+  },
+  merged: {
+    label: "Merged",
+    icon: GitMerge,
+    text: "text-status-merged",
+    tint: "border-status-merged/40 bg-status-merged/10 text-status-merged",
+  },
+  failed: {
+    label: "Failed",
+    icon: CircleX,
+    text: "text-status-failed",
+    tint: "border-status-failed/45 bg-status-failed/10 text-status-failed",
+  },
+  blocked: {
+    label: "Blocked",
+    icon: Ban,
+    text: "text-status-blocked",
+    tint: "border-dashed border-status-blocked/60 bg-status-blocked/10 text-status-blocked",
+  },
+  skipped: {
+    label: "Skipped",
+    icon: SkipForward,
+    text: "text-status-skipped",
+    tint: "border-dashed border-status-skipped/50 bg-status-skipped/5 text-status-skipped",
+  },
+};
+
+export const TYPE_LOOKS: Record<NodeType, { label: string; icon: Icon }> = {
+  phase: { label: "Phase", icon: Flag },
+  scout: { label: "Scout", icon: Radar },
+  architect: { label: "Architect", icon: DraftingCompass },
+  issue: { label: "Issue", icon: GitPullRequest },
+  release: { label: "Release", icon: Package },
+  deploy: { label: "Deploy", icon: Rocket },
+  acceptance: { label: "Acceptance", icon: ShieldCheck },
+};
+
+export const SEVERITY_LOOKS: Record<Severity, { label: string; icon: Icon; text: string }> = {
+  info: { label: "Info", icon: Info, text: "text-muted-foreground" },
+  warn: { label: "Warning", icon: IconAlert, text: "text-warning" },
+  error: { label: "Error", icon: CircleX, text: "text-destructive" },
+  critical: { label: "Critical", icon: Siren, text: "text-destructive" },
+};
+
+const KIND_ICONS: Record<string, Icon> = {
+  epic: Workflow,
+  scout: Radar,
+  architect: DraftingCompass,
+  wave: Layers,
+  child: Bot,
+  council: Scale,
+  ci: ShieldCheck,
+  pr: GitPullRequest,
+  gate: LockOpen,
+  lease: KeyRound,
+  hazard: Flame,
+  handoff: Handshake,
+  summary: FileText,
+  release: Package,
+  deploy: Rocket,
+  acceptance: ShieldCheck,
+};
+
+/** The family of an event as an icon, tinted by whether something began or ended. */
+export function kindLook(kind: EventKind): { icon: Icon; text: string } {
+  const [family = "", step = ""] = kind.split(".");
+  const icon = kind === "pr.merged" ? GitMerge : (KIND_ICONS[family] ?? MessageSquare);
+  const ended = ["finished", "passed", "merged", "resolved", "closed", "published"].includes(step);
+  const began = ["started", "launched", "opened"].includes(step);
+  return { icon, text: ended ? "text-success" : began ? "text-info" : "text-muted-foreground" };
+}
+
+export function actorIcon(actor: Actor): Icon {
+  switch (actor) {
+    case "user":
+      return User;
+    case "coordinator":
+      return Workflow;
+    case "scout":
+      return Radar;
+    case "architect":
+      return DraftingCompass;
+    case "council":
+      return Scale;
+    case "ci":
+      return ShieldCheck;
+    case "github":
+      return GitMerge;
+    case "host":
+      return Server;
+    default:
+      return Bot;
+  }
+}
+
+export function StatusBadge(props: { status: NodeStatus; class?: string }) {
+  const look = () => STATUS_LOOKS[props.status];
+  return (
+    <span
+      class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-4 font-semibold ${look().tint} ${props.class ?? ""}`}
+    >
+      <Dynamic component={look().icon} class="size-3" aria-hidden="true" />
+      {look().label}
+    </span>
+  );
+}
+
+/** Shown for an epic that was rebuilt from GitHub, whose history is therefore incomplete. */
+export function ProvenanceBadge(props: { provenance: Provenance }) {
+  return (
+    <Show when={props.provenance === "imported-github"}>
+      <span
+        class="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-warning/60 bg-warning/10 px-2 py-0.5 text-[11px] leading-4 font-semibold text-warning"
+        title="The events were rebuilt from issues and pull requests, not recorded live"
+      >
+        <IconAlert class="size-3" aria-hidden="true" />
+        Reconstructed from GitHub
+      </span>
+    </Show>
+  );
+}
