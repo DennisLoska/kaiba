@@ -83,11 +83,11 @@ export interface ObservedLine {
   unleased: boolean;
 }
 
-export function formatObserved(entry: WorldObserved, leasedCount: number): ObservedLine {
+export function formatObserved(entry: WorldObserved, leasedCount: number | null): ObservedLine {
   if (entry.names === null) return { text: "Use unknown", unleased: false };
   if (entry.names.length === 0) return { text: "Nothing running", unleased: false };
   const list = entry.names.join(", ");
-  if (leasedCount <= 0) return { text: `Running without a lease: ${list}`, unleased: true };
+  if (leasedCount === 0) return { text: `Running without a lease: ${list}`, unleased: true };
   return { text: `Running: ${list}`, unleased: false };
 }
 

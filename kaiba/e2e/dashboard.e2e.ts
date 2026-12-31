@@ -34,6 +34,7 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
   await expect(page.locator('[data-observed="emulators"]')).toContainText("Running: example-avd");
   await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("none free");
   await expect(page.locator('[data-observed="gpu-lmstudio"]')).toContainText("Nothing running");
+  await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("0 / 1 leased, 1 free");
   await expect(page.locator('[data-observed="gpu-nvidia"]')).toContainText(
     "Running without a lease: example-render",
   );

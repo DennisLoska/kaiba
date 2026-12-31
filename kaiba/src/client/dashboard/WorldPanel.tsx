@@ -246,7 +246,7 @@ function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved }) {
     return index < Math.round((Math.min(used, total) / total) * slots().length);
   };
   const observedLine = createMemo(() =>
-    props.observed ? formatObserved(props.observed, known()?.used ?? 0) : undefined,
+    props.observed ? formatObserved(props.observed, known()?.used ?? null) : undefined,
   );
   return (
     <li data-capacity={props.gauge.key}>

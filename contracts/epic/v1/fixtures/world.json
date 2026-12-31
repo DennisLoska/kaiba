@@ -63,6 +63,11 @@
       "total": 1
     },
     {
+      "class": "gpu-nvidia",
+      "used": 0,
+      "total": 1
+    },
+    {
       "class": "repo-release:example/app",
       "used": 1,
       "total": 1

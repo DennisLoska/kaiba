@@ -50,7 +50,7 @@ describe("capacity", () => {
       gauge("emulators", "Android emulators", null, 1, 2),
       gauge("heavy-tmp-db", "Heavy temp databases", null, 1, 2),
       gauge("gpu-lmstudio", "LM Studio GPU", null, 1, 1),
-      { key: "gpu-nvidia", label: "NVIDIA GPU", scope: null, state: "unknown" },
+      gauge("gpu-nvidia", "NVIDIA GPU", null, 0, 1),
       gauge("repo-release:example/app", "Release lock", "example/app", 1, 1),
       { key: "repo-migration", label: "Migration lock", scope: null, state: "idle" },
     ]);
@@ -94,6 +94,13 @@ describe("observed usage formatting", () => {
     expect(formatObserved({ class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] }, 0)).toEqual({
       text: "Running without a lease: comfy-ui, voicebox",
       unleased: true,
+    });
+  });
+
+  test("does not mark running workloads unleased when capacity is unknown", () => {
+    expect(formatObserved({ class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] }, null)).toEqual({
+      text: "Running: comfy-ui, voicebox",
+      unleased: false,
     });
   });
 });
