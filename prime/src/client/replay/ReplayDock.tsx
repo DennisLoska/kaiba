@@ -29,7 +29,7 @@ export function ReplayDock(props: {
       aria-label="Replay"
       class="replay-dock z-20 rounded-xl border border-border bg-popover/95 text-popover-foreground shadow-lg backdrop-blur"
     >
-      <div class="flex h-6 items-center gap-2 text-xs">
+      <div class="flex h-6 min-w-0 items-center gap-2 text-xs" data-testid="replay-caption-row">
         <Show
           when={props.replay.live()}
           fallback={
@@ -46,17 +46,6 @@ export function ReplayDock(props: {
         <p class="min-w-0 flex-1 truncate font-medium" title={caption()} data-testid="caption">
           {caption()}
         </p>
-        <Show when={props.replay.event()}>
-          {(event) => (
-            <time
-              dateTime={event().ts}
-              title={event().ts}
-              class="replay-time shrink-0 text-muted-foreground tabular-nums"
-            >
-              {formatDay(event().ts)}, {formatClock(event().ts)}
-            </time>
-          )}
-        </Show>
         <Show when={!props.replay.live()}>
           <button
             type="button"
@@ -68,8 +57,57 @@ export function ReplayDock(props: {
         </Show>
       </div>
 
+      <div class="replay-track relative min-w-0">
+        {/* Where something went wrong, to aim at. */}
+        <div
+          class="pointer-events-none absolute inset-x-[0.5625rem] top-0 h-1.5"
+          aria-hidden="true"
+        >
+          <For each={troubles()}>
+            {({ seq, severity }) => (
+              <span
+                class={cn(
+                  "absolute top-0 h-1.5 w-0.5 -translate-x-1/2 rounded-full",
+                  severity === "warn" ? "bg-warning" : "bg-destructive",
+                )}
+                style={{ left: `${share(seq) * 100}%` }}
+              />
+            )}
+          </For>
+        </div>
+        <RangeInput
+          class="replay-range"
+          aria-label="Position in the history"
+          aria-valuetext={`Event ${props.replay.seq()} of ${props.replay.maxSeq()}: ${caption()}`}
+          min={0}
+          max={props.replay.maxSeq()}
+          step={1}
+          value={props.replay.seq()}
+          style={{ "--share": share(props.replay.seq()) }}
+          onInput={(event) => props.replay.seek(Number(event.currentTarget.value))}
+        />
+      </div>
+
       <div class="replay-controls">
-        <div class="replay-buttons flex items-center gap-1">
+        <div class="replay-moment min-w-0 text-xs text-muted-foreground tabular-nums">
+          <Show when={props.replay.event()}>
+            {(event) => (
+              <time
+                dateTime={event().ts}
+                title={event().ts}
+                class="min-w-0 truncate"
+              >
+                <span class="replay-day">{formatDay(event().ts)}, </span>
+                {formatClock(event().ts)}
+              </time>
+            )}
+          </Show>
+          <span class="shrink-0 font-mono whitespace-nowrap" title="Event of all events">
+            {position()}
+          </span>
+        </div>
+
+        <div class="replay-buttons flex items-center">
           <DockButton
             label="Step back"
             disabled={props.replay.seq() === 0}
@@ -100,42 +138,8 @@ export function ReplayDock(props: {
           </DockButton>
         </div>
 
-        <div class="replay-track relative min-w-0">
-          {/* Where something went wrong, to aim at. */}
-          <div
-            class="pointer-events-none absolute inset-x-[0.5625rem] top-0 h-1.5"
-            aria-hidden="true"
-          >
-            <For each={troubles()}>
-              {({ seq, severity }) => (
-                <span
-                  class={cn(
-                    "absolute top-0 h-1.5 w-0.5 -translate-x-1/2 rounded-full",
-                    severity === "warn" ? "bg-warning" : "bg-destructive",
-                  )}
-                  style={{ left: `${share(seq) * 100}%` }}
-                />
-              )}
-            </For>
-          </div>
-          <RangeInput
-            class="replay-range"
-            aria-label="Position in the history"
-            aria-valuetext={`Event ${props.replay.seq()} of ${props.replay.maxSeq()}: ${caption()}`}
-            min={0}
-            max={props.replay.maxSeq()}
-            step={1}
-            value={props.replay.seq()}
-            style={{ "--share": share(props.replay.seq()) }}
-            onInput={(event) => props.replay.seek(Number(event.currentTarget.value))}
-          />
-        </div>
-
-        <span class="replay-position shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">
-          {position()}
-        </span>
         <div
-          class="replay-speeds flex items-center rounded-lg bg-muted p-0.5"
+          class="replay-speeds flex min-w-0 items-center rounded-lg bg-muted p-0.5"
           role="group"
           aria-label="Speed"
         >
@@ -145,7 +149,7 @@ export function ReplayDock(props: {
                 type="button"
                 aria-pressed={props.replay.speed() === speed}
                 onClick={() => props.replay.setSpeed(speed)}
-                class="press h-7 min-w-9 rounded-md px-1.5 text-xs font-medium text-muted-foreground tabular-nums hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm max-md:h-10"
+                class="replay-speed press h-7 rounded-md text-xs font-medium text-muted-foreground tabular-nums hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm max-md:h-10"
               >
                 {speed}x
               </button>

@@ -21,9 +21,11 @@ export function EdgeLine(props: {
   size: Size;
   direction: Direction;
   crowded: boolean;
+  /** No other card lies on the way down. */
+  clear: boolean;
   faded: boolean;
 }) {
-  const curve = () => edgeCurve(props.from, props.to, props.size, props.direction, props.crowded);
+  const curve = () => edgeCurve(props.from, props.to, props.size, props.direction, props);
   return (
     <g
       class="edge"

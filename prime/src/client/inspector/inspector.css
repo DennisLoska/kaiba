@@ -50,3 +50,31 @@
   font-size: 0.8125rem;
   line-height: 1.25rem;
 }
+
+/* The gap has room for the line of the replay, so that one never moves an event. */
+.event-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.875rem;
+}
+
+/* In the middle of the gap above its event. */
+.replay-divider {
+  position: absolute;
+  z-index: 1;
+  top: calc(-0.4375rem - 1px);
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  translate: 0 -50%;
+}
+.replay-divider::before,
+.replay-divider::after {
+  height: 1px;
+  flex: 1;
+  background: var(--muted-foreground);
+  content: "";
+  opacity: 0.6;
+}

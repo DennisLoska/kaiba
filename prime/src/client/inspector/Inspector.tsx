@@ -1,7 +1,9 @@
-import { cn, IconButton } from "@pelen/kit/ui";
+import { cn, IconButton, Tabs, TabsContent, TabsList, TabsTrigger } from "@pelen/kit/ui";
+import ChevronDown from "lucide-solid/icons/chevron-down";
 import CircleCheck from "lucide-solid/icons/circle-check";
 import X from "lucide-solid/icons/x";
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -18,6 +20,7 @@ import { Dynamic } from "solid-js/web";
 import type { CiState, EpicEvent, EpicNode, Hazard, Json } from "../../shared/contracts.ts";
 import type { Timeline } from "../replay/timeline.ts";
 import { formatDuration } from "../sequence/model.ts";
+import { firstAfter, scrollToReveal } from "./events.ts";
 import { ExternalLink } from "./ExternalLink.tsx";
 import { formatClock, formatDay, shortSha } from "./format.ts";
 import "./inspector.css";
@@ -41,26 +44,83 @@ export interface InspectorProps {
   ref?: (element: HTMLElement) => void;
 }
 
+type Tab = "overview" | "events";
+const PANEL =
+  "pelen-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]";
+/** Both tabs keep their size and their place while the other one shows. */
+const TAB_PANEL = `${PANEL} absolute inset-0 mt-0 focus-visible:ring-inset focus-visible:ring-offset-0`;
+
 /** Slides over the right side, or up from the bottom on a phone. The page behind stays usable. */
 export function Inspector(props: InspectorProps) {
   const titleId = createUniqueId();
   // What was open stays visible while the drawer closes.
   const [shown, setShown] = createSignal<Selection>({});
-  let scroller: HTMLDivElement | undefined;
-  createEffect(() => {
-    if (props.selection) setShown(props.selection);
-  });
-  createEffect(on([() => shown().node, () => shown().seq], () => scroller?.scrollTo({ top: 0 })));
+  const [tab, setTab] = createSignal<Tab>("overview");
+  /** The events with their details open. They stay open, because one that closes would move the rest. */
+  const [opened, setOpened] = createSignal<ReadonlySet<number>>(new Set());
+  let content: HTMLDivElement | undefined;
+  /** The event that was just clicked in the list, which is therefore in sight. */
+  let clicked: number | undefined;
+  /** Whether the last selection was about something else than the one before. */
+  let isOther = false;
+
+  const open = (seq: number, isOpen = true) =>
+    setOpened((before) => {
+      const next = new Set(before);
+      if (isOpen) next.add(seq);
+      else next.delete(seq);
+      return next;
+    });
+  createEffect(
+    on(
+      () => props.selection,
+      (next, before) => {
+        if (!next) return;
+        const { node, seq } = next;
+        isOther = !before || node !== before.node || node === undefined;
+        batch(() => {
+          setShown(next);
+          if (isOther) setOpened(new Set<number>());
+          if (isOther || seq !== undefined) setTab(seq === undefined ? "overview" : "events");
+          if (seq !== undefined) open(seq);
+        });
+      },
+    ),
+  );
+  // An effect of its own, because the page shows the new selection only after the one above.
+  createEffect(
+    on(shown, ({ seq }) => {
+      if (isOther) {
+        for (const panel of content?.querySelectorAll("[data-panel]") ?? []) panel.scrollTop = 0;
+      }
+      if (seq !== undefined && seq !== clicked) reveal(seq);
+    }),
+  );
+  /** Only scrolls the list. The scrollIntoView of the browser would also move what is around it. */
+  const reveal = (seq: number) => {
+    const row = content?.querySelector(`[data-event="${seq}"]`);
+    const list = row?.closest("[data-panel]");
+    if (!row || !list) return;
+    list.scrollTop += scrollToReveal(row.getBoundingClientRect(), list.getBoundingClientRect());
+  };
+  const pick = (event: EpicEvent) => {
+    // The second click on an event closes it again.
+    if (event.seq === current() && opened().has(event.seq)) return open(event.seq, false);
+    open(event.seq);
+    clicked = event.seq;
+    props.onPickEvent(event);
+    clicked = undefined;
+  };
 
   const nodeId = () => shown().node;
   const node = createMemo(() => {
     const id = nodeId();
     return id === undefined ? undefined : props.timeline.stateAt(props.seq)?.nodes[id];
   });
-  /** Also known when the node did not exist yet at this moment. */
+  /** As it was last known, so the title stays the same at every moment, also before the node existed. */
   const known = () => {
     const id = nodeId();
-    return node() ?? (id === undefined ? undefined : props.timeline.nodes[id]);
+    return id === undefined ? undefined : props.timeline.nodes[id];
   };
   const wasRemoved = () => {
     const id = nodeId();
@@ -75,8 +135,12 @@ export function Inspector(props: InspectorProps) {
   const hazards = () => props.hazards.filter((hazard) => hazard.node === nodeId());
   const events = createMemo(() => {
     const id = nodeId();
-    return id === undefined ? [] : props.timeline.events.filter((entry) => entry.node === id);
+    return id === undefined
+      ? []
+      : props.timeline.events.filter((entry) => entry.node === id).map(({ seq }) => seq);
   });
+  const current = () => shown().seq ?? props.seq;
+  const firstLater = createMemo(() => firstAfter(events(), props.seq));
   const type = () => {
     const current = known();
     return current && TYPE_LOOKS[current.type];
@@ -103,7 +167,11 @@ export function Inspector(props: InspectorProps) {
           <p class="truncate font-mono text-[11px] leading-4 text-muted-foreground">
             {nodeId() ?? "Event of the epic"}
           </p>
-          <h2 id={titleId} class="text-base leading-snug font-semibold break-words">
+          <h2
+            id={titleId}
+            class="line-clamp-3 text-base leading-snug font-semibold [overflow-wrap:anywhere]"
+            title={known()?.label ?? event()?.summary}
+          >
             {known()?.label ?? event()?.summary ?? "Nothing selected"}
           </h2>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -121,43 +189,97 @@ export function Inspector(props: InspectorProps) {
 
       <div
         ref={(element) => {
-          scroller = element;
+          content = element;
         }}
-        class="pelen-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4"
+        class="flex min-h-0 flex-1 flex-col"
       >
-        <Show when={event()}>{(current) => <EventDetails event={current()} />}</Show>
-        <Show when={nodeId() !== undefined && !node()}>
-          <p class="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
-            {wasRemoved()
-              ? "This node was removed before this moment."
-              : "This node did not exist yet at this moment."}
-          </p>
-        </Show>
-        <Show when={node()}>
-          {(current) => <NodeDetails node={current()} hazards={hazards()} />}
-        </Show>
-        <Show when={events().length > 0}>
-          <Section title="Events" count={events().length}>
-            <ol class="space-y-0.5">
-              {/* By number, so an entry keeps the focus when all events are loaded again. */}
-              <For each={events().map(({ seq }) => seq)}>
-                {(seq) => (
-                  <Show when={props.timeline.eventAt(seq)}>
-                    {(entry) => (
-                      <li>
-                        <TimelineEntry
-                          event={entry()}
-                          future={seq > props.seq}
-                          current={seq === (shown().seq ?? props.seq)}
-                          onPick={() => props.onPickEvent(entry())}
-                        />
-                      </li>
-                    )}
-                  </Show>
+        <Show
+          when={nodeId() !== undefined}
+          fallback={
+            <div class={PANEL} data-panel="event">
+              <Show when={event()}>
+                {(entry) => (
+                  <Section title={`Event ${entry().seq}`}>
+                    <p class="mb-3 text-sm font-medium">{entry().summary}</p>
+                    <EventFacts event={entry()} />
+                  </Section>
                 )}
-              </For>
-            </ol>
-          </Section>
+              </Show>
+            </div>
+          }
+        >
+          <Tabs
+            value={tab()}
+            onChange={(value) => setTab(value as Tab)}
+            class="min-h-0 flex-1 gap-0"
+          >
+            <div class="border-b border-border px-4 py-2">
+              <TabsList class="grid w-full grid-cols-2" aria-label="About this node">
+                <TabsTrigger value="overview" class="sm:text-xs">
+                  Overview
+                </TabsTrigger>
+                <TabsTrigger value="events" class="sm:text-xs">
+                  Events ({events().length})
+                </TabsTrigger>
+              </TabsList>
+            </div>
+            <div class="relative min-h-0 flex-1">
+              <TabsContent
+                value="overview"
+                forceMount
+                hidden={false}
+                data-panel="overview"
+                class={cn(TAB_PANEL, "space-y-5", tab() !== "overview" && "invisible")}
+              >
+                <Show
+                  when={node()}
+                  fallback={
+                    <p class="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
+                      {wasRemoved()
+                        ? "This node was removed before this moment."
+                        : "This node did not exist yet at this moment."}
+                    </p>
+                  }
+                >
+                  {(now) => <NodeDetails node={now()} hazards={hazards()} />}
+                </Show>
+              </TabsContent>
+              <TabsContent
+                value="events"
+                forceMount
+                hidden={false}
+                data-panel="events"
+                class={cn(TAB_PANEL, tab() !== "events" && "invisible")}
+              >
+                <Show
+                  when={events().length > 0}
+                  fallback={
+                    <p class="text-sm text-muted-foreground">No event is about this node.</p>
+                  }
+                >
+                  <ol class="event-list" aria-label="Events">
+                    {/* By number, so an entry keeps the focus when all events are loaded again. */}
+                    <For each={events()}>
+                      {(seq) => (
+                        <Show when={props.timeline.eventAt(seq)}>
+                          {(entry) => (
+                            <TimelineEntry
+                              event={entry()}
+                              open={opened().has(seq)}
+                              current={seq === current()}
+                              later={seq > props.seq}
+                              replayPoint={seq === firstLater() ? props.seq : undefined}
+                              onPick={() => pick(entry())}
+                            />
+                          )}
+                        </Show>
+                      )}
+                    </For>
+                  </ol>
+                </Show>
+              </TabsContent>
+            </div>
+          </Tabs>
         </Show>
       </div>
     </aside>
@@ -174,7 +296,7 @@ function NodeDetails(props: { node: EpicNode; hazards: readonly Hazard[] }) {
     <>
       <Show when={props.node.activity}>
         <Section title="Activity">
-          <p class="text-sm break-words">{props.node.activity}</p>
+          <p class="text-sm">{props.node.activity}</p>
         </Section>
       </Show>
 
@@ -191,7 +313,11 @@ function NodeDetails(props: { node: EpicNode; hazards: readonly Hazard[] }) {
           </Fact>
           <Fact name="Duration" value={took()} />
           <Fact name="Link" value={props.node.url}>
-            {(url) => <ExternalLink href={url}>{url.replace(/^https:\/\//, "")}</ExternalLink>}
+            {(url) => (
+              <ExternalLink href={url} wrap>
+                {url.replace(/^https:\/\//, "")}
+              </ExternalLink>
+            )}
           </Fact>
           <Fact name="Thread" value={props.node.thread?.url}>
             {(url) => (
@@ -320,35 +446,28 @@ const CI_TONES: Record<CiState, Tone> = {
   none: "neutral",
 };
 
-function EventDetails(props: { event: EpicEvent }) {
+function EventFacts(props: { event: EpicEvent }) {
   const data = () => Object.entries(props.event.data).filter(([, value]) => value !== null);
   return (
-    <Section title={`Event ${props.event.seq}`}>
-      <p class="mb-3 text-sm font-medium break-words">{props.event.summary}</p>
-      <dl class="facts">
-        <Fact name="Kind" value={props.event.kind} mono />
-        <Fact name="Severity" value={props.event.severity}>
-          {(severity) => (
-            <span class={`inline-flex items-center gap-1 ${SEVERITY_LOOKS[severity].text}`}>
-              <Dynamic
-                component={SEVERITY_LOOKS[severity].icon}
-                class="size-3.5"
-                aria-hidden="true"
-              />
-              {SEVERITY_LOOKS[severity].label}
-            </span>
-          )}
-        </Fact>
-        <Fact name="Time" value={props.event.ts}>
-          {(ts) => <Moment ts={ts} />}
-        </Fact>
-        <Fact name="From" value={props.event.actor} mono />
-        <Fact name="To" value={props.event.target} mono />
-        <For each={data()}>
-          {([key, value]) => <Fact name={key.replaceAll("_", " ")} value={toText(value)} mono />}
-        </For>
-      </dl>
-    </Section>
+    <dl class="facts">
+      <Fact name="Kind" value={props.event.kind} mono />
+      <Fact name="Severity" value={props.event.severity}>
+        {(severity) => (
+          <span class={`inline-flex items-center gap-1 ${SEVERITY_LOOKS[severity].text}`}>
+            <Dynamic component={SEVERITY_LOOKS[severity].icon} class="size-3.5" aria-hidden="true" />
+            {SEVERITY_LOOKS[severity].label}
+          </span>
+        )}
+      </Fact>
+      <Fact name="Time" value={props.event.ts}>
+        {(ts) => <Moment ts={ts} />}
+      </Fact>
+      <Fact name="From" value={props.event.actor} mono />
+      <Fact name="To" value={props.event.target} mono />
+      <For each={data()}>
+        {([key, value]) => <Fact name={key.replaceAll("_", " ")} value={toText(value)} mono />}
+      </For>
+    </dl>
   );
 }
 
@@ -382,51 +501,114 @@ function HazardCard(props: { hazard: Hazard }) {
           {isOpen() ? "Open" : "Resolved"}
         </span>
       </div>
-      <p class="break-words">{props.hazard.summary}</p>
+      <p>{props.hazard.summary}</p>
       <Show when={props.hazard.mitigation}>
-        <p class="mt-1 break-words text-muted-foreground">{props.hazard.mitigation}</p>
+        <p class="mt-1 text-muted-foreground">{props.hazard.mitigation}</p>
       </Show>
     </li>
   );
 }
 
+/**
+ * An event in the list. Nothing but its own details changes its height, so the list stands still while
+ * the replay moves through it.
+ */
 function TimelineEntry(props: {
   event: EpicEvent;
-  future: boolean;
+  open: boolean;
+  /** The page shows the moment of this event. */
   current: boolean;
+  /** It happens after the moment that the page shows. */
+  later: boolean;
+  /** Set on the first later event: the moment that the page shows. */
+  replayPoint: number | undefined;
   onPick: () => void;
 }) {
+  const detailsId = createUniqueId();
   const look = () => SEVERITY_LOOKS[props.event.severity];
   return (
-    <button
-      type="button"
-      onClick={() => props.onPick()}
-      aria-current={props.current ? "step" : undefined}
+    <li
+      data-event={props.event.seq}
       class={cn(
-        "press group flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11",
-        props.current && "bg-accent text-accent-foreground",
-        props.future && "opacity-60",
+        "relative rounded-lg border",
+        props.current ? "border-primary ring-1 ring-primary" : "border-transparent",
+        props.open && !props.current && "border-border",
       )}
     >
-      <Dynamic
-        component={look().icon}
-        class={`mt-0.5 size-3.5 shrink-0 ${look().text}`}
-        aria-label={look().label}
-      />
-      <span class="min-w-0 flex-1">
-        <span class="block break-words">{props.event.summary}</span>
-        <span class="block truncate font-mono text-[11px] text-muted-foreground">
-          {props.event.kind}
-        </span>
-      </span>
-      <time
-        dateTime={props.event.ts}
-        title={props.event.ts}
-        class="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums"
+      <Show when={props.replayPoint !== undefined}>
+        <p class="replay-divider text-[10px] leading-3.5 font-semibold text-muted-foreground">
+          <span class="bg-popover px-2">After replay point · seq {props.replayPoint}</span>
+        </p>
+      </Show>
+      <button
+        type="button"
+        onClick={() => props.onPick()}
+        aria-current={props.current ? "step" : undefined}
+        aria-expanded={props.open}
+        aria-controls={props.open ? detailsId : undefined}
+        class={cn(
+          "press group flex w-full items-start gap-2 rounded-[inherit] px-2 py-1 text-left text-xs leading-4 hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11",
+          props.open && "rounded-b-none",
+          props.current && "bg-accent text-accent-foreground",
+        )}
       >
-        {formatClock(props.event.ts)}
-      </time>
-    </button>
+        <Dynamic
+          component={look().icon}
+          class={`mt-px size-3.5 shrink-0 ${look().text}`}
+          aria-label={look().label}
+        />
+        <span class="min-w-0 flex-1">
+          <span class="block">{props.event.summary}</span>
+          <span class="flex h-4 items-center gap-1.5">
+            <span class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+              {props.event.kind}
+            </span>
+            <Show
+              when={props.current}
+              fallback={
+                <Show when={props.later}>
+                  <Tag class="bg-muted text-muted-foreground">Later</Tag>
+                </Show>
+              }
+            >
+              <Tag class="bg-primary text-primary-foreground">
+                {props.open ? "Selected" : `At seq ${props.event.seq}`}
+              </Tag>
+            </Show>
+          </span>
+        </span>
+        <time
+          dateTime={props.event.ts}
+          title={props.event.ts}
+          class="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums"
+        >
+          {formatClock(props.event.ts)}
+        </time>
+        <ChevronDown
+          class={cn(
+            "mt-px size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
+            props.open && "rotate-180",
+          )}
+          aria-hidden="true"
+        />
+      </button>
+      <Show when={props.open}>
+        <div id={detailsId} class="border-t border-border p-3" data-testid="event-details">
+          <h3 class="mb-2 text-xs font-semibold text-muted-foreground">Event {props.event.seq}</h3>
+          <EventFacts event={props.event} />
+        </div>
+      </Show>
+    </li>
+  );
+}
+
+function Tag(props: ParentProps<{ class: string }>) {
+  return (
+    <span
+      class={`shrink-0 rounded-full px-1.5 text-[10px] leading-4 font-semibold ${props.class}`}
+    >
+      {props.children}
+    </span>
   );
 }
 
@@ -455,8 +637,8 @@ function Fact<T extends {}>(props: {
   const value = createMemo(() => props.value);
   return (
     <Show when={value() !== undefined}>
-      <dt class="text-muted-foreground">{props.name}</dt>
-      <dd class={cn("min-w-0 break-words", props.mono && "font-mono text-xs leading-5")}>
+      <dt class="min-w-0 text-muted-foreground">{props.name}</dt>
+      <dd class={cn("min-w-0", props.mono && "font-mono text-xs leading-5")}>
         {props.children ? props.children(value() as T) : String(value())}
       </dd>
     </Show>

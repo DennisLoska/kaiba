@@ -193,6 +193,346 @@ test("the settings filter, change the layout and close again", async ({ page }, 
   await shot(page, testInfo, "canvas-compact");
 });
 
+const orientation = (page: Page, name: "Horizontal" | "Vertical") =>
+  page
+    .getByRole("group", { name: "Orientation" })
+    .getByRole("button", { name, exact: true });
+
+test("the lanes run to the right or down, in both layouts", async ({ page }, testInfo) => {
+  await open(page);
+  const lanes = () =>
+    page.locator("[data-lane]").evaluateAll((all) =>
+      all.map((element) => {
+        const { left, top, right, bottom } = element.getBoundingClientRect();
+        return { left, top, right, bottom };
+      }),
+    );
+  const expectRows = async () => {
+    const all = await lanes();
+    expect(all).toHaveLength(9);
+    for (const [index, lane] of all.slice(1).entries()) {
+      expect(lane.top).toBeGreaterThan(all[index]?.bottom ?? 0);
+      expect(lane.left).toBeCloseTo(all[index]?.left ?? 0, 0);
+    }
+  };
+  const expectColumns = async () => {
+    const all = await lanes();
+    for (const [index, lane] of all.slice(1).entries()) {
+      expect(lane.left).toBeGreaterThan(all[index]?.right ?? 0);
+      expect(lane.top).toBeCloseTo(all[index]?.top ?? 0, 0);
+    }
+  };
+  const start = isMobile(testInfo) ? "Vertical" : "Horizontal";
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(orientation(page, start)).toHaveAttribute("aria-pressed", "true");
+  await orientation(page, "Vertical").click();
+  await expect(orientation(page, "Vertical")).toHaveAttribute("aria-pressed", "true");
+  await expect(orientation(page, "Horizontal")).toHaveAttribute("aria-pressed", "false");
+  await shot(page, testInfo, "canvas-vertical-settings");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.waitForTimeout(400);
+  await settled(page);
+  await expectRows();
+
+  // It is remembered, and everything still fits on the screen.
+  await page.reload();
+  await expect(card(page, "phase:charter")).toBeVisible();
+  await settled(page);
+  await expectRows();
+  await shot(page, testInfo, "canvas-vertical");
+  await page.getByRole("button", { name: "Fit to screen" }).click();
+  await settled(page);
+  const [first, last] = [
+    await box(card(page, "phase:charter")),
+    await box(card(page, "acceptance:app")),
+  ];
+  expect(first.y).toBeGreaterThanOrEqual(0);
+  expect(last.y + last.height).toBeLessThanOrEqual((await box(dock(page))).y);
+  await shot(page, testInfo, "canvas-vertical-fit");
+
+  // An edge starts below the middle of its card and ends above the middle of the next one.
+  await scrubber(page).fill("36");
+  const edge = page.locator('[data-edge="issue:43->issue:44"]');
+  await expect(edge.locator(".edge-pulse")).toHaveCSS("animation-name", "canvas-flow");
+  const ends = await edge.locator(".edge-line").evaluate((path: SVGPathElement) => {
+    const matrix = path.getScreenCTM();
+    const at = (length: number) => path.getPointAtLength(length).matrixTransform(matrix ?? undefined);
+    const [a, b] = [at(0), at(path.getTotalLength())];
+    return { from: { x: a.x, y: a.y }, to: { x: b.x, y: b.y } };
+  });
+  const [from, to] = [await box(card(page, "issue:43")), await box(card(page, "issue:44"))];
+  expect(ends.from.x).toBeCloseTo(from.x + from.width / 2, 0);
+  expect(ends.from.y).toBeCloseTo(from.y + from.height, 0);
+  expect(ends.to.x).toBeCloseTo(to.x + to.width / 2, 0);
+  expect(ends.to.y).toBeCloseTo(to.y, 0);
+  await page.getByRole("button", { name: "Jump to live" }).click();
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Compact" }).click();
+  await expect(card(page, "issue:43")).toHaveCSS("height", "76px");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.waitForTimeout(400);
+  await settled(page);
+  await shot(page, testInfo, "canvas-vertical-compact");
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Phase / wave" }).click();
+  await orientation(page, "Horizontal").click();
+  await page.waitForTimeout(700);
+  await settled(page);
+  await expectColumns();
+});
+
+test("each orientation remembers its own places", async ({ page }) => {
+  await open(page);
+  const readPlace = () =>
+    card(page, "phase:charter").evaluate((element) => element.style.transform);
+  const choose = async (name: "Horizontal" | "Vertical") => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await orientation(page, name).click();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.waitForTimeout(900);
+    await settled(page);
+  };
+  await choose("Horizontal");
+  const home = await readPlace();
+  await choose("Vertical");
+  const start = await readPlace();
+  await card(page, "phase:charter").focus();
+  await settled(page);
+  // The keyboard goes down the rows.
+  await page.keyboard.press("ArrowDown");
+  await expect(card(page, "phase:discovery")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(card(page, "phase:charter")).toBeFocused();
+  await page.keyboard.press("Alt+ArrowRight");
+  await expect.poll(readPlace).not.toBe(start);
+  await page.waitForTimeout(700);
+  const moved = await readPlace();
+  await choose("Horizontal");
+  expect(await readPlace()).toBe(home);
+  await choose("Vertical");
+  expect(await readPlace()).toBe(moved);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Reset positions" }).click();
+  await expect.poll(readPlace).toBe(start);
+});
+
+/** Changes events on their way to the page. */
+async function patchEvents(page: Page, change: (event: EpicEvent) => Partial<EpicEvent>) {
+  await page.route("**/api/epics/example-app-42/events?**", async (route) => {
+    const body = await (await route.fetch()).json();
+    const events = body.events.map((event: EpicEvent) => ({ ...event, ...change(event) }));
+    await route.fulfill({ json: { ...body, events } });
+  });
+}
+
+for (const width of [undefined, 320, 360]) {
+  test(`a long summary never widens the dock${width ? `, ${width} px` : ""}`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(width !== undefined && !isMobile(testInfo), "a width of a phone");
+    if (width) await page.setViewportSize({ width, height: 740 });
+    const long = "A summary that goes on and on. ".repeat(10) + "x".repeat(60);
+    await patchEvents(page, () => ({ summary: long }));
+    await open(page);
+    const expectInside = async () => {
+      const viewport = page.viewportSize();
+      if (!viewport) throw new Error("no viewport");
+      const bar = await box(dock(page));
+      expect(bar.x).toBeGreaterThanOrEqual(0);
+      expect(bar.x + bar.width).toBeLessThanOrEqual(viewport.width);
+      expect(bar.y + bar.height).toBeLessThanOrEqual(viewport.height);
+      expect(
+        await dock(page).evaluate((element) => element.scrollWidth - element.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      for (const control of await dock(page).locator("button, input, time").all()) {
+        const at = await box(control);
+        expect(at.x).toBeGreaterThanOrEqual(bar.x);
+        expect(at.x + at.width).toBeLessThanOrEqual(bar.x + bar.width);
+      }
+      // The buttons are in the middle, below the slider, which has a row of its own.
+      const [play, track] = [
+        await box(page.getByRole("button", { name: "Play" })),
+        await box(scrubber(page)),
+      ];
+      expect(Math.abs(play.x + play.width / 2 - (bar.x + bar.width / 2))).toBeLessThan(1);
+      expect(track.width).toBeGreaterThan(bar.width - 30);
+      expect(play.y).toBeGreaterThanOrEqual(track.y + track.height);
+      const [moment, speeds] = [
+        await box(dock(page).locator(".replay-moment")),
+        await box(dock(page).getByRole("group", { name: "Speed" })),
+      ];
+      expect(moment.x + moment.width).toBeLessThanOrEqual(speeds.x);
+      expect(speeds.x + speeds.width).toBeCloseTo(track.x + track.width, 0);
+      expect(moment.x).toBeCloseTo(track.x, 0);
+      // A speed can be hit with a finger.
+      expect((await box(page.getByRole("button", { name: "0.5x" }))).width).toBeGreaterThanOrEqual(24);
+    };
+    await expectInside();
+    await scrubber(page).fill("36");
+    await expect(page.getByRole("button", { name: "Jump to live" })).toBeVisible();
+    await expect(page.getByTestId("caption")).toHaveAttribute("title", long);
+    await expect(page.getByTestId("caption")).toHaveCSS("text-overflow", "ellipsis");
+    await page.waitForTimeout(400);
+    await expectInside();
+    await shot(page, testInfo, `dock-long${width ?? ""}`);
+  });
+}
+
+/** Where an event of the drawer is, and how far its list has scrolled. */
+const placeOf = (row: Locator) =>
+  row.evaluate((element) => ({
+    top: element.getBoundingClientRect().top,
+    scrolled: element.closest("[data-panel]")?.scrollTop,
+  }));
+
+test("a click on an event never moves it", async ({ page }, testInfo) => {
+  await open(page);
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  const drawer = inspector(page);
+  await drawer.getByRole("tab", { name: /^Events/ }).click();
+  await settled(page);
+  await page.waitForTimeout(500);
+  const rows = drawer.locator("[data-event]");
+  const seqs = await rows.evaluateAll((all) => all.map((row) => Number(row.dataset.event)));
+  expect(seqs.length).toBeGreaterThan(10);
+  // There and back, so the replay jumps over other events in both directions.
+  for (const index of [3, 9, 1, 12, 5, seqs.length - 1, 0]) {
+    const row = drawer.locator(`[data-event="${seqs[index]}"]`);
+    const button = row.locator("button").first();
+    await button.scrollIntoViewIfNeeded();
+    const before = await placeOf(row);
+    await button.click();
+    await expect(row.getByTestId("event-details")).toBeVisible();
+    await expect(button).toHaveAttribute("aria-current", "step");
+    await expect(row).toContainText("Selected");
+    await expect(page.getByTestId("caption")).toHaveText(
+      (await button.locator("span span").first().textContent()) ?? "",
+    );
+    const after = await placeOf(row);
+    expect(after.top).toBeCloseTo(before.top, 0);
+    expect(after.scrolled).toBe(before.scrolled);
+  }
+  await expect(drawer.getByTestId("event-details")).toHaveCount(7);
+  // The second click closes the details, and the event stays where it is.
+  const first = drawer.locator(`[data-event="${seqs[0]}"]`);
+  const before = await placeOf(first);
+  await first.locator("button").click();
+  await expect(first.getByTestId("event-details")).toHaveCount(0);
+  await expect(first).toContainText(`At seq ${seqs[0]}`);
+  expect(await placeOf(first)).toEqual(before);
+  await shot(page, testInfo, "inspector-events");
+
+  // The overview keeps its own place, and another card starts at the top of its overview.
+  await drawer.getByRole("tab", { name: "Overview" }).click();
+  await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
+  await page.getByRole("button", { name: "Jump to live" }).click();
+  await card(page, "issue:44").focus();
+  await page.keyboard.press("Enter");
+  await expect(drawer.getByRole("tab", { name: "Overview" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(drawer.getByTestId("event-details")).toHaveCount(0);
+  expect(
+    await drawer.locator("[data-panel]").evaluateAll((all) => all.map((panel) => panel.scrollTop)),
+  ).toEqual([0, 0]);
+});
+
+test("later events stay readable behind a line that says why", async ({ page }, testInfo) => {
+  await open(page);
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  const drawer = inspector(page);
+  await drawer.getByRole("tab", { name: /^Events/ }).click();
+  const line = drawer.getByText(/^After replay point/);
+  await expect(line).toHaveCount(0);
+  await scrubber(page).fill("22");
+  await expect(line).toHaveText("After replay point · seq 22");
+  const rows = await drawer.locator("[data-event]").evaluateAll((all) =>
+    all.map((row) => ({
+      seq: Number(row.dataset.event),
+      later: row.textContent?.includes("Later") ?? false,
+      line: row.querySelector(".replay-divider") !== null,
+      opacity: [row, ...row.querySelectorAll("*")].every(
+        (element) => getComputedStyle(element).opacity === "1",
+      ),
+    })),
+  );
+  const later = rows.filter(({ seq }) => seq > 22);
+  expect(later.length).toBeGreaterThan(0);
+  expect(rows.filter((row) => row.later)).toEqual(later);
+  expect(rows.filter((row) => row.line)).toEqual(later.slice(0, 1));
+  expect(rows.every(({ opacity }) => opacity)).toBe(true);
+  await expect(drawer.locator(".opacity-60")).toHaveCount(0);
+  // The line has its place between two events and covers no text.
+  await line.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  const pill = await box(line);
+  const texts = await drawer.locator("[data-event] button > span > span").evaluateAll((all) =>
+    all.map((element) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return { top, bottom };
+    }),
+  );
+  for (const { top, bottom } of texts) {
+    expect(bottom <= pill.y + 1 || top >= pill.y + pill.height - 1).toBe(true);
+  }
+  await shot(page, testInfo, "inspector-later");
+});
+
+test("nothing makes the inspector scroll sideways", async ({ page }, testInfo) => {
+  const word = "abcdefghij".repeat(30);
+  await patchEvents(page, (event) => {
+    if (event.node !== "issue:43") return {};
+    const url = `https://github.com/example/app/actions/runs/${word}`;
+    const nodes = Object(event.patch.nodes)["issue:43"] as object | undefined;
+    return {
+      summary: `${event.summary} ${word}`,
+      data: { ...event.data, url, payload: { [word]: [word, { deep: word }] }, [word]: word },
+      patch: nodes
+        ? {
+            ...event.patch,
+            nodes: { "issue:43": { ...nodes, url, label: word, activity: word, model: word } },
+          }
+        : event.patch,
+    };
+  });
+  await open(page);
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  const drawer = inspector(page);
+  const expectNarrow = async () => {
+    const wide = await drawer.locator("[data-panel], [data-panel] *").evaluateAll((all) => {
+      const panel = all[0]?.closest(".inspector")?.getBoundingClientRect();
+      const isOutside = (element: Element) => {
+        const { left, right } = element.getBoundingClientRect();
+        return !panel || left < panel.left - 1 || right > panel.right + 1;
+      };
+      return all
+        .filter(
+          (element) =>
+            isOutside(element) ||
+            (element.matches("[data-panel]") && element.scrollWidth > element.clientWidth),
+        )
+        .map((element) => element.outerHTML.slice(0, 200));
+    });
+    expect(wide).toEqual([]);
+  };
+  await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
+  await page.waitForTimeout(600);
+  await expectNarrow();
+  await drawer.getByRole("tab", { name: /^Events/ }).click();
+  for (const index of [2, 6]) {
+    await drawer.locator("[data-event] > button").nth(index).click();
+    await expect(drawer.getByTestId("event-details").first()).toBeVisible();
+    await expectNarrow();
+  }
+  await shot(page, testInfo, "inspector-long");
+});
+
 test("a click on a card opens everything about it", async ({ page }, testInfo) => {
   await open(page);
   await card(page, "issue:43").focus();
@@ -231,8 +571,13 @@ test("a click on a card opens everything about it", async ({ page }, testInfo) =
   await shot(page, testInfo, "canvas-inspector");
 
   // An event of the node leads to its moment, for the canvas and the drawer.
+  await drawer.getByRole("tab", { name: "Events (20)" }).click();
+  await expect(drawer.getByRole("heading", { name: "Work" })).toBeHidden();
   await drawer.getByRole("button", { name: /No progress for 10 minutes/ }).click();
   await expect(drawer).toContainText("Blocked");
+  await expect(drawer.getByTestId("event-details")).toBeVisible();
+  await drawer.getByRole("tab", { name: "Overview" }).click();
+  await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
   await expect(card(page, "issue:43")).toHaveAttribute("data-status", "blocked");
   // The hazard was opened one event later.
   await expect(drawer.getByRole("heading", { name: "Hazards" })).toHaveCount(0);
