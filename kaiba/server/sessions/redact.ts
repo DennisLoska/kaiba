@@ -60,13 +60,13 @@ const OPEN_KEYS: ReadonlySet<string> = new Set([
   "cache",
   "object",
   "issue",
-  "unique",
-  "json",
-  "arrow",
-  "hot",
-  // `Press a key: ` and `the key: ` are sentences.
-  ..."a an and any by each first is new no of on one or per press same second that the this to which with".split(" "),
 ]);
+/** Words that only count before a separate `key`: `the new key: ` is a sentence, and `NEW_KEY=` is a secret. */
+const PROSE_OPEN_KEYS: ReadonlySet<string> = new Set(
+  "a an and any arrow by each first hot is json new no of on one or per press same second that the this to unique which with".split(
+    " ",
+  ),
+);
 
 function isSecretName(name: string): boolean {
   if (SECRET_PART.test(name) || HEADER_NAME.test(name)) return true;
@@ -76,9 +76,12 @@ function isSecretName(name: string): boolean {
     .toLowerCase()
     .split(/[^a-z]+/)
     .filter(Boolean);
+  const proseIndex = /\skey$/i.test(name) ? words.length - 1 : -1;
   return words.some((word, index) => {
+    if (SECRET_WORDS.has(word)) return true;
     const before = words[index - 1];
-    return SECRET_WORDS.has(word) || (word === "key" && !!before && !OPEN_KEYS.has(before));
+    if (word !== "key" || !before || OPEN_KEYS.has(before)) return false;
+    return index !== proseIndex || !PROSE_OPEN_KEYS.has(before);
   });
 }
 
