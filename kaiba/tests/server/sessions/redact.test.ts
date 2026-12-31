@@ -67,6 +67,39 @@ const SECRETS: Record<string, [text: string, secret: string]> = {
   "a header with a line break": ['"Cookie:\nsid=hunter2"', "hunter2"],
   "a shell list": ['TOKENS=(\n  "first"\n  "hunter2"\n)', "hunter2"],
   "an object with a template": ['credentials = {\n  a: `if (x) {\n}\n`,\n  db: "hunter2"\n}', "hunter2"],
+  "a name of two words": ["**API key:** hunter2", "hunter2"],
+  "an italic label": ["_Password:_ hunter2", "hunter2"],
+  "a code block below its label": ["Here is the password:\n\n```\nuser: hunter2\n```\nDone", "hunter2"],
+  "a cell of a table": ["| User | me |\n| **Password** | hunter2 |", "hunter2"],
+  "an XML element": ["<password>hunter2</password>", "hunter2"],
+  "an argument behind the name": [`localStorage.setItem("token", "hunter2")`, "hunter2"],
+  "an arrow": ["token -> hunter2", "hunter2"],
+  "a list of cookies": ['{"cookies": [{"value": "hunter2"}]}', "hunter2"],
+  "a login below its label": ["Here are the credentials:\n\nadmin:hunter2x\nroot: hunter2", "hunter2"],
+  "a base64 value below its label": ["The secret:\r\n\r\nhunter2Wm3RbYx7LdPn2Aw==\r\nhunter2", "hunter2"],
+  "PASS with two words in YAML": ["env:\r\n  PASS: hunter2 two words", "hunter2"],
+  "a Python type": ['password: Optional[str] = "hunter2"\npassword: str | None = "hunter2"', "hunter2"],
+  "a Go type": ['var password string = "hunter2"', "hunter2"],
+  "a template on two lines": ["const token = `a\nhunter2`", "hunter2"],
+  "a text in triple quotes": ['TOKEN = """\na\n\nhunter2\n"""', "hunter2"],
+  "brackets on two lines": ['password = ("a"\n  "hunter2")', "hunter2"],
+  "a value behind a continued line": ["mysql --password \\\n  hunter2 \\\n  -u me", "hunter2"],
+  "a header behind an escaped line break": [
+    String.raw`{"http":"GET /\r\nCookie: theme=dark; sid=hunter2\r\nHost: x"}`,
+    "hunter2",
+  ],
+  "a login behind its label": ["Credentials:\nadmin:hunter2", "hunter2"],
+  "a link below its label": ["WEBHOOK_SECRET:\nhttps://hooks.example/T00/hunter2", "hunter2"],
+  "PASS above its value": ["PASS:\nhunter2 (prod)", "hunter2"],
+  "a quoted key above a YAML map": ['"secrets":\n  "a": "x"\n  "b": "hunter2"\nport: 1', "hunter2"],
+  "a quoted key above a YAML block": ['"private_key": |\n  abc\n  hunter2\nport: 1', "hunter2"],
+  "a variable behind a label": ["credentials: password = hunter2", "hunter2"],
+  "a passphrase": ["Password: correct hunter2 battery", "hunter2"],
+  "a quote that stays open in an object": ['credentials = {\n  a: "\n}\n  db: "hunter2"\n}', "hunter2"],
+  "a second object": ['const credentials = {} || { db: "hunter2" }', "hunter2"],
+  "two quoted parts": ['const s = "DB_PASSWORD=abc" + "hunter2"', "hunter2"],
+  "a call in a call": ['const password = fn(getEnv(), "hunter2")', "hunter2"],
+  "a header behind quotes": ['Cookie: "a"; sid=hunter2', "hunter2"],
   JSON: ['{"api_key": "hunter2", "a": 1}', "hunter2"],
   "escaped JSON": [String.raw`"{\"client_secret\": \"hunter2 and more\"}"`, "hunter2"],
   flag: ["mysql --password hunter2 -u me", "hunter2"],
@@ -141,6 +174,10 @@ describe("redactSecrets", () => {
     expect(redactSecrets("Password: abc\nUser: me")).toBe("Password: [redacted]\nUser: me");
   });
 
+  test("keeps the variables behind an empty one", () => {
+    expect(redactSecrets("DB_PASSWORD=\nPORT=1\nHOST=db")).toBe("DB_PASSWORD=\nPORT=1\nHOST=db");
+  });
+
   test("keeps the shape of JSON and of a command", () => {
     for (const [text, expected] of [
       ['{"password": "hunter2", "a": 1}', '{"password": "[redacted]", "a": 1}'],
@@ -175,7 +212,7 @@ describe("redactSecrets", () => {
 
   test("stays fast on hostile text", () => {
     const start = performance.now();
-    for (const part of ["a-", "token", "secret.", "://a:", "-----BEGIN PRIVATE KEY-----", "eyJaaaaaaaa.", " ", "\\", "pass='", "a='", "--pass ", "secret={", "secret=[\"", "token='a'", "secret=(a\n", '"password":null,', "pass=x ", "cookie='", "\\\\'", "\"Cookie: "]) {
+    for (const part of ["a-", "token", "secret.", "://a:", "-----BEGIN PRIVATE KEY-----", "eyJaaaaaaaa.", " ", "\\", "pass='", "a='", "--pass ", "secret={", "secret=[\"", "token='a'", "secret=(a\n", "pass={} ", '"password":null,', "pass=x ", "cookie='", "\\\\'", "\"Cookie: "]) {
       redactSecrets(part.repeat(Math.ceil(64_000 / part.length)));
     }
     expect(performance.now() - start).toBeLessThan(2_000);
@@ -197,5 +234,7 @@ describe("entries", () => {
     expect(toolText("Custom", { content: "whole file" })).toBe("Custom");
     const text = toolText("Bash", { command: `curl -H "Authorization: Bearer ${letters}"` });
     expect(toEntry("1", "tool", text, null)?.text).not.toContain(letters);
+    const yaml = toolText("Bash", { command: "cat <<E\nenv:\n  PASS: hunter2\nsecrets:\n  - abc\n  - hunter2\nE" });
+    expect(toEntry("1", "tool", yaml, null)?.text).not.toContain("hunter2");
   });
 });

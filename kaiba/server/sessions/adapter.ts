@@ -111,7 +111,10 @@ export function toolText(name: string, input: unknown): string {
   const detail = TOOL_FIELDS.map((field) => fields?.[field]).find(
     (value): value is string => typeof value === "string" && value.trim().length > 0,
   );
-  return detail ? `${name}: ${detail.trim().replace(/\s+/g, " ")}` : name;
+  if (!detail) return name;
+  // Before the lines are joined: they show where a value ends.
+  const shown = redactSecrets(detail.slice(0, MAX_REDACT_CHARS));
+  return `${name}: ${shown.trim().replace(/\s+/g, " ")}`;
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
