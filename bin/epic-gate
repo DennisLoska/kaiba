@@ -175,7 +175,7 @@ def emit_json(
         "errors": errors if errors is not None else [],
         "data": data if data is not None else {},
     }
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
     sys.stdout.flush()
     sys.exit(exit_code)
 
@@ -184,8 +184,19 @@ def reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"invalid JSON constant: {value}")
 
 
+def parse_finite_float(text: str) -> float:
+    val = float(text)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite JSON float: {text}")
+    return val
+
+
 def loads_strict(text: str) -> Any:
-    return json.loads(text, parse_constant=reject_json_constant)
+    return json.loads(
+        text,
+        parse_constant=reject_json_constant,
+        parse_float=parse_finite_float,
+    )
 
 
 def load_json_file(path: str) -> Any:
@@ -1244,7 +1255,7 @@ def append_event_locked(
     validate_state(next_state)
 
     epath = os.path.join(epic_dir, "events.jsonl")
-    line = json.dumps(ev, separators=(",", ":"), ensure_ascii=False) + "\n"
+    line = json.dumps(ev, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
     prev_size = os.path.getsize(epath) if os.path.exists(epath) else 0
     try:
         with open(epath, "a", encoding="utf-8") as fh:
@@ -1260,7 +1271,10 @@ def append_event_locked(
         raise
 
     spath = os.path.join(epic_dir, "state.json")
-    write_atomic_text(spath, json.dumps(next_state, indent=2, ensure_ascii=False) + "\n")
+    write_atomic_text(
+        spath,
+        json.dumps(next_state, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+    )
     return ev, next_state
 
 
@@ -1365,6 +1379,7 @@ def git_common_dir(repo_dir: str) -> str:
 
 
 GH_404_RE = re.compile(r"\bHTTP 404\b|\b404 Not Found\b")
+GH_410_RE = re.compile(r"\bHTTP 410\b|\b410 Gone\b")
 
 
 def gh_api_json(
@@ -1378,7 +1393,8 @@ def gh_api_json(
     if res.returncode != 0:
         err = res.stderr.strip() or res.stdout.strip()
         is_404 = bool(GH_404_RE.search(err))
-        if allow_404 and is_404:
+        is_410 = bool(GH_410_RE.search(err))
+        if allow_404 and (is_404 or is_410):
             return None
         if is_404:
             raise GateError(f"GitHub API 404 for {endpoint}: {err}", EXIT_FAIL)
@@ -1490,20 +1506,34 @@ def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
 
         os.makedirs(epic_dir, exist_ok=True)
         with EpicLock(epic_dir):
-            ev, next_state = append_event_locked(
-                epic_dir,
-                epic_id,
-                args.kind,
-                args.actor,
-                args.summary,
-                target=args.target,
-                node=args.node,
-                severity=args.severity,
-                patch=patch,
-                data=data,
-                ts_override=args.ts,
-            )
-            write_registry(epic_id, epic_dir, next_state["epic"]["repo"])
+            existing_events = read_events_unlocked(epic_dir)
+            if (
+                existing_events
+                and existing_reg is None
+                and existing_events[0].get("kind") == "epic.started"
+                and existing_events[0].get("epic_id") == epic_id
+            ):
+                # Recover a missing registry entry if a prior write_registry failed after seq 1.
+                recovered_state = fold_events(existing_events)
+                assert recovered_state is not None
+                validate_state(recovered_state)
+                write_registry(epic_id, epic_dir, recovered_state["epic"]["repo"])
+                ev = existing_events[0]
+            else:
+                ev, next_state = append_event_locked(
+                    epic_dir,
+                    epic_id,
+                    args.kind,
+                    args.actor,
+                    args.summary,
+                    target=args.target,
+                    node=args.node,
+                    severity=args.severity,
+                    patch=patch,
+                    data=data,
+                    ts_override=args.ts,
+                )
+                write_registry(epic_id, epic_dir, next_state["epic"]["repo"])
     else:
         reg = require_registry(epic_id)
         epic_dir = reg["dir"]
@@ -1629,25 +1659,33 @@ def cmd_hazard_emit(args: argparse.Namespace) -> NoReturn:
             ev_severity = hazard["severity"]
 
         hpath = os.path.join(epic_dir, "hazards.jsonl")
-        hline = json.dumps(hazard, separators=(",", ":"), ensure_ascii=False) + "\n"
-        with open(hpath, "a", encoding="utf-8") as fh:
-            fh.write(hline)
-            fh.flush()
-            os.fsync(fh.fileno())
-
-        ev, _ = append_event_locked(
-            epic_dir,
-            args.epic,
-            ev_kind,
-            actor,
-            hazard["summary"],
-            node=hazard["node"],
-            severity=ev_severity,
-            patch={},
-            data={"hazard_id": hazard["hazard_id"]},
-            ts_override=ts,
-            provenance_override="live",
-        )
+        hline = json.dumps(hazard, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
+        prev_hsize = os.path.getsize(hpath) if os.path.exists(hpath) else 0
+        try:
+            with open(hpath, "a", encoding="utf-8") as fh:
+                fh.write(hline)
+                fh.flush()
+                os.fsync(fh.fileno())
+            ev, _ = append_event_locked(
+                epic_dir,
+                args.epic,
+                ev_kind,
+                actor,
+                hazard["summary"],
+                node=hazard["node"],
+                severity=ev_severity,
+                patch={},
+                data={"hazard_id": hazard["hazard_id"]},
+                ts_override=ts,
+                provenance_override="live",
+            )
+        except Exception:
+            try:
+                if os.path.exists(hpath):
+                    os.truncate(hpath, prev_hsize)
+            except OSError:
+                pass
+            raise
 
     emit_json(
         True,
@@ -1896,19 +1934,36 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
         offending: list[str] = []
         current_file = "<unknown>"
         in_hunk = False
-        for raw_line in diff_res.stdout.splitlines():
+        file_added_lines: list[bytes] = []
+        file_has_nul = False
+
+        def flush_file_scan() -> None:
+            if not file_has_nul:
+                for added_payload in file_added_lines:
+                    if EMDASH_BYTES in added_payload:
+                        if current_file not in offending:
+                            offending.append(current_file)
+                        break
+
+        for raw_line in diff_res.stdout.split(b"\n"):
             if raw_line.startswith(b"diff --git "):
+                flush_file_scan()
+                file_added_lines = []
+                file_has_nul = False
                 in_hunk = False
+                current_file = "<unknown>"
             elif not in_hunk and raw_line.startswith(b"+++ b/"):
                 current_file = raw_line[6:].decode("utf-8", errors="replace")
             elif not in_hunk and raw_line.startswith(b"+++ "):
                 current_file = "<unknown>"
             elif raw_line.startswith(b"@@ "):
                 in_hunk = True
-            elif in_hunk and raw_line.startswith(b"+"):
-                if EMDASH_BYTES in raw_line[1:]:
-                    if current_file not in offending:
-                        offending.append(current_file)
+            elif in_hunk:
+                if b"\x00" in raw_line:
+                    file_has_nul = True
+                if raw_line.startswith(b"+"):
+                    file_added_lines.append(raw_line[1:])
+        flush_file_scan()
         if not offending:
             checks.append(
                 {"name": "no_emdash", "status": "pass", "detail": "zero U+2014 in added lines"}
@@ -1937,7 +1992,16 @@ def cmd_pre_council(args: argparse.Namespace) -> NoReturn:
         )
     else:
         names_res = run_cmd(
-            ["git", "-C", repo_dir, "diff", "--name-only", "-z", f"{base}..HEAD"],
+            [
+                "git",
+                "-C",
+                repo_dir,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                f"{base}..HEAD",
+            ],
             binary=True,
         )
         if names_res.returncode != 0:
@@ -2073,7 +2137,7 @@ def parse_lease_dir_name(dirname: str) -> Optional[tuple[str, Optional[str], int
             return None
         scope = None
         slot_s = rest
-    if not slot_s.isdigit():
+    if not (slot_s.isascii() and slot_s.isdigit()):
         return None
     slot = int(slot_s)
     if slot < 0:
@@ -2390,7 +2454,7 @@ def has_evidence_section(body: str) -> bool:
         return False
     lines = body.splitlines()
     heading_re = re.compile(r"^(#{1,6})\s+(.+)$")
-    evidence_re = re.compile(r"(?:evidence|verification)", re.IGNORECASE)
+    evidence_re = re.compile(r"(?:evidence|verification|test\s+plan)", re.IGNORECASE)
     for idx, line in enumerate(lines):
         m = heading_re.match(line.strip())
         if m and evidence_re.search(m.group(2)):
@@ -2558,7 +2622,12 @@ def cmd_pre_merge(args: argparse.Namespace) -> NoReturn:
                     for page in wf_pages:
                         if isinstance(page, dict) and isinstance(page.get("workflows"), list):
                             workflows.extend(page["workflows"])
-                active_wfs = [w for w in workflows if w.get("state") == "active"]
+                active_wfs = [
+                    w
+                    for w in workflows
+                    if w.get("state") == "active"
+                    and not str(w.get("path") or "").startswith("dynamic/")
+                ]
                 if not active_wfs:
                     checks.append(
                         {
@@ -3794,7 +3863,8 @@ def parse_checklist_body(
     deps: list[tuple[str, str]] = []
     seen_keys: set[str] = set()
 
-    wave_re = re.compile(r"^#{1,6}\s+Wave\s+(\d+)\b", re.IGNORECASE)
+    heading_re = re.compile(r"^(#{1,6})\s+(.+)$")
+    wave_title_re = re.compile(r"^Wave\s+(\d+)\b", re.IGNORECASE)
     cb_re = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$")
     md_url_re = re.compile(
         r"\[([^\]]+)\]\(https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)\)"
@@ -3808,11 +3878,18 @@ def parse_checklist_body(
         r"\b(?:depends\s+on|blocked\s+by|after)\s+([^\n;)]+)", re.IGNORECASE
     )
 
+    def normalize_md_issue_links(text: str) -> str:
+        """Replace markdown issue links with canonical owner/repo#N so ')' inside URLs never truncates clauses."""
+        return md_url_re.sub(
+            lambda m: f"{m.group(2).lower()}#{m.group(3)}", text
+        )
+
     def extract_dep_refs(clause_text: str) -> list[tuple[str, int]]:
         found: list[tuple[str, int]] = []
-        for um in bare_url_re.finditer(clause_text):
+        norm = normalize_md_issue_links(clause_text)
+        for um in bare_url_re.finditer(norm):
             found.append((um.group(1).lower(), int(um.group(2))))
-        no_urls = bare_url_re.sub("", clause_text)
+        no_urls = bare_url_re.sub("", norm)
         for xm in cross_ref_re.finditer(no_urls):
             found.append((xm.group(1).lower(), int(xm.group(2))))
         no_cross = cross_ref_re.sub("", no_urls)
@@ -3821,10 +3898,18 @@ def parse_checklist_body(
         return found
 
     current_wave: Optional[int] = None
+    current_wave_level: Optional[int] = None
     for line in (body or "").splitlines():
-        wm = wave_re.match(line.strip())
-        if wm:
-            current_wave = int(wm.group(1))
+        hm = heading_re.match(line.strip())
+        if hm:
+            h_level = len(hm.group(1))
+            wm = wave_title_re.match(hm.group(2).strip())
+            if wm:
+                current_wave = int(wm.group(1))
+                current_wave_level = h_level
+            elif current_wave_level is not None and h_level <= current_wave_level:
+                current_wave = None
+                current_wave_level = None
             continue
         cm = cb_re.match(line)
         if not cm:
@@ -3832,29 +3917,61 @@ def parse_checklist_body(
         checked = cm.group(1).lower() == "x"
         rest = cm.group(2).strip()
 
-        # Locate the primary issue reference FIRST so words like "after" in a title
-        # before the issue link never drop or truncate the checklist entry.
-        child_repo: Optional[str] = None
-        child_num: Optional[int] = None
-        label = ""
-        trailing_text = ""
-
+        # Find the leftmost primary issue reference across all 4 styles (ties broken by specificity).
+        candidates: list[tuple[int, int, str, re.Match[str]]] = []
         m1 = md_url_re.search(rest)
         if m1:
-            link_text = m1.group(1).strip()
-            child_repo = m1.group(2).lower()
-            child_num = int(m1.group(3))
-            before_text = rest[: m1.start()].strip()
-            trailing_text = rest[m1.end() :].strip()
-            label_tail = trailing_text
-            dep_targets: list[tuple[str, int]] = []
-            for dep_m in dep_clause_re.finditer(trailing_text):
-                cand_refs = extract_dep_refs(dep_m.group(1))
-                if cand_refs:
-                    dep_targets.extend(cand_refs)
-                    label_tail = trailing_text[: dep_m.start()].rstrip(" (")
-                    break
-            after_clean = re.sub(r"^[\s:,-]+", "", f"{before_text} {label_tail}".strip()).strip()
+            candidates.append((m1.start(), 0, "md_url", m1))
+        m2 = bare_url_re.search(rest)
+        if m2:
+            candidates.append((m2.start(), 1, "bare_url", m2))
+        m3 = cross_ref_re.search(rest)
+        if m3:
+            candidates.append((m3.start(), 2, "cross_ref", m3))
+        m4 = local_ref_re.search(rest)
+        if m4:
+            # Exclude leading delimiter matched by (?:^|[\s(\[]) so start points at '#'.
+            candidates.append((m4.start(1) - 1, 3, "local_ref", m4))
+
+        if not candidates:
+            continue
+        candidates.sort(key=lambda c: (c[0], c[1]))
+        primary_start, _, kind, pm = candidates[0]
+
+        child_repo: str
+        child_num: int
+        link_text = ""
+        if kind == "md_url":
+            link_text = pm.group(1).strip()
+            child_repo = pm.group(2).lower()
+            child_num = int(pm.group(3))
+        elif kind == "bare_url":
+            child_repo = pm.group(1).lower()
+            child_num = int(pm.group(2))
+        elif kind == "cross_ref":
+            child_repo = pm.group(1).lower()
+            child_num = int(pm.group(2))
+        else:
+            child_repo = parent_repo
+            child_num = int(pm.group(1))
+
+        before_text = rest[:primary_start].strip()
+        trailing_raw = rest[pm.end() :].strip()
+        trailing_norm = normalize_md_issue_links(trailing_raw)
+
+        dep_targets: list[tuple[str, int]] = []
+        label_tail = trailing_raw
+        for dep_m in dep_clause_re.finditer(trailing_norm):
+            cand_refs = extract_dep_refs(dep_m.group(1))
+            if cand_refs:
+                dep_targets.extend(cand_refs)
+                label_tail = trailing_norm[: dep_m.start()].rstrip(" (")
+                break
+
+        after_clean = re.sub(
+            r"^[\s:,-]+", "", f"{before_text} {label_tail}".strip()
+        ).strip()
+        if kind == "md_url":
             if after_clean and re.fullmatch(
                 r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+", link_text
             ):
@@ -3862,35 +3979,9 @@ def parse_checklist_body(
             else:
                 label = link_text if not after_clean else f"{link_text} {after_clean}"
         else:
-            dep_targets = []
-            m2 = bare_url_re.search(rest)
-            m3 = None if m2 else cross_ref_re.search(rest)
-            m4 = None if (m2 or m3) else local_ref_re.search(rest)
-            m_any = m2 or m3 or m4
-            if m_any is not None:
-                if m2:
-                    child_repo = m2.group(1).lower()
-                    child_num = int(m2.group(2))
-                elif m3:
-                    child_repo = m3.group(1).lower()
-                    child_num = int(m3.group(2))
-                else:
-                    assert m4 is not None
-                    child_repo = parent_repo
-                    child_num = int(m4.group(1))
-                before_text = rest[: m_any.start()].strip()
-                trailing_text = rest[m_any.end() :].strip()
-                label_tail = trailing_text
-                for dep_m in dep_clause_re.finditer(trailing_text):
-                    cand_refs = extract_dep_refs(dep_m.group(1))
-                    if cand_refs:
-                        dep_targets.extend(cand_refs)
-                        label_tail = trailing_text[: dep_m.start()].rstrip(" (")
-                        break
-                rem = f"{before_text} {label_tail}".strip()
-                label = re.sub(r"^[\s:,-]+", "", rem).strip()
+            label = after_clean
 
-        if child_repo is None or child_num is None or not REPO_RE.match(child_repo):
+        if not REPO_RE.match(child_repo):
             continue
         ikey = make_issue_key(parent_repo, child_repo, child_num)
         if not EPIC_ID_RE.match(ikey):
@@ -3957,12 +4048,15 @@ def derive_imported_pr_ci(
     """Derive a Contract v1 ci.state from GitHub check-runs, statuses, and workflows."""
     if not head_sha or not SHA_RE.match(head_sha):
         return "none"
-    cr_pages = gh_api_json(
-        f"repos/{pr_repo}/commits/{head_sha}/check-runs", paginate=True, allow_404=True
-    )
-    st_pages = gh_api_json(
-        f"repos/{pr_repo}/commits/{head_sha}/status", paginate=True, allow_404=True
-    )
+    try:
+        cr_pages = gh_api_json(
+            f"repos/{pr_repo}/commits/{head_sha}/check-runs", paginate=True, allow_404=True
+        )
+        st_pages = gh_api_json(
+            f"repos/{pr_repo}/commits/{head_sha}/status", paginate=True, allow_404=True
+        )
+    except GateError:
+        return "none"
     check_runs: list[dict[str, Any]] = []
     if isinstance(cr_pages, dict):
         cr_pages = [cr_pages]
@@ -3980,9 +4074,12 @@ def derive_imported_pr_ci(
 
     if not check_runs and not statuses:
         if pr_repo not in repo_wf_cache:
-            wf_pages = gh_api_json(
-                f"repos/{pr_repo}/actions/workflows", paginate=True, allow_404=True
-            )
+            try:
+                wf_pages = gh_api_json(
+                    f"repos/{pr_repo}/actions/workflows", paginate=True, allow_404=True
+                )
+            except GateError:
+                wf_pages = None
             if wf_pages is None:
                 repo_wf_cache[pr_repo] = False
             else:
@@ -3995,7 +4092,11 @@ def derive_imported_pr_ci(
                             page.get("workflows"), list
                         ):
                             wfs.extend(page["workflows"])
-                repo_wf_cache[pr_repo] = any(w.get("state") == "active" for w in wfs)
+                repo_wf_cache[pr_repo] = any(
+                    w.get("state") == "active"
+                    and not str(w.get("path") or "").startswith("dynamic/")
+                    for w in wfs
+                )
         return "pending" if repo_wf_cache[pr_repo] else "none"
 
     has_pending = False
@@ -4222,17 +4323,23 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
         else:
             pr["merged"] = bool(pr.get("merged_at"))
 
-    # Map PRs to child issue keys via Closes/Fixes/Resolves #N or title/body mention
+    # Map PRs to child issue keys via all 9 GitHub closing keywords (short refs and issue URLs)
     close_ref_re = re.compile(
-        r"(?:closes?|fixes?|resolves?)\s+(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b",
+        r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b:?\s+"
+        r"(?:https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)"
+        r"|(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b)",
         re.IGNORECASE,
     )
     pr_to_issue: dict[tuple[str, int], Optional[str]] = {}
     for pr_key, pr in discovered_prs.items():
         linked_key: Optional[str] = None
         for cm in close_ref_re.finditer(f"{pr['title']}\n{pr['body']}"):
-            ref_repo = (cm.group(1) or pr["repo"]).lower()
-            ref_num = int(cm.group(2))
+            if cm.group(1) is not None:
+                ref_repo = cm.group(1).lower()
+                ref_num = int(cm.group(2))
+            else:
+                ref_repo = (cm.group(3) or pr["repo"]).lower()
+                ref_num = int(cm.group(4))
             if ref_repo == repo and ref_num == args.issue:
                 continue
             cand = make_issue_key(repo, ref_repo, ref_num)

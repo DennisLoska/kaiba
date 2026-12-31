@@ -1092,4 +1092,212 @@ assert sm["merged_prs"][0]["ci"] == "passed", sm["merged_prs"]
 PY
 pass "13: Council R1 regression checks (regex \\Z, lease races/scopes, cross-repo pre-council, multi-PR import)"
 
+# ---------------------------------------------------------------------------
+# 14. Council R2 regression checks (mixed-style checklists, markdown dep links,
+#     git mv owned_paths, ## Test plan, closing keywords, 1e999, mergeable, ++ line, binary NUL)
+# ---------------------------------------------------------------------------
+# 14a. Reject 1e999 float overflow (prevents writing Infinity into events.jsonl)
+rc=0
+"$GATE" event emit --epic example-app-99 --kind note --actor coordinator --summary "inf" --data '{"x":1e999}' >/dev/null || rc=$?
+[ "$rc" -eq 2 ] || fail "14a: 1e999 float overflow exits 2 (got $rc)"
+
+# 14b. pre-council: git mv from unowned path to owned path MUST fail owned_paths (--no-renames)
+git -C "$CHILD_REPO" checkout -q master
+printf 'shared util\n' >"$CHILD_REPO/shared.txt"
+git -C "$CHILD_REPO" add shared.txt
+git -C "$CHILD_REPO" commit -q -m "add shared.txt on master"
+git -C "$CHILD_REPO" checkout -q -b feat/rename-test
+mkdir -p "$CHILD_REPO/docs"
+git -C "$CHILD_REPO" mv shared.txt docs/shared.txt
+git -C "$CHILD_REPO" commit -q -m "rename shared.txt into docs/"
+RENAME_HEAD="$(git -C "$CHILD_REPO" rev-parse HEAD)"
+rc=0
+"$GATE" pre-council --repo-dir "$CHILD_REPO" --head "$RENAME_HEAD" --owned-paths "docs/**" >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "14b: git mv from unowned path to owned path exits 1 (got $rc)"
+
+# 14c. pre-council: ++ added line with U+2014, bare CR before U+2014, and binary NUL file skipped
+git -C "$CHILD_REPO" checkout -q master
+git -C "$CHILD_REPO" checkout -q -b feat/emdash-edges
+mkdir -p "$CHILD_REPO/docs"
+printf '++ %s heading\n' "$EM" >"$CHILD_REPO/docs/plus.md"
+git -C "$CHILD_REPO" add docs/plus.md
+git -C "$CHILD_REPO" commit -q -m "plus plus emdash"
+PLUS_HEAD="$(git -C "$CHILD_REPO" rev-parse HEAD)"
+rc=0
+"$GATE" pre-council --repo-dir "$CHILD_REPO" --head "$PLUS_HEAD" --owned-paths "docs/**" >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "14c: added line starting with '++ ' containing U+2014 exits 1 (got $rc)"
+
+git -C "$CHILD_REPO" reset -q --hard master
+mkdir -p "$CHILD_REPO/docs"
+python3 -c 'open("'"$CHILD_REPO"'/docs/cr.md", "wb").write(b"a\rb\xe2\x80\x94c\n")'
+git -C "$CHILD_REPO" add docs/cr.md
+git -C "$CHILD_REPO" commit -q -m "cr emdash"
+CR_HEAD="$(git -C "$CHILD_REPO" rev-parse HEAD)"
+rc=0
+"$GATE" pre-council --repo-dir "$CHILD_REPO" --head "$CR_HEAD" --owned-paths "docs/**" >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "14c: bare CR before U+2014 exits 1 (got $rc)"
+
+git -C "$CHILD_REPO" reset -q --hard master
+mkdir -p "$CHILD_REPO/docs"
+python3 -c 'open("'"$CHILD_REPO"'/docs/blob.bin", "wb").write(b"\x00\x01\xe2\x80\x94\x02")'
+git -C "$CHILD_REPO" add docs/blob.bin
+git -C "$CHILD_REPO" commit -q -m "binary blob"
+BIN_HEAD="$(git -C "$CHILD_REPO" rev-parse HEAD)"
+out="$("$GATE" pre-council --repo-dir "$CHILD_REPO" --head "$BIN_HEAD" --owned-paths "docs/**")"
+assert_json_ok "$out" "14c: binary blob with NUL byte skips U+2014 scan"
+
+# 14d. pre-merge: ## Test plan heading passes, dynamic/ workflows ignored by --allow-zero-ci,
+#      blocked/behind rejected, mergeable:null exits 6
+FAKE_BIN_R2="$TMPROOT/fake-bin-r2"
+mkdir -p "$FAKE_BIN_R2"
+cat >"$FAKE_BIN_R2/gh" <<'SH'
+#!/usr/bin/env python3
+import json, os, sys
+mode = os.environ["R2_MODE"]
+ep = sys.argv[-1]
+sha = "1111111111111111111111111111111111111111"
+if ep.endswith("/pulls/51"):
+    mergeable = None if mode == "mergeable-null" else True
+    mstate = "blocked" if mode == "blocked" else ("behind" if mode == "behind" else "clean")
+    print(json.dumps({
+        "number": 51, "state": "open", "draft": False,
+        "mergeable": mergeable, "mergeable_state": mstate,
+        "body": "## Summary\nOk.\n\n## Test plan\n- `bash test/epic-gate.sh`: pass\n",
+        "head": {"sha": sha},
+    }))
+elif ep.endswith("/check-runs"):
+    if mode == "dynamic-wf":
+        print(json.dumps([{"total_count": 0, "check_runs": []}]))
+    else:
+        print(json.dumps([{"total_count": 1, "check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}]}]))
+elif ep.endswith("/status"):
+    print(json.dumps([{"state": "success", "statuses": []}]))
+elif ep.endswith("/actions/workflows"):
+    print(json.dumps([{"total_count": 1, "workflows": [{"id": 1, "name": "Dependabot", "path": "dynamic/dependabot/dependabot-updates", "state": "active"}]}]))
+else:
+    sys.stderr.write(f"HTTP 404 Not Found: {ep}\n")
+    sys.exit(1)
+SH
+chmod +x "$FAKE_BIN_R2/gh"
+"$GATE" lease acquire repo-release --scope example/app --owner r2-owner >/dev/null
+
+out="$(PATH="$FAKE_BIN_R2:$PATH" R2_MODE=test-plan "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA1" --owner r2-owner)"
+assert_json_ok "$out" "14d: ## Test plan heading satisfies evidence_section"
+
+out="$(PATH="$FAKE_BIN_R2:$PATH" R2_MODE=dynamic-wf "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA1" --owner r2-owner --allow-zero-ci)"
+assert_json_ok "$out" "14d: dynamic/ workflow ignored by --allow-zero-ci"
+
+rc=0
+PATH="$FAKE_BIN_R2:$PATH" R2_MODE=blocked "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA1" --owner r2-owner >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "14d: mergeable_state=blocked exits 1 (got $rc)"
+
+rc=0
+PATH="$FAKE_BIN_R2:$PATH" R2_MODE=behind "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA1" --owner r2-owner >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "14d: mergeable_state=behind exits 1 (got $rc)"
+
+rc=0
+PATH="$FAKE_BIN_R2:$PATH" R2_MODE=mergeable-null "$GATE" pre-merge --repo example/app --pr 51 --head "$SHA1" --owner r2-owner >/dev/null || rc=$?
+[ "$rc" -eq 6 ] || fail "14d: persistent mergeable=null exits 6 (got $rc)"
+"$GATE" lease release repo-release --scope example/app --owner r2-owner >/dev/null
+
+# 14e. Unicode superscript digit in stray .lock dir does not crash lease list; tmp init refuses unowned non-empty dir
+SUP_DIR="$XDG_STATE_HOME/agent-world/leases/$(python3 -c 'print("gpu-lmstudio__\u00b2.lock")')"
+mkdir -p "$SUP_DIR"
+out="$("$GATE" lease list)"
+assert_json_ok "$out" "14e: unicode superscript digit in .lock dir does not crash lease list"
+rmdir "$SUP_DIR"
+
+UNOWNED_TMP="$XDG_STATE_HOME/agent-world/tmp/e-unowned/1"
+mkdir -p "$UNOWNED_TMP"
+printf 'foreign\n' >"$UNOWNED_TMP/file.txt"
+rc=0
+"$GATE" tmp init --epic e-unowned --issue 1 >/dev/null || rc=$?
+[ "$rc" -eq 1 ] || fail "14e: tmp init refuses non-empty unowned dir (got $rc)"
+rm -f "$UNOWNED_TMP/file.txt" && rmdir "$UNOWNED_TMP" && rmdir "$XDG_STATE_HOME/agent-world/tmp/e-unowned"
+
+# 14f. import-github: mixed-style checklist, multi-link deps, wave reset, Fix/Closes URL, 410 child, corrupt registry guard
+FAKE_GH_R2="$TMPROOT/fake-gh-r2"
+mkdir -p "$FAKE_GH_R2"
+cat >"$FAKE_GH_R2/gh" <<'SH'
+#!/usr/bin/env python3
+import json, sys
+ep = sys.argv[-1]
+sha1 = "1111111111111111111111111111111111111111"
+sha2 = "2222222222222222222222222222222222222222"
+msha = "3333333333333333333333333333333333333333"
+if ep == "repos/example/mix/issues/5":
+    body = (
+        "## Wave 1\n"
+        "- [x] #42 Core schema\n"
+        "- [x] example/docs#7 Shared docs\n"
+        "## Wave 2\n"
+        "- [x] #43 Build API (depends on example/docs#7)\n"
+        "- [ ] #44 UI layer (depends on [#42](https://github.com/example/mix/issues/42), [#43](https://github.com/example/mix/issues/43))\n"
+        "## Follow-ups\n"
+        "- [ ] #45 Later polish\n"
+    )
+    print(json.dumps({
+        "number": 5, "title": "Mixed style epic", "state": "open", "body": body,
+        "html_url": "https://github.com/example/mix/issues/5",
+        "created_at": "2026-01-05T09:00:00Z", "updated_at": "2026-01-05T12:00:00Z", "closed_at": None,
+    }))
+elif ep == "repos/example/mix/issues/5/comments":
+    print("[]")
+elif ep == "repos/example/mix/issues/5/timeline":
+    print(json.dumps([[
+        {"event": "cross-referenced", "created_at": "2026-01-05T10:00:00Z", "source": {"issue": {
+            "number": 80, "title": "Fix #42", "body": "Fix #42", "html_url": "https://github.com/example/mix/pull/80",
+            "state": "closed", "created_at": "2026-01-05T10:00:00Z", "repository": {"full_name": "example/mix"},
+            "pull_request": {"merged_at": "2026-01-05T10:20:00Z"}}}},
+        {"event": "cross-referenced", "created_at": "2026-01-05T10:30:00Z", "source": {"issue": {
+            "number": 81, "title": "API", "body": "Closes: https://github.com/example/mix/issues/43", "html_url": "https://github.com/example/mix/pull/81",
+            "state": "closed", "created_at": "2026-01-05T10:30:00Z", "repository": {"full_name": "example/mix"},
+            "pull_request": {"merged_at": "2026-01-05T10:40:00Z"}}}},
+    ]]))
+elif ep == "repos/example/mix/issues/45":
+    sys.stderr.write("gh: This issue was deleted (HTTP 410)\n")
+    sys.exit(1)
+elif ep == "repos/example/mix/pulls/80":
+    print(json.dumps({"number": 80, "title": "Fix #42", "body": "Fix #42", "html_url": "https://github.com/example/mix/pull/80", "state": "closed", "merged": True, "merged_at": "2026-01-05T10:20:00Z", "head": {"sha": sha1}, "merge_commit_sha": msha}))
+elif ep == "repos/example/mix/pulls/81":
+    print(json.dumps({"number": 81, "title": "API", "body": "Closes: https://github.com/example/mix/issues/43", "html_url": "https://github.com/example/mix/pull/81", "state": "closed", "merged": True, "merged_at": "2026-01-05T10:40:00Z", "head": {"sha": sha2}, "merge_commit_sha": msha}))
+elif ep.endswith("/check-runs") and sha1 in ep:
+    sys.stderr.write("gh: No commit found for SHA (HTTP 422)\n")
+    sys.exit(1)
+elif ep.endswith("/check-runs"):
+    print(json.dumps([{"total_count": 1, "check_runs": [{"name": "test", "status": "completed", "conclusion": "success"}]}]))
+elif ep.endswith("/status"):
+    print(json.dumps([{"state": "success", "statuses": []}]))
+else:
+    sys.stderr.write(f"HTTP 404 Not Found: {ep}\n")
+    sys.exit(1)
+SH
+chmod +x "$FAKE_GH_R2/gh"
+
+out="$(PATH="$FAKE_GH_R2:$PATH" "$GATE" import-github --repo example/mix --issue 5)"
+assert_json_ok "$out" "14f: mixed-style checklist + multi-link deps + Fix/URL + 410 + 422 fallback"
+python3 - "$XDG_STATE_HOME/agent-world/imported/example-mix-5/state.json" "$XDG_STATE_HOME/agent-world/imported/example-mix-5/summary/executive-summary.json" <<'PY' || fail "14f: mixed-style nodes/edges/wave-reset/PRs"
+import json, sys
+st = json.load(open(sys.argv[1]))
+sm = json.load(open(sys.argv[2]))
+assert set(st["nodes"].keys()) == {"issue:42", "issue:43", "issue:44", "issue:45", "issue:example-docs-7"}, st["nodes"].keys()
+assert st["nodes"]["issue:43"]["label"] == "Build API", st["nodes"]["issue:43"]
+assert "wave" not in st["nodes"]["issue:45"], st["nodes"]["issue:45"]
+assert "issue:example-docs-7->issue:43" in st["edges"], st["edges"]
+assert "issue:42->issue:44" in st["edges"] and "issue:43->issue:44" in st["edges"], st["edges"]
+assert st["nodes"]["issue:42"]["status"] == "merged" and st["nodes"]["issue:42"]["pr"]["number"] == 80
+assert st["nodes"]["issue:43"]["status"] == "merged" and st["nodes"]["issue:43"]["pr"]["number"] == 81
+by_pr = {p["number"]: p for p in sm["merged_prs"]}
+assert by_pr[80]["issue"] == "42" and by_pr[80]["ci"] == "none", by_pr[80]
+assert by_pr[81]["issue"] == "43" and by_pr[81]["ci"] == "passed", by_pr[81]
+PY
+
+# Corrupt registry file refuses import with exit 2
+printf '{corrupt' >"$XDG_STATE_HOME/agent-world/registry/example-corrupt-1.json"
+rc=0
+PATH="$FAKE_GH_R2:$PATH" "$GATE" import-github --repo example/corrupt --issue 1 >/dev/null || rc=$?
+[ "$rc" -eq 2 ] || fail "14f: corrupt registry file refuses import with exit 2 (got $rc)"
+rm -f "$XDG_STATE_HOME/agent-world/registry/example-corrupt-1.json"
+pass "14: Council R2 regression checks (mixed checklists, --no-renames, Test plan, 1e999, mergeable, 410/422)"
+
 printf 'all epic-gate tests passed (%d passed, 0 failed)\n' "$passed"
