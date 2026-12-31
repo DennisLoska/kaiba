@@ -108,6 +108,10 @@ export const PanelGroup = (
   </section>
 );
 
+export const Quiet = (props: ParentProps) => (
+  <p class="text-sm text-muted-foreground">{props.children}</p>
+);
+
 export const SearchField = (props: {
   label: string;
   placeholder: string;

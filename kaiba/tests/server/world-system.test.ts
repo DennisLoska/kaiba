@@ -92,8 +92,6 @@ describe("world telemetry snapshot", () => {
       capacities: {
         emulators: 4,
         "heavy-tmp-db": 3,
-        "gpu-lmstudio": 1,
-        "gpu-nvidia": 1,
         "repo-release": 1,
         "repo-migration": 1,
       },
@@ -102,11 +100,8 @@ describe("world telemetry snapshot", () => {
       isPidAlive: (pid) => pid === 4242,
       checkPostgres: async () => "unknown",
       readTmpUsage: async () => null,
-      readObserved: async () => [
-        { class: "emulators", device: null, names: ["pixel_9"] },
-        { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
-        { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
-      ],
+      readObserved: async () => [{ class: "emulators", names: ["example-avd"] }],
+      readGpus: async () => [],
     });
 
     // Must validate cleanly against frozen WorldSnapshot schema!
@@ -126,26 +121,19 @@ describe("world telemetry snapshot", () => {
     expect(deadLease?.stale).toBe(true);
 
     // Capacity checks:
-    // - emulators: slot-1 (live) + slot-2 (live) = 2 used (slot-3 dead is stale, excluded); total 4
+    // - emulators: slot-0 (stale agent-world STILL counts!) + slot-1 (live) + slot-2 (live) = 3 used (slot-3 dead is stale, excluded); total 4
     // - heavy-tmp-db: slot-0 (valid) + slot-1 (orphan) = 2 used; total 3
-    // - gpu-lmstudio: slot-0 (stale agent-world STILL counts!) = 1 used; total 1
-    // - gpu-nvidia: 0 used; total 1
     // - repo-migration:example/my__app: slot-0 (orphan) = 1 used; total 1
     // - repo-release:example/app: slot-0 = 1 used; total 1
     expect(snapshot.capacity).toEqual([
-      { class: "emulators", used: 2, total: 4 },
+      { class: "emulators", used: 3, total: 4 },
       { class: "heavy-tmp-db", used: 2, total: 3 },
-      { class: "gpu-lmstudio", used: 1, total: 1 },
-      { class: "gpu-nvidia", used: 0, total: 1 },
       { class: "repo-migration:example/my__app", used: 1, total: 1 },
       { class: "repo-release:example/app", used: 1, total: 1 },
     ]);
 
-    expect(snapshot.observed).toEqual([
-      { class: "emulators", device: null, names: ["pixel_9"] },
-      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
-      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
-    ]);
+    expect(snapshot.observed).toEqual([{ class: "emulators", names: ["example-avd"] }]);
+    expect(snapshot.gpus).toEqual([]);
 
     // Quota dedup (latest retry_after wins) & exhausted/recovered classification.
     expect(snapshot.quota).toEqual([
@@ -296,7 +284,7 @@ describe("deploy-local.sh dry-run render", () => {
   });
 });
 
-describe("loadConfig quota ledger and gpu-nvidia capacity env handling", () => {
+describe("loadConfig quota ledger and GPU env handling", () => {
   test("treats unset KAIBA_QUOTA_LEDGERS as null (auto-discover) and empty string as [] (disabled)", () => {
     expect(loadConfig({}).quotaLedgerPaths).toBeNull();
     expect(loadConfig({ KAIBA_QUOTA_LEDGERS: "" }).quotaLedgerPaths).toEqual([]);
@@ -312,9 +300,17 @@ describe("loadConfig quota ledger and gpu-nvidia capacity env handling", () => {
     expect(loadConfig({ AGENT_WORLD_CAP_EMULATORS: "4" }).capacities.emulators).toBe(4);
   });
 
-  test("defaults gpu-nvidia capacity to 1 and honors AGENT_WORLD_CAP_GPU_NVIDIA", () => {
-    expect(loadConfig({}).capacities["gpu-nvidia"]).toBe(1);
-    expect(loadConfig({ AGENT_WORLD_CAP_GPU_NVIDIA: "2" }).capacities["gpu-nvidia"]).toBe(2);
+  test("defaults gpuDir under agent-world/gpu and honors KAIBA_GPU_DIR", () => {
+    expect(loadConfig({ XDG_STATE_HOME: "/tmp/state" }).gpuDir).toBe("/tmp/state/agent-world/gpu");
+    expect(loadConfig({ KAIBA_GPU_DIR: "/tmp/custom-gpu" }).gpuDir).toBe("/tmp/custom-gpu");
+  });
+
+  test("defaults nvidiaSmi to nvidia-smi on real /proc, null with custom KAIBA_PROC_DIR, and honors KAIBA_NVIDIA_SMI", () => {
+    expect(loadConfig({}).nvidiaSmi).toBe("nvidia-smi");
+    expect(loadConfig({ KAIBA_PROC_DIR: "/tmp/custom-proc" }).nvidiaSmi).toBeNull();
+    expect(
+      loadConfig({ KAIBA_PROC_DIR: "/tmp/custom-proc", KAIBA_NVIDIA_SMI: "/bin/false" }).nvidiaSmi,
+    ).toBe("/bin/false");
   });
 
   test("defaults procDir to /proc and honors KAIBA_PROC_DIR", () => {
@@ -323,46 +319,45 @@ describe("loadConfig quota ledger and gpu-nvidia capacity env handling", () => {
   });
 });
 
-describe("readWorldSnapshot procDir and drmDir isolation", () => {
-  test("passes procDir and drmDir to observed probes instead of reading host /proc, /sys/class/drm, or nvidia-smi", async () => {
+describe("readWorldSnapshot procDir, drmDir, and gpuDir isolation", () => {
+  test("passes procDir, drmDir, gpuDir, and nvidiaSmi: null instead of reading host /proc, /sys/class/drm, or nvidia-smi", async () => {
     const root = await makeTempDir();
     const procDir = join(root, "proc");
     const drmDir = join(root, "drm");
+    const gpuDir = join(root, "gpu");
     await mkdir(join(procDir, "701"), { recursive: true });
     await mkdir(drmDir, { recursive: true });
+    await mkdir(gpuDir, { recursive: true });
     await writeFile(
       join(procDir, "701", "cmdline"),
       ["/opt/Android/Sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64", "-avd", "fixture_avd"].join(
         "\0",
       ) + "\0",
     );
-    await writeFile(
-      join(procDir, "cpuinfo"),
-      "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n",
-    );
-    await writeFile(join(procDir, "nvidia-gpu-name.txt"), "NVIDIA GeForce RTX 5090\n");
 
     const snapshot = await readWorldSnapshot({
       leasesDir: join(root, "leases"),
+      gpuDir,
       emuPoolDir: null,
       quotaLedgerPaths: [],
       procDir,
       drmDir,
+      nvidiaSmi: null,
       now: () => Date.parse("2026-01-05T11:15:00.000Z"),
       checkPostgres: async () => "unknown",
       readTmpUsage: async () => null,
     });
 
-    expect(snapshot.observed).toEqual([
-      { class: "emulators", device: null, names: ["fixture_avd"] },
-      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: [] },
-      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: [] },
-    ]);
+    expect(snapshot.observed).toEqual([{ class: "emulators", names: ["fixture_avd"] }]);
+    expect(snapshot.gpus).toEqual([]);
   });
 });
 
-describe("worldStateKey reflects observed changes", () => {
-  test("changes when observed names change", async () => {
+describe("worldStateKey reflects observed and GPU changes", () => {
+  const mib = 1024 * 1024;
+  const gib = 1024 * mib;
+
+  test("changes when observed emulator names change", async () => {
     const root = await makeTempDir();
     const base = {
       leasesDir: join(root, "leases"),
@@ -371,23 +366,88 @@ describe("worldStateKey reflects observed changes", () => {
       now: () => Date.parse("2026-01-05T11:15:00.000Z"),
       checkPostgres: async () => "unknown" as const,
       readTmpUsage: async () => null,
+      readGpus: async () => [],
     };
     const a = await readWorldSnapshot({
       ...base,
-      readObserved: async () => [
-        { class: "emulators", device: null, names: [] },
-        { class: "gpu-lmstudio", device: null, names: [] },
-        { class: "gpu-nvidia", device: null, names: [] },
-      ],
+      readObserved: async () => [{ class: "emulators", names: [] }],
     });
     const b = await readWorldSnapshot({
       ...base,
-      readObserved: async () => [
-        { class: "emulators", device: null, names: [] },
-        { class: "gpu-lmstudio", device: null, names: [] },
-        { class: "gpu-nvidia", device: null, names: ["comfy-ui"] },
-      ],
+      readObserved: async () => [{ class: "emulators", names: ["example-avd"] }],
     });
     expect(worldStateKey(a)).not.toBe(worldStateKey(b));
+  });
+
+  test("rounds GPU bytes to 256 MiB steps and reflects owner and change-state updates", async () => {
+    const root = await makeTempDir();
+    const base = {
+      leasesDir: join(root, "leases"),
+      emuPoolDir: null,
+      quotaLedgerPaths: [],
+      now: () => Date.parse("2026-01-05T11:15:00.000Z"),
+      checkPostgres: async () => "unknown" as const,
+      readTmpUsage: async () => null,
+      readObserved: async () => [{ class: "emulators" as const, names: [] }],
+    };
+    const makeGpu = (
+      usedBytes: number,
+      owner = "child:43",
+      state: "pending" | "held" = "pending",
+    ) => [
+      {
+        id: "0000:01:00.0",
+        name: "Example Dedicated GPU",
+        total_bytes: 32 * gib,
+        used_bytes: usedBytes,
+        reserved_bytes: 0,
+        measured: true,
+        workloads: [
+          {
+            name: "example-render",
+            bytes: 16 * gib,
+            reserved_bytes: 0,
+            uses: [{ owner, epic_id: null, changed: null }],
+            change: {
+              owner: "coordinator",
+              epic_id: null,
+              state,
+              reason: "reconfigure" as const,
+              note: "more context",
+            },
+          },
+        ],
+      },
+    ];
+
+    const a = await readWorldSnapshot({ ...base, readGpus: async () => makeGpu(16 * gib) });
+    const smallMove = await readWorldSnapshot({
+      ...base,
+      readGpus: async () => makeGpu(16 * gib + 10 * mib),
+    });
+    const bigMove = await readWorldSnapshot({
+      ...base,
+      readGpus: async () => makeGpu(16 * gib + 512 * mib),
+    });
+    const newOwner = await readWorldSnapshot({
+      ...base,
+      readGpus: async () => makeGpu(16 * gib, "child:99"),
+    });
+    const newState = await readWorldSnapshot({
+      ...base,
+      readGpus: async () => makeGpu(16 * gib, "child:43", "held"),
+    });
+
+    expect(worldStateKey(a)).toBe(worldStateKey(smallMove));
+    // Rounded half up: a step ends in the middle between two multiples of 256 MiB.
+    const [below, middle] = [16 * gib + 128 * mib - 1, 16 * gib + 128 * mib].map((usedBytes) =>
+      worldStateKey({ ...a, gpus: makeGpu(usedBytes) }),
+    );
+    expect(below).toBe(worldStateKey(a));
+    expect(middle).not.toBe(worldStateKey(a));
+    expect(smallMove.gpus?.[0]?.used_bytes).toBe(16 * gib + 10 * mib);
+    expect(worldStateKey(a)).not.toBe(worldStateKey(bigMove));
+    expect(worldStateKey(a)).not.toBe(worldStateKey(newOwner));
+    expect(worldStateKey(a)).not.toBe(worldStateKey(newState));
   });
 });

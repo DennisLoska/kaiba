@@ -28,21 +28,32 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
 
   const leases = world(page).locator("[data-lease]");
   await expect(leases).toHaveCount(4);
-  await expect(page.locator('[data-lease="gpu-lmstudio"]')).toContainText("Example AMD GPU");
-  await expect(page.locator('[data-lease="gpu-lmstudio"]')).toContainText("Stale");
-  await expect(page.locator('[data-lease="emulators"]')).toContainText("emu-pool");
-  await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 3 leased, 2 free");
+  await expect(page.locator('[data-lease="emulators"]').first()).toContainText("Stale");
+  await expect(page.locator('[data-lease="emulators"]').nth(1)).toContainText("emu-pool");
+  await expect(page.locator('[data-capacity="emulators"]')).toContainText("2 / 3 leased, 1 free");
   await expect(page.locator('[data-observed="emulators"]')).toContainText("Running: example-avd");
-  await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("Example AMD GPU");
-  await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("none free");
-  await expect(page.locator('[data-observed="gpu-lmstudio"]')).toContainText("Nothing running");
-  await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("Example NVIDIA GPU");
-  await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("0 / 1 leased, 1 free");
-  await expect(page.locator('[data-observed="gpu-nvidia"]')).toContainText(
-    "Running without a lease: example-render",
-  );
-  await expect(page.locator('[data-observed="gpu-nvidia"]')).toHaveAttribute("data-unleased", "");
   await expect(page.locator('[data-capacity="repo-migration"]')).toContainText("No repo holds it");
+
+  // GPU memory group shows the golden cards, workloads, claims, and changes.
+  await expect(world(page).getByText("GPU memory")).toBeVisible();
+  const dedicated = page.locator('[data-gpu="0000:01:00.0"]');
+  await expect(dedicated).toContainText("Example Dedicated GPU");
+  await expect(dedicated).toContainText("22.0 GiB of 32 GiB");
+  await expect(dedicated).toContainText("8.0 GiB reserved");
+  await expect(dedicated.getByRole("progressbar", { name: "Used memory of Example Dedicated GPU" })).toBeVisible();
+  await expect(dedicated.locator('[data-workload="example-render"]')).toContainText("child:43 (example-app-42)");
+  await expect(dedicated.locator('[data-workload="example-voice"] [data-changed="shrunk"]')).toContainText("Changed: shrunk");
+  await expect(dedicated.locator('[data-workload="example-train"]')).toContainText("8.0 GiB reserved");
+
+  const integrated = page.locator('[data-gpu="0000:02:00.0"]');
+  await expect(integrated).toContainText("Example Integrated GPU");
+  await expect(integrated.locator('[data-workload="Example-Chat-35B"] [data-change="pending"]')).toContainText(
+    "Change requested by coordinator (example-app-42): other settings",
+  );
+  await expect(integrated.locator('[data-workload="example-browser"]')).toContainText("No claim");
+  await expect(integrated.locator('[data-workload="example-music"] [data-changed="gone"]')).toContainText("Changed: gone");
+
+  await expect(page.locator('[data-gpu="0000:03:00.0"]')).toContainText("GPU 0000:03:00.0");
   await expect(world(page).getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
   await expect(world(page).getByTestId("postgres")).toContainText("Accepting");
   await expect(page.locator('[data-quota="example-large"]')).toContainText(/Exhausted.*Back in 4h/s);
@@ -195,23 +206,19 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
     ...body,
     leases: [],
     capacity: [],
+    gpus: null,
     tmp: null,
     postgres: "unknown",
     quota: [],
-    observed: [
-      { class: "emulators", device: null, names: null },
-      { class: "gpu-lmstudio", device: null, names: null },
-      { class: "gpu-nvidia", device: null, names: null },
-    ],
+    observed: [{ class: "emulators", names: null }],
   }));
   await page.goto("/");
   await expect(world(page).getByTestId("tmp")).toContainText("Unavailable");
   await expect(world(page).getByTestId("postgres")).toContainText("Unknown");
+  await expect(world(page).getByText("GPU memory")).toBeVisible();
+  await expect(world(page).getByText("Unavailable").nth(1)).toBeVisible();
   await expect(page.locator('[data-capacity="emulators"]')).toContainText("Unknown");
-  await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
-  await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
   await expect(page.locator('[data-observed="emulators"]')).toContainText("Use unknown");
-  await expect(page.locator('[data-observed="gpu-nvidia"]')).toContainText("Use unknown");
   await expect(world(page)).toContainText("Nobody holds a lease.");
   await expect(world(page)).toContainText("No pool has run out.");
   await expect(world(page)).not.toContainText(/\b0\b/);
@@ -219,7 +226,46 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
   await shot(page, testInfo, "dashboard-unknown");
 });
 
-test("long observed names wrap inside the world panel without horizontal overflow", async ({
+test("empty GPU list and unknown GPU memory values never show 0", async ({ page }) => {
+  await muteStream(page);
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    gpus: [],
+  }));
+  await page.goto("/");
+  await expect(world(page).getByText("No GPU found.")).toBeVisible();
+
+  await page.unroute("**/api/world");
+  await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
+    ...body,
+    gpus: [
+      {
+        id: "0000:01:00.0",
+        name: "Example Unknown GPU",
+        total_bytes: null,
+        used_bytes: null,
+        reserved_bytes: 0,
+        measured: false,
+        workloads: [
+          {
+            name: "example-mystery",
+            bytes: null,
+            reserved_bytes: 0,
+            uses: [{ owner: "child:1", epic_id: null, changed: null }],
+            change: null,
+          },
+        ],
+      },
+    ],
+  }));
+  await page.reload();
+  const gpuCard = page.locator('[data-gpu="0000:01:00.0"]');
+  await expect(gpuCard).toContainText("Unknown");
+  await expect(gpuCard.locator('[data-workload="example-mystery"]')).toContainText("Unknown");
+  await expect(gpuCard).not.toContainText(/\b0\b/);
+});
+
+test("long observed and GPU names wrap inside the world panel without horizontal overflow", async ({
   page,
 }) => {
   await muteStream(page);
@@ -231,53 +277,69 @@ test("long observed names wrap inside the world panel without horizontal overflo
     observed: [
       {
         class: "emulators",
-        device: null,
         names: ["example_emulator_2", "example_emulator_3", "example_emulator_1"],
       },
+    ],
+    gpus: [
       {
-        class: "gpu-lmstudio",
-        device: "AMD Radeon 8060S",
-        names: ["qwen4-35b-a3b-instruct-extremely-long-quantized-model-name-q8_0"],
-      },
-      {
-        class: "gpu-nvidia",
-        device: "NVIDIA GeForce RTX 5090",
-        names: ["comfy-ui-render-worker", "voicebox-inference-server"],
+        id: "0000:01:00.0",
+        name: "Example Very Long Graphics Card Name That Wraps Cleanly On Narrow Phones",
+        total_bytes: 32 * 1024 ** 3,
+        used_bytes: 16 * 1024 ** 3,
+        reserved_bytes: 0,
+        measured: true,
+        workloads: [
+          {
+            name: "example-extremely-long-quantized-model-name-that-has-no-spaces",
+            bytes: 16 * 1024 ** 3,
+            reserved_bytes: 0,
+            uses: [
+              {
+                owner: "child-with-a-very-long-owner-identifier-example-1234567890",
+                epic_id: "example-epic-with-a-long-id",
+                changed: null,
+              },
+            ],
+            change: {
+              owner: "coordinator-with-a-long-owner-name",
+              epic_id: "example-epic-with-a-long-id",
+              state: "held",
+              reason: "wedged",
+              note: "A very long note explaining why this workload is being restarted on the host right now.",
+            },
+          },
+        ],
       },
     ],
   }));
   await page.goto("/");
 
   const emuObserved = page.locator('[data-observed="emulators"]');
-  const lmObserved = page.locator('[data-observed="gpu-lmstudio"]');
   await expect(emuObserved).toContainText(
     "Running without a lease: example_emulator_2, example_emulator_3, example_emulator_1",
   );
   await expect(emuObserved).toHaveAttribute("data-unleased", "");
-  await expect(lmObserved).toContainText(
-    "Running: qwen4-35b-a3b-instruct-extremely-long-quantized-model-name-q8_0",
+  await expect(page.locator('[data-gpu="0000:01:00.0"] [data-change="held"]')).toContainText(
+    "Being changed by coordinator-with-a-long-owner-name",
   );
   await expectNoOverflow(page);
 
-  const [panelBox, emuBox, lmBox] = await Promise.all([
+  const [panelBox, emuBox, gpuBox] = await Promise.all([
     world(page).boundingBox(),
     emuObserved.boundingBox(),
-    lmObserved.boundingBox(),
+    page.locator('[data-gpu="0000:01:00.0"]').boundingBox(),
   ]);
-  if (!panelBox || !emuBox || !lmBox) throw new Error("Observed row missing");
+  if (!panelBox || !emuBox || !gpuBox) throw new Error("Observed or GPU row missing");
   expect(emuBox.x + emuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
-  expect(lmBox.x + lmBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+  expect(gpuBox.x + gpuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
 
-  for (const locator of [emuObserved, lmObserved]) {
-    const clipped = await locator.evaluate((el) => {
-      const span = el.querySelector("span");
-      return (
-        el.scrollWidth > el.clientWidth ||
-        (span !== null && span.scrollWidth > span.clientWidth)
-      );
-    });
-    expect(clipped).toBe(false);
-  }
+  const clipped = await emuObserved.evaluate((el) => {
+    const span = el.querySelector("span");
+    return (
+      el.scrollWidth > el.clientWidth || (span !== null && span.scrollWidth > span.clientWidth)
+    );
+  });
+  expect(clipped).toBe(false);
 
   // Bottom-nav on mobile (and top-nav on desktop) must stay clickable without <main> intercepting.
   await page.getByRole("navigation").getByRole("link", { name: "Resources", exact: true }).click();

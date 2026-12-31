@@ -43,6 +43,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     (() =>
       readWorldSnapshot({
         leasesDir: config.leasesDir,
+        gpuDir: config.gpuDir,
         emuPoolDir: config.emuPoolDir,
         capacities: config.capacities,
         quotaLedgerPaths: config.quotaLedgerPaths,
@@ -50,6 +51,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
         env: config.env,
         procDir: config.procDir,
         drmDir: config.drmDir,
+        nvidiaSmi: config.nvidiaSmi,
       }));
 
   const ingestor = createLiveIngestor({

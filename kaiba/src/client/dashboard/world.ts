@@ -9,23 +9,14 @@ import {
 } from "../../shared/contracts.ts";
 import type { ReceivedWorld } from "../lib/live.tsx";
 
-export const CLASS_LABELS: Record<LeaseClass, string> = {
+const CLASS_LABELS: Record<LeaseClass, string> = {
   emulators: "Android emulators",
   "heavy-tmp-db": "Heavy temp databases",
-  "gpu-lmstudio": "AMD GPU",
-  "gpu-nvidia": "NVIDIA GPU",
   "repo-release": "Release lock",
   "repo-migration": "Migration lock",
 };
 
-/** Display label for a lease class, preferring the observed hardware device name when known. */
-export function classLabel(
-  leaseClass: LeaseClass,
-  observed?: readonly WorldObserved[],
-): string {
-  const device = observed?.find((entry) => entry.class === leaseClass)?.device?.trim();
-  return device || CLASS_LABELS[leaseClass];
-}
+export const classLabel = (leaseClass: LeaseClass): string => CLASS_LABELS[leaseClass];
 
 /** One lease for as long as it is held. Renewing it changes only its times. */
 export const leaseKey = (lease: WorldLease) =>
@@ -62,12 +53,9 @@ export type Gauge = { key: string; label: string; scope: string | null } & (
 );
 
 /** One gauge per lease class, and one for every repo that holds a lease of a class with a scope. */
-export function capacityGauges(
-  capacity: WorldSnapshot["capacity"],
-  observed?: readonly WorldObserved[],
-): Gauge[] {
+export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
   return LEASE_CLASSES.flatMap((leaseClass): Gauge[] => {
-    const label = classLabel(leaseClass, observed);
+    const label = classLabel(leaseClass);
     const rows = capacity.filter(
       ({ class: key }) => key === leaseClass || key.startsWith(`${leaseClass}:`),
     );

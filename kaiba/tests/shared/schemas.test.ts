@@ -208,8 +208,8 @@ test("a lease with the wrong scope or owner is rejected", async () => {
   const file = await readJson(`${FIXTURES}/agent-world/leases/heavy-tmp-db__0.lock/lease.json`);
   for (const [change, field] of [
     [{ class: "repo-release", scope: null }, "scope"],
-    [{ class: "gpu-lmstudio", scope: "example/app" }, "scope"],
-    [{ class: "gpu-nvidia", scope: "example/app" }, "scope"],
+    [{ class: "gpu-lmstudio" }, "class"],
+    [{ class: "gpu-nvidia" }, "class"],
     [{ class: "printer" }, "class"],
     [{ owner: "" }, "owner"],
     [{ owner: "x".repeat(101) }, "owner"],
@@ -220,21 +220,15 @@ test("a lease with the wrong scope or owner is rejected", async () => {
   }
 });
 
-test("LEASE_CLASSES places unscoped gpu-nvidia right after gpu-lmstudio", () => {
-  const idx = LEASE_CLASSES.indexOf("gpu-lmstudio");
-  expect(idx).toBeGreaterThanOrEqual(0);
-  expect(LEASE_CLASSES[idx + 1]).toBe("gpu-nvidia");
+test("LEASE_CLASSES has no GPU lease classes", () => {
+  expect(LEASE_CLASSES).toEqual(["emulators", "heavy-tmp-db", "repo-release", "repo-migration"]);
 });
 
-test("worldSnapshotSchema requires valid observed entries", async () => {
+test("worldSnapshotSchema requires valid observed entries for emulators only without device", async () => {
   const base = (await readJson(`${FIXTURES}/world.json`)) as Record<string, unknown>;
   const valid = {
     ...base,
-    observed: [
-      { class: "emulators", device: null, names: [] },
-      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
-      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
-    ],
+    observed: [{ class: "emulators", names: ["example-avd"] }],
   };
   expect(parse(worldSnapshotSchema, valid)).toHaveProperty("observed");
 
@@ -242,41 +236,123 @@ test("worldSnapshotSchema requires valid observed entries", async () => {
   expect(() =>
     parse(worldSnapshotSchema, {
       ...base,
-      observed: [{ class: "heavy-tmp-db", device: null, names: [] }],
+      observed: [{ class: "heavy-tmp-db", names: [] }],
     }),
   ).toThrow("observed[0].class: ");
   expect(() =>
     parse(worldSnapshotSchema, {
       ...base,
-      observed: [{ class: "gpu-nvidia", names: [] }],
-    }),
-  ).toThrow("observed[0].device: ");
-  expect(() =>
-    parse(worldSnapshotSchema, {
-      ...base,
-      observed: [{ class: "gpu-nvidia", device: "", names: [] }],
-    }),
-  ).toThrow("observed[0].device: ");
-  expect(() =>
-    parse(worldSnapshotSchema, {
-      ...base,
-      observed: [{ class: "gpu-nvidia", device: "x".repeat(101), names: [] }],
-    }),
-  ).toThrow("observed[0].device: ");
-  expect(() =>
-    parse(worldSnapshotSchema, {
-      ...base,
-      observed: [{ class: "gpu-nvidia", device: null, names: ["x".repeat(101)] }],
+      observed: [{ class: "emulators", names: ["x".repeat(101)] }],
     }),
   ).toThrow("observed[0].names[0]: ");
   expect(() =>
     parse(worldSnapshotSchema, {
       ...base,
-      observed: [
-        { class: "gpu-nvidia", device: null, names: Array.from({ length: 21 }, (_, i) => `p${i}`) },
-      ],
+      observed: [{ class: "emulators", names: Array.from({ length: 21 }, (_, i) => `p${i}`) }],
     }),
   ).toThrow("observed[0].names: ");
+});
+
+test("worldSnapshotSchema validates gpus, nullability, enums, and non-negative bytes", async () => {
+  const base = (await readJson(`${FIXTURES}/world.json`)) as Record<string, unknown>;
+  expect(parse(worldSnapshotSchema, { ...base, gpus: null })).toHaveProperty("gpus", null);
+  expect(parse(worldSnapshotSchema, { ...base, gpus: [] })).toHaveProperty("gpus", []);
+  expect(() => parse(worldSnapshotSchema, { ...base, gpus: undefined })).toThrow("gpus: ");
+
+  const sampleGpu = {
+    id: "0000:01:00.0",
+    name: "Example Dedicated GPU",
+    total_bytes: 1024,
+    used_bytes: 512,
+    reserved_bytes: 0,
+    measured: true,
+    workloads: [
+      {
+        name: "example-render",
+        bytes: 512,
+        reserved_bytes: 0,
+        uses: [{ owner: "child:43", epic_id: "example-app-42", changed: "shrunk" }],
+        change: {
+          owner: "coordinator",
+          epic_id: "example-app-42",
+          state: "pending",
+          reason: "reconfigure",
+          note: "note",
+        },
+      },
+    ],
+  };
+  parse(worldSnapshotSchema, { ...base, gpus: [sampleGpu] });
+
+  expect(() =>
+    parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, total_bytes: -1 }] }),
+  ).toThrow("gpus[0].total_bytes: ");
+  expect(() =>
+    parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, used_bytes: -1 }] }),
+  ).toThrow("gpus[0].used_bytes: ");
+  expect(() =>
+    parse(worldSnapshotSchema, { ...base, gpus: [{ ...sampleGpu, reserved_bytes: -1 }] }),
+  ).toThrow("gpus[0].reserved_bytes: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      gpus: [{ ...sampleGpu, workloads: [{ ...sampleGpu.workloads[0], bytes: -1 }] }],
+    }),
+  ).toThrow("gpus[0].workloads[0].bytes: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      gpus: [{ ...sampleGpu, workloads: [{ ...sampleGpu.workloads[0], reserved_bytes: -1 }] }],
+    }),
+  ).toThrow("gpus[0].workloads[0].reserved_bytes: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      gpus: [
+        {
+          ...sampleGpu,
+          workloads: [
+            {
+              ...sampleGpu.workloads[0],
+              uses: [{ owner: "child:43", epic_id: null, changed: "vanished" }],
+            },
+          ],
+        },
+      ],
+    }),
+  ).toThrow("gpus[0].workloads[0].uses[0].changed: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      gpus: [
+        {
+          ...sampleGpu,
+          workloads: [
+            {
+              ...sampleGpu.workloads[0],
+              change: { ...sampleGpu.workloads[0]!.change, state: "waiting" },
+            },
+          ],
+        },
+      ],
+    }),
+  ).toThrow("gpus[0].workloads[0].change.state: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      gpus: [
+        {
+          ...sampleGpu,
+          workloads: [
+            {
+              ...sampleGpu.workloads[0],
+              change: { ...sampleGpu.workloads[0]!.change, reason: "because" },
+            },
+          ],
+        },
+      ],
+    }),
+  ).toThrow("gpus[0].workloads[0].change.reason: ");
 });
 
 test("a patch may delete a node", () => {
