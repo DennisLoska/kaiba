@@ -11,6 +11,7 @@ import {
   type SystemSampler,
 } from "@pelen/kit/system/server";
 import { STREAM_HEARTBEAT_MS } from "../src/shared/contracts.ts";
+import { parseBoundedInt } from "./fs-util.ts";
 
 export const AMD_PCI_VENDOR = "0x1002";
 
@@ -43,9 +44,7 @@ export async function probeAmdSysfsGpus(deps: AmdSysfsDeps = {}): Promise<GpuTel
 
   const readCount = async (path: string): Promise<number | null> => {
     const text = await readText(path);
-    if (text === null || !/^\d+$/.test(text)) return null;
-    const value = Number(text);
-    return Number.isSafeInteger(value) ? value : null;
+    return text === null ? null : parseBoundedInt(text, 0, Number.MAX_SAFE_INTEGER, Infinity);
   };
 
   const listSafe = async (path: string): Promise<string[]> => {
@@ -56,13 +55,9 @@ export async function probeAmdSysfsGpus(deps: AmdSysfsDeps = {}): Promise<GpuTel
     }
   };
 
-  const entries = await listSafe(drmDir);
-  const cards = entries
-    .map((name) => {
-      const match = /^card(\d+)$/.exec(name);
-      return match ? { name, index: Number(match[1]) } : null;
-    })
-    .filter((item): item is { name: string; index: number } => item !== null)
+  const cards = (await listSafe(drmDir))
+    .filter((name) => /^card\d+$/.test(name))
+    .map((name) => ({ name, index: Number(name.slice("card".length)) }))
     .sort((a, b) => a.index - b.index);
 
   const gpus: GpuTelemetry[] = [];
@@ -86,7 +81,7 @@ export async function probeAmdSysfsGpus(deps: AmdSysfsDeps = {}): Promise<GpuTel
 
     gpus.push({
       index: card.index,
-      name: productName && productName.length > 0 ? productName : "AMD Radeon GPU (GTT)",
+      name: productName || "AMD Radeon GPU (GTT)",
       vendor: "amd",
       utilizationPercent: Math.min(100, Math.max(0, busyPercent)),
       vramUsedBytes: gttUsed,
@@ -131,11 +126,8 @@ export function createKaibaSystemProbe(options: KaibaSystemProbeOptions = {}): S
 
       if (amdGpus.length === 0) return snapshot;
 
-      const nonAmdGpus = snapshot.gpus.filter((gpu) => gpu.vendor !== "amd");
-      return {
-        ...snapshot,
-        gpus: [...nonAmdGpus, ...amdGpus],
-      };
+      const otherGpus = snapshot.gpus.filter((gpu) => gpu.vendor !== "amd");
+      return { ...snapshot, gpus: [...otherGpus, ...amdGpus] };
     },
   };
 }
@@ -153,9 +145,8 @@ export function createKaibaSystemService(
     readonly heartbeatMs?: number;
   } = {},
 ): KaibaSystemService {
-  const probe = createKaibaSystemProbe(options);
   const sampler = createSystemSampler({
-    probe,
+    probe: createKaibaSystemProbe(options),
     minIntervalMs: options.minIntervalMs ?? 1_000,
   });
   const handler = createSystemHandler({ sampler });

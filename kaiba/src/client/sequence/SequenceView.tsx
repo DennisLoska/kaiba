@@ -1,38 +1,15 @@
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  Button,
-  cn,
-  EmptyState,
-  Input,
-  Select,
-  Skeleton,
-} from "@pelen/kit/ui";
-import Search from "lucide-solid/icons/search";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  Index,
-  Match,
-  onCleanup,
-  onMount,
-  Show,
-  Switch,
-  untrack,
-} from "solid-js";
+import { Button, cn, EmptyState, Select, Skeleton } from "@pelen/kit/ui";
+import { createEffect, createMemo, createSignal, For, Index, Show, untrack } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Actor, EpicEvent, Hazard } from "../../shared/contracts.ts";
+import { phaseLabel } from "../canvas/layout.ts";
 import { ExternalLink } from "../inspector/ExternalLink.tsx";
-import { formatClock, formatDay } from "../inspector/format.ts";
-import { Inspector, type Selection } from "../inspector/Inspector.tsx";
+import { formatDay } from "../inspector/format.ts";
+import { createInspectorFocus, Inspector, type Selection } from "../inspector/Inspector.tsx";
 import { actorIcon, kindLook, ProvenanceBadge, SEVERITY_LOOKS } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
-import { phaseLabel } from "../canvas/layout.ts";
-import { createEpicData } from "../replay/epic-data.ts";
 import type { Timeline } from "../replay/timeline.ts";
+import { EpicLoader, Moment, SearchField } from "../ui.tsx";
 import {
   actorsOf,
   type EventFilter,
@@ -55,30 +32,20 @@ const BAND = 44;
 const ARROW = 60;
 
 export default function SequenceView(props: { epicId: string }) {
-  const data = createEpicData(props.epicId);
   return (
-    <Switch
-      fallback={
+    <EpicLoader
+      epicId={props.epicId}
+      loading={
         <div class="space-y-3 p-4" aria-busy="true">
           <Skeleton class="h-10 w-full" />
           <Skeleton class="h-96 w-full" />
         </div>
       }
     >
-      <Match when={data.timeline()}>
-        {(timeline) => (
-          <Sequence epicId={props.epicId} timeline={timeline()} hazards={data.hazards()} />
-        )}
-      </Match>
-      <Match when={data.error()}>
-        <div class="mx-auto w-full max-w-2xl px-4 py-10">
-          <Alert variant="destructive">
-            <AlertTitle>This epic could not be loaded</AlertTitle>
-            <AlertDescription>{String(data.error())}</AlertDescription>
-          </Alert>
-        </div>
-      </Match>
-    </Switch>
+      {(timeline, hazards) => (
+        <Sequence epicId={props.epicId} timeline={timeline()} hazards={hazards()} />
+      )}
+    </EpicLoader>
   );
 }
 
@@ -87,6 +54,7 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
   const isPhone = createMediaQuery("(width < 48rem)");
   const [filter, setFilter] = createSignal<EventFilter>(NO_FILTER);
   const [selection, setSelection] = createSignal<Selection>();
+  let root: HTMLDivElement | undefined;
   let scroller: HTMLDivElement | undefined;
   let inspector: HTMLElement | undefined;
 
@@ -157,13 +125,11 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
     setSelection({ node: event.node, seq: event.seq });
     // The drawer covers the lower half of a phone, and with it maybe this row.
     if (isPhone()) scrollTo(event.seq);
-    if (byKeyboard) inspector?.focus({ preventScroll: true });
+    if (byKeyboard) drawer.focusInspector();
   };
   const close = () => {
     const seq = selection()?.seq;
-    if (seq !== undefined && inspector?.contains(document.activeElement)) {
-      buttonOf(seq)?.focus({ preventScroll: true });
-    }
+    if (seq !== undefined) drawer.returnFocus(buttonOf(seq));
     setSelection(undefined);
   };
   const goTo = (event: EpicEvent) => {
@@ -172,16 +138,10 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
     setSelection({ node: event.node, seq: event.seq });
     scrollTo(event.seq);
   };
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    const focus = event.target as HTMLElement;
-    if (focus === document.body || root?.contains(focus)) close();
-  };
-  let root: HTMLDivElement | undefined;
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  const drawer = createInspectorFocus({
+    root: () => root,
+    inspector: () => inspector,
+    onEscape: close,
   });
   const onArrow = (event: KeyboardEvent) => {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -203,9 +163,7 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
 
   return (
     <div
-      ref={(element) => {
-        root = element;
-      }}
+      ref={root}
       class="sequence"
       style={{
         "--lanes": Math.max(actors().length, 1),
@@ -234,20 +192,13 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
           </p>
         </div>
         <div class="sequence-filters">
-          <div class="sequence-search relative min-w-0">
-            <Search
-              class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Input
-              type="search"
-              class="pl-9"
-              placeholder="Search events"
-              aria-label="Search events"
-              value={filter().text}
-              onInput={(event) => change({ text: event.currentTarget.value })}
-            />
-          </div>
+          <SearchField
+            class="sequence-search min-w-0"
+            label="Search events"
+            placeholder="Search events"
+            value={filter().text}
+            onInput={(text) => change({ text })}
+          />
           <Select
             aria-label="Severity"
             value={filter().severity}
@@ -271,9 +222,7 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
       </div>
 
       <div
-        ref={(element) => {
-          scroller = element;
-        }}
+        ref={scroller}
         class="sequence-scroller pelen-scrollbar"
         data-testid="sequence"
         onKeyDown={onArrow}
@@ -354,9 +303,7 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
       </div>
 
       <Inspector
-        ref={(element) => {
-          inspector = element;
-        }}
+        ref={(el) => { inspector = el; }}
         selection={selection()}
         timeline={props.timeline}
         seq={props.timeline.lastSeq}
@@ -444,9 +391,7 @@ function EventRow(props: {
       data-selected={props.selected ? "" : undefined}
     >
       <div class="step-time">
-        <time dateTime={props.event.ts} title={props.event.ts}>
-          {formatClock(props.event.ts)}
-        </time>
+        <Moment ts={props.event.ts} clockOnly />
         <span class="text-[10px] opacity-80">#{props.event.seq}</span>
       </div>
 

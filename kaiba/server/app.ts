@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { type Context, Hono } from "hono";
 import pkg from "../package.json" with { type: "json" };
@@ -17,13 +16,8 @@ import {
 } from "../src/shared/contracts.ts";
 import { allowedHosts, type TailnetAddress } from "./config.ts";
 import type { KaibaDb } from "./db.ts";
-import {
-  ASSET_CSP,
-  hostGuard,
-  originGuard,
-  readOnlyGuard,
-  securityHeaders,
-} from "./security.ts";
+import { assetFilePath, parseBoundedInt, verifyRegularFileInside } from "./fs-util.ts";
+import { ASSET_CSP, hostGuard, originGuard, readOnlyGuard, securityHeaders } from "./security.ts";
 import { STREAM_HEADERS, type StreamHub } from "./stream.ts";
 import type { KaibaSystemService } from "./system.ts";
 
@@ -47,16 +41,15 @@ export interface KaibaAppOptions {
 const fail = (c: Context, status: 400 | 404 | 405 | 500, error: string) =>
   c.json({ error } satisfies ErrorResponse, status);
 
-function parseIntegerQuery(
-  raw: string | undefined,
-  fallback: number,
-  min: number,
-  max: number,
-): number | undefined {
-  if (raw === undefined) return fallback;
-  if (!/^\d{1,15}$/.test(raw)) return undefined;
-  const value = Number(raw);
-  return Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
+/** While a stream is open, Bun 1.3 leaves requests unanswered when it sends a Bun.file itself. */
+async function fileResponse(path: string, cacheControl: string): Promise<Response> {
+  const file = Bun.file(path);
+  return new Response(await file.bytes(), {
+    headers: {
+      "Content-Type": file.type || "application/octet-stream",
+      "Cache-Control": cacheControl,
+    },
+  });
 }
 
 export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBindings }> {
@@ -102,51 +95,46 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     c.json({ epics: db.listEpics() } satisfies EpicListResponse),
   );
 
+  // This pattern also matches /api/epics/:id itself.
+  app.use("/api/epics/:id/*", async (c, next) => {
+    if (!EPIC_ID_PATTERN.test(c.req.param("id"))) return fail(c, 404, "Epic not found");
+    return next();
+  });
+
   app.get("/api/epics/:id", (c) => {
-    const id = c.req.param("id");
-    if (!EPIC_ID_PATTERN.test(id)) return fail(c, 404, "Epic not found");
-    const detail = db.getEpicDetail(id);
+    const detail = db.getEpicDetail(c.req.param("id"));
     if (!detail) return fail(c, 404, "Epic not found");
     return c.json(detail satisfies EpicDetail);
   });
 
   app.get("/api/epics/:id/events", (c) => {
-    const id = c.req.param("id");
-    if (!EPIC_ID_PATTERN.test(id)) return fail(c, 404, "Epic not found");
+    const after = parseBoundedInt(c.req.query("after") ?? "0", 0, Number.MAX_SAFE_INTEGER);
+    if (after === null) return fail(c, 400, "after must be an integer from 0");
 
-    const after = parseIntegerQuery(c.req.query("after"), 0, 0, Number.MAX_SAFE_INTEGER);
-    if (after === undefined) return fail(c, 400, "after must be an integer from 0");
+    const limit = parseBoundedInt(c.req.query("limit") ?? `${MAX_EVENT_PAGE}`, 1, MAX_EVENT_PAGE);
+    if (limit === null) return fail(c, 400, `limit must be from 1 to ${MAX_EVENT_PAGE}`);
 
-    const limit = parseIntegerQuery(c.req.query("limit"), MAX_EVENT_PAGE, 1, MAX_EVENT_PAGE);
-    if (limit === undefined) return fail(c, 400, `limit must be from 1 to ${MAX_EVENT_PAGE}`);
-
-    const page = db.getEpicEvents(id, after, limit);
+    const page = db.getEpicEvents(c.req.param("id"), after, limit);
     if (!page) return fail(c, 404, "Epic not found");
     return c.json(page satisfies EventPage);
   });
 
   app.get("/api/epics/:id/summary", (c) => {
-    const id = c.req.param("id");
-    if (!EPIC_ID_PATTERN.test(id)) return fail(c, 404, "Epic not found");
-    const summary = db.getSummary(id);
+    const summary = db.getSummary(c.req.param("id"));
     if (!summary) return fail(c, 404, "Summary not found");
     return c.json(summary);
   });
 
   app.get("/api/epics/:id/assets/:name", async (c) => {
-    const id = c.req.param("id");
     const name = c.req.param("name");
-    if (!EPIC_ID_PATTERN.test(id)) return fail(c, 404, "Epic not found");
-    if (!ASSET_NAME_PATTERN.test(name) || name.includes("/") || name.includes("\\")) {
-      return fail(c, 400, "Invalid asset name");
-    }
+    // The pattern allows no path separators.
+    if (!ASSET_NAME_PATTERN.test(name)) return fail(c, 400, "Invalid asset name");
 
-    const asset = db.getAsset(id, name);
+    const asset = db.getAsset(c.req.param("id"), name);
     if (!asset) return fail(c, 404, "Asset not found");
     if (!/^[0-9a-f]{64}$/.test(asset.sha256)) return fail(c, 500, "Invalid stored asset hash");
 
-    const ext = name.slice(name.lastIndexOf(".") + 1);
-    const filePath = join(assetsDir, `${asset.sha256}.${ext}`);
+    const filePath = assetFilePath(assetsDir, name, asset.sha256);
     const verifiedPath = await verifyRegularFileInside(filePath, assetsDir);
     if (!verifiedPath) return fail(c, 404, "Asset file unavailable");
 
@@ -161,7 +149,8 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     }
 
     c.header("Content-Type", asset.mime);
-    return c.body(Bun.file(verifiedPath).stream());
+    // As bytes, for the reason given at `fileResponse`.
+    return c.body(await Bun.file(verifiedPath).bytes());
   });
 
   app.get("/api/world", async (c) => c.json(await getWorld()));
@@ -181,13 +170,8 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     }
     c.env?.server?.timeout(c.req.raw, 0);
     const response = await system.sseHandler(c.req.raw);
-    const headers = new Headers(response.headers);
-    headers.set("Cache-Control", "no-cache, no-transform");
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    response.headers.set("Cache-Control", "no-cache, no-transform");
+    return response;
   });
 
   app.all("/api/*", (c) => fail(c, 404, "Not found"));
@@ -209,17 +193,11 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
       if (candidate.startsWith(distRoot + sep)) {
         const verified = await verifyRegularFileInside(candidate, distRoot);
         if (verified) {
-          const file = Bun.file(verified);
           const immutable = pathname.startsWith("/assets/");
-          // While a stream is open, Bun 1.3 leaves requests unanswered when it sends a Bun.file itself.
-          return new Response(await file.bytes(), {
-            headers: {
-              "Content-Type": file.type || "application/octet-stream",
-              "Cache-Control": immutable
-                ? "public, max-age=31536000, immutable"
-                : "no-cache",
-            },
-          });
+          return fileResponse(
+            verified,
+            immutable ? "public, max-age=31536000, immutable" : "no-cache",
+          );
         }
       }
     }
@@ -229,13 +207,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
 
     const indexPath = join(distRoot, "index.html");
     if (!existsSync(indexPath)) return c.notFound();
-    const indexFile = Bun.file(indexPath);
-    return new Response(await indexFile.bytes(), {
-      headers: {
-        "Content-Type": indexFile.type || "text/html; charset=utf-8",
-        "Cache-Control": "no-cache",
-      },
-    });
+    return fileResponse(indexPath, "no-cache");
   });
 
   app.onError((error, c) => {
@@ -247,25 +219,6 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
 }
 
 function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
-  if (!header) return false;
-  for (const part of header.split(",")) {
-    const token = part.trim();
-    if (token === "*" || token === etag || token === `W/${etag}`) return true;
-  }
-  return false;
-}
-
-async function verifyRegularFileInside(
-  filePath: string,
-  rootDir: string,
-): Promise<string | null> {
-  try {
-    const stat = await lstat(filePath);
-    if (stat.isSymbolicLink() || !stat.isFile()) return null;
-    const [realFile, realRoot] = await Promise.all([realpath(filePath), realpath(rootDir)]);
-    if (!realFile.startsWith(realRoot + sep)) return null;
-    return realFile;
-  } catch {
-    return null;
-  }
+  const tokens = header?.split(",").map((part) => part.trim()) ?? [];
+  return tokens.some((token) => token === "*" || token === etag || token === `W/${etag}`);
 }

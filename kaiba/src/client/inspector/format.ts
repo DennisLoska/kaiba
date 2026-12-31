@@ -13,4 +13,5 @@ const format = (formatter: Intl.DateTimeFormat, ts: string) => {
 /** The time of day on the clock of the reader. Show the exact `ts` along with it, as a title. */
 export const formatClock = (ts: string) => format(clock, ts);
 export const formatDay = (ts: string) => format(day, ts);
+export const formatDateTime = (ts: string) => `${formatDay(ts)}, ${formatClock(ts)}`;
 export const shortSha = (sha: string) => sha.slice(0, 7);

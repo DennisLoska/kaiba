@@ -33,6 +33,7 @@ import { Dynamic } from "solid-js/web";
 import type {
   Actor,
   EventKind,
+  FIXED_ACTORS,
   NodeStatus,
   NodeType,
   Provenance,
@@ -59,54 +60,14 @@ interface StatusLook extends PillLook {
 
 /** Every status has its own icon and word, so none depends on its color. */
 export const STATUS_LOOKS: Record<NodeStatus, StatusLook> = {
-  pending: {
-    label: "Pending",
-    icon: CircleDashed,
-    text: "text-status-pending",
-    tint: "border-status-pending/35 bg-status-pending/10 text-status-pending",
-  },
-  running: {
-    label: "Running",
-    icon: LoaderCircle,
-    text: "text-status-running",
-    tint: "border-status-running/40 bg-status-running/10 text-status-running",
-  },
-  waiting: {
-    label: "Waiting",
-    icon: Hourglass,
-    text: "text-status-waiting",
-    tint: "border-status-waiting/40 bg-status-waiting/10 text-status-waiting",
-  },
-  passed: {
-    label: "Passed",
-    icon: CircleCheck,
-    text: "text-status-passed",
-    tint: "border-status-passed/40 bg-status-passed/10 text-status-passed",
-  },
-  merged: {
-    label: "Merged",
-    icon: GitMerge,
-    text: "text-status-merged",
-    tint: "border-status-merged/40 bg-status-merged/10 text-status-merged",
-  },
-  failed: {
-    label: "Failed",
-    icon: CircleX,
-    text: "text-status-failed",
-    tint: "border-status-failed/45 bg-status-failed/10 text-status-failed",
-  },
-  blocked: {
-    label: "Blocked",
-    icon: Ban,
-    text: "text-status-blocked",
-    tint: "border-dashed border-status-blocked/60 bg-status-blocked/10 text-status-blocked",
-  },
-  skipped: {
-    label: "Skipped",
-    icon: SkipForward,
-    text: "text-status-skipped",
-    tint: "border-dashed border-status-skipped/50 bg-status-skipped/5 text-status-skipped",
-  },
+  pending: { label: "Pending", icon: CircleDashed, text: "text-status-pending", tint: "border-status-pending/35 bg-status-pending/10 text-status-pending" },
+  running: { label: "Running", icon: LoaderCircle, text: "text-status-running", tint: "border-status-running/40 bg-status-running/10 text-status-running" },
+  waiting: { label: "Waiting", icon: Hourglass, text: "text-status-waiting", tint: "border-status-waiting/40 bg-status-waiting/10 text-status-waiting" },
+  passed: { label: "Passed", icon: CircleCheck, text: "text-status-passed", tint: "border-status-passed/40 bg-status-passed/10 text-status-passed" },
+  merged: { label: "Merged", icon: GitMerge, text: "text-status-merged", tint: "border-status-merged/40 bg-status-merged/10 text-status-merged" },
+  failed: { label: "Failed", icon: CircleX, text: "text-status-failed", tint: "border-status-failed/45 bg-status-failed/10 text-status-failed" },
+  blocked: { label: "Blocked", icon: Ban, text: "text-status-blocked", tint: "border-dashed border-status-blocked/60 bg-status-blocked/10 text-status-blocked" },
+  skipped: { label: "Skipped", icon: SkipForward, text: "text-status-skipped", tint: "border-dashed border-status-skipped/50 bg-status-skipped/5 text-status-skipped" },
 };
 
 export const TYPE_LOOKS: Record<NodeType, { label: string; icon: Icon }> = {
@@ -154,47 +115,33 @@ export function kindLook(kind: EventKind): { icon: Icon; text: string } {
   return { icon, text: ended ? "text-success" : began ? "text-info" : "text-muted-foreground" };
 }
 
-export function actorIcon(actor: Actor): Icon {
-  switch (actor) {
-    case "user":
-      return User;
-    case "coordinator":
-      return Workflow;
-    case "scout":
-      return Radar;
-    case "architect":
-      return DraftingCompass;
-    case "council":
-      return Scale;
-    case "ci":
-      return ShieldCheck;
-    case "github":
-      return GitMerge;
-    case "host":
-      return Server;
-    default:
-      return Bot;
-  }
-}
+export const ACTOR_ICONS: Record<(typeof FIXED_ACTORS)[number], Icon> = {
+  user: User,
+  coordinator: Workflow,
+  scout: Radar,
+  architect: DraftingCompass,
+  council: Scale,
+  ci: ShieldCheck,
+  github: GitMerge,
+  host: Server,
+};
 
-export function Pill(props: { look: PillLook; class?: string; iconClass?: string }) {
-  return (
-    <span
-      class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-4 font-semibold ${props.look.tint} ${props.class ?? ""}`}
-    >
-      <Dynamic
-        component={props.look.icon}
-        class={`size-3 ${props.iconClass ?? ""}`}
-        aria-hidden="true"
-      />
-      {props.look.label}
-    </span>
-  );
-}
+export const actorIcon = (actor: Actor): Icon =>
+  ACTOR_ICONS[actor as keyof typeof ACTOR_ICONS] ?? Bot;
 
-export function StatusBadge(props: { status: NodeStatus; class?: string }) {
-  return <Pill look={STATUS_LOOKS[props.status]} class={props.class} />;
-}
+export const Pill = (props: { look: PillLook; class?: string; iconClass?: string; title?: string }) => (
+  <span
+    title={props.title}
+    class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-4 font-semibold ${props.look.tint} ${props.class ?? ""}`}
+  >
+    <Dynamic component={props.look.icon} class={`size-3 ${props.iconClass ?? ""}`} aria-hidden="true" />
+    {props.look.label}
+  </span>
+);
+
+export const StatusBadge = (props: { status: NodeStatus; class?: string }) => (
+  <Pill look={STATUS_LOOKS[props.status]} class={props.class} />
+);
 
 /** Grounds for badges that are not about a node. */
 export const TINTS = {
@@ -205,17 +152,18 @@ export const TINTS = {
   quiet: "border-border bg-muted/60 text-muted-foreground",
 } as const;
 
+const IMPORTED_LOOK: PillLook = {
+  label: "Reconstructed from GitHub",
+  icon: IconAlert,
+  tint: "border-dashed border-warning/60 bg-warning/10 text-warning",
+};
+
 /** Shown for an epic that was rebuilt from GitHub, whose history is therefore incomplete. */
-export function ProvenanceBadge(props: { provenance: Provenance }) {
-  return (
-    <Show when={props.provenance === "imported-github"}>
-      <span
-        class="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-warning/60 bg-warning/10 px-2 py-0.5 text-[11px] leading-4 font-semibold text-warning"
-        title="The events were rebuilt from issues and pull requests, not recorded live"
-      >
-        <IconAlert class="size-3" aria-hidden="true" />
-        Reconstructed from GitHub
-      </span>
-    </Show>
-  );
-}
+export const ProvenanceBadge = (props: { provenance: Provenance }) => (
+  <Show when={props.provenance === "imported-github"}>
+    <Pill
+      look={IMPORTED_LOOK}
+      title="The events were rebuilt from issues and pull requests, not recorded live"
+    />
+  </Show>
+);

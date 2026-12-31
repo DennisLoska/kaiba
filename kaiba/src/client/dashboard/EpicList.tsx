@@ -1,25 +1,16 @@
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  Button,
-  EmptyState,
-  Input,
-  Skeleton,
-} from "@pelen/kit/ui";
+import { Button, EmptyState, Skeleton } from "@pelen/kit/ui";
 import Archive from "lucide-solid/icons/archive";
 import CircleDashed from "lucide-solid/icons/circle-dashed";
 import Import from "lucide-solid/icons/import";
 import Layers from "lucide-solid/icons/layers";
 import Radio from "lucide-solid/icons/radio";
-import Search from "lucide-solid/icons/search";
 import SearchX from "lucide-solid/icons/search-x";
-import { createComputed, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
-import type { EpicListItem, EpicListResponse } from "../../shared/contracts.ts";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { EpicListResponse } from "../../shared/contracts.ts";
 import { FilterChips } from "../FilterChips.tsx";
 import type { Icon } from "../inspector/looks.tsx";
-import type { LiveQuery } from "../lib/live.tsx";
+import { createReconciledList, type LiveQuery } from "../lib/live.tsx";
+import { LoadAlert, SearchField } from "../ui.tsx";
 import { EpicCard } from "./EpicCard.tsx";
 import { countByFilter, EPIC_FILTERS, type EpicFilter, matchesFilter, matchesSearch } from "./epics.ts";
 
@@ -36,14 +27,10 @@ const [search, setSearch] = createSignal("");
 
 export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number }) {
   // Keeps the card of an epic when a new answer arrives, instead of drawing the list again.
-  const [store, setStore] = createStore<{ epics: EpicListItem[] }>({ epics: [] });
-  createComputed(() => {
-    const data = props.list.data();
-    if (data) setStore("epics", reconcile(data.epics, { key: "epic_id" }));
-  });
-  const counts = createMemo(() => countByFilter(store.epics));
+  const epics = createReconciledList(() => props.list.data()?.epics, "epic_id");
+  const counts = createMemo(() => countByFilter(epics()));
   const shown = createMemo(() =>
-    store.epics.filter((epic) => matchesFilter(epic, filter()) && matchesSearch(epic, search())),
+    epics().filter((epic) => matchesFilter(epic, filter()) && matchesSearch(epic, search())),
   );
 
   return (
@@ -59,33 +46,22 @@ export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number
             count: props.list.data() ? counts()[value] : undefined,
           }))}
         />
-        <div class="relative w-full sm:w-60">
-          <Search
-            class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-            aria-hidden="true"
-          />
-          {/* iOS zooms into a field with text below 16px. */}
-          <Input
-            type="search"
-            aria-label="Search epics"
-            placeholder="Title, repo or ID"
-            value={search()}
-            onInput={(event) => setSearch(event.currentTarget.value)}
-            class="pl-8 max-md:h-11 max-md:text-base"
-          />
-        </div>
+        <SearchField
+          label="Search epics"
+          placeholder="Title, repo or ID"
+          value={search()}
+          onInput={setSearch}
+          class="w-full sm:w-60"
+          inputClass="max-md:h-11 max-md:text-base"
+        />
       </div>
 
       <Show when={props.list.error()}>
-        <Alert variant="destructive">
-          <AlertTitle>The epics could not be loaded</AlertTitle>
-          <AlertDescription>
-            <p>{String(props.list.error())}</p>
-            <Button variant="outline" size="sm" class="mt-2" onClick={() => props.list.refetch()}>
-              Try again
-            </Button>
-          </AlertDescription>
-        </Alert>
+        <LoadAlert
+          title="The epics could not be loaded"
+          error={props.list.error()}
+          onRetry={props.list.refetch}
+        />
       </Show>
 
       <Switch>
@@ -96,7 +72,7 @@ export function EpicList(props: { list: LiveQuery<EpicListResponse>; now: number
             </div>
           </Show>
         </Match>
-        <Match when={store.epics.length === 0}>
+        <Match when={epics().length === 0}>
           <EmptyState
             class="rise"
             icon={<CircleDashed class="size-6" />}

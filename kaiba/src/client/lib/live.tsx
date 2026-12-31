@@ -1,5 +1,6 @@
 import {
   type Accessor,
+  createComputed,
   createContext,
   createEffect,
   createSignal,
@@ -8,6 +9,7 @@ import {
   type ParentProps,
   useContext,
 } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import type { WorldSnapshot } from "../../shared/contracts.ts";
 import { oneAtATime } from "./one-at-a-time.ts";
 import { openStream, type StreamMessage, type StreamStatus } from "./stream.ts";
@@ -144,4 +146,17 @@ export function createLiveQuery<T>(
 /** A `concerns` for everything about one epic. */
 export function aboutEpic(epicId: string): (message: StreamMessage) => boolean {
   return (message) => message.type !== "world" && message.data.epic_id === epicId;
+}
+
+/** Keeps existing row objects by `key` when a new array arrives, so Solid keeps DOM and focus. */
+export function createReconciledList<T extends object, K extends keyof T & string>(
+  source: Accessor<readonly T[] | undefined>,
+  key: K,
+): Accessor<readonly T[]> {
+  const [store, setStore] = createStore<{ items: T[] }>({ items: [] });
+  createComputed(() => {
+    const next = source();
+    if (next) setStore("items", reconcile([...next], { key }));
+  });
+  return () => store.items;
 }

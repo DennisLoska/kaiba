@@ -1,18 +1,7 @@
-import { Alert, AlertDescription, AlertTitle, Button, EmptyState, Skeleton } from "@pelen/kit/ui";
+import { Button, EmptyState, Skeleton } from "@pelen/kit/ui";
 import Maximize from "lucide-solid/icons/maximize";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  Match,
-  on,
-  onCleanup,
-  onMount,
-  Show,
-  Switch,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import {
   type EpicEvent,
   type Hazard,
@@ -20,13 +9,15 @@ import {
   type NodeStatus,
   TERMINAL_NODE_STATUSES,
 } from "../../shared/contracts.ts";
-import { Inspector } from "../inspector/Inspector.tsx";
+import { countBy } from "../../shared/epic-list.ts";
+import { createInspectorFocus, Inspector } from "../inspector/Inspector.tsx";
 import { ProvenanceBadge } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
-import { createEpicData } from "../replay/epic-data.ts";
+import { toggleSet } from "../lib/util.ts";
 import { ReplayDock } from "../replay/ReplayDock.tsx";
 import { createReplay } from "../replay/replay.ts";
 import { hazardsAt, type Timeline } from "../replay/timeline.ts";
+import { EpicLoader } from "../ui.tsx";
 import "./canvas.css";
 import {
   type Camera,
@@ -65,29 +56,19 @@ const FAR = 0.62;
 const READABLE = 0.4;
 
 export default function CanvasView(props: { epicId: string }) {
-  const data = createEpicData(props.epicId);
   return (
-    <Switch
-      fallback={
+    <EpicLoader
+      epicId={props.epicId}
+      loading={
         <div class="flex-1 p-4" aria-busy="true">
           <Skeleton class="h-full w-full" />
         </div>
       }
     >
-      <Match when={data.timeline()}>
-        {(timeline) => (
-          <Canvas epicId={props.epicId} timeline={timeline()} hazards={data.hazards()} />
-        )}
-      </Match>
-      <Match when={data.error()}>
-        <div class="mx-auto w-full max-w-2xl px-4 py-10">
-          <Alert variant="destructive">
-            <AlertTitle>This epic could not be loaded</AlertTitle>
-            <AlertDescription>{String(data.error())}</AlertDescription>
-          </Alert>
-        </div>
-      </Match>
-    </Switch>
+      {(timeline, hazards) => (
+        <Canvas epicId={props.epicId} timeline={timeline()} hazards={hazards()} />
+      )}
+    </EpicLoader>
   );
 }
 
@@ -152,12 +133,8 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     undefined,
     { equals: isSameRect },
   );
-  /** In the order of the layout, which is also the order of the Tab key. */
-  const nodeIds = createMemo(() => {
-    const lanes = layoutEpic(props.timeline.nodes, props.timeline.edges, "lanes", "right").lanes;
-    return lanes.flatMap((lane) => lane.nodeIds);
-  });
-  const visibleIds = createMemo(() => nodeIds().filter((id) => nodes()[id]));
+  /** In the canonical order of the layout, which is also the order of the Tab key. */
+  const visibleIds = createMemo(() => layout().order.filter((id) => nodes()[id]));
   const edges = createMemo(() => Object.keys(replay.state()?.edges ?? {}));
   /** The edges that can run straight down. To the right they never look for a way around. */
   const clearEdges = createMemo(() => {
@@ -173,22 +150,15 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
   const [hiddenStatuses, setHiddenStatuses] = createSignal<ReadonlySet<NodeStatus>>(new Set());
   const [hiddenWaves, setHiddenWaves] = createSignal<ReadonlySet<WaveFilter>>(new Set());
-  const toggled = <T,>(set: ReadonlySet<T>, value: T): ReadonlySet<T> => {
-    const next = new Set(set);
-    if (!next.delete(value)) next.add(value);
-    return next;
-  };
   const waves = createMemo(() => {
     const found = new Set<WaveFilter>();
     for (const node of Object.values(props.timeline.nodes)) found.add(node.wave ?? "none");
     const rank = (wave: WaveFilter) => (wave === "none" ? Number.POSITIVE_INFINITY : wave);
     return [...found].sort((a, b) => rank(a) - rank(b));
   });
-  const counts = createMemo(() => {
-    const result = Object.fromEntries(NODE_STATUSES.map((status) => [status, 0]));
-    for (const { status } of Object.values(nodes())) result[status] = (result[status] ?? 0) + 1;
-    return result as Record<NodeStatus, number>;
-  });
+  const counts = createMemo(() =>
+    countBy(NODE_STATUSES, Object.values(nodes()), ({ status }) => status),
+  );
   const isFaded = (id: string) => {
     const node = nodes()[id];
     if (!node) return false;
@@ -335,6 +305,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
   // Selection
 
+  let root: HTMLDivElement | undefined;
   let stage: HTMLDivElement | undefined;
   let inspector: HTMLElement | undefined;
   let settingsButton: HTMLButtonElement | undefined;
@@ -349,14 +320,12 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     setSelected(id);
     reveal(id);
     // The drawer is far from the card in the order of the Tab key.
-    if (byKeyboard) inspector?.focus({ preventScroll: true });
+    if (byKeyboard) drawer.focusInspector();
   };
   const deselect = () => {
     const id = selected();
     if (id === undefined) return;
-    if (inspector?.contains(document.activeElement)) {
-      (cardOf(id) ?? stage)?.focus({ preventScroll: true });
-    }
+    drawer.returnFocus(cardOf(id) ?? stage);
     setSelected(undefined);
   };
   const pickEvent = (event: EpicEvent) => replay.seek(event.seq);
@@ -377,15 +346,6 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const onKeyDown = (event: KeyboardEvent) => {
     const focus = event.target as HTMLElement;
     const onStage = focus === document.body || stage?.contains(focus);
-    if (event.key === "Escape" && !event.defaultPrevented) {
-      if (!onStage && !root?.contains(focus)) return;
-      if (selected() !== undefined) deselect();
-      else if (isPhone() && settingsOpen()) {
-        setSettingsOpen(false);
-        settingsButton?.focus();
-      }
-      return;
-    }
     if (!onStage || event.ctrlKey || event.metaKey) return;
     const node = focus.closest<HTMLElement>("[data-node]")?.dataset.node;
     if (isArrow(event.key)) {
@@ -426,10 +386,17 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     action();
   };
 
-  let root: HTMLDivElement | undefined;
-  onMount(() => {
-    window.addEventListener("keydown", onKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  const drawer = createInspectorFocus({
+    root: () => root,
+    inspector: () => inspector,
+    onEscape: () => {
+      if (selected() !== undefined) deselect();
+      else if (isPhone() && settingsOpen()) {
+        setSettingsOpen(false);
+        settingsButton?.focus();
+      }
+    },
+    onKeyDown,
   });
   const observe = (element: HTMLElement, report: (size: Size) => void) => {
     const observer = new ResizeObserver(() => {
@@ -458,9 +425,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
   return (
     <div
-      ref={(element) => {
-        root = element;
-      }}
+      ref={root}
       class="canvas"
       data-calm={calm() ? "" : undefined}
       data-narrow={viewport().width - coverLeft() - coverRight() < 1080 ? "" : undefined}
@@ -515,32 +480,32 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
           <Show when={settings().lanes}>
             <div style={{ "--lettering": lettering() }}>
               <For each={layout().lanes}>
-                {(lane) => (
-                  <div
-                    class="lane"
-                    data-lane={lane.id}
-                    data-header={layout().header}
-                    style={{
-                      left: `${lane.rect.x}px`,
-                      top: `${lane.rect.y}px`,
-                      width: `${lane.rect.width}px`,
-                      height: `${lane.rect.height}px`,
-                    }}
-                  >
-                    <div class="lane-title">
-                      {lane.label}
-                      <span class="lane-count">
-                        {
-                          laneNodes(lane.nodeIds).filter(({ status }) =>
-                            TERMINAL_NODE_STATUSES.includes(status),
-                          ).length
-                        }
-                        /{laneNodes(lane.nodeIds).length}
-                        <span class="sr-only"> finished</span>
-                      </span>
+                {(lane) => {
+                  const present = () => laneNodes(lane.nodeIds);
+                  const done = () =>
+                    present().filter(({ status }) => TERMINAL_NODE_STATUSES.includes(status)).length;
+                  return (
+                    <div
+                      class="lane"
+                      data-lane={lane.id}
+                      data-header={layout().header}
+                      style={{
+                        left: `${lane.rect.x}px`,
+                        top: `${lane.rect.y}px`,
+                        width: `${lane.rect.width}px`,
+                        height: `${lane.rect.height}px`,
+                      }}
+                    >
+                      <div class="lane-title">
+                        {lane.label}
+                        <span class="lane-count">
+                          {done()}/{present().length}
+                          <span class="sr-only"> finished</span>
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </div>
           </Show>
@@ -608,9 +573,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         <Button
           variant="outline"
           class="press pointer-events-auto shrink-0 bg-popover shadow-md max-md:w-11 max-md:px-0"
-          ref={(element: HTMLButtonElement) => {
-            settingsButton = element;
-          }}
+          ref={settingsButton}
           aria-label="Settings"
           aria-expanded={settingsOpen()}
           aria-controls="canvas-settings"
@@ -647,10 +610,10 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         reducedMotion={reduced()}
         counts={counts()}
         hiddenStatuses={hiddenStatuses()}
-        onToggleStatus={(status) => setHiddenStatuses((set) => toggled(set, status))}
+        onToggleStatus={(status) => setHiddenStatuses((set) => toggleSet(set, status))}
         waves={waves()}
         hiddenWaves={hiddenWaves()}
-        onToggleWave={(wave) => setHiddenWaves((set) => toggled(set, wave))}
+        onToggleWave={(wave) => setHiddenWaves((set) => toggleSet(set, wave))}
         onShowAll={() => {
           setHiddenStatuses(new Set<NodeStatus>());
           setHiddenWaves(new Set<WaveFilter>());

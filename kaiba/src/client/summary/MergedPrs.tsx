@@ -2,8 +2,8 @@ import { DataTable, type DataTableColumn } from "@pelen/kit/ui";
 import { For, type JSX, Show } from "solid-js";
 import type { Provenance, SummaryPr } from "../../shared/contracts.ts";
 import { ExternalLink } from "../inspector/ExternalLink.tsx";
-import { shortSha } from "../inspector/format.ts";
 import { Pill } from "../inspector/looks.tsx";
+import { Sha } from "../ui.tsx";
 import { CI_LOOKS } from "./looks.ts";
 import { Section } from "./Section.tsx";
 import { splitLinks } from "./text.ts";
@@ -32,11 +32,7 @@ const columns = (imported: boolean): DataTableColumn<SummaryPr>[] => [
     header: "Merge commit",
     cell: (pr) => (
       <Show when={pr.merge_sha} fallback={<Unknown />}>
-        {(sha) => (
-          <code class="font-mono text-xs" title={sha()}>
-            {shortSha(sha())}
-          </code>
-        )}
+        {(sha) => <Sha sha={sha()} />}
       </Show>
     ),
   },

@@ -1,10 +1,10 @@
+import { formatGib } from "@pelen/kit/system";
 import { Skeleton } from "@pelen/kit/ui";
 import Clock from "lucide-solid/icons/clock";
 import Database from "lucide-solid/icons/database";
 import TimerOff from "lucide-solid/icons/timer-off";
 import {
   type Accessor,
-  createComputed,
   createMemo,
   For,
   Index,
@@ -14,15 +14,14 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
-import { formatGib } from "@pelen/kit/system";
 import type { WorldLease, WorldQuota, WorldSnapshot } from "../../shared/contracts.ts";
-import { formatClock, formatDay } from "../inspector/format.ts";
+import { formatClock, formatDateTime } from "../inspector/format.ts";
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { api } from "../lib/api.ts";
-import { createLiveQuery, useLive } from "../lib/live.tsx";
+import { createLiveQuery, createReconciledList, useLive } from "../lib/live.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { epicPath } from "../lib/route.ts";
+import { PanelGroup } from "../ui.tsx";
 import { POSTGRES_LOOKS, QUOTA_LOOKS } from "./looks.ts";
 import { formatCountdown } from "./time.ts";
 import {
@@ -105,39 +104,31 @@ export function WorldPanel(props: {
   );
 }
 
-function Group(props: ParentProps<{ title: string; aside?: JSX.Element }>) {
-  return (
-    <section class="px-4 py-3.5" aria-label={props.title}>
-      <div class="mb-2.5 flex items-baseline justify-between gap-2">
-        <h3 class="text-xs font-semibold text-muted-foreground">{props.title}</h3>
-        <span class="text-xs text-muted-foreground tabular-nums">{props.aside}</span>
-      </div>
-      {props.children}
-    </section>
-  );
-}
-
-const Quiet = (props: ParentProps) => (
-  <p class="text-sm text-muted-foreground">{props.children}</p>
+const Group = (props: ParentProps<{ title: string; aside?: JSX.Element }>) => (
+  <PanelGroup
+    {...props}
+    labeled
+    class="px-4 py-3.5"
+    headerClass="mb-2.5 items-baseline text-xs text-muted-foreground tabular-nums"
+  />
 );
+
+const Quiet = (props: ParentProps) => <p class="text-sm text-muted-foreground">{props.children}</p>;
 
 function Leases(props: {
   leases: readonly WorldLease[];
   now: number;
   epicIds: ReadonlySet<string>;
 }) {
-  const [store, setStore] = createStore<{ rows: { key: string; lease: WorldLease }[] }>({
-    rows: [],
-  });
-  createComputed(() => {
-    const rows = props.leases.map((lease) => ({ key: leaseKey(lease), lease }));
-    setStore("rows", reconcile(rows, { key: "key" }));
-  });
+  const rows = createReconciledList(
+    () => props.leases.map((lease) => ({ key: leaseKey(lease), lease })),
+    "key",
+  );
   return (
     <Group title="Active leases" aside={props.leases.length || undefined}>
-      <Show when={store.rows.length > 0} fallback={<Quiet>Nobody holds a lease.</Quiet>}>
+      <Show when={rows().length > 0} fallback={<Quiet>Nobody holds a lease.</Quiet>}>
         <ul class="space-y-2">
-          <For each={store.rows}>
+          <For each={rows()}>
             {(row) => <Lease lease={row.lease} now={props.now} epicIds={props.epicIds} />}
           </For>
         </ul>
@@ -148,6 +139,7 @@ function Leases(props: {
 
 function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<string> }) {
   const clock = createMemo(() => leaseClock(props.lease, props.now));
+  const left = () => formatCountdown(clock().remainingMs);
   return (
     <li
       data-lease={props.lease.class}
@@ -176,10 +168,10 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
             <time
               dateTime={props.lease.expires_at}
               title={`Expires at ${props.lease.expires_at}`}
-              aria-label={`Expires in ${formatCountdown(clock().remainingMs)}`}
+              aria-label={`Expires in ${left()}`}
               class="shrink-0 font-mono text-xs leading-5 font-medium tabular-nums"
             >
-              {formatCountdown(clock().remainingMs)}
+              {left()}
             </time>
           </Show>
         </span>
@@ -218,17 +210,15 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
   );
 }
 
-function Capacity(props: { capacity: WorldSnapshot["capacity"] }) {
-  return (
-    <Group title="Capacity">
-      <ul class="space-y-3">
-        <Index each={capacityGauges(props.capacity)}>
-          {(gauge) => <CapacityRow gauge={gauge()} />}
-        </Index>
-      </ul>
-    </Group>
-  );
-}
+const Capacity = (props: { capacity: WorldSnapshot["capacity"] }) => (
+  <Group title="Capacity">
+    <ul class="space-y-3">
+      <Index each={capacityGauges(props.capacity)}>
+        {(gauge) => <CapacityRow gauge={gauge()} />}
+      </Index>
+    </ul>
+  </Group>
+);
 
 /** Beyond this, single slots are too small to count. */
 const MAX_SLOTS = 12;
@@ -281,86 +271,82 @@ function CapacityRow(props: { gauge: Gauge }) {
   );
 }
 
-function Services(props: Pick<WorldSnapshot, "tmp" | "postgres">) {
-  return (
-    <Group title="Shared services">
-      <div class="space-y-3 text-sm">
-        <div data-testid="tmp">
-          <div class="flex items-baseline justify-between gap-2">
-            <span class="font-mono text-[13px]">/tmp</span>
-            <Show
-              when={props.tmp}
-              fallback={<span class="text-xs text-muted-foreground">Unavailable</span>}
-            >
-              {(tmp) => (
-                <span class="text-xs text-muted-foreground tabular-nums">
-                  <span class="font-medium text-foreground">{Math.round(tmp().used_percent)}%</span>{" "}
-                  used, {formatGib(tmp().used_bytes, 1)} of {formatGib(tmp().total_bytes, 0)}
-                </span>
-              )}
-            </Show>
-          </div>
-          <Show when={props.tmp}>
+const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
+  <Group title="Shared services">
+    <div class="space-y-3 text-sm">
+      <div data-testid="tmp">
+        <div class="flex items-baseline justify-between gap-2">
+          <span class="font-mono text-[13px]">/tmp</span>
+          <Show
+            when={props.tmp}
+            fallback={<span class="text-xs text-muted-foreground">Unavailable</span>}
+          >
             {(tmp) => (
-              <div
-                role="progressbar"
-                aria-label="Used space of /tmp"
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow={Math.round(tmp().used_percent)}
-                class="mt-1.5 h-2 overflow-hidden rounded-full bg-muted-foreground/20"
-              >
-                <div
-                  class={`h-full rounded-full ${tmp().used_percent >= 90 ? "bg-destructive" : tmp().used_percent >= 75 ? "bg-warning" : "bg-primary"}`}
-                  style={{ width: `${Math.min(100, tmp().used_percent)}%` }}
-                />
-              </div>
+              <span class="text-xs text-muted-foreground tabular-nums">
+                <span class="font-medium text-foreground">{Math.round(tmp().used_percent)}%</span>{" "}
+                used, {formatGib(tmp().used_bytes, 1)} of {formatGib(tmp().total_bytes, 0)}
+              </span>
             )}
           </Show>
         </div>
-        <div class="flex items-center justify-between gap-2" data-testid="postgres">
-          <span class="inline-flex items-center gap-1.5">
-            <Database class="size-3.5 text-muted-foreground" aria-hidden="true" />
-            Postgres
-          </span>
-          <Pill look={POSTGRES_LOOKS[props.postgres]} />
-        </div>
+        <Show when={props.tmp}>
+          {(tmp) => (
+            <div
+              role="progressbar"
+              aria-label="Used space of /tmp"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={Math.round(tmp().used_percent)}
+              class="mt-1.5 h-2 overflow-hidden rounded-full bg-muted-foreground/20"
+            >
+              <div
+                class={`h-full rounded-full ${tmp().used_percent >= 90 ? "bg-destructive" : tmp().used_percent >= 75 ? "bg-warning" : "bg-primary"}`}
+                style={{ width: `${Math.min(100, tmp().used_percent)}%` }}
+              />
+            </div>
+          )}
+        </Show>
       </div>
-    </Group>
-  );
-}
+      <div class="flex items-center justify-between gap-2" data-testid="postgres">
+        <span class="inline-flex items-center gap-1.5">
+          <Database class="size-3.5 text-muted-foreground" aria-hidden="true" />
+          Postgres
+        </span>
+        <Pill look={POSTGRES_LOOKS[props.postgres]} />
+      </div>
+    </div>
+  </Group>
+);
 
-function Quota(props: { quota: readonly WorldQuota[]; now: number }) {
-  return (
-    <Group title="Model quota">
-      <Show when={props.quota.length > 0} fallback={<Quiet>No pool has run out.</Quiet>}>
-        <ul class="space-y-2">
-          <Index each={props.quota}>
-            {(pool) => (
-              <li
-                data-quota={pool().pool}
-                class="rounded-lg border border-border bg-background/60 px-3 py-2.5"
-              >
+const Quota = (props: { quota: readonly WorldQuota[]; now: number }) => (
+  <Group title="Model quota">
+    <Show when={props.quota.length > 0} fallback={<Quiet>No pool has run out.</Quiet>}>
+      <ul class="space-y-2">
+        <Index each={props.quota}>
+          {(pool) => {
+            const recovered = createMemo(() => hasRecovered(pool(), props.now));
+            return (
+              <li data-quota={pool().pool} class="rounded-lg border border-border bg-background/60 px-3 py-2.5">
                 <div class="flex items-center justify-between gap-2">
                   <p class="min-w-0 truncate text-sm font-medium" title={pool().pool}>
                     {pool().pool}{" "}
                     <span class="text-xs font-normal text-muted-foreground">{pool().provider}</span>
                   </p>
-                  <Pill look={QUOTA_LOOKS[hasRecovered(pool(), props.now) ? "recovered" : "exhausted"]} />
+                  <Pill look={QUOTA_LOOKS[recovered() ? "recovered" : "exhausted"]} />
                 </div>
                 <p class="mt-1 text-xs text-muted-foreground">
                   <time dateTime={pool().retry_after} title={pool().retry_after}>
-                    {hasRecovered(pool(), props.now)
-                      ? `Back since ${formatDay(pool().retry_after)}, ${formatClock(pool().retry_after)}`
+                    {recovered()
+                      ? `Back since ${formatDateTime(pool().retry_after)}`
                       : `Back in ${formatCountdown(Date.parse(pool().retry_after) - props.now)}`}
                   </time>
                   <Show when={pool().note}>{(note) => <span> · {note()}</span>}</Show>
                 </p>
               </li>
-            )}
-          </Index>
-        </ul>
-      </Show>
-    </Group>
-  );
-}
+            );
+          }}
+        </Index>
+      </ul>
+    </Show>
+  </Group>
+);

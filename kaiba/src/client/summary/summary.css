@@ -6,14 +6,8 @@
     color-mix(in oklab, var(--result) 16%, transparent),
     transparent
   );
-}
-
-.summary-hero[data-status="partial"] {
-  --result: var(--warning);
-}
-
-.summary-hero[data-status="aborted"] {
-  --result: var(--destructive);
+  &[data-status="partial"] { --result: var(--warning); }
+  &[data-status="aborted"] { --result: var(--destructive); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -24,7 +18,5 @@
 }
 
 @keyframes delta-grow {
-  from {
-    transform: scaleX(0);
-  }
+  from { transform: scaleX(0); }
 }

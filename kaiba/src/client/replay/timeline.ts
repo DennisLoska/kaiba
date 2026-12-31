@@ -1,5 +1,6 @@
 import type { EpicEdge, EpicEvent, EpicNode, EpicState, Hazard } from "../../shared/contracts.ts";
 import { applyEvent } from "../../shared/fold.ts";
+import { isRecord } from "../lib/util.ts";
 
 /** Between two stored states, so a jump folds at most this many events. */
 const STRIDE = 64;
@@ -123,6 +124,4 @@ export function hazardsAt(timeline: Timeline, hazards: readonly Hazard[], seq: n
   });
 }
 
-function keys(value: unknown): string[] {
-  return typeof value === "object" && value !== null ? Object.keys(value) : [];
-}
+const keys = (value: unknown) => (isRecord(value) ? Object.keys(value) : []);

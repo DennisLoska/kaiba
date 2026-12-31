@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { THEME_INLINE_SCRIPT } from "@pelen/kit/themes";
 import type { MiddlewareHandler } from "hono";
 import type { ErrorResponse } from "../src/shared/contracts.ts";
+import { parseBoundedInt } from "./fs-util.ts";
 
-export function cspHash(script: string): string {
+function cspHash(script: string): string {
   return `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
 }
 
@@ -49,27 +50,30 @@ export function securityHeaders(): MiddlewareHandler {
   };
 }
 
+interface HostPort {
+  readonly hostname: string;
+  readonly port: number | null;
+}
+
 /**
- * Parses the hostname from a Host header (lowercase, port stripped; IPv6 kept bracketed).
+ * Splits a Host header into a lowercase hostname (IPv6 kept bracketed) and its port.
  * Returns null if missing, malformed, or carrying an out-of-range port.
  * Never reads X-Forwarded-Host.
  */
-export function parseHostHeader(header: string | undefined): string | null {
-  if (!header) return null;
-  const match = /^([a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/i.exec(header.trim());
+function parseHostPort(header: string | undefined): HostPort | null {
+  const match = /^([a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/i.exec(header?.trim() ?? "");
   if (!match?.[1]) return null;
-  if (match[2] !== undefined) {
-    const port = Number(match[2]);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  }
-  return match[1].toLowerCase();
+  const hostname = match[1].toLowerCase();
+  if (match[2] === undefined) return { hostname, port: null };
+  const port = parseBoundedInt(match[2], 1, 65535);
+  return port === null ? null : { hostname, port };
 }
 
 /** Stops DNS rebinding: unknown or missing Host headers receive 421 Misdirected Request. */
 export function hostGuard(allowed: ReadonlySet<string>): MiddlewareHandler {
   return async (c, next) => {
-    const host = parseHostHeader(c.req.header("host"));
-    if (!host || !allowed.has(host)) {
+    const host = parseHostPort(c.req.header("host"));
+    if (!host || !allowed.has(host.hostname)) {
       return c.json({ error: "Misdirected request" } satisfies ErrorResponse, 421);
     }
     return next();
@@ -100,24 +104,10 @@ export function readOnlyGuard(): MiddlewareHandler {
 }
 
 function isSameOriginHost(origin: string, hostHeader: string | undefined): boolean {
-  if (!hostHeader || !/^https?:\/\//i.test(origin) || !URL.canParse(origin)) return false;
-  const parsedOrigin = new URL(origin);
-  if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") return false;
-  const normalizedHost = normalizeHostForOrigin(hostHeader.trim(), parsedOrigin.protocol);
-  if (normalizedHost === null) return false;
-  return parsedOrigin.host.toLowerCase() === normalizedHost;
-}
-
-function normalizeHostForOrigin(hostHeader: string, protocol: string): string | null {
-  const match = /^([a-z0-9.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/i.exec(hostHeader);
-  if (!match?.[1]) return null;
-  const hostname = match[1].toLowerCase();
-  const portText = match[2];
-  if (portText === undefined) return hostname;
-  const port = Number(portText);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  if ((protocol === "https:" && port === 443) || (protocol === "http:" && port === 80)) {
-    return hostname;
-  }
-  return `${hostname}:${port}`;
+  const host = parseHostPort(hostHeader);
+  if (!host || !/^https?:\/\//i.test(origin) || !URL.canParse(origin)) return false;
+  const parsed = new URL(origin);
+  const defaultPort = parsed.protocol === "https:" ? 443 : 80;
+  const port = host.port === null || host.port === defaultPort ? "" : `:${host.port}`;
+  return parsed.host === host.hostname + port;
 }

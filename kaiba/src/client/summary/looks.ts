@@ -45,11 +45,17 @@ export const OUTCOME_LOOKS: Record<Outcome, PillLook & { bar: string }> = {
   changed: { label: "Changed", icon: ArrowRight, tint: TINTS.info, bar: "bg-primary" },
 };
 
-export const CI_LOOKS: Record<CiState, PillLook> = {
-  passed: { label: "Passed", icon: CircleCheck, tint: TINTS.good },
-  failed: { label: "Failed", icon: CircleX, tint: TINTS.bad },
-  pending: { label: "Pending", icon: CircleDashed, tint: TINTS.info },
-  none: { label: "No CI", icon: CircleSlash, tint: TINTS.quiet },
+export const CI_LOOKS: Record<CiState, PillLook & { text: string; detail?: string }> = {
+  passed: { label: "Passed", icon: CircleCheck, tint: TINTS.good, text: "text-success" },
+  failed: { label: "Failed", icon: CircleX, tint: TINTS.bad, text: "text-destructive" },
+  pending: { label: "Pending", icon: CircleDashed, tint: TINTS.info, text: "text-warning" },
+  none: {
+    label: "No CI",
+    detail: "No workflow applies",
+    icon: CircleSlash,
+    tint: TINTS.quiet,
+    text: "text-muted-foreground",
+  },
 };
 
 export const HEALTH_LOOKS: Record<SummaryHealth["status"], PillLook> = {

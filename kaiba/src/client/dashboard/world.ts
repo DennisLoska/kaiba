@@ -1,6 +1,7 @@
 import {
   LEASE_CLASSES,
   type LeaseClass,
+  SCOPED_LEASE_CLASSES,
   type WorldLease,
   type WorldQuota,
   type WorldSnapshot,
@@ -14,8 +15,6 @@ export const CLASS_LABELS: Record<LeaseClass, string> = {
   "repo-release": "Release lock",
   "repo-migration": "Migration lock",
 };
-/** These have one capacity per repo, and are only listed while a repo holds one. */
-const SCOPED_CLASSES: readonly LeaseClass[] = ["repo-release", "repo-migration"];
 
 /** One lease for as long as it is held. Renewing it changes only its times. */
 export const leaseKey = (lease: WorldLease) =>
@@ -59,7 +58,9 @@ export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
       ({ class: key }) => key === leaseClass || key.startsWith(`${leaseClass}:`),
     );
     if (rows.length === 0) {
-      const state = SCOPED_CLASSES.includes(leaseClass) ? "idle" : "unknown";
+      const state = (SCOPED_LEASE_CLASSES as readonly LeaseClass[]).includes(leaseClass)
+        ? "idle"
+        : "unknown";
       return [{ key: leaseClass, label, scope: null, state }];
     }
     return rows.map(({ class: key, used, total }) => ({

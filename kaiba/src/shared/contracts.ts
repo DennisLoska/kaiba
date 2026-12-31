@@ -1,7 +1,32 @@
 /**
  * The types of contracts/epic/v1/README.md, which is the source of truth and explains every field.
- * This file has no dependencies, so the page can import it. Validation lives in schemas.ts.
+ * The page imports this file, so it takes only types from schemas.ts, which validates the documents.
  */
+
+import type { EpicEvent, EpicState, Handoff, Hazard, WorldSnapshot } from "./schemas.ts";
+
+export type {
+  CouncilSeat,
+  EpicEdge,
+  EpicEvent,
+  EpicInfo,
+  EpicNode,
+  EpicState,
+  ExecutiveSummary,
+  Handoff,
+  HandoffPr,
+  Hazard,
+  LeaseFile,
+  SummaryAsset,
+  SummaryDelta,
+  SummaryHealth,
+  SummaryKpi,
+  SummaryPr,
+  SummaryShowcase,
+  WorldLease,
+  WorldQuota,
+  WorldSnapshot,
+} from "./schemas.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
@@ -120,257 +145,15 @@ export const NODE_ID_PATTERN = new RegExp(`^(?:${NODE_TYPES.join("|")}):[a-z0-9]
 export const REPO_PATTERN = /^[a-z0-9_.-]{1,39}\/[a-z0-9_.-]{1,100}$/;
 export const ASSET_NAME_PATTERN = /^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,99}\.(?:png|jpg|webp|svg)$/;
 
-export interface EpicEvent {
-  v: 1;
-  id: string;
-  epic_id: string;
-  seq: number;
-  ts: string;
-  kind: EventKind;
-  actor: Actor;
-  target?: Actor;
-  node?: string;
-  severity: Severity;
-  summary: string;
-  provenance: Provenance;
-  /** An RFC 7386 merge patch with the top-level keys `epic`, `nodes` and `edges`. */
-  patch: JsonObject;
-  data: JsonObject;
-}
-
-export interface EpicInfo {
-  title: string;
-  repo: string;
-  issue: number;
-  url: string;
-  status: EpicStatus;
-  phase: string;
-  risk_tier?: RiskTier;
-  default_branch?: string;
-  safety_tag?: string;
-  final_sha?: string;
-  started_at?: string;
-  closed_at?: string;
-  provenance: Provenance;
-  charter?: JsonObject;
-  baselines?: JsonObject;
-}
-
-export interface CouncilSeat {
-  seat: string;
-  model: string;
-  vote?: Vote;
-}
-
-export interface EpicNode {
-  type: NodeType;
-  label: string;
-  status: NodeStatus;
-  wave?: number;
-  repo?: string;
-  url?: string;
-  role?: string;
-  model?: string;
-  owned_paths?: string[];
-  started_at?: string;
-  ended_at?: string;
-  activity?: string;
-  thread?: { url: string; status: string };
-  /** The latest PR of the node. Its handoff lists all of them. */
-  pr?: { number: number; url: string; head_sha: string; merge_sha?: string; state: PrState };
-  council?: {
-    round: number;
-    cap?: number;
-    verdict?: Verdict;
-    head_sha?: string;
-    seats?: CouncilSeat[];
-  };
-  ci?: { state: CiState; url?: string; head_sha?: string };
-}
-
-export interface EpicEdge {
-  kind: EdgeKind;
-}
-
-/** `fold(events)`. It never contains null: an absent field is unknown. */
-export interface EpicState {
-  v: 1;
-  epic_id: string;
-  seq: number;
-  updated_at: string;
-  epic: EpicInfo;
-  nodes: Record<string, EpicNode>;
-  /** Keyed by `<node ID>-><node ID>`. */
-  edges: Record<string, EpicEdge>;
-}
-
-export interface Hazard {
-  v: 1;
-  hazard_id: string;
-  epic_id: string;
-  ts: string;
-  category: string;
-  severity: Severity;
-  status: "open" | "resolved";
-  node: string | null;
-  summary: string;
-  evidence: JsonObject;
-  mitigation: string | null;
-}
-
-export interface HandoffPr {
-  number: number;
-  url: string;
-  head_sha: string;
-  verification: { cmd: string; exit_code: number; summary: string }[];
-  council: { round: number; verdict: Verdict; head_sha: string } | null;
-  ci: { state: CiState; url: string | null };
-  backlog: string[];
-}
-
-export interface Handoff {
-  v: 1;
-  epic_id: string;
-  /** The issue key, also for a number. */
-  issue: string;
-  repo: string;
-  status: "ready" | "blocked" | "interrupted";
-  thread_url: string | null;
-  /** At most 2. */
-  prs: HandoffPr[];
-  blockers: string[];
-  resources_released: boolean;
-  notes: string;
-  ts: string;
-}
-
-export interface SummaryKpi {
-  label: string;
-  value: string | number;
-  unit: string | null;
-  tone: "neutral" | "good" | "warn" | "bad";
-}
-
-export interface SummaryDelta {
-  metric: string;
-  before: number;
-  after: number;
-  unit: string | null;
-  better: "lower" | "higher" | "neutral";
-}
-
-export interface SummaryPr {
-  issue: string | null;
-  repo: string;
-  number: number;
-  url: string;
-  title: string;
-  merge_sha: string | null;
-  council_rounds: number | null;
-  ci: CiState;
-  backlog: string[];
-}
-
-export interface SummaryHealth {
-  service: string;
-  url: string | null;
-  status: "ok" | "down" | "unknown";
-  checked_at: string | null;
-}
-
-export interface SummaryShowcase {
-  /** The name of an entry in `assets`. */
-  asset: string;
-  caption: string;
-  alt: string;
-  theme: "light" | "dark" | "any";
-}
-
-export interface SummaryAsset {
-  name: string;
-  sha256: string;
-  mime: "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml";
-  bytes: number;
-  width: number | null;
-  height: number | null;
-}
-
-export interface ExecutiveSummary {
-  v: 1;
-  epic_id: string;
-  title: string;
-  status: "shipped" | "partial" | "aborted";
-  provenance: Provenance;
-  pitch: string;
-  repos: string[];
-  safety_tag: string | null;
-  final_sha: string | null;
-  closed_at: string | null;
-  kpis: SummaryKpi[];
-  deltas: SummaryDelta[];
-  merged_prs: SummaryPr[];
-  breakthroughs: { title: string; body: string }[];
-  health: SummaryHealth[];
-  showcase: SummaryShowcase[];
-  assets: SummaryAsset[];
-  owner_notes: string[];
-}
-
+/** Their leases have the scope `<owner>/<repo>`. The other classes have none. */
+export const SCOPED_LEASE_CLASSES = ["repo-release", "repo-migration"] as const;
 export const LEASE_CLASSES = [
   "emulators",
   "heavy-tmp-db",
   "gpu-lmstudio",
-  "repo-release",
-  "repo-migration",
+  ...SCOPED_LEASE_CLASSES,
 ] as const;
 export type LeaseClass = (typeof LEASE_CLASSES)[number];
-
-/** `lease.json` in a directory below `agent-world/leases/`. */
-export interface LeaseFile {
-  v: 1;
-  class: LeaseClass;
-  /** `<owner>/<repo>` for the two repo classes, otherwise null. */
-  scope: string | null;
-  slot: number;
-  owner: string;
-  epic_id: string | null;
-  pid: number | null;
-  acquired_at: string;
-  renewed_at: string;
-  expires_at: string;
-}
-
-export interface WorldLease {
-  class: LeaseClass;
-  scope: string | null;
-  slot: number;
-  owner: string;
-  epic_id: string | null;
-  acquired_at: string;
-  expires_at: string;
-  stale: boolean;
-  source: "agent-world" | "emu-pool";
-}
-
-export interface WorldQuota {
-  pool: string;
-  provider: string;
-  exhausted_at: string;
-  retry_after: string;
-  note: string;
-  state: "exhausted" | "recovered";
-}
-
-/** Unavailable readings are `null` or `unknown`, never zero. */
-export interface WorldSnapshot {
-  ts: string;
-  leases: WorldLease[];
-  /** `class` is `<class>:<scope>` for a lease class with a scope. */
-  capacity: { class: string; used: number; total: number }[];
-  tmp: { total_bytes: number; used_bytes: number; used_percent: number } | null;
-  postgres: "accepting" | "rejecting" | "no-response" | "unknown";
-  quota: WorldQuota[];
-}
 
 export interface HealthResponse {
   ok: boolean;

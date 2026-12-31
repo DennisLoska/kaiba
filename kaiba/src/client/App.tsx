@@ -8,10 +8,7 @@ import {
   ThemeSwitcher,
 } from "@pelen/kit/ui";
 import Cpu from "lucide-solid/icons/cpu";
-import FileText from "lucide-solid/icons/file-text";
 import LayoutDashboard from "lucide-solid/icons/layout-dashboard";
-import ListTree from "lucide-solid/icons/list-tree";
-import Workflow from "lucide-solid/icons/workflow";
 import {
   createEffect,
   createMemo,
@@ -28,9 +25,10 @@ import { Dynamic } from "solid-js/web";
 import { LiveBadge } from "./LiveBadge.tsx";
 import { LiveProvider } from "./lib/live.tsx";
 import { AppLink, currentPath, navigate } from "./lib/navigation.ts";
-import { type EpicView, epicPath, parseRoute, RESOURCES_PATH } from "./lib/route.ts";
+import { epicPath, parseRoute, RESOURCES_PATH } from "./lib/route.ts";
 import { HostStrip } from "./resources/HostStrip.tsx";
 import { HostProvider } from "./resources/host.tsx";
+import { EPIC_VIEW_TABS } from "./ui.tsx";
 
 const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
 const ResourcesView = lazy(() => import("./resources/ResourcesView.tsx"));
@@ -40,11 +38,6 @@ const EPIC_VIEW_COMPONENTS = {
   sequence: lazy(() => import("./sequence/SequenceView.tsx")),
   summary: lazy(() => import("./summary/SummaryView.tsx")),
 };
-const EPIC_TABS: { view: EpicView; label: string; icon: NavItem["icon"] }[] = [
-  { view: "canvas", label: "Canvas", icon: Workflow },
-  { view: "sequence", label: "Sequence", icon: ListTree },
-  { view: "summary", label: "Summary", icon: FileText },
-];
 /** In the header of every page. The tabs of an epic follow them. */
 const TOP_TABS: NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard, match: "exact" },
@@ -61,7 +54,7 @@ export function App() {
   const nav = createMemo<NavItem[]>(() => {
     const id = epicId();
     if (id === undefined) return TOP_TABS;
-    const tabs = EPIC_TABS.map(({ view, label, icon }) => ({
+    const tabs = EPIC_VIEW_TABS.map(({ view, label, icon }) => ({
       href: epicPath(id, view),
       label,
       icon,
@@ -71,7 +64,7 @@ export function App() {
   });
 
   createEffect(() => {
-    const tab = EPIC_TABS.find(({ view }) => view === epic()?.view);
+    const tab = EPIC_VIEW_TABS.find(({ view }) => view === epic()?.view);
     if (tab) document.title = `${tab.label} · ${epicId()} · Kaiba`;
     else document.title = route().name === "resources" ? "Resources · Kaiba" : "Kaiba";
   });

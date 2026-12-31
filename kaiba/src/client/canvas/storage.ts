@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/util.ts";
 import type { Point } from "./camera.ts";
 import type { Direction, LayoutMode, Orientation } from "./layout.ts";
 
@@ -44,10 +45,10 @@ export function loadPlacements(store: Store | undefined, epicId: string): Placem
   const result: Placements = {};
   for (const key of LAYOUT_KEYS) {
     const placement = saved[key];
-    if (!isObject(placement)) continue;
+    if (!isRecord(placement)) continue;
     const points = Object.entries(placement).filter((entry): entry is [string, Point] => {
       const point = entry[1];
-      return isObject(point) && Number.isFinite(point.x) && Number.isFinite(point.y);
+      return isRecord(point) && Number.isFinite(point.x) && Number.isFinite(point.y);
     });
     if (points.length === 0) continue;
     result[key] = Object.fromEntries(points.map(([id, { x, y }]) => [id, { x, y }]));
@@ -80,7 +81,7 @@ export function saveSettings(store: Store | undefined, settings: CanvasSettings)
 function read(store: Store | undefined, key: string): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(store?.getItem(key) ?? "{}");
-    return isObject(value) ? value : {};
+    return isRecord(value) ? value : {};
   } catch {
     // Someone else's data under this key, or storage that cannot be read.
     return {};
@@ -94,8 +95,4 @@ function write(store: Store | undefined, key: string, value: object | undefined)
   } catch {
     // A full storage only costs the memory of this setting.
   }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

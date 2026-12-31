@@ -11,6 +11,7 @@ import { For, type JSX, type ParentProps, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { NODE_STATUSES, type NodeStatus } from "../../shared/contracts.ts";
 import { STATUS_LOOKS } from "../inspector/looks.tsx";
+import { PanelGroup } from "../ui.tsx";
 import type { LayoutMode, Orientation } from "./layout.ts";
 import type { CanvasSettings } from "./storage.ts";
 
@@ -55,6 +56,10 @@ const ORIENTATIONS: Option<Orientation>[] = [
   { value: "vertical", label: "Vertical", icon: Rows3 },
 ];
 
+const Group = (props: ParentProps<{ title: string; aside?: JSX.Element }>) => (
+  <PanelGroup {...props} heading="h2" class="space-y-2" />
+);
+
 export function SettingsPanel(props: SettingsPanelProps) {
   const isFiltered = () => props.hiddenStatuses.size + props.hiddenWaves.size > 0;
   return (
@@ -63,7 +68,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
       aria-label="Canvas settings"
       data-open={props.open ? "" : undefined}
       inert={!props.open}
-      class="canvas-settings pelen-scrollbar z-20 space-y-5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
+      class="canvas-settings slide-panel pelen-scrollbar z-20 space-y-5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
     >
       <Group title="Layout">
         <Segmented
@@ -92,9 +97,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             onChange={(animate) => props.onChange({ animate })}
           />
           <Show when={props.reducedMotion}>
-            <p class="text-xs text-muted-foreground">
-              Off, as your system asks for reduced motion.
-            </p>
+            <p class="text-xs text-muted-foreground">Off, as your system asks for reduced motion.</p>
           </Show>
         </div>
       </Group>
@@ -121,7 +124,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
 
       <Group
         title="Status"
-        action={
+        aside={
           <Show when={isFiltered()}>
             <button
               type="button"
@@ -278,17 +281,5 @@ function FilterButton(props: ParentProps<{ pressed: boolean; onClick: () => void
     >
       {props.children}
     </button>
-  );
-}
-
-function Group(props: ParentProps<{ title: string; action?: JSX.Element }>) {
-  return (
-    <section class="space-y-2">
-      <div class="flex items-center justify-between">
-        <h2 class="text-xs font-semibold text-muted-foreground">{props.title}</h2>
-        {props.action}
-      </div>
-      {props.children}
-    </section>
   );
 }

@@ -206,6 +206,22 @@ describe("layout", () => {
       layoutEpic(golden.nodes, golden.edges, "lanes", "right"),
     );
   });
+
+  test("returns canonical node order across all layout modes and directions", () => {
+    const canonical = layoutEpic(golden.nodes, golden.edges, "lanes", "right");
+    expect(canonical.order).toEqual(canonical.lanes.flatMap((lane) => lane.nodeIds));
+    for (const mode of ["lanes", "compact"] satisfies LayoutMode[]) {
+      for (const [direction, narrow] of [
+        ["right", false],
+        ["down", false],
+        ["down", true],
+      ] as const) {
+        expect(layoutEpic(golden.nodes, golden.edges, mode, direction, narrow).order).toEqual(
+          canonical.order,
+        );
+      }
+    }
+  });
 });
 
 test("an edge connects the sides that face each other", () => {
