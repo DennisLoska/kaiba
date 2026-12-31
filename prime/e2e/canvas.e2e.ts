@@ -349,6 +349,75 @@ test.describe("on a touch screen", () => {
     await card(page, "phase:charter").tap();
     await expect(inspector(page)).toContainText("phase:charter");
   });
+
+  test("a card revealed above the sheet stays there when it is tapped again", async ({ page }) => {
+    await open(page);
+    const last = card(page, "acceptance:app");
+    await last.focus();
+    await settled(page);
+    await last.tap();
+    await expect(inspector(page)).toContainText("acceptance:app");
+    await settled(page);
+    const before = await box(last);
+    await last.tap();
+    await settled(page);
+    const after = await box(last);
+    expect(after.y).toBeCloseTo(before.y, 0);
+    await page.waitForTimeout(500);
+    expect(after.y + after.height).toBeLessThanOrEqual((await box(inspector(page))).y);
+  });
+
+  test("a long press picks a card up, and only a move saves its place", async ({ page }) => {
+    await open(page);
+    const node = card(page, "phase:charter");
+    const at = await box(node);
+    const from = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+    const client = await page.context().newCDPSession(page);
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: [number, number][]) =>
+      client.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+      });
+    const saved = () =>
+      page.evaluate(() => localStorage.getItem("prime:canvas:positions:example-app-42"));
+
+    await touch("touchStart", [[from.x, from.y]]);
+    await expect(node).toHaveAttribute("data-held", "");
+    await touch("touchEnd", []);
+    await expect(node).not.toHaveAttribute("data-held");
+    expect(await saved()).toBeNull();
+    await expect(inspector(page)).toHaveCount(0);
+
+    await touch("touchStart", [[from.x, from.y]]);
+    await expect(node).toHaveAttribute("data-held", "");
+    await touch("touchMove", [[from.x + 20, from.y + 30]]);
+    await touch("touchMove", [[from.x + 30, from.y + 60]]);
+    await touch("touchEnd", []);
+    await expect(node).not.toHaveAttribute("data-held");
+    const moved = await box(node);
+    expect(moved.x - at.x).toBeCloseTo(30, 0);
+    expect(moved.y - at.y).toBeCloseTo(60, 0);
+    expect(await saved()).toContain("phase:charter");
+  });
+
+  test("a third finger does not disturb the other two", async ({ page }) => {
+    await open(page);
+    const client = await page.context().newCDPSession(page);
+    const points = [
+      { x: 120, y: 420, id: 1 },
+      { x: 270, y: 420, id: 2 },
+    ];
+    await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points });
+    const before = await readView(page);
+    for (const y of [300, 340, 380]) {
+      const touchPoints = [...points, { x: 200, y, id: 3 }];
+      const type = y === 300 ? "touchStart" : "touchMove";
+      await client.send("Input.dispatchTouchEvent", { type, touchPoints });
+    }
+    await page.waitForTimeout(100);
+    expect(await readView(page)).toEqual(before);
+    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  });
 });
 
 test.describe("with reduced motion", () => {
@@ -634,6 +703,40 @@ test("a button released outside of the window ends the drag", async ({ page }) =
   await page.mouse.up();
   await page.mouse.wheel(0, -240);
   await expect.poll(async () => (await readView(page)).zoom).toBeGreaterThan(before.zoom);
+});
+
+test("two open panels become one when the window gets narrower", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "a phone shows one panel at a time");
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await open(page);
+  const panel = page.getByRole("complementary", { name: "Canvas settings" });
+  await expect(panel).toBeVisible();
+  await card(page, "issue:43").click();
+  await expect(inspector(page)).toBeVisible();
+  await expect(panel).toBeVisible();
+  // Another layout keeps the chosen card in sight.
+  await panel.getByRole("button", { name: "Compact" }).click();
+  await settled(page);
+  await page.waitForTimeout(700);
+  const node = await box(card(page, "issue:43"));
+  expect(node.x + node.width).toBeLessThanOrEqual((await box(inspector(page))).x);
+  await page.setViewportSize({ width: 800, height: 700 });
+  await expect(panel).toBeHidden();
+  await expect(inspector(page)).toBeVisible();
+});
+
+test("closing the settings by choosing a card does not move the view", async ({
+  page,
+}, testInfo) => {
+  test.skip(isMobile(testInfo), "a phone has no room for a card next to the settings");
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await open(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await settled(page);
+  const before = await readView(page);
+  await card(page, "phase:charter").click();
+  await expect(inspector(page)).toBeVisible();
+  expect(await settled(page)).toEqual(before);
 });
 
 test("the dock stays usable between the panels of a narrow window", async ({ page }, testInfo) => {

@@ -63,18 +63,28 @@ export const toWorld = (camera: Camera, point: Point): Point => ({
   y: (point.y - camera.y) / camera.zoom,
 });
 
-/** Where the camera may rest: until an edge of the content reaches the middle of the viewport. */
-export function restingRange(content: Rect, viewport: Size, zoom: number) {
+/**
+ * Where the camera may rest: until an edge of the content reaches the middle of the part that no panel
+ * covers. So every card can be brought there, and stays there.
+ */
+export function restingRange(content: Rect, viewport: Size, zoom: number, insets = NO_INSETS) {
+  const x = (insets.left + viewport.width - insets.right) / 2;
+  const y = (insets.top + viewport.height - insets.bottom) / 2;
   return {
-    minX: viewport.width / 2 - (content.x + content.width) * zoom,
-    maxX: viewport.width / 2 - content.x * zoom,
-    minY: viewport.height / 2 - (content.y + content.height) * zoom,
-    maxY: viewport.height / 2 - content.y * zoom,
+    minX: x - (content.x + content.width) * zoom,
+    maxX: x - content.x * zoom,
+    minY: y - (content.y + content.height) * zoom,
+    maxY: y - content.y * zoom,
   };
 }
 
-export function clampCamera(camera: Camera, content: Rect, viewport: Size): Camera {
-  const range = restingRange(content, viewport, camera.zoom);
+export function clampCamera(
+  camera: Camera,
+  content: Rect,
+  viewport: Size,
+  insets = NO_INSETS,
+): Camera {
+  const range = restingRange(content, viewport, camera.zoom, insets);
   return {
     x: clamp(camera.x, range.minX, range.maxX),
     y: clamp(camera.y, range.minY, range.maxY),
@@ -153,6 +163,7 @@ export class CameraEngine {
   reduced = false;
   #viewport: Size = { width: 1, height: 1 };
   #content: Rect = { x: 0, y: 0, width: 1, height: 1 };
+  #insets = NO_INSETS;
   #fittingZoom = MIN_ZOOM;
   /** Where the camera was last sent. It may rest there, although a panel made it go far away. */
   #sentZoom = 1;
@@ -168,7 +179,9 @@ export class CameraEngine {
     return Math.min(this.#fittingZoom, this.#sentZoom);
   }
 
-  setBounds(viewport: Size, content: Rect): void {
+  /** Moves nothing by itself. */
+  setBounds(viewport: Size, content: Rect, insets = NO_INSETS): void {
+    this.#insets = insets;
     this.#viewport = viewport;
     this.#content = content;
     // A large epic must still fit on a small screen.
@@ -191,7 +204,7 @@ export class CameraEngine {
   grab(): void {
     this.#motion = { kind: "held" };
     const { x, y, zoom } = this.camera;
-    const range = restingRange(this.#content, this.#viewport, zoom);
+    const range = restingRange(this.#content, this.#viewport, zoom, this.#insets);
     const endX = clamp(x, range.minX, range.maxX);
     const endY = clamp(y, range.minY, range.maxY);
     this.#pull = {
@@ -207,7 +220,7 @@ export class CameraEngine {
     if (this.#motion.kind !== "held") this.grab();
     this.#pull = { x: this.#pull.x + dx, y: this.#pull.y + dy };
     const { zoom } = this.camera;
-    const range = restingRange(this.#content, this.#viewport, zoom);
+    const range = restingRange(this.#content, this.#viewport, zoom, this.#insets);
     const width = this.reduced ? 0 : this.#viewport.width;
     const height = this.reduced ? 0 : this.#viewport.height;
     this.camera = {
@@ -238,7 +251,9 @@ export class CameraEngine {
     if (zoom !== this.camera.zoom) {
       const { width, height } = this.#viewport;
       const center = { x: width / 2, y: height / 2 };
-      this.flyTo(clampCamera(zoomAt(this.camera, zoom, center), this.#content, this.#viewport));
+      this.flyTo(
+        clampCamera(zoomAt(this.camera, zoom, center), this.#content, this.#viewport, this.#insets),
+      );
       return;
     }
     this.#motion = { kind: "glide", x: slideAt(vx), y: slideAt(vy) };
@@ -271,7 +286,7 @@ export class CameraEngine {
     const motion = this.#motion;
     if (motion.kind === "glide") {
       const { x, y, zoom } = this.camera;
-      const range = restingRange(this.#content, this.#viewport, zoom);
+      const range = restingRange(this.#content, this.#viewport, zoom, this.#insets);
       this.camera = {
         x: slide(motion.x, x, range.minX, range.maxX, dt),
         y: slide(motion.y, y, range.minY, range.maxY, dt),
@@ -301,7 +316,7 @@ export class CameraEngine {
 
   #settle(): void {
     const zoom = clamp(this.camera.zoom, this.minZoom, MAX_ZOOM);
-    this.jumpTo(clampCamera({ ...this.camera, zoom }, this.#content, this.#viewport));
+    this.jumpTo(clampCamera({ ...this.camera, zoom }, this.#content, this.#viewport, this.#insets));
   }
 
   #limitedZoom(pull: number): number {

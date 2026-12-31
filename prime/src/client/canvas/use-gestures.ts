@@ -133,6 +133,7 @@ export function createGestures(target: GestureTarget): {
     longPress = setTimeout(() => {
       startNode(event.pointerId, pointers.get(event.pointerId) ?? at, id);
       ignoreClick = true;
+      target.onTakeOver();
       setHeld(id);
       setGripKind("node");
     }, LONG_PRESS_MS);
@@ -165,8 +166,12 @@ export function createGestures(target: GestureTarget): {
       grip.moved = true;
       ignoreClick = true;
       setGripKind(grip.kind);
-      if (grip.kind === "node") setHeld(grip.id);
       target.onTakeOver();
+      if (grip.kind === "node") {
+        setHeld(grip.id);
+        // Something may have moved the canvas since the press.
+        live.apply((engine) => engine.grab());
+      }
     }
     if (grip.kind === "node") {
       const point = toWorld(live.camera(), at);

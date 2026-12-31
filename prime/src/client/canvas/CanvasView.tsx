@@ -217,7 +217,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     const running = visibleIds().find((id) => nodes()[id]?.status === "running");
     const start: Camera = { x: free.left - x * zoom, y: free.top - y * zoom, zoom };
     const view = running ? revealCamera(start, rectOf(running), viewport(), free) : start;
-    return clampCamera(view, content(), viewport());
+    return clampCamera(view, content(), viewport(), free);
   };
   const rectOf = (id: string): Rect => ({ ...(target()[id] ?? { x: 0, y: 0 }), ...layout().size });
   const middle = (): Point => {
@@ -250,23 +250,34 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   };
 
   createEffect(() => live.apply((engine) => (engine.reduced = calm())));
+  createEffect(
+    on(insets, (covered) => {
+      live.apply((engine) => engine.setBounds(viewport(), content(), covered));
+    }),
+  );
+  // Also when the window gets narrower while both are open.
+  createEffect(() => {
+    if (isTight() && settingsOpen() && selected() !== undefined) setSettingsOpen(false);
+  });
   let lastLayout = layoutKey();
   createEffect(
-    on(
-      [viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0],
-      ([size, bounds, key]) => {
-        if (size.width === 0 || size.height === 0) return;
-        // Another layout has other coordinates, so the old view would show an accidental place.
-        if (key !== lastLayout) following = true;
-        lastLayout = key;
-        live.apply((engine) => {
-          engine.setBounds(size, bounds);
-          if (!ready()) engine.jumpTo(home());
-          else if (following) engine.flyTo(home());
-        });
-        setReady(true);
-      },
-    ),
+    on([viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0], ([size, , key]) => {
+      if (size.width === 0 || size.height === 0) return;
+      // Another layout has other coordinates, so the old view would show an accidental place.
+      const isNew = key !== lastLayout;
+      lastLayout = key;
+      const chosen = selected();
+      if (isNew) following = chosen === undefined;
+      live.apply((engine) => {
+        engine.setBounds(size, content(), insets());
+        if (!ready()) engine.jumpTo(home());
+        else if (following) engine.flyTo(home());
+        else if (isNew && chosen !== undefined) {
+          engine.flyTo(revealCamera(home(), rectOf(chosen), size, insets()));
+        }
+      });
+      setReady(true);
+    }),
   );
   // While playing, the card that something happens to stays in sight.
   createEffect(
@@ -289,9 +300,10 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const cardOf = (id: string) =>
     stage?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`);
   const select = (id: string, byKeyboard: boolean) => {
-    if (isTight()) setSettingsOpen(false);
-    // Whatever else happens, the card that was chosen stays in sight.
+    // Whatever else happens, the card that was chosen stays in sight. This comes first, because
+    // closing a panel would otherwise fit everything again.
     following = false;
+    if (isTight()) setSettingsOpen(false);
     setSelected(id);
     reveal(id);
     // The drawer is far from the card in the order of the Tab key.
@@ -354,7 +366,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         command((engine) => {
           const { camera: now } = engine;
           const moved = { ...now, x: now.x - x * step, y: now.y - y * step };
-          engine.flyTo(clampCamera(moved, content(), viewport()));
+          engine.flyTo(clampCamera(moved, content(), viewport(), insets()));
         });
       }
       return;

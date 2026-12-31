@@ -178,6 +178,24 @@ describe("pan", () => {
   });
 });
 
+test("a card revealed next to a panel stays there when it is pressed again", () => {
+  // The lower half of a phone below a sheet, and the last card of the content.
+  const phone = { width: 390, height: 720 };
+  const insets = { top: 68, right: 12, bottom: 470, left: 12 };
+  const tall = { x: 0, y: 0, width: 520, height: 2_000 };
+  const last = { x: 140, y: 1_860, width: 236, height: 124 };
+  const target = new CameraEngine();
+  target.setBounds(phone, tall, insets);
+  target.jumpTo({ x: 12, y: 0, zoom: 0.7 });
+  const goal = revealCamera(target.camera, last, phone, insets);
+  target.flyTo(goal);
+  settle(target);
+  target.grab();
+  target.release();
+  settle(target);
+  expect(target.camera).toEqual(goal);
+});
+
 test("a late release does not cut short what came after the drag", () => {
   const target = engine();
   const goal = { x: -300, y: -40, zoom: 0.6 };

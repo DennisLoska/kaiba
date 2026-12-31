@@ -223,7 +223,10 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
               {(info) => <ProvenanceBadge provenance={info().provenance} />}
             </Show>
           </div>
-          <p class="text-xs text-muted-foreground tabular-nums" role="status">
+          <p
+            class="text-xs text-muted-foreground tabular-nums"
+            role={isFiltered() ? "status" : undefined}
+          >
             {isFiltered()
               ? `${shown().length} of ${props.timeline.events.length} events`
               : `${props.timeline.events.length} events, ${actors().length} actors`}

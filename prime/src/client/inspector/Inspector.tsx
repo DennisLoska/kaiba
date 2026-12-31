@@ -139,16 +139,21 @@ export function Inspector(props: InspectorProps) {
         <Show when={events().length > 0}>
           <Section title="Events" count={events().length}>
             <ol class="space-y-0.5">
-              <For each={events()}>
-                {(entry) => (
-                  <li>
-                    <TimelineEntry
-                      event={entry}
-                      future={entry.seq > props.seq}
-                      current={entry.seq === (shown().seq ?? props.seq)}
-                      onPick={() => props.onPickEvent(entry)}
-                    />
-                  </li>
+              {/* By number, so an entry keeps the focus when all events are loaded again. */}
+              <For each={events().map(({ seq }) => seq)}>
+                {(seq) => (
+                  <Show when={props.timeline.eventAt(seq)}>
+                    {(entry) => (
+                      <li>
+                        <TimelineEntry
+                          event={entry()}
+                          future={seq > props.seq}
+                          current={seq === (shown().seq ?? props.seq)}
+                          onPick={() => props.onPickEvent(entry())}
+                        />
+                      </li>
+                    )}
+                  </Show>
                 )}
               </For>
             </ol>
@@ -188,11 +193,11 @@ function NodeDetails(props: { node: EpicNode; hazards: readonly Hazard[] }) {
           <Fact name="Link" value={props.node.url}>
             {(url) => <ExternalLink href={url}>{url.replace(/^https:\/\//, "")}</ExternalLink>}
           </Fact>
-          <Fact name="Thread" value={props.node.thread}>
-            {(thread) => (
+          <Fact name="Thread" value={props.node.thread?.url}>
+            {(url) => (
               <span class="flex min-w-0 flex-wrap items-center gap-x-2">
-                <ExternalLink href={thread.url}>Open thread</ExternalLink>
-                <span class="text-muted-foreground">{thread.status}</span>
+                <ExternalLink href={url}>Open thread</ExternalLink>
+                <span class="text-muted-foreground">{props.node.thread?.status}</span>
               </span>
             )}
           </Fact>
@@ -217,11 +222,11 @@ function NodeDetails(props: { node: EpicNode; hazards: readonly Hazard[] }) {
         {(pr) => (
           <Section title="Pull request">
             <dl class="facts">
-              <Fact name="PR" value={pr()}>
-                {({ number, url, state }) => (
+              <Fact name="PR" value={pr().url}>
+                {(url) => (
                   <span class="flex items-center gap-2">
-                    <ExternalLink href={url}>PR #{number}</ExternalLink>
-                    <Chip>{state}</Chip>
+                    <ExternalLink href={url}>PR #{pr().number}</ExternalLink>
+                    <Chip>{pr().state}</Chip>
                   </span>
                 )}
               </Fact>
@@ -439,7 +444,8 @@ function Section(props: ParentProps<{ title: string; count?: number }>) {
   );
 }
 
-/** A row of a list of facts. A fact that is not known has no row. */
+/** A row of a list of facts. A fact that is not known has no row. Give it text, so a link survives
+ * a load that changes nothing. */
 function Fact<T extends {}>(props: {
   name: string;
   value: T | undefined;
