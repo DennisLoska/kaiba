@@ -35,13 +35,13 @@ const URL_USERINFO =
  * the comma counts in `set("token", "`.
  */
 const ASSIGNED_NAME =
-  /(?<![\w.-])((?:(?:api|access|private|signing|encryption) )?[\w.-]+)\\{0,3}(?:["'`]\]?\*{0,3}|\*{1,3})?\s{0,8}\\{0,7}(:?\s{0,2}(?:&|\w{1,20}\[)?str(?:ing)?\]?(?:\s?\|\s?(?:none|null|undefined))?\s{0,2}=|[!+?|]{0,2}[:=]{1,3}>?|->|(?<=["'`]),(?=\s{0,8}\\{0,3}["'`]))[*_]{0,3}\s{0,8}/gi;
+  /(?<![\w.-])((?:[\w.-]{1,40} (?=key))?[\w.-]+)\\{0,3}(?:["'`]\]?\*{0,3}|\*{1,3})?\s{0,8}\\{0,7}(:?\s{0,2}(?:&|\w{1,20}\[|(?:none|null|undefined)\s?\|\s?)?str(?:ing)?\]?(?:\s?\|\s?[\w[\]]{1,20}){0,4}\s{0,2}=|[!+?|]{0,2}[:=]{1,3}>?|->|(?<=["'`]),(?=\s{0,8}\\{0,3}["'`]))[*_]{0,3}\s{0,8}/gi;
 /** `--password `, up to the start of the value. */
 const FLAG_NAME = /(?<=^|[^\w-]|\\[nrt])(--?[\w-]{1,64})\s{1,8}(?!-)/g;
 
 /** The cell behind a name in a Markdown table. */
 const TABLE_CELL =
-  /(?<=\|[ \t*`]{0,8}([\w.-]{1,64}(?: key)?)[ \t*`]{0,8}\|[ \t]{0,8})[^\s|][^|\r\n]{0,4000}/gi;
+  /(?<=\|[ \t*`]{0,8}([\w.-]{1,64}(?: [\w.-]{1,30}){0,4})[ \t*`:]{0,8}\|[ \t]{0,8})[^\s|][^|\r\n]{0,4000}/gi;
 /** The text of an XML element. */
 const ELEMENT = /<([\w:.-]{1,64})(?:\s[^<>]{0,200})?>([^<]{1,4000})/g;
 
@@ -60,6 +60,12 @@ const OPEN_KEYS: ReadonlySet<string> = new Set([
   "cache",
   "object",
   "issue",
+  "unique",
+  "json",
+  "arrow",
+  "hot",
+  // `Press a key: ` and `the key: ` are sentences.
+  ..."a an and any by each first is new no of on one or per press same second that the this to which with".split(" "),
 ]);
 
 function isSecretName(name: string): boolean {
@@ -88,6 +94,7 @@ function isHarmless(name: string, value: string): boolean {
 
 /** Each step only looks at a short part of the text, so a long one does not take long. */
 const MAX_VALUE_CHARS = 4_096;
+const MAX_CALL_CHARS = 2_048;
 const CLOSING: Readonly<Record<string, string>> = { "{": "}", "[": "]", "(": ")" };
 /** A quote with the backslashes that it has inside of a JSON text. */
 const QUOTE = /\\{0,3}["'`]/y;
@@ -158,7 +165,9 @@ function lineEnd(text: string, start: number): number {
 /** The end of a line. A backslash at its end continues a line of a shell. */
 function commandEnd(text: string, start: number): number {
   let end = lineEnd(text, start);
-  while (text[end - 1] === "\\" && end < text.length) end = lineEnd(text, end + 1);
+  while (text[end - 1] === "\\" && end < text.length) {
+    end = lineEnd(text, end + (text.startsWith("\r\n", end) ? 2 : 1));
+  }
   return end;
 }
 
@@ -166,7 +175,7 @@ function commandEnd(text: string, start: number): number {
 const DELIMITER = /^(?:$|[\s,;)\]}])/;
 /** Brackets around several lines, as in a list of a shell script. */
 const OPEN_LIST = /^\((?:[^\r\n]{0,400}["'`,+\\(])?[ \t]{0,8}[\r\n]/;
-const TRIPLE_QUOTE = /^(?:"""|'''|```)/;
+const TRIPLE_QUOTE = /^[bfru]{0,2}("""|'''|```)/i;
 /** A sign that adds a second part to a value, as in `env.TOKEN || "abc"` and `token: name = abc`. */
 const CONTINUED = /^\s{0,3}(?:\+|\|\||\?|:|=)/;
 
@@ -186,9 +195,9 @@ function valueLength(text: string, outer: string): number {
   const whole = (end: number | null) => (end !== null && (end > line || hasEnded(text, end)) ? end : line);
   // An open bracket in a sentence hides its line.
   if (text[0] === "(") return whole(groupEnd(text.slice(0, line)));
-  const triple = TRIPLE_QUOTE.exec(text)?.[0];
+  const triple = TRIPLE_QUOTE.exec(text);
   if (triple) {
-    const end = text.indexOf(triple, 3);
+    const end = text.indexOf(triple[1] ?? "", triple[0].length);
     return end === -1 ? text.length : lineEnd(text, end);
   }
   const quote = quoteAt(text, 0);
@@ -197,11 +206,17 @@ function valueLength(text: string, outer: string): number {
   if (last > line) return lineEnd(text, last);
   if (quote !== "") return whole(quotedEnd(text, 0, quote, line));
   const end = text.search(/[\s\\"'`]/);
-  if (end === -1 || end >= line) return line;
+  if (end === -1) return line;
   const word = text.slice(0, end);
-  if (HARMLESS_VALUE.test(word)) return end;
+  const isHarmlessWord = HARMLESS_VALUE.test(word);
+  if (isHarmlessWord && /[;,)\]}]$/.test(word)) return end;
   // `$(cat file)` goes on behind the space, and so does `password: token: abc`.
-  if (hasOpenBracket(word) || /[:=]$/.test(word)) return line;
+  if (hasOpenBracket(word)) {
+    // A call can go on over lines.
+    const rest = OPEN_LIST.test(text.slice(end - 1, end + 420)) ? groupEnd(text.slice(end - 1, end + MAX_CALL_CHARS)) : null;
+    return rest === null ? line : lineEnd(text, end - 1 + rest);
+  }
+  if (end >= line || (/[:=]$/.test(word) && !isHarmlessWord)) return line;
   if (/\s/.test(text[end] ?? "")) return whole(end);
   // `"token=abc" ` ends with the quote that opened before the name.
   const isOuter = outer !== "" && quoteAt(text, end) === outer && hasEnded(text, end + outer.length);
@@ -227,8 +242,8 @@ function hasOpenBracket(word: string): boolean {
  * than the name, or a list, or else everything up to an empty line. `start` for `NAME=` without a value.
  */
 function blockEnd(text: string, nameStart: number, start: number, sign: string): number {
-  if (text.startsWith("```", start)) {
-    const fence = text.indexOf("```", start + 3);
+  if (/^(?:```|~~~)/.test(text.slice(start, start + 3))) {
+    const fence = text.indexOf(text.slice(start, start + 3), start + 3);
     return fence === -1 ? text.length : lineEnd(text, fence);
   }
   const indent = indentAt(text, text.lastIndexOf("\n", nameStart - 1) + 1);
@@ -285,7 +300,7 @@ function labelEnd(text: string, nameStart: number, start: number, isHeader: bool
 }
 
 /** A value that starts on the next line, or a block of lines in YAML. */
-const BLOCK_START = /^[ \t]*(?:[|>][+-]?\d?[ \t]*)?(?:\r?\n[ \t]*)+/;
+const BLOCK_START = /^[ \t]*(?:[|>](?:[+-]\d?|\d[+-]?)?[ \t]*)?(?:\r?\n[ \t]*)+/;
 
 /** A quoted value on the next line, with nothing but the end of it behind. */
 const QUOTED_VALUE = /^\\{0,3}(["'])[^"'\r\n]{0,400}["']\s{0,8}(?:[,;}\])]|$)/;
@@ -318,8 +333,10 @@ function redactValues(text: string, names: RegExp): string {
 
     const below = match.index + all.trimEnd().length;
     const block = sign === "" ? null : BLOCK_START.exec(text.slice(below, start + 16));
-    const isValue = isKey && QUOTED_VALUE.test(text.slice(start, start + 420));
-    if (block && (/[|>]/.test(block[0]) || !(CLOSING[text[start] ?? ""] || isValue))) {
+    const isValue = CLOSING[text[start] ?? ""]
+      ? isKey || !HEADING.test(text.slice(start, start + 120))
+      : isKey && QUOTED_VALUE.test(text.slice(start, start + 420));
+    if (block && (/[|>]/.test(block[0]) || !isValue)) {
       const from = below + block[0].length;
       const end = blockEnd(text, match.index, from, sign);
       if (end > from) hide(from, end);
@@ -328,7 +345,7 @@ function redactValues(text: string, names: RegExp): string {
 
     const isHeader = sign !== "" && HEADER_NAME.test(name);
     const word = /^\S{0,40}/.exec(text.slice(start, start + 40))?.[0] ?? "";
-    const isLabel = !isKey && sign === ":" && !isHarmless(name, word);
+    const isLabel = !/["']/.test(between) && sign === ":" && !isHarmless(name, word);
     if (isHeader || isLabel) {
       const end = labelEnd(text, isKey ? start : match.index, start, isHeader && !isKey);
       if (end === start) continue;
@@ -339,7 +356,7 @@ function redactValues(text: string, names: RegExp): string {
     }
 
     // A value over several lines is read once: it is skipped, or everything behind it is hidden.
-    const isLines = /^(?:[[{`]|"""|''')/.test(text.slice(start, start + 3)) || OPEN_LIST.test(text.slice(start, start + 420));
+    const isLines = /^[[{`]/.test(text[start] ?? "") || TRIPLE_QUOTE.test(text.slice(start, start + 5)) || OPEN_LIST.test(text.slice(start, start + 420));
     const near = isLines ? text.slice(start) : text.slice(start, start + MAX_VALUE_CHARS);
     const isEscaped = sign !== "" && between.includes(`\\${sign}`);
     const length = isEscaped ? lineEnd(near, 0) : valueLength(near, outerQuote(text, match.index));
@@ -357,11 +374,13 @@ function redactValues(text: string, names: RegExp): string {
   return result + text.slice(copied);
 }
 
+/** A line such as `[production]`, with more lines below it. */
+const HEADING = /^[[(][^\r\n]{0,100}[\])][ \t]*\r?\n[ \t]*[^\s]/;
 /** The first two words of a sentence. */
 const REVIEW = /^[\w./-]+ +[\w(]/;
 
 function isShown(name: string, value: string): boolean {
-  return !isSecretName(name) || isHarmless(name, value.trim()) || value.trim() === "" || value.includes(REDACTED);
+  return !isSecretName(name) || isHarmless(name, value.trim()) || /^["'`*\s]*(?:\[redacted\]["'`*\s]*)?$/.test(value);
 }
 
 /** Replaces everything that looks like a credential. It prefers to hide too much. */
