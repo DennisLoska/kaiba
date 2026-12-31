@@ -112,7 +112,7 @@ auto-approve: true
 - **Max 2 PRs.** One is normal. Open a second only after the coordinator has merged the first, from the updated default branch. Announce it when you hand back the first: emit `child.checkpoint` with the reason and the remaining scope. Never open a third: hand back a proposed split.
 - **Never merge, release or deploy.** The coordinator owns that.
 - **No permission tokens.** Do not ask for or wait for one. If a capability is missing, report it as a blocker.
-- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before using a shared emulator or database, follow `verify` for GPU memory claims, and release both right after.
+- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before starting or using a shared emulator (`--device emulator-<port>`) or a database in the temp directory (`--need <size>`), follow `verify` for GPU memory claims, and release both right after.
 - **Order:** verify, commit and push, open the PR, CI green, `epic-gate pre-council` on the pushed SHA, council, handoff.
 - **Events to emit** (examples in section 7 of the command reference). The merge gate and closeout read them:
   - `child.checkpoint` at each milestone. Ten minutes without activity count as a stall.
@@ -443,8 +443,10 @@ Run each command only when the one before it exits with 0. Once the lease is hel
 
 ```bash
 epic-gate lease list
-epic-gate lease acquire heavy-tmp-db --owner "child:$key" --epic "$epic" --ttl-min 30
+epic-gate lease acquire heavy-tmp-db --need 4GiB --owner "child:$key" --epic "$epic" --ttl-min 30
 epic-gate lease release heavy-tmp-db --owner "child:$key" --epic "$epic"
+epic-gate lease acquire emulators --device emulator-5554 --owner "child:$key" --epic "$epic"
+epic-gate lease release emulators --device emulator-5554 --owner "child:$key" --epic "$epic"   # after stopping it
 epic-gate lease reap --dry-run
 ```
 
