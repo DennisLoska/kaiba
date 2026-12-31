@@ -122,7 +122,7 @@ a line offers that one.
 ## Layout
 
 From top to bottom: picker row with a "Details" toggle, context card, log, delivery rows, composer,
-button row. Only the log and the open card scroll. The card takes at most 10rem. At 1280x800 the log
+button row. Only the log, the open card and the delivery rows (at most 6rem) scroll. The card takes at most 10rem. At 1280x800 the log
 keeps at least 200px, also with the card open.
 
 Phones: `.canvas > .inspector` and `.inspector[data-tab="session"]` get
@@ -238,7 +238,9 @@ existing draft, and not a second time if the draft already ends with it.
   - A sending item is aborted. It stays `sending` until `send` settles, and then becomes `stopped`.
     This check comes before `NotReadyError`, which would queue it again.
   - A stop of Kaiba itself still gives `failed`.
-- `runCli` starts the CLI with `detached: true` and signals the group. It still waits for `close`.
+- `runCli` starts Claude Code, Codex and Antigravity with `detached: true` and signals their group. It
+  still waits for `close`, and then kills what is left of a stopped group. OpenCode and T3 Code get the
+  signal as before, so a shared service of theirs never does.
 
 | Reason | Text |
 | --- | --- |
