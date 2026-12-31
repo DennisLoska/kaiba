@@ -63,7 +63,7 @@ for path in ("AGENTS.md", "skills/council/SKILL.md", "skills/babysit/SKILL.md", 
 
 rule = next(line for line in docs["council"].splitlines() if headline in line)
 position = -1
-for step in ("skip it at once", "eligible fallback", "single reviewer", "`SKIPPED`"):
+for step in ("skip it at once", "use an eligible fallback", "continue with a single reviewer", "or record `SKIPPED`"):
     found = rule.lower().find(step.lower(), position + 1)
     require(found > position, f"council: progression step missing or out of order: {step}")
     position = found
@@ -76,5 +76,5 @@ require("`SKIPPED` is never PASS" in rule and "FAIL votes and unresolved accepte
 
 for path in ("AGENTS.md", "skills/babysit/SKILL.md", "skills/kaiba/SKILL.md"):
     line = next(line for line in (root / path).read_text().splitlines() if headline in line)
-    require(re.search(r"quota reset", line), f"{path}: must forbid waiting for a quota reset")
+    require(re.search(r"(?:never|nobody) waits? for a quota reset", line, re.I), f"{path}: must forbid waiting for a quota reset")
 PY
