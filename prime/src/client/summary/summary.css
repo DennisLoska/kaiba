@@ -1,0 +1,30 @@
+/* The result of the epic tints the corner of its banner. The badge in it says the same in words. */
+.summary-hero {
+  --result: var(--success);
+  background-image: radial-gradient(
+    42rem 20rem at 100% -4rem,
+    color-mix(in oklab, var(--result) 16%, transparent),
+    transparent
+  );
+}
+
+.summary-hero[data-status="partial"] {
+  --result: var(--warning);
+}
+
+.summary-hero[data-status="aborted"] {
+  --result: var(--destructive);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .delta-bar {
+    transform-origin: left;
+    animation: delta-grow 700ms var(--ease-out-expo) backwards;
+  }
+}
+
+@keyframes delta-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
