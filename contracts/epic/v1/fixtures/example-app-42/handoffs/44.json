@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "epic_id": "example-app-42",
+  "issue": "44",
+  "repo": "example/app",
+  "status": "ready",
+  "thread_url": "t3-thread://v2/example/44",
+  "prs": [
+    {
+      "number": 53,
+      "url": "https://github.com/example/app/pull/53",
+      "head_sha": "0ca62920a27cf4007156be05c6ca343dbfcebff7",
+      "verification": [
+        {
+          "cmd": "npm test",
+          "exit_code": 0,
+          "summary": "All tests pass"
+        },
+        {
+          "cmd": "npm run build",
+          "exit_code": 0,
+          "summary": "Build succeeds"
+        }
+      ],
+      "council": {
+        "round": 2,
+        "verdict": "PASS",
+        "head_sha": "0ca62920a27cf4007156be05c6ca343dbfcebff7"
+      },
+      "ci": {
+        "state": "passed",
+        "url": "https://github.com/example/app/actions/runs/530"
+      },
+      "backlog": []
+    }
+  ],
+  "blockers": [],
+  "resources_released": true,
+  "notes": "Edits are queued per tab.",
+  "ts": "2026-01-05T12:31:00.083Z"
+}

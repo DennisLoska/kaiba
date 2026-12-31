@@ -1,0 +1,364 @@
+{
+  "v": 1,
+  "epic_id": "example-app-42",
+  "seq": 80,
+  "updated_at": "2026-01-05T13:23:00.960Z",
+  "epic": {
+    "title": "Offline mode for the example app",
+    "repo": "example/app",
+    "issue": 42,
+    "url": "https://github.com/example/app/issues/42",
+    "status": "closed",
+    "phase": "closeout",
+    "risk_tier": "T2",
+    "default_branch": "main",
+    "started_at": "2026-01-05T09:00:00.137Z",
+    "provenance": "live",
+    "charter": {
+      "goal": "Notes can be read and edited without a connection",
+      "exit_criteria": [
+        "Edits survive a restart",
+        "Sync resolves conflicts",
+        "Cold start under 1 s"
+      ]
+    },
+    "safety_tag": "pre-offline-mode-2026-01-05",
+    "baselines": {
+      "cold_start_ms": 2140,
+      "tests": 312,
+      "ci_seconds": 412
+    },
+    "final_sha": "d594c2cc0a53025004791399d80e20852af4c988",
+    "closed_at": "2026-01-05T13:23:00.960Z"
+  },
+  "nodes": {
+    "phase:charter": {
+      "type": "phase",
+      "label": "Charter",
+      "status": "passed",
+      "started_at": "2026-01-05T09:00:00.137Z",
+      "ended_at": "2026-01-05T09:06:00.411Z"
+    },
+    "phase:discovery": {
+      "type": "phase",
+      "label": "Discovery",
+      "status": "passed",
+      "started_at": "2026-01-05T09:06:00.411Z",
+      "ended_at": "2026-01-05T09:19:00.096Z"
+    },
+    "scout:storage": {
+      "type": "scout",
+      "label": "Scout: storage layer",
+      "status": "passed",
+      "role": "scout",
+      "model": "example/scout-1",
+      "started_at": "2026-01-05T09:07:00.548Z",
+      "thread": {
+        "url": "t3-thread://v2/example/scout-storage",
+        "status": "completed"
+      },
+      "ended_at": "2026-01-05T09:15:00.822Z"
+    },
+    "scout:sync": {
+      "type": "scout",
+      "label": "Scout: sync protocol",
+      "status": "passed",
+      "role": "scout",
+      "model": "example/scout-1",
+      "started_at": "2026-01-05T09:07:04.685Z",
+      "thread": {
+        "url": "t3-thread://v2/example/scout-sync",
+        "status": "completed"
+      },
+      "ended_at": "2026-01-05T09:18:00.959Z"
+    },
+    "architect:lead": {
+      "type": "architect",
+      "label": "Lead architect",
+      "status": "passed",
+      "role": "designer",
+      "model": "example/architect-1",
+      "started_at": "2026-01-05T09:19:00.096Z",
+      "ended_at": "2026-01-05T09:34:00.233Z"
+    },
+    "issue:43": {
+      "type": "issue",
+      "label": "Add a transactional note store",
+      "status": "merged",
+      "wave": 1,
+      "repo": "example/app",
+      "url": "https://github.com/example/app/issues/43",
+      "owned_paths": [
+        "src/store/**",
+        "tests/store/**"
+      ],
+      "role": "implementer",
+      "model": "example/builder-1",
+      "started_at": "2026-01-05T09:37:00.644Z",
+      "thread": {
+        "url": "t3-thread://v2/example/43",
+        "status": "completed"
+      },
+      "pr": {
+        "number": 51,
+        "url": "https://github.com/example/app/pull/51",
+        "head_sha": "7726b0e1e645f66dafdb24b1290915cff551945f",
+        "state": "merged",
+        "merge_sha": "79f16e2d7469c46f6d964ae75bb61a9bd299fdfb"
+      },
+      "ci": {
+        "state": "passed",
+        "head_sha": "7726b0e1e645f66dafdb24b1290915cff551945f",
+        "url": "https://github.com/example/app/actions/runs/510"
+      },
+      "council": {
+        "round": 1,
+        "cap": 3,
+        "head_sha": "7726b0e1e645f66dafdb24b1290915cff551945f",
+        "seats": [
+          {
+            "seat": "reviewer-a",
+            "model": "example/captain-1",
+            "vote": "PASS"
+          },
+          {
+            "seat": "reviewer-b",
+            "model": "example/reviewer-1",
+            "vote": "PASS"
+          }
+        ],
+        "verdict": "PASS"
+      },
+      "ended_at": "2026-01-05T10:49:00.836Z"
+    },
+    "issue:44": {
+      "type": "issue",
+      "label": "Queue edits while offline",
+      "status": "merged",
+      "wave": 2,
+      "repo": "example/app",
+      "url": "https://github.com/example/app/issues/44",
+      "owned_paths": [
+        "src/sync/**"
+      ],
+      "role": "implementer",
+      "model": "example/builder-1",
+      "started_at": "2026-01-05T10:54:00.658Z",
+      "thread": {
+        "url": "t3-thread://v2/example/44",
+        "status": "completed"
+      },
+      "pr": {
+        "number": 53,
+        "url": "https://github.com/example/app/pull/53",
+        "head_sha": "0ca62920a27cf4007156be05c6ca343dbfcebff7",
+        "state": "merged",
+        "merge_sha": "8a19546883bbcef8bce587c69af9b2119f39b0b7"
+      },
+      "ci": {
+        "state": "passed",
+        "head_sha": "0ca62920a27cf4007156be05c6ca343dbfcebff7",
+        "url": "https://github.com/example/app/actions/runs/530"
+      },
+      "council": {
+        "round": 2,
+        "cap": 3,
+        "head_sha": "0ca62920a27cf4007156be05c6ca343dbfcebff7",
+        "seats": [
+          {
+            "seat": "reviewer-a",
+            "model": "example/captain-1",
+            "vote": "PASS"
+          },
+          {
+            "seat": "reviewer-b",
+            "model": "example/reviewer-1",
+            "vote": "PASS"
+          }
+        ],
+        "verdict": "PASS"
+      },
+      "ended_at": "2026-01-05T12:30:00.946Z"
+    },
+    "issue:45": {
+      "type": "issue",
+      "label": "Show the sync state",
+      "status": "merged",
+      "wave": 2,
+      "repo": "example/app",
+      "url": "https://github.com/example/app/issues/45",
+      "owned_paths": [
+        "src/ui/sync/**"
+      ],
+      "role": "implementer",
+      "model": "example/builder-2",
+      "started_at": "2026-01-05T10:54:04.795Z",
+      "thread": {
+        "url": "t3-thread://v2/example/45",
+        "status": "completed"
+      },
+      "pr": {
+        "number": 52,
+        "url": "https://github.com/example/app/pull/52",
+        "head_sha": "2a93f369e5752e5eb879583ffa06c60280be6285",
+        "state": "merged",
+        "merge_sha": "8708b0cbe989c173ff2fc6a3860b0076ddd239d2"
+      },
+      "ci": {
+        "state": "passed",
+        "head_sha": "2a93f369e5752e5eb879583ffa06c60280be6285",
+        "url": "https://github.com/example/app/actions/runs/520"
+      },
+      "council": {
+        "round": 1,
+        "cap": 3,
+        "head_sha": "2a93f369e5752e5eb879583ffa06c60280be6285",
+        "seats": [
+          {
+            "seat": "reviewer-a",
+            "model": "example/captain-1",
+            "vote": "PASS"
+          },
+          {
+            "seat": "reviewer-b",
+            "model": "example/reviewer-1",
+            "vote": "PASS"
+          }
+        ],
+        "verdict": "PASS"
+      },
+      "ended_at": "2026-01-05T11:39:00.754Z"
+    },
+    "issue:46": {
+      "type": "issue",
+      "label": "Import notes from Café Notes",
+      "status": "skipped",
+      "wave": 3,
+      "repo": "example/app",
+      "url": "https://github.com/example/app/issues/46",
+      "owned_paths": [
+        "src/import/**"
+      ],
+      "ended_at": "2026-01-05T12:34:00.631Z",
+      "activity": "Moved to the backlog"
+    },
+    "issue:example-docs-7": {
+      "type": "issue",
+      "label": "Document offline mode",
+      "status": "merged",
+      "wave": 3,
+      "repo": "example/docs",
+      "url": "https://github.com/example/docs/issues/7",
+      "owned_paths": [
+        "guide/offline.md"
+      ],
+      "role": "implementer",
+      "model": "example/builder-2",
+      "started_at": "2026-01-05T12:35:00.768Z",
+      "thread": {
+        "url": "t3-thread://v2/example/example-docs-7",
+        "status": "completed"
+      },
+      "pr": {
+        "number": 8,
+        "url": "https://github.com/example/docs/pull/8",
+        "head_sha": "81146e9564edc6c270abfd3c2af93e3d0fd8a2fb",
+        "state": "merged",
+        "merge_sha": "a08561e5170465678efd3b0055f2e54da268d05a"
+      },
+      "ci": {
+        "state": "none",
+        "head_sha": "81146e9564edc6c270abfd3c2af93e3d0fd8a2fb"
+      },
+      "council": {
+        "round": 1,
+        "cap": 3,
+        "head_sha": "81146e9564edc6c270abfd3c2af93e3d0fd8a2fb",
+        "seats": [
+          {
+            "seat": "reviewer-a",
+            "model": "example/captain-1",
+            "vote": "PASS"
+          }
+        ],
+        "verdict": "PASS"
+      },
+      "ended_at": "2026-01-05T12:52:00.453Z"
+    },
+    "phase:execution": {
+      "type": "phase",
+      "label": "Execution",
+      "status": "passed",
+      "started_at": "2026-01-05T09:36:00.370Z",
+      "ended_at": "2026-01-05T12:54:00.864Z"
+    },
+    "release:app": {
+      "type": "release",
+      "label": "Release 2.0.0",
+      "status": "passed",
+      "repo": "example/app",
+      "started_at": "2026-01-05T12:55:00.001Z",
+      "ended_at": "2026-01-05T13:01:00.138Z",
+      "url": "https://github.com/example/app/releases/tag/v2.0.0"
+    },
+    "deploy:app": {
+      "type": "deploy",
+      "label": "Deploy to app.example.com",
+      "status": "passed",
+      "started_at": "2026-01-05T13:02:00.275Z",
+      "ended_at": "2026-01-05T13:06:00.412Z",
+      "url": "https://app.example.com/"
+    },
+    "acceptance:app": {
+      "type": "acceptance",
+      "label": "Acceptance on the live app",
+      "status": "passed",
+      "started_at": "2026-01-05T13:07:00.549Z",
+      "ended_at": "2026-01-05T13:18:00.686Z"
+    }
+  },
+  "edges": {
+    "phase:charter->phase:discovery": {
+      "kind": "feeds"
+    },
+    "phase:discovery->scout:storage": {
+      "kind": "feeds"
+    },
+    "phase:discovery->scout:sync": {
+      "kind": "feeds"
+    },
+    "scout:storage->architect:lead": {
+      "kind": "feeds"
+    },
+    "scout:sync->architect:lead": {
+      "kind": "feeds"
+    },
+    "architect:lead->issue:43": {
+      "kind": "feeds"
+    },
+    "issue:43->issue:44": {
+      "kind": "depends_on"
+    },
+    "issue:43->issue:45": {
+      "kind": "depends_on"
+    },
+    "issue:43->issue:46": {
+      "kind": "depends_on"
+    },
+    "issue:44->issue:example-docs-7": {
+      "kind": "depends_on"
+    },
+    "architect:lead->phase:execution": {
+      "kind": "gates"
+    },
+    "phase:execution->release:app": {
+      "kind": "gates"
+    },
+    "release:app->deploy:app": {
+      "kind": "depends_on"
+    },
+    "deploy:app->acceptance:app": {
+      "kind": "gates"
+    }
+  }
+}

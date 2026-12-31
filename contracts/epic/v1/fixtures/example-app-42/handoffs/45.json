@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "epic_id": "example-app-42",
+  "issue": "45",
+  "repo": "example/app",
+  "status": "ready",
+  "thread_url": "t3-thread://v2/example/45",
+  "prs": [
+    {
+      "number": 52,
+      "url": "https://github.com/example/app/pull/52",
+      "head_sha": "2a93f369e5752e5eb879583ffa06c60280be6285",
+      "verification": [
+        {
+          "cmd": "npm test",
+          "exit_code": 0,
+          "summary": "All tests pass"
+        },
+        {
+          "cmd": "npm run build",
+          "exit_code": 0,
+          "summary": "Build succeeds"
+        }
+      ],
+      "council": {
+        "round": 1,
+        "verdict": "PASS",
+        "head_sha": "2a93f369e5752e5eb879583ffa06c60280be6285"
+      },
+      "ci": {
+        "state": "passed",
+        "url": "https://github.com/example/app/actions/runs/520"
+      },
+      "backlog": [
+        "Animate the sync icon"
+      ]
+    }
+  ],
+  "blockers": [],
+  "resources_released": true,
+  "notes": "",
+  "ts": "2026-01-05T11:40:00.891Z"
+}

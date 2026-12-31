@@ -1,0 +1,184 @@
+{
+  "v": 1,
+  "epic_id": "example-app-42",
+  "title": "Offline mode for the example app",
+  "status": "shipped",
+  "provenance": "live",
+  "pitch": "Notes now open, change and sync without a connection. Nothing is lost when two tabs edit at once.",
+  "repos": [
+    "example/app",
+    "example/docs"
+  ],
+  "safety_tag": "pre-offline-mode-2026-01-05",
+  "final_sha": "d594c2cc0a53025004791399d80e20852af4c988",
+  "closed_at": "2026-01-05T13:23:00.000Z",
+  "kpis": [
+    {
+      "label": "Issues shipped",
+      "value": 4,
+      "unit": null,
+      "tone": "good"
+    },
+    {
+      "label": "Moved to the backlog",
+      "value": 1,
+      "unit": null,
+      "tone": "neutral"
+    },
+    {
+      "label": "Council rounds",
+      "value": 5,
+      "unit": null,
+      "tone": "neutral"
+    },
+    {
+      "label": "Wall time",
+      "value": "4 h 23 min",
+      "unit": null,
+      "tone": "neutral"
+    }
+  ],
+  "deltas": [
+    {
+      "metric": "Cold start",
+      "before": 2140,
+      "after": 870,
+      "unit": "ms",
+      "better": "lower"
+    },
+    {
+      "metric": "Tests",
+      "before": 312,
+      "after": 398,
+      "unit": null,
+      "better": "higher"
+    },
+    {
+      "metric": "CI time",
+      "before": 412,
+      "after": 431,
+      "unit": "s",
+      "better": "lower"
+    }
+  ],
+  "merged_prs": [
+    {
+      "issue": "43",
+      "repo": "example/app",
+      "number": 51,
+      "url": "https://github.com/example/app/pull/51",
+      "title": "Add a transactional note store",
+      "merge_sha": "79f16e2d7469c46f6d964ae75bb61a9bd299fdfb",
+      "council_rounds": 1,
+      "ci": "passed",
+      "backlog": [
+        "Drop the old store after two releases"
+      ]
+    },
+    {
+      "issue": "45",
+      "repo": "example/app",
+      "number": 52,
+      "url": "https://github.com/example/app/pull/52",
+      "title": "Show the sync state",
+      "merge_sha": "8708b0cbe989c173ff2fc6a3860b0076ddd239d2",
+      "council_rounds": 1,
+      "ci": "passed",
+      "backlog": [
+        "Animate the sync icon"
+      ]
+    },
+    {
+      "issue": "44",
+      "repo": "example/app",
+      "number": 53,
+      "url": "https://github.com/example/app/pull/53",
+      "title": "Queue edits while offline",
+      "merge_sha": "8a19546883bbcef8bce587c69af9b2119f39b0b7",
+      "council_rounds": 2,
+      "ci": "passed",
+      "backlog": []
+    },
+    {
+      "issue": "example-docs-7",
+      "repo": "example/docs",
+      "number": 8,
+      "url": "https://github.com/example/docs/pull/8",
+      "title": "Document offline mode",
+      "merge_sha": "a08561e5170465678efd3b0055f2e54da268d05a",
+      "council_rounds": 1,
+      "ci": "none",
+      "backlog": []
+    }
+  ],
+  "breakthroughs": [
+    {
+      "title": "One lock per tab",
+      "body": "The council found that two tabs could overwrite each other. A lock per tab fixed it without a server change."
+    }
+  ],
+  "health": [
+    {
+      "service": "app.example.com",
+      "url": "https://app.example.com/",
+      "status": "ok",
+      "checked_at": "2026-01-05T13:20:00.000Z"
+    },
+    {
+      "service": "Import worker",
+      "url": null,
+      "status": "unknown",
+      "checked_at": null
+    }
+  ],
+  "showcase": [
+    {
+      "asset": "dashboard-light.svg",
+      "caption": "The sync dashboard",
+      "alt": "Bar chart of edits per hour on a light background",
+      "theme": "light"
+    },
+    {
+      "asset": "dashboard-dark.svg",
+      "caption": "The sync dashboard",
+      "alt": "Bar chart of edits per hour on a dark background",
+      "theme": "dark"
+    },
+    {
+      "asset": "sync-icon.png",
+      "caption": "The new sync icon",
+      "alt": "Blue gradient square",
+      "theme": "any"
+    }
+  ],
+  "assets": [
+    {
+      "name": "dashboard-light.svg",
+      "sha256": "fb9e7106ce0628873442cd31b191cbefb2ac979582884851902433e8c75585b8",
+      "mime": "image/svg+xml",
+      "bytes": 1135,
+      "width": 640,
+      "height": 360
+    },
+    {
+      "name": "dashboard-dark.svg",
+      "sha256": "7a83c8247d10009db2b4ee706d06b7051190fa47d0ae6da6e7b6c8c77b31914d",
+      "mime": "image/svg+xml",
+      "bytes": 1134,
+      "width": 640,
+      "height": 360
+    },
+    {
+      "name": "sync-icon.png",
+      "sha256": "ae8059604aaf0b77a3afa73c2492384855d666056df741d5ee14f0a8e7c75014",
+      "mime": "image/png",
+      "bytes": 5238,
+      "width": 64,
+      "height": 64
+    }
+  ],
+  "owner_notes": [
+    "The import from Café Notes moved to the backlog.",
+    "Delete the safety tag after the next release."
+  ]
+}

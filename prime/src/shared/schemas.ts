@@ -1,0 +1,374 @@
+import {
+  type Actor,
+  ASSET_NAME_PATTERN,
+  CI_STATES,
+  EDGE_KINDS,
+  EPIC_ID_PATTERN,
+  EPIC_STATUSES,
+  EVENT_KINDS,
+  type EpicEvent,
+  type EpicState,
+  type ExecutiveSummary,
+  FIXED_ACTORS,
+  type Handoff,
+  type Hazard,
+  type JsonObject,
+  NODE_ID_PATTERN,
+  NODE_STATUSES,
+  NODE_TYPES,
+  PR_STATES,
+  PROVENANCES,
+  RISK_TIERS,
+  SEVERITIES,
+  VERDICTS,
+  VOTES,
+  type WorldSnapshot,
+} from "./contracts.ts";
+
+/** Throws a SchemaError when `value` is not a `T`. The optional field only carries the type. */
+export interface Schema<T> {
+  (value: unknown, path: string): void;
+  type?: T;
+}
+
+export class SchemaError extends Error {
+  override name = "SchemaError";
+}
+
+/** Returns `value` unchanged, unknown fields included, or throws a SchemaError. */
+export function parse<T>(schema: Schema<T>, value: unknown): T {
+  schema(value, "");
+  return value as T;
+}
+
+function check<T>(expected: string, accepts: (value: unknown) => boolean): Schema<T> {
+  return (value, path) => {
+    if (!accepts(value)) throw new SchemaError(`${path || "document"}: expected ${expected}`);
+  };
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const at = (path: string, key: string) => (path ? `${path}.${key}` : key);
+
+const string = check<string>("a string", (value) => typeof value === "string");
+const boolean = check<boolean>("true or false", (value) => typeof value === "boolean");
+const number = check<number>("a number", Number.isFinite);
+const count = check<number>("an integer from 0", (value) => Number.isInteger(value) && Number(value) >= 0);
+const positive = check<number>("an integer from 1", (value) => Number.isInteger(value) && Number(value) >= 1);
+const integer = check<number>("an integer", Number.isInteger);
+const jsonObject = check<JsonObject>("an object", isObject);
+const version = check<1>("1", (value) => value === 1);
+
+function matching<T extends string = string>(expected: string, pattern: RegExp): Schema<T> {
+  return check<T>(expected, (value) => typeof value === "string" && pattern.test(value));
+}
+
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+const time = check<string>(
+  "a time like 2026-01-02T03:04:05.678Z",
+  (value) => typeof value === "string" && TIME.test(value) && !Number.isNaN(Date.parse(value)),
+);
+const uuid = matching("a UUID", /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+const sha = matching("a 40-digit SHA", /^[0-9a-f]{40}$/);
+const slug = matching("a slug", EPIC_ID_PATTERN);
+const nodeId = matching("a node ID like issue:43", NODE_ID_PATTERN);
+const assetName = matching("an asset name like chart.png", ASSET_NAME_PATTERN);
+const actor = check<Actor>("an actor", (value) => {
+  if (typeof value !== "string") return false;
+  if (value.startsWith("child:")) return EPIC_ID_PATTERN.test(value.slice("child:".length));
+  return (FIXED_ACTORS as readonly string[]).includes(value);
+});
+
+function oneOf<const T extends string>(values: readonly T[]): Schema<T> {
+  return check<T>(`one of ${values.join(", ")}`, (value) => values.includes(value as T));
+}
+
+function nullable<T>(schema: Schema<T>): Schema<T | null> {
+  return (value, path) => {
+    if (value !== null) schema(value, path);
+  };
+}
+
+function optional<T>(schema: Schema<T>): Schema<T | undefined> {
+  return (value, path) => {
+    if (value !== undefined) schema(value, path);
+  };
+}
+
+function array<T>(schema: Schema<T>, max = Number.POSITIVE_INFINITY): Schema<T[]> {
+  return (value, path) => {
+    if (!Array.isArray(value)) throw new SchemaError(`${path}: expected an array`);
+    if (value.length > max) throw new SchemaError(`${path}: expected at most ${max} entries`);
+    for (const [index, item] of value.entries()) schema(item, `${path}[${index}]`);
+  };
+}
+
+function record<T>(key: Schema<string>, schema: Schema<T>): Schema<Record<string, T>> {
+  return (value, path) => {
+    jsonObject(value, path);
+    for (const [name, item] of Object.entries(value as object)) {
+      key(name, at(path, name));
+      schema(item, at(path, name));
+    }
+  };
+}
+
+/** Every field of `T` needs a schema, so the types and the schemas cannot drift apart. */
+function object<T>(fields: { [K in keyof T]-?: Schema<T[K]> }): Schema<T> {
+  const entries = Object.entries(fields) as [string, Schema<unknown>][];
+  return (value, path) => {
+    jsonObject(value, path);
+    for (const [name, schema] of entries) {
+      schema((value as Record<string, unknown>)[name], at(path, name));
+    }
+  };
+}
+
+const edgeId = check<string>("an edge ID like issue:42->issue:43", (value) => {
+  const ends = String(value).split("->");
+  return ends.length === 2 && ends.every((end) => NODE_ID_PATTERN.test(end));
+});
+
+// Null deletes, so any part of a patch may be null. epicStateSchema checks what the fold makes of it.
+const patchFields: Record<string, Schema<unknown>> = {
+  epic: jsonObject,
+  nodes: record(nodeId, nullable(jsonObject)),
+  edges: record(edgeId, nullable(jsonObject)),
+};
+const patch: Schema<JsonObject> = (value, path) => {
+  jsonObject(value, path);
+  for (const [name, part] of Object.entries(value as object)) {
+    const schema = Object.hasOwn(patchFields, name) ? patchFields[name] : undefined;
+    if (!schema) throw new SchemaError(`${at(path, name)}: expected only epic, nodes and edges`);
+    schema(part, at(path, name));
+  }
+};
+
+export const epicEventSchema = object<EpicEvent>({
+  v: version,
+  id: uuid,
+  epic_id: slug,
+  seq: positive,
+  ts: time,
+  kind: oneOf(EVENT_KINDS),
+  actor,
+  target: optional(actor),
+  node: optional(nodeId),
+  severity: oneOf(SEVERITIES),
+  summary: string,
+  provenance: oneOf(PROVENANCES),
+  patch,
+  data: jsonObject as Schema<JsonObject>,
+});
+
+export const epicStateSchema = object<EpicState>({
+  v: version,
+  epic_id: slug,
+  seq: positive,
+  updated_at: time,
+  epic: object({
+    title: string,
+    repo: string,
+    issue: positive,
+    url: string,
+    status: oneOf(EPIC_STATUSES),
+    phase: slug,
+    risk_tier: optional(oneOf(RISK_TIERS)),
+    default_branch: optional(string),
+    safety_tag: optional(string),
+    final_sha: optional(sha),
+    started_at: optional(time),
+    closed_at: optional(time),
+    provenance: oneOf(PROVENANCES),
+    charter: optional(jsonObject),
+    baselines: optional(jsonObject),
+  }),
+  nodes: record(
+    nodeId,
+    object({
+      type: oneOf(NODE_TYPES),
+      label: string,
+      status: oneOf(NODE_STATUSES),
+      wave: optional(count),
+      repo: optional(string),
+      url: optional(string),
+      role: optional(string),
+      model: optional(string),
+      owned_paths: optional(array(string)),
+      started_at: optional(time),
+      ended_at: optional(time),
+      activity: optional(string),
+      thread: optional(object({ url: string, status: string })),
+      pr: optional(
+        object({
+          number: positive,
+          url: string,
+          head_sha: sha,
+          merge_sha: optional(sha),
+          state: oneOf(PR_STATES),
+        }),
+      ),
+      council: optional(
+        object({
+          round: positive,
+          cap: optional(positive),
+          verdict: optional(oneOf(VERDICTS)),
+          head_sha: optional(sha),
+          seats: optional(
+            array(object({ seat: string, model: string, vote: optional(oneOf(VOTES)) })),
+          ),
+        }),
+      ),
+      ci: optional(
+        object({ state: oneOf(CI_STATES), url: optional(string), head_sha: optional(sha) }),
+      ),
+    }),
+  ),
+  edges: record(edgeId, object({ kind: oneOf(EDGE_KINDS) })),
+});
+
+export const hazardSchema = object<Hazard>({
+  v: version,
+  hazard_id: uuid,
+  epic_id: slug,
+  ts: time,
+  category: slug,
+  severity: oneOf(SEVERITIES),
+  status: oneOf(["open", "resolved"]),
+  node: nullable(nodeId),
+  summary: string,
+  evidence: jsonObject,
+  mitigation: nullable(string),
+});
+
+export const handoffSchema = object<Handoff>({
+  v: version,
+  epic_id: slug,
+  issue: slug,
+  repo: string,
+  status: oneOf(["ready", "blocked", "interrupted"]),
+  thread_url: nullable(string),
+  prs: array(
+    object({
+      number: positive,
+      url: string,
+      head_sha: sha,
+      verification: array(object({ cmd: string, exit_code: integer, summary: string })),
+      council: nullable(object({ round: positive, verdict: oneOf(VERDICTS), head_sha: sha })),
+      ci: object({ state: oneOf(CI_STATES), url: nullable(string) }),
+      backlog: array(string),
+    }),
+    2,
+  ),
+  blockers: array(string),
+  resources_released: boolean,
+  notes: string,
+  ts: time,
+});
+
+export const executiveSummarySchema = object<ExecutiveSummary>({
+  v: version,
+  epic_id: slug,
+  title: string,
+  status: oneOf(["shipped", "partial", "aborted"]),
+  provenance: oneOf(PROVENANCES),
+  pitch: string,
+  repos: array(string),
+  safety_tag: nullable(string),
+  final_sha: nullable(sha),
+  closed_at: nullable(time),
+  kpis: array(
+    object({
+      label: string,
+      value: check<string | number>(
+        "a string or a number",
+        (value) => typeof value === "string" || Number.isFinite(value),
+      ),
+      unit: nullable(string),
+      tone: oneOf(["neutral", "good", "warn", "bad"]),
+    }),
+  ),
+  deltas: array(
+    object({
+      metric: string,
+      before: number,
+      after: number,
+      unit: nullable(string),
+      better: oneOf(["lower", "higher", "neutral"]),
+    }),
+  ),
+  merged_prs: array(
+    object({
+      issue: nullable(slug),
+      repo: string,
+      number: positive,
+      url: string,
+      title: string,
+      merge_sha: nullable(sha),
+      council_rounds: nullable(count),
+      ci: oneOf(CI_STATES),
+      backlog: array(string),
+    }),
+  ),
+  breakthroughs: array(object({ title: string, body: string })),
+  health: array(
+    object({
+      service: string,
+      url: nullable(string),
+      status: oneOf(["ok", "down", "unknown"]),
+      checked_at: nullable(time),
+    }),
+  ),
+  showcase: array(
+    object({
+      asset: assetName,
+      caption: string,
+      alt: string,
+      theme: oneOf(["light", "dark", "any"]),
+    }),
+  ),
+  assets: array(
+    object({
+      name: assetName,
+      sha256: matching("a SHA-256 hash", /^[0-9a-f]{64}$/),
+      mime: oneOf(["image/png", "image/jpeg", "image/webp", "image/svg+xml"]),
+      bytes: count,
+      width: nullable(count),
+      height: nullable(count),
+    }),
+  ),
+  owner_notes: array(string),
+});
+
+export const worldSnapshotSchema = object<WorldSnapshot>({
+  ts: time,
+  leases: array(
+    object({
+      class: string,
+      scope: nullable(string),
+      slot: count,
+      owner: string,
+      epic_id: nullable(slug),
+      acquired_at: time,
+      expires_at: time,
+      stale: boolean,
+      source: oneOf(["agent-world", "emu-pool"]),
+    }),
+  ),
+  capacity: array(object({ class: string, used: count, total: count })),
+  tmp: nullable(object({ total_bytes: count, used_bytes: count, used_percent: number })),
+  postgres: oneOf(["accepting", "rejecting", "no-response", "unknown"]),
+  quota: array(
+    object({
+      pool: string,
+      provider: string,
+      exhausted_at: time,
+      retry_after: time,
+      note: string,
+      state: oneOf(["exhausted", "recovered"]),
+    }),
+  ),
+});

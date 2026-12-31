@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.verify/
+test-results/
+playwright-report/
+# Copied from ../favicon.svg by vite.config.ts.
+public/favicon.svg
+public/app-icon.svg

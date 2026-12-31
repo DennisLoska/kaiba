@@ -1,0 +1,36 @@
+{
+  "v": 1,
+  "epic_id": "example-app-42",
+  "issue": "example-docs-7",
+  "repo": "example/docs",
+  "status": "ready",
+  "thread_url": "t3-thread://v2/example/example-docs-7",
+  "prs": [
+    {
+      "number": 8,
+      "url": "https://github.com/example/docs/pull/8",
+      "head_sha": "81146e9564edc6c270abfd3c2af93e3d0fd8a2fb",
+      "verification": [
+        {
+          "cmd": "npm run lint:docs",
+          "exit_code": 0,
+          "summary": "No broken links"
+        }
+      ],
+      "council": {
+        "round": 1,
+        "verdict": "PASS",
+        "head_sha": "81146e9564edc6c270abfd3c2af93e3d0fd8a2fb"
+      },
+      "ci": {
+        "state": "none",
+        "url": null
+      },
+      "backlog": []
+    }
+  ],
+  "blockers": [],
+  "resources_released": true,
+  "notes": "",
+  "ts": "2026-01-05T12:53:00.590Z"
+}

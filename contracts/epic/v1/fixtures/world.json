@@ -1,0 +1,95 @@
+{
+  "ts": "2026-01-05T11:15:00.000Z",
+  "leases": [
+    {
+      "class": "heavy-tmp-db",
+      "scope": null,
+      "slot": 0,
+      "owner": "child:44",
+      "epic_id": "example-app-42",
+      "acquired_at": "2026-01-05T11:02:00.000Z",
+      "expires_at": "2026-01-05T11:32:00.000Z",
+      "stale": false,
+      "source": "agent-world"
+    },
+    {
+      "class": "repo-release",
+      "scope": "example/app",
+      "slot": 0,
+      "owner": "coordinator",
+      "epic_id": "example-app-42",
+      "acquired_at": "2026-01-05T11:10:00.000Z",
+      "expires_at": "2026-01-05T11:40:00.000Z",
+      "stale": false,
+      "source": "agent-world"
+    },
+    {
+      "class": "gpu-lmstudio",
+      "scope": null,
+      "slot": 0,
+      "owner": "example-batch",
+      "epic_id": null,
+      "acquired_at": "2026-01-05T10:20:00.000Z",
+      "expires_at": "2026-01-05T10:50:00.000Z",
+      "stale": true,
+      "source": "agent-world"
+    },
+    {
+      "class": "emulators",
+      "scope": null,
+      "slot": 0,
+      "owner": "example-mobile",
+      "epic_id": null,
+      "acquired_at": "2026-01-05T11:05:00.000Z",
+      "expires_at": "2026-01-05T12:05:00.000Z",
+      "stale": false,
+      "source": "emu-pool"
+    }
+  ],
+  "capacity": [
+    {
+      "class": "emulators",
+      "used": 1,
+      "total": 2
+    },
+    {
+      "class": "heavy-tmp-db",
+      "used": 1,
+      "total": 2
+    },
+    {
+      "class": "gpu-lmstudio",
+      "used": 1,
+      "total": 1
+    },
+    {
+      "class": "repo-release:example/app",
+      "used": 1,
+      "total": 1
+    }
+  ],
+  "tmp": {
+    "total_bytes": 68719476736,
+    "used_bytes": 51539607552,
+    "used_percent": 75
+  },
+  "postgres": "accepting",
+  "quota": [
+    {
+      "pool": "example-large",
+      "provider": "example",
+      "exhausted_at": "2026-01-05T10:30:00.000Z",
+      "retry_after": "2026-01-05T15:30:00.000Z",
+      "note": "Usage limit reached",
+      "state": "exhausted"
+    },
+    {
+      "pool": "example-small",
+      "provider": "example",
+      "exhausted_at": "2026-01-05T05:00:00.000Z",
+      "retry_after": "2026-01-05T10:00:00.000Z",
+      "note": "Usage limit reached",
+      "state": "recovered"
+    }
+  ]
+}
