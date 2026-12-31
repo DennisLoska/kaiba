@@ -1,0 +1,248 @@
+import { execFile } from "node:child_process";
+import { readdir, readFile, readlink } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { OBSERVED_CLASSES, type WorldObserved } from "../src/shared/contracts.ts";
+
+export { OBSERVED_CLASSES };
+
+const NVIDIA_SMI_TIMEOUT_MS = 1_500;
+const MAX_OBSERVED_NAME_LENGTH = 100;
+const MAX_OBSERVED_NAMES = 20;
+const OBSERVED_CACHE_TTL_MS = 5_000;
+
+export type ObservedExec = (cmd: string, args: readonly string[]) => Promise<string>;
+
+export interface ProbeNvidiaGpuOptions {
+  readonly procDir?: string;
+  readonly exec?: ObservedExec;
+}
+
+export interface ReadObservedOptions {
+  readonly procDir?: string;
+  readonly exec?: ObservedExec;
+  readonly now?: () => number;
+}
+
+interface ObservedCache {
+  readonly procDir: string;
+  readonly exec: ObservedExec;
+  readonly at: number;
+  readonly entries: readonly WorldObserved[];
+}
+
+interface InFlightObserved {
+  readonly procDir: string;
+  readonly exec: ObservedExec;
+  readonly promise: Promise<readonly WorldObserved[]>;
+}
+
+let observedCache: ObservedCache | null = null;
+let inFlightObserved: InFlightObserved | null = null;
+
+function defaultExec(cmd: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      cmd,
+      [...args],
+      { shell: false, timeout: NVIDIA_SMI_TIMEOUT_MS, maxBuffer: 64 * 1024 },
+      (error, stdout) => {
+        if (error) reject(error);
+        else resolve(stdout);
+      },
+    );
+  });
+}
+
+function normalizeObservedNames(rawNames: Iterable<string>): string[] {
+  const unique = new Set<string>();
+  for (const raw of rawNames) {
+    const name = raw.trim().slice(0, MAX_OBSERVED_NAME_LENGTH);
+    if (name.length > 0) unique.add(name);
+  }
+  return [...unique].sort().slice(0, MAX_OBSERVED_NAMES);
+}
+
+async function listProcPids(procDir: string): Promise<string[] | null> {
+  try {
+    const entries = await readdir(procDir);
+    return entries.filter((entry) => /^\d+$/.test(entry));
+  } catch {
+    return null;
+  }
+}
+
+async function readProcArgv(procDir: string, pid: string): Promise<string[] | null> {
+  try {
+    const raw = await readFile(join(procDir, pid, "cmdline"), "utf8");
+    if (raw.length === 0) return [];
+    const trimmed = raw.endsWith("\0") ? raw.slice(0, -1) : raw;
+    return trimmed.length === 0 ? [] : trimmed.split("\0");
+  } catch {
+    return null;
+  }
+}
+
+export async function probeEmulators(procDir = "/proc"): Promise<string[] | null> {
+  const pids = await listProcPids(procDir);
+  if (pids === null) return null;
+
+  const names: string[] = [];
+  for (const pid of pids) {
+    const argv = await readProcArgv(procDir, pid);
+    const exe = argv?.[0];
+    if (!exe) continue;
+    if (!basename(exe).startsWith("qemu-system-") || !exe.includes("/emulator/")) continue;
+
+    for (let i = 1; i < argv.length; i += 1) {
+      const arg = argv[i];
+      if (arg === "-avd" && i + 1 < argv.length) {
+        const avd = argv[i + 1];
+        if (avd) names.push(avd);
+        break;
+      }
+      if (arg?.startsWith("-avd=")) {
+        const avd = arg.slice("-avd=".length);
+        if (avd) names.push(avd);
+        break;
+      }
+    }
+  }
+
+  return normalizeObservedNames(names);
+}
+
+export async function probeLmStudio(procDir = "/proc"): Promise<string[] | null> {
+  const pids = await listProcPids(procDir);
+  if (pids === null) return null;
+
+  const names: string[] = [];
+  for (const pid of pids) {
+    const argv = await readProcArgv(procDir, pid);
+    const exe = argv?.[0];
+    if (!exe) continue;
+    if (basename(exe) !== "llama-server" || !exe.includes("/.lmstudio/")) continue;
+
+    // Read only --model; never read or expose other args (such as --api-key).
+    for (let i = 1; i < argv.length; i += 1) {
+      const arg = argv[i];
+      let modelPath: string | undefined;
+      if (arg === "--model" && i + 1 < argv.length) {
+        modelPath = argv[i + 1];
+      } else if (arg?.startsWith("--model=")) {
+        modelPath = arg.slice("--model=".length);
+      }
+      if (modelPath) {
+        const base = basename(modelPath.replace(/[\\/]+$/, ""));
+        const modelName = base.replace(/\.gguf$/i, "");
+        if (modelName) names.push(modelName);
+        break;
+      }
+    }
+  }
+
+  return normalizeObservedNames(names);
+}
+
+async function resolveNvidiaProcessName(procDir: string, pid: string): Promise<string | null> {
+  try {
+    const cwd = await readlink(join(procDir, pid, "cwd"));
+    const cwdName = basename(cwd.replace(/[\\/]+$/, "")).trim();
+    if (cwdName) return cwdName;
+  } catch {
+    // Fall back to argv[0] basename when cwd symlink is unreadable or absent.
+  }
+
+  const argv = await readProcArgv(procDir, pid);
+  const exe = argv?.[0];
+  if (!exe) return null;
+  const exeName = basename(exe.replace(/[\\/]+$/, "")).trim();
+  return exeName || null;
+}
+
+export async function probeNvidiaGpu(
+  options: ProbeNvidiaGpuOptions = {},
+): Promise<string[] | null> {
+  const procDir = options.procDir ?? "/proc";
+  const exec = options.exec ?? defaultExec;
+
+  let stdout: string;
+  try {
+    stdout = await exec("nvidia-smi", [
+      "--query-compute-apps=pid,used_memory",
+      "--format=csv,noheader,nounits",
+    ]);
+  } catch {
+    return null;
+  }
+
+  const pids = new Set<string>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const pid = rawLine.split(",", 1)[0]?.trim() ?? "";
+    if (/^\d+$/.test(pid)) pids.add(pid);
+  }
+
+  const names: string[] = [];
+  for (const pid of pids) {
+    const name = await resolveNvidiaProcessName(procDir, pid);
+    if (name) names.push(name);
+  }
+
+  return normalizeObservedNames(names);
+}
+
+function cloneObserved(entries: readonly WorldObserved[]): WorldObserved[] {
+  return entries.map((entry) => ({
+    class: entry.class,
+    names: entry.names === null ? null : [...entry.names],
+  }));
+}
+
+export async function readObservedUsage(
+  options: ReadObservedOptions = {},
+): Promise<WorldObserved[]> {
+  const procDir = options.procDir ?? "/proc";
+  const exec = options.exec ?? defaultExec;
+  const nowMs = (options.now ?? Date.now)();
+
+  if (
+    observedCache !== null &&
+    observedCache.procDir === procDir &&
+    observedCache.exec === exec &&
+    nowMs >= observedCache.at &&
+    nowMs - observedCache.at < OBSERVED_CACHE_TTL_MS
+  ) {
+    return cloneObserved(observedCache.entries);
+  }
+
+  if (
+    inFlightObserved !== null &&
+    inFlightObserved.procDir === procDir &&
+    inFlightObserved.exec === exec
+  ) {
+    return cloneObserved(await inFlightObserved.promise);
+  }
+
+  const probePromise = (async (): Promise<readonly WorldObserved[]> => {
+    const [emulators, lmStudio, nvidia] = await Promise.all([
+      probeEmulators(procDir),
+      probeLmStudio(procDir),
+      probeNvidiaGpu({ procDir, exec }),
+    ]);
+
+    const entries: WorldObserved[] = [
+      { class: "emulators", names: emulators },
+      { class: "gpu-lmstudio", names: lmStudio },
+      { class: "gpu-nvidia", names: nvidia },
+    ];
+    observedCache = { procDir, exec, at: nowMs, entries };
+    return entries;
+  })();
+
+  const flight: InFlightObserved = { procDir, exec, promise: probePromise };
+  inFlightObserved = flight;
+  try {
+    return cloneObserved(await probePromise);
+  } finally {
+    if (inFlightObserved === flight) inFlightObserved = null;
+  }
+}

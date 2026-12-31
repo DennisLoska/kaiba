@@ -38,6 +38,7 @@ export const DEFAULT_LEASE_CAPACITIES: Readonly<Record<LeaseClass, number>> = {
   emulators: 2,
   "heavy-tmp-db": 2,
   "gpu-lmstudio": 1,
+  "gpu-nvidia": 1,
   "repo-release": 1,
   "repo-migration": 1,
 };

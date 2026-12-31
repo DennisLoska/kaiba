@@ -7,12 +7,14 @@ import {
   REPO_PATTERN,
   SCOPED_LEASE_CLASSES,
   type WorldLease,
+  type WorldObserved,
   type WorldQuota,
   type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import { leaseFileSchema, parse, worldSnapshotSchema } from "../src/shared/schemas.ts";
 import { DEFAULT_LEASE_CAPACITIES } from "./config.ts";
 import { listDir, regularDirStat, regularFileStat } from "./fs-util.ts";
+import { readObservedUsage } from "./observed.ts";
 
 const SCOPED_CLASSES: readonly string[] = SCOPED_LEASE_CLASSES;
 const UNSCOPED_CLASSES: readonly string[] = LEASE_CLASSES.filter(
@@ -36,6 +38,7 @@ export interface WorldReaderOptions {
   readonly isPidAlive?: (pid: number) => boolean;
   readonly checkPostgres?: () => Promise<PostgresStatus>;
   readonly readTmpUsage?: () => Promise<WorldSnapshot["tmp"]>;
+  readonly readObserved?: () => Promise<WorldObserved[]>;
 }
 
 /** Exit 3, a timeout, a missing program and any other failure are "unknown". */
@@ -121,12 +124,13 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     options.quotaLedgerPaths ??
     (options.homeDir ? await discoverQuotaLedgerPaths(options.homeDir, options.env) : []);
 
-  const [agentWorldResult, emuLeases, tmp, postgres, quota] = await Promise.all([
+  const [agentWorldResult, emuLeases, tmp, postgres, quota, observed] = await Promise.all([
     readAgentWorldLeases(options.leasesDir, ts),
     options.emuPoolDir ? readEmuPoolLeases(options.emuPoolDir, ts, isPidAlive) : [],
     options.readTmpUsage ? options.readTmpUsage() : defaultReadTmpUsage(options.tmpPath),
     (options.checkPostgres ?? defaultCheckPostgres)(),
     readQuotaLedgers(ledgerPaths, ts),
+    options.readObserved ? options.readObserved() : readObservedUsage({ now: options.now }),
   ]);
 
   const leases = [...agentWorldResult.leases, ...emuLeases].sort(compareLeases);
@@ -155,7 +159,7 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     total: capacities[key.split(":", 1)[0] as LeaseClass],
   }));
 
-  return parse(worldSnapshotSchema, { ts, leases, capacity, tmp, postgres, quota });
+  return parse(worldSnapshotSchema, { ts, leases, capacity, tmp, postgres, quota, observed });
 }
 
 function compareLeases(a: WorldLease, b: WorldLease): number {

@@ -30,8 +30,14 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
   await expect(leases).toHaveCount(4);
   await expect(page.locator('[data-lease="gpu-lmstudio"]')).toContainText("Stale");
   await expect(page.locator('[data-lease="emulators"]')).toContainText("emu-pool");
-  await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 2 used, 1 free");
+  await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 2 leased, 1 free");
+  await expect(page.locator('[data-observed="emulators"]')).toContainText("Running: example-avd");
   await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("none free");
+  await expect(page.locator('[data-observed="gpu-lmstudio"]')).toContainText("Nothing running");
+  await expect(page.locator('[data-observed="gpu-nvidia"]')).toContainText(
+    "Running without a lease: example-render",
+  );
+  await expect(page.locator('[data-observed="gpu-nvidia"]')).toHaveAttribute("data-unleased", "");
   await expect(page.locator('[data-capacity="repo-migration"]')).toContainText("No repo holds it");
   await expect(world(page).getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
   await expect(world(page).getByTestId("postgres")).toContainText("Accepting");
@@ -188,11 +194,18 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
     tmp: null,
     postgres: "unknown",
     quota: [],
+    observed: [
+      { class: "emulators", names: null },
+      { class: "gpu-lmstudio", names: null },
+      { class: "gpu-nvidia", names: null },
+    ],
   }));
   await page.goto("/");
   await expect(world(page).getByTestId("tmp")).toContainText("Unavailable");
   await expect(world(page).getByTestId("postgres")).toContainText("Unknown");
   await expect(page.locator('[data-capacity="emulators"]')).toContainText("Unknown");
+  await expect(page.locator('[data-observed="emulators"]')).toContainText("Use unknown");
+  await expect(page.locator('[data-observed="gpu-nvidia"]')).toContainText("Use unknown");
   await expect(world(page)).toContainText("Nobody holds a lease.");
   await expect(world(page)).toContainText("No pool has run out.");
   await expect(world(page)).not.toContainText(/\b0\b/);

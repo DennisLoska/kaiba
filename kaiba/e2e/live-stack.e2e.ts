@@ -184,12 +184,12 @@ test("the page follows epic-gate from the first event to the summary, without a 
     const gauge = page.locator('[data-capacity="heavy-tmp-db"]');
     const lease = ["heavy-tmp-db", "--owner", "child:78", "--epic", EPIC];
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
-    await expect(gauge).toContainText("0 / 2 used, 2 free");
+    await expect(gauge).toContainText("0 / 2 leased, 2 free");
     await gate("lease", "acquire", ...lease, "--ttl-min", "10");
     await expect(held).toContainText("child:78");
     await expect(held.getByRole("link", { name: EPIC })).toBeVisible();
     await expect(held.locator("time")).toHaveText(/^(10m 00s|9m \d\ds)$/);
-    await expect(gauge).toContainText("1 / 2 used, 1 free");
+    await expect(gauge).toContainText("1 / 2 leased, 1 free");
     await shot("dashboard");
 
     await gate("lease", "acquire", "repo-release", "--scope", "example/app", "--owner", "me");
@@ -200,7 +200,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await gate("lease", "release", ...lease);
     await expect(held).toHaveCount(0);
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
-    await expect(gauge).toContainText("0 / 2 used, 2 free");
+    await expect(gauge).toContainText("0 / 2 leased, 2 free");
   });
 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {

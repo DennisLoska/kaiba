@@ -1,5 +1,5 @@
 import { formatGib } from "@pelen/kit/system";
-import { Skeleton } from "@pelen/kit/ui";
+import { IconAlert, Skeleton } from "@pelen/kit/ui";
 import Clock from "lucide-solid/icons/clock";
 import Database from "lucide-solid/icons/database";
 import TimerOff from "lucide-solid/icons/timer-off";
@@ -14,7 +14,12 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import type { WorldLease, WorldQuota, WorldSnapshot } from "../../shared/contracts.ts";
+import type {
+  WorldLease,
+  WorldObserved,
+  WorldQuota,
+  WorldSnapshot,
+} from "../../shared/contracts.ts";
 import { formatClock, formatDateTime } from "../inspector/format.ts";
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { api } from "../lib/api.ts";
@@ -27,6 +32,7 @@ import { formatCountdown } from "./time.ts";
 import {
   CLASS_LABELS,
   capacityGauges,
+  formatObserved,
   type Gauge,
   hasRecovered,
   latestWorld,
@@ -88,7 +94,7 @@ export function WorldPanel(props: {
           {(snapshot) => (
             <div class="divide-y divide-border/70 border-t border-border/70">
               <Leases leases={snapshot().leases} now={serverNow()} epicIds={props.epicIds} />
-              <Capacity capacity={snapshot().capacity} />
+              <Capacity capacity={snapshot().capacity} observed={snapshot().observed} />
               <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
               <Quota quota={snapshot().quota} now={serverNow()} />
             </div>
@@ -210,20 +216,28 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
   );
 }
 
-const Capacity = (props: { capacity: WorldSnapshot["capacity"] }) => (
-  <Group title="Capacity">
-    <ul class="space-y-3">
-      <Index each={capacityGauges(props.capacity)}>
-        {(gauge) => <CapacityRow gauge={gauge()} />}
-      </Index>
-    </ul>
-  </Group>
-);
+const Capacity = (props: {
+  capacity: WorldSnapshot["capacity"];
+  observed: readonly WorldObserved[];
+}) => {
+  const observedByClass = createMemo(
+    () => new Map<string, WorldObserved>(props.observed.map((entry) => [entry.class, entry])),
+  );
+  return (
+    <Group title="Capacity">
+      <ul class="space-y-3">
+        <Index each={capacityGauges(props.capacity)}>
+          {(gauge) => <CapacityRow gauge={gauge()} observed={observedByClass().get(gauge().key)} />}
+        </Index>
+      </ul>
+    </Group>
+  );
+};
 
 /** Beyond this, single slots are too small to count. */
 const MAX_SLOTS = 12;
 
-function CapacityRow(props: { gauge: Gauge }) {
+function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved }) {
   const known = () => (props.gauge.state === "known" ? props.gauge : undefined);
   const full = () => known()?.free === 0;
   const slots = () => Array.from({ length: Math.min(known()?.total ?? 0, MAX_SLOTS) });
@@ -231,6 +245,9 @@ function CapacityRow(props: { gauge: Gauge }) {
     const { used = 0, total = 1 } = known() ?? {};
     return index < Math.round((Math.min(used, total) / total) * slots().length);
   };
+  const observedLine = createMemo(() =>
+    props.observed ? formatObserved(props.observed, known()?.used ?? 0) : undefined,
+  );
   return (
     <li data-capacity={props.gauge.key}>
       <div class="flex items-baseline justify-between gap-2 text-sm">
@@ -248,7 +265,7 @@ function CapacityRow(props: { gauge: Gauge }) {
                   <span class="font-medium text-foreground">
                     {gauge().used} / {gauge().total}
                   </span>{" "}
-                  used, {full() ? "none" : gauge().free} free
+                  leased, {full() ? "none" : gauge().free} free
                 </>
               )}
             </Match>
@@ -266,6 +283,25 @@ function CapacityRow(props: { gauge: Gauge }) {
             )}
           </For>
         </div>
+      </Show>
+      <Show when={observedLine()}>
+        {(line) => (
+          <p
+            data-observed={props.gauge.key}
+            data-unleased={line().unleased ? "" : undefined}
+            class={
+              line().unleased
+                ? "mt-1.5 flex items-center gap-1.5 rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-xs font-medium text-warning"
+                : "mt-1 truncate text-xs text-muted-foreground"
+            }
+            title={line().text}
+          >
+            <Show when={line().unleased}>
+              <IconAlert class="size-3.5 shrink-0" aria-hidden="true" />
+            </Show>
+            <span class="truncate">{line().text}</span>
+          </p>
+        )}
       </Show>
     </li>
   );

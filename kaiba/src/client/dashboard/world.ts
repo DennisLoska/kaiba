@@ -3,6 +3,7 @@ import {
   type LeaseClass,
   SCOPED_LEASE_CLASSES,
   type WorldLease,
+  type WorldObserved,
   type WorldQuota,
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
@@ -12,6 +13,7 @@ export const CLASS_LABELS: Record<LeaseClass, string> = {
   emulators: "Android emulators",
   "heavy-tmp-db": "Heavy temp databases",
   "gpu-lmstudio": "LM Studio GPU",
+  "gpu-nvidia": "NVIDIA GPU",
   "repo-release": "Release lock",
   "repo-migration": "Migration lock",
 };
@@ -74,6 +76,19 @@ export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
       free: Math.max(0, total - used),
     }));
   });
+}
+
+export interface ObservedLine {
+  text: string;
+  unleased: boolean;
+}
+
+export function formatObserved(entry: WorldObserved, leasedCount: number): ObservedLine {
+  if (entry.names === null) return { text: "Use unknown", unleased: false };
+  if (entry.names.length === 0) return { text: "Nothing running", unleased: false };
+  const list = entry.names.join(", ");
+  if (leasedCount <= 0) return { text: `Running without a lease: ${list}`, unleased: true };
+  return { text: `Running: ${list}`, unleased: false };
 }
 
 /** An exhausted pool is back from `retry_after` on, before the server says so. */

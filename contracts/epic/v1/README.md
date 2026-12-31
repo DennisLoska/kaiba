@@ -223,6 +223,7 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
 | `emulators` | null | 2 |
 | `heavy-tmp-db` | null | 2 |
 | `gpu-lmstudio` | null | 1 |
+| `gpu-nvidia` | null | 1 |
 | `repo-release` | a repo, required | 1 per repo |
 | `repo-migration` | a repo, required | 1 per repo |
 
@@ -413,11 +414,15 @@ interface WorldSnapshot {
   postgres: "accepting" | "rejecting" | "no-response" | "unknown";
   quota: { pool: string; provider: string; exhausted_at: string; retry_after: string; note: string;
            state: "exhausted" | "recovered" }[];
+  observed: { class: "emulators" | "gpu-lmstudio" | "gpu-nvidia"; names: string[] | null }[];
 }
 ```
 
 - `leases` and `used` follow section 2.5. `capacity` holds every class without a scope, and each class
   with one for every scope that has a lease.
+- `observed` reports live host usage for `emulators`, `gpu-lmstudio` and `gpu-nvidia`, in that order,
+  independently of leases. `null` means the probe is unavailable, `[]` means nothing is running, and
+  non-empty arrays hold sorted, deduplicated names (1 to 100 characters each, at most 20).
 - `tmp` is the file system of `/tmp`.
 - `quota` comes from `<host-root>/state/quota-ledger.tsv` of every host. When a pool is in several, the
   latest `retry_after` wins. An entry is `recovered` from `retry_after` on.

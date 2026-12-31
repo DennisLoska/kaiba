@@ -492,7 +492,27 @@ AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease acquire emulators --owner emu
 AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease release emulators --owner emu-a >/dev/null
 EMU_AFTER="$(find "$EMU_COPY" -type f -exec cksum {} + | sort)"
 [ "$EMU_BEFORE" = "$EMU_AFTER" ] || fail "7j: emu-pool directory was never modified"
-pass "7: 20-way parallel lease acquire, renewal, stale reap, unregistered release, and read-only emu-pool"
+
+# 7k: gpu-nvidia unscoped acquire/release, default capacity 1, AGENT_WORLD_CAP_GPU_NVIDIA override
+out="$("$GATE" lease acquire gpu-nvidia --owner nv-a)"
+assert_json_ok "$out" "7k: acquire gpu-nvidia succeeds"
+rc=0
+"$GATE" lease acquire gpu-nvidia --owner nv-b >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || fail "7k: second gpu-nvidia acquire hits default capacity 1 (got $rc)"
+rc=0
+"$GATE" lease acquire gpu-nvidia --scope example/app --owner nv-scoped >/dev/null || rc=$?
+[ "$rc" -ne 0 ] || fail "7k: gpu-nvidia rejects --scope"
+out="$(AGENT_WORLD_CAP_GPU_NVIDIA=2 "$GATE" lease acquire gpu-nvidia --owner nv-b)"
+assert_json_ok "$out" "7k: AGENT_WORLD_CAP_GPU_NVIDIA=2 allows second acquire"
+rc=0
+AGENT_WORLD_CAP_GPU_NVIDIA=2 "$GATE" lease acquire gpu-nvidia --owner nv-c >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || fail "7k: third gpu-nvidia acquire hits overridden capacity 2 (got $rc)"
+out="$("$GATE" lease release gpu-nvidia --owner nv-a)"
+assert_json_ok "$out" "7k: release gpu-nvidia nv-a succeeds"
+out="$("$GATE" lease release gpu-nvidia --owner nv-b)"
+assert_json_ok "$out" "7k: release gpu-nvidia nv-b succeeds"
+
+pass "7: 20-way parallel lease acquire, renewal, stale reap, unregistered release, read-only emu-pool, and gpu-nvidia"
 
 # ---------------------------------------------------------------------------
 # 8. pre-merge (paginated CI, --allow-zero-ci, evidence, lease, council, standalone)

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   capacityGauges,
+  formatObserved,
   hasRecovered,
   latestWorld,
   leaseClock,
@@ -49,6 +50,7 @@ describe("capacity", () => {
       gauge("emulators", "Android emulators", null, 1, 2),
       gauge("heavy-tmp-db", "Heavy temp databases", null, 1, 2),
       gauge("gpu-lmstudio", "LM Studio GPU", null, 1, 1),
+      { key: "gpu-nvidia", label: "NVIDIA GPU", scope: null, state: "unknown" },
       gauge("repo-release:example/app", "Release lock", "example/app", 1, 1),
       { key: "repo-migration", label: "Migration lock", scope: null, state: "idle" },
     ]);
@@ -59,6 +61,7 @@ describe("capacity", () => {
       ["emulators", "unknown"],
       ["heavy-tmp-db", "unknown"],
       ["gpu-lmstudio", "unknown"],
+      ["gpu-nvidia", "unknown"],
       ["repo-release", "idle"],
       ["repo-migration", "idle"],
     ]);
@@ -72,6 +75,27 @@ describe("capacity", () => {
   function gauge(key: string, label: string, scope: string | null, used: number, total: number) {
     return { key, label, scope, state: "known", used, total, free: total - used } as const;
   }
+});
+
+describe("observed usage formatting", () => {
+  test("distinguishes unknown, empty, running with lease, and running without a lease", () => {
+    expect(formatObserved({ class: "gpu-nvidia", names: null }, 0)).toEqual({
+      text: "Use unknown",
+      unleased: false,
+    });
+    expect(formatObserved({ class: "gpu-nvidia", names: [] }, 0)).toEqual({
+      text: "Nothing running",
+      unleased: false,
+    });
+    expect(formatObserved({ class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] }, 1)).toEqual({
+      text: "Running: comfy-ui, voicebox",
+      unleased: false,
+    });
+    expect(formatObserved({ class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] }, 0)).toEqual({
+      text: "Running without a lease: comfy-ui, voicebox",
+      unleased: true,
+    });
+  });
 });
 
 test("an exhausted pool is back on time, before the server says so", () => {

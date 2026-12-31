@@ -91,5 +91,23 @@
       "note": "Usage limit reached",
       "state": "recovered"
     }
+  ],
+  "observed": [
+    {
+      "class": "emulators",
+      "names": [
+        "example-avd"
+      ]
+    },
+    {
+      "class": "gpu-lmstudio",
+      "names": []
+    },
+    {
+      "class": "gpu-nvidia",
+      "names": [
+        "example-render"
+      ]
+    }
   ]
 }
