@@ -9,6 +9,7 @@ import {
   type ExecutiveSummary,
   type Handoff,
   type HandoffPr,
+  LEASE_CLASSES,
   TERMINAL_NODE_STATUSES,
   type WorldLease,
 } from "../../src/shared/contracts.ts";
@@ -208,6 +209,7 @@ test("a lease with the wrong scope or owner is rejected", async () => {
   for (const [change, field] of [
     [{ class: "repo-release", scope: null }, "scope"],
     [{ class: "gpu-lmstudio", scope: "example/app" }, "scope"],
+    [{ class: "gpu-nvidia", scope: "example/app" }, "scope"],
     [{ class: "printer" }, "class"],
     [{ owner: "" }, "owner"],
     [{ owner: "x".repeat(101) }, "owner"],
@@ -216,6 +218,65 @@ test("a lease with the wrong scope or owner is rejected", async () => {
     const leases = [{ ...world.leases[0], ...change }];
     expect(() => parse(worldSnapshotSchema, { ...world, leases })).toThrow(`leases[0].${field}: `);
   }
+});
+
+test("LEASE_CLASSES places unscoped gpu-nvidia right after gpu-lmstudio", () => {
+  const idx = LEASE_CLASSES.indexOf("gpu-lmstudio");
+  expect(idx).toBeGreaterThanOrEqual(0);
+  expect(LEASE_CLASSES[idx + 1]).toBe("gpu-nvidia");
+});
+
+test("worldSnapshotSchema requires valid observed entries", async () => {
+  const base = (await readJson(`${FIXTURES}/world.json`)) as Record<string, unknown>;
+  const valid = {
+    ...base,
+    observed: [
+      { class: "emulators", device: null, names: [] },
+      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
+      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
+    ],
+  };
+  expect(parse(worldSnapshotSchema, valid)).toHaveProperty("observed");
+
+  expect(() => parse(worldSnapshotSchema, { ...base, observed: undefined })).toThrow("observed: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "heavy-tmp-db", device: null, names: [] }],
+    }),
+  ).toThrow("observed[0].class: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "gpu-nvidia", names: [] }],
+    }),
+  ).toThrow("observed[0].device: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "gpu-nvidia", device: "", names: [] }],
+    }),
+  ).toThrow("observed[0].device: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "gpu-nvidia", device: "x".repeat(101), names: [] }],
+    }),
+  ).toThrow("observed[0].device: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "gpu-nvidia", device: null, names: ["x".repeat(101)] }],
+    }),
+  ).toThrow("observed[0].names[0]: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [
+        { class: "gpu-nvidia", device: null, names: Array.from({ length: 21 }, (_, i) => `p${i}`) },
+      ],
+    }),
+  ).toThrow("observed[0].names: ");
 });
 
 test("a patch may delete a node", () => {

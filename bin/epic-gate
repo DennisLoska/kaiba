@@ -100,9 +100,10 @@ EVENT_KINDS = frozenset(
 
 # Lease class -> (scope_required, default_capacity)
 LEASE_CLASSES: dict[str, tuple[bool, int]] = {
-    "emulators": (False, 2),
+    "emulators": (False, 3),
     "heavy-tmp-db": (False, 2),
     "gpu-lmstudio": (False, 1),
+    "gpu-nvidia": (False, 1),
     "repo-release": (True, 1),
     "repo-migration": (True, 1),
 }

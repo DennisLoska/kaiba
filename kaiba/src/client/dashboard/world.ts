@@ -3,6 +3,7 @@ import {
   type LeaseClass,
   SCOPED_LEASE_CLASSES,
   type WorldLease,
+  type WorldObserved,
   type WorldQuota,
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
@@ -11,10 +12,20 @@ import type { ReceivedWorld } from "../lib/live.tsx";
 export const CLASS_LABELS: Record<LeaseClass, string> = {
   emulators: "Android emulators",
   "heavy-tmp-db": "Heavy temp databases",
-  "gpu-lmstudio": "LM Studio GPU",
+  "gpu-lmstudio": "AMD GPU",
+  "gpu-nvidia": "NVIDIA GPU",
   "repo-release": "Release lock",
   "repo-migration": "Migration lock",
 };
+
+/** Display label for a lease class, preferring the observed hardware device name when known. */
+export function classLabel(
+  leaseClass: LeaseClass,
+  observed?: readonly WorldObserved[],
+): string {
+  const device = observed?.find((entry) => entry.class === leaseClass)?.device?.trim();
+  return device || CLASS_LABELS[leaseClass];
+}
 
 /** One lease for as long as it is held. Renewing it changes only its times. */
 export const leaseKey = (lease: WorldLease) =>
@@ -51,9 +62,12 @@ export type Gauge = { key: string; label: string; scope: string | null } & (
 );
 
 /** One gauge per lease class, and one for every repo that holds a lease of a class with a scope. */
-export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
+export function capacityGauges(
+  capacity: WorldSnapshot["capacity"],
+  observed?: readonly WorldObserved[],
+): Gauge[] {
   return LEASE_CLASSES.flatMap((leaseClass): Gauge[] => {
-    const label = CLASS_LABELS[leaseClass];
+    const label = classLabel(leaseClass, observed);
     const rows = capacity.filter(
       ({ class: key }) => key === leaseClass || key.startsWith(`${leaseClass}:`),
     );
@@ -74,6 +88,19 @@ export function capacityGauges(capacity: WorldSnapshot["capacity"]): Gauge[] {
       free: Math.max(0, total - used),
     }));
   });
+}
+
+export interface ObservedLine {
+  text: string;
+  unleased: boolean;
+}
+
+export function formatObserved(entry: WorldObserved, leasedCount: number | null): ObservedLine {
+  if (entry.names === null) return { text: "Use unknown", unleased: false };
+  if (entry.names.length === 0) return { text: "Nothing running", unleased: false };
+  const list = entry.names.join(", ");
+  if (leasedCount === 0) return { text: `Running without a lease: ${list}`, unleased: true };
+  return { text: `Running: ${list}`, unleased: false };
 }
 
 /** An exhausted pool is back from `retry_after` on, before the server says so. */

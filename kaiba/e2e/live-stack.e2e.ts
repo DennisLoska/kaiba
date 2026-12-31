@@ -31,12 +31,12 @@ interface Stack {
 const test = base.extend<{ stack: Stack }>({
   stack: async ({ page }, use) => {
     const root = await mkdtemp(join(tmpdir(), "live-"));
-    const [home, repo, work, drm] = ["home", "repo", "work", "drm"].map((name) =>
+    const [home, repo, work, drm, proc] = ["home", "repo", "work", "drm", "proc"].map((name) =>
       join(root, name),
-    ) as [string, string, string, string];
+    ) as [string, string, string, string, string];
     let server: ChildProcess | undefined;
     try {
-      for (const directory of [home, repo, work, drm]) await mkdir(directory);
+      for (const directory of [home, repo, work, drm, proc]) await mkdir(directory);
       // Only what both programs need, so no epic, lease or quota of this machine gets into the page.
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
@@ -53,6 +53,7 @@ const test = base.extend<{ stack: Stack }>({
           KAIBA_POLL_MS: "100",
           KAIBA_DIST_DIR: join(KAIBA, ".verify/dist-e2e"),
           KAIBA_DRM_DIR: drm,
+          KAIBA_PROC_DIR: proc,
           KAIBA_QUOTA_LEDGERS: "",
         },
         stdio: ["ignore", "pipe", "inherit"],
@@ -184,12 +185,21 @@ test("the page follows epic-gate from the first event to the summary, without a 
     const gauge = page.locator('[data-capacity="heavy-tmp-db"]');
     const lease = ["heavy-tmp-db", "--owner", "child:78", "--epic", EPIC];
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
-    await expect(gauge).toContainText("0 / 2 used, 2 free");
+    await expect(gauge).toContainText("0 / 2 leased, 2 free");
+    await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
+    await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
+    await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
+    for (const observedClass of ["emulators", "gpu-lmstudio", "gpu-nvidia"]) {
+      await expect(page.locator(`[data-observed="${observedClass}"]`)).toContainText(
+        "Nothing running",
+      );
+    }
+    await expect(page.locator("[data-unleased]")).toHaveCount(0);
     await gate("lease", "acquire", ...lease, "--ttl-min", "10");
     await expect(held).toContainText("child:78");
     await expect(held.getByRole("link", { name: EPIC })).toBeVisible();
     await expect(held.locator("time")).toHaveText(/^(10m 00s|9m \d\ds)$/);
-    await expect(gauge).toContainText("1 / 2 used, 1 free");
+    await expect(gauge).toContainText("1 / 2 leased, 1 free");
     await shot("dashboard");
 
     await gate("lease", "acquire", "repo-release", "--scope", "example/app", "--owner", "me");
@@ -200,7 +210,16 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await gate("lease", "release", ...lease);
     await expect(held).toHaveCount(0);
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
-    await expect(gauge).toContainText("0 / 2 used, 2 free");
+    await expect(gauge).toContainText("0 / 2 leased, 2 free");
+    await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
+    await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
+    await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
+    for (const observedClass of ["emulators", "gpu-lmstudio", "gpu-nvidia"]) {
+      await expect(page.locator(`[data-observed="${observedClass}"]`)).toContainText(
+        "Nothing running",
+      );
+    }
+    await expect(page.locator("[data-unleased]")).toHaveCount(0);
   });
 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {

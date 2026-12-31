@@ -118,7 +118,7 @@ def t_contract_parsed():
     require("--allow-zero-ci" in flags["pre-merge"] and "--ttl-min" in flags["lease acquire"], "flags")
     require(len(kinds) == 35, f"{len(kinds)} event kinds")
     require(classes == {"emulators": False, "heavy-tmp-db": False, "gpu-lmstudio": False,
-                        "repo-release": True, "repo-migration": True}, f"classes: {classes}")
+                        "gpu-nvidia": False, "repo-release": True, "repo-migration": True}, f"classes: {classes}")
 
 
 def commands(text):

@@ -12,6 +12,7 @@ import {
   NODE_ID_PATTERN,
   NODE_STATUSES,
   NODE_TYPES,
+  OBSERVED_CLASSES,
   PR_STATES,
   PROVENANCES,
   REPO_PATTERN,
@@ -475,6 +476,18 @@ const worldQuota = object({
   state: oneOf(["exhausted", "recovered"]),
 });
 
+const observedName = check<string>(
+  "a string of 1 to 100 characters",
+  (value) => typeof value === "string" && value.length >= 1 && value.length <= 100,
+);
+
+export type WorldObserved = Infer<typeof worldObserved>;
+const worldObserved = object({
+  class: oneOf(OBSERVED_CLASSES),
+  device: nullable(observedName),
+  names: nullable(array(observedName, 20)),
+});
+
 /** Unavailable readings are `null` or `unknown`, never zero. */
 export type WorldSnapshot = Infer<typeof worldSnapshotSchema>;
 export const worldSnapshotSchema = object({
@@ -485,4 +498,5 @@ export const worldSnapshotSchema = object({
   tmp: nullable(object({ total_bytes: count, used_bytes: count, used_percent: number })),
   postgres: oneOf(["accepting", "rejecting", "no-response", "unknown"]),
   quota: array(worldQuota),
+  observed: array(worldObserved),
 });

@@ -6,7 +6,7 @@ import type { SystemSnapshot } from "@pelen/kit/system";
 import { parse, worldSnapshotSchema } from "../../src/shared/schemas.ts";
 import { loadConfig } from "../../server/config.ts";
 import { createKaibaSystemProbe, probeAmdSysfsGpus } from "../../server/system.ts";
-import { readWorldSnapshot } from "../../server/world.ts";
+import { readWorldSnapshot, worldStateKey } from "../../server/world.ts";
 import { FIXTURES } from "../fixtures.ts";
 
 const tempDirs: string[] = [];
@@ -93,6 +93,7 @@ describe("world telemetry snapshot", () => {
         emulators: 4,
         "heavy-tmp-db": 3,
         "gpu-lmstudio": 1,
+        "gpu-nvidia": 1,
         "repo-release": 1,
         "repo-migration": 1,
       },
@@ -101,6 +102,11 @@ describe("world telemetry snapshot", () => {
       isPidAlive: (pid) => pid === 4242,
       checkPostgres: async () => "unknown",
       readTmpUsage: async () => null,
+      readObserved: async () => [
+        { class: "emulators", device: null, names: ["pixel_9"] },
+        { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
+        { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
+      ],
     });
 
     // Must validate cleanly against frozen WorldSnapshot schema!
@@ -123,14 +129,22 @@ describe("world telemetry snapshot", () => {
     // - emulators: slot-1 (live) + slot-2 (live) = 2 used (slot-3 dead is stale, excluded); total 4
     // - heavy-tmp-db: slot-0 (valid) + slot-1 (orphan) = 2 used; total 3
     // - gpu-lmstudio: slot-0 (stale agent-world STILL counts!) = 1 used; total 1
+    // - gpu-nvidia: 0 used; total 1
     // - repo-migration:example/my__app: slot-0 (orphan) = 1 used; total 1
     // - repo-release:example/app: slot-0 = 1 used; total 1
     expect(snapshot.capacity).toEqual([
       { class: "emulators", used: 2, total: 4 },
       { class: "heavy-tmp-db", used: 2, total: 3 },
       { class: "gpu-lmstudio", used: 1, total: 1 },
+      { class: "gpu-nvidia", used: 0, total: 1 },
       { class: "repo-migration:example/my__app", used: 1, total: 1 },
       { class: "repo-release:example/app", used: 1, total: 1 },
+    ]);
+
+    expect(snapshot.observed).toEqual([
+      { class: "emulators", device: null, names: ["pixel_9"] },
+      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
+      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
     ]);
 
     // Quota dedup (latest retry_after wins) & exhausted/recovered classification.
@@ -282,7 +296,7 @@ describe("deploy-local.sh dry-run render", () => {
   });
 });
 
-describe("loadConfig quota ledger env handling", () => {
+describe("loadConfig quota ledger and gpu-nvidia capacity env handling", () => {
   test("treats unset KAIBA_QUOTA_LEDGERS as null (auto-discover) and empty string as [] (disabled)", () => {
     expect(loadConfig({}).quotaLedgerPaths).toBeNull();
     expect(loadConfig({ KAIBA_QUOTA_LEDGERS: "" }).quotaLedgerPaths).toEqual([]);
@@ -291,5 +305,89 @@ describe("loadConfig quota ledger env handling", () => {
       "/a/q.tsv",
       "/b/q.tsv",
     ]);
+  });
+
+  test("defaults emulators capacity to 3 and honors AGENT_WORLD_CAP_EMULATORS", () => {
+    expect(loadConfig({}).capacities.emulators).toBe(3);
+    expect(loadConfig({ AGENT_WORLD_CAP_EMULATORS: "4" }).capacities.emulators).toBe(4);
+  });
+
+  test("defaults gpu-nvidia capacity to 1 and honors AGENT_WORLD_CAP_GPU_NVIDIA", () => {
+    expect(loadConfig({}).capacities["gpu-nvidia"]).toBe(1);
+    expect(loadConfig({ AGENT_WORLD_CAP_GPU_NVIDIA: "2" }).capacities["gpu-nvidia"]).toBe(2);
+  });
+
+  test("defaults procDir to /proc and honors KAIBA_PROC_DIR", () => {
+    expect(loadConfig({}).procDir).toBe("/proc");
+    expect(loadConfig({ KAIBA_PROC_DIR: "/tmp/custom-proc" }).procDir).toBe("/tmp/custom-proc");
+  });
+});
+
+describe("readWorldSnapshot procDir and drmDir isolation", () => {
+  test("passes procDir and drmDir to observed probes instead of reading host /proc, /sys/class/drm, or nvidia-smi", async () => {
+    const root = await makeTempDir();
+    const procDir = join(root, "proc");
+    const drmDir = join(root, "drm");
+    await mkdir(join(procDir, "701"), { recursive: true });
+    await mkdir(drmDir, { recursive: true });
+    await writeFile(
+      join(procDir, "701", "cmdline"),
+      ["/opt/Android/Sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64", "-avd", "fixture_avd"].join(
+        "\0",
+      ) + "\0",
+    );
+    await writeFile(
+      join(procDir, "cpuinfo"),
+      "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n",
+    );
+    await writeFile(join(procDir, "nvidia-gpu-name.txt"), "NVIDIA GeForce RTX 5090\n");
+
+    const snapshot = await readWorldSnapshot({
+      leasesDir: join(root, "leases"),
+      emuPoolDir: null,
+      quotaLedgerPaths: [],
+      procDir,
+      drmDir,
+      now: () => Date.parse("2026-01-05T11:15:00.000Z"),
+      checkPostgres: async () => "unknown",
+      readTmpUsage: async () => null,
+    });
+
+    expect(snapshot.observed).toEqual([
+      { class: "emulators", device: null, names: ["fixture_avd"] },
+      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: [] },
+      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: [] },
+    ]);
+  });
+});
+
+describe("worldStateKey reflects observed changes", () => {
+  test("changes when observed names change", async () => {
+    const root = await makeTempDir();
+    const base = {
+      leasesDir: join(root, "leases"),
+      emuPoolDir: null,
+      quotaLedgerPaths: [],
+      now: () => Date.parse("2026-01-05T11:15:00.000Z"),
+      checkPostgres: async () => "unknown" as const,
+      readTmpUsage: async () => null,
+    };
+    const a = await readWorldSnapshot({
+      ...base,
+      readObserved: async () => [
+        { class: "emulators", device: null, names: [] },
+        { class: "gpu-lmstudio", device: null, names: [] },
+        { class: "gpu-nvidia", device: null, names: [] },
+      ],
+    });
+    const b = await readWorldSnapshot({
+      ...base,
+      readObserved: async () => [
+        { class: "emulators", device: null, names: [] },
+        { class: "gpu-lmstudio", device: null, names: [] },
+        { class: "gpu-nvidia", device: null, names: ["comfy-ui"] },
+      ],
+    });
+    expect(worldStateKey(a)).not.toBe(worldStateKey(b));
   });
 });

@@ -50,7 +50,7 @@
     {
       "class": "emulators",
       "used": 1,
-      "total": 2
+      "total": 3
     },
     {
       "class": "heavy-tmp-db",
@@ -60,6 +60,11 @@
     {
       "class": "gpu-lmstudio",
       "used": 1,
+      "total": 1
+    },
+    {
+      "class": "gpu-nvidia",
+      "used": 0,
       "total": 1
     },
     {
@@ -90,6 +95,27 @@
       "retry_after": "2026-01-05T10:00:00.000Z",
       "note": "Usage limit reached",
       "state": "recovered"
+    }
+  ],
+  "observed": [
+    {
+      "class": "emulators",
+      "device": null,
+      "names": [
+        "example-avd"
+      ]
+    },
+    {
+      "class": "gpu-lmstudio",
+      "device": "Example AMD GPU",
+      "names": []
+    },
+    {
+      "class": "gpu-nvidia",
+      "device": "Example NVIDIA GPU",
+      "names": [
+        "example-render"
+      ]
     }
   ]
 }

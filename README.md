@@ -201,7 +201,7 @@ The read-only web app for epics. It follows the files that `epic-gate` writes an
 
 | View | What it shows |
 | --- | --- |
-| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, free capacity, `/tmp`, Postgres and model quota |
+| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, leased capacity and live observed GPU/emulator use, `/tmp`, Postgres and model quota |
 | [**Resources**](docs/assets/kaiba-resources.png) | The hardware of the host, live: CPU, memory, every GPU and storage. The header of every page has the short version, on wide screens |
 | [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |

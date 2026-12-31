@@ -24,6 +24,7 @@ export type {
   SummaryPr,
   SummaryShowcase,
   WorldLease,
+  WorldObserved,
   WorldQuota,
   WorldSnapshot,
 } from "./schemas.ts";
@@ -151,9 +152,14 @@ export const LEASE_CLASSES = [
   "emulators",
   "heavy-tmp-db",
   "gpu-lmstudio",
+  "gpu-nvidia",
   ...SCOPED_LEASE_CLASSES,
 ] as const;
 export type LeaseClass = (typeof LEASE_CLASSES)[number];
+
+/** Lease classes whose live process usage is also probed directly on the host. */
+export const OBSERVED_CLASSES = ["emulators", "gpu-lmstudio", "gpu-nvidia"] as const;
+export type ObservedClass = (typeof OBSERVED_CLASSES)[number];
 
 export interface HealthResponse {
   ok: boolean;

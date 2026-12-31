@@ -1,5 +1,5 @@
 import { formatGib } from "@pelen/kit/system";
-import { Skeleton } from "@pelen/kit/ui";
+import { IconAlert, Skeleton } from "@pelen/kit/ui";
 import Clock from "lucide-solid/icons/clock";
 import Database from "lucide-solid/icons/database";
 import TimerOff from "lucide-solid/icons/timer-off";
@@ -14,7 +14,12 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import type { WorldLease, WorldQuota, WorldSnapshot } from "../../shared/contracts.ts";
+import type {
+  WorldLease,
+  WorldObserved,
+  WorldQuota,
+  WorldSnapshot,
+} from "../../shared/contracts.ts";
 import { formatClock, formatDateTime } from "../inspector/format.ts";
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { api } from "../lib/api.ts";
@@ -25,8 +30,9 @@ import { PanelGroup } from "../ui.tsx";
 import { POSTGRES_LOOKS, QUOTA_LOOKS } from "./looks.ts";
 import { formatCountdown } from "./time.ts";
 import {
-  CLASS_LABELS,
   capacityGauges,
+  classLabel,
+  formatObserved,
   type Gauge,
   hasRecovered,
   latestWorld,
@@ -57,7 +63,7 @@ export function WorldPanel(props: {
   return (
     <section
       aria-labelledby="world-title"
-      class="rounded-xl border border-border bg-card text-card-foreground shadow-sm"
+      class="min-w-0 rounded-xl border border-border bg-card text-card-foreground shadow-sm"
     >
       <div class="flex items-center justify-between gap-2 px-4 pt-4 pb-3">
         <h2 id="world-title" class="text-base font-semibold tracking-tight">
@@ -87,8 +93,13 @@ export function WorldPanel(props: {
         <Match when={world()}>
           {(snapshot) => (
             <div class="divide-y divide-border/70 border-t border-border/70">
-              <Leases leases={snapshot().leases} now={serverNow()} epicIds={props.epicIds} />
-              <Capacity capacity={snapshot().capacity} />
+              <Leases
+                leases={snapshot().leases}
+                observed={snapshot().observed}
+                now={serverNow()}
+                epicIds={props.epicIds}
+              />
+              <Capacity capacity={snapshot().capacity} observed={snapshot().observed} />
               <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
               <Quota quota={snapshot().quota} now={serverNow()} />
             </div>
@@ -117,6 +128,7 @@ const Quiet = (props: ParentProps) => <p class="text-sm text-muted-foreground">{
 
 function Leases(props: {
   leases: readonly WorldLease[];
+  observed: readonly WorldObserved[];
   now: number;
   epicIds: ReadonlySet<string>;
 }) {
@@ -129,7 +141,14 @@ function Leases(props: {
       <Show when={rows().length > 0} fallback={<Quiet>Nobody holds a lease.</Quiet>}>
         <ul class="space-y-2">
           <For each={rows()}>
-            {(row) => <Lease lease={row.lease} now={props.now} epicIds={props.epicIds} />}
+            {(row) => (
+              <Lease
+                lease={row.lease}
+                observed={props.observed}
+                now={props.now}
+                epicIds={props.epicIds}
+              />
+            )}
           </For>
         </ul>
       </Show>
@@ -137,7 +156,12 @@ function Leases(props: {
   );
 }
 
-function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<string> }) {
+function Lease(props: {
+  lease: WorldLease;
+  observed: readonly WorldObserved[];
+  now: number;
+  epicIds: ReadonlySet<string>;
+}) {
   const clock = createMemo(() => leaseClock(props.lease, props.now));
   const left = () => formatCountdown(clock().remainingMs);
   return (
@@ -148,7 +172,7 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
     >
       <div class="flex items-start justify-between gap-2">
         <p class="min-w-0 text-sm leading-5 font-medium">
-          {CLASS_LABELS[props.lease.class]}
+          {classLabel(props.lease.class, props.observed)}
           <Show when={props.lease.scope}>
             {(scope) => (
               <span class="block truncate text-xs font-normal text-muted-foreground" title={scope()}>
@@ -210,20 +234,28 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
   );
 }
 
-const Capacity = (props: { capacity: WorldSnapshot["capacity"] }) => (
-  <Group title="Capacity">
-    <ul class="space-y-3">
-      <Index each={capacityGauges(props.capacity)}>
-        {(gauge) => <CapacityRow gauge={gauge()} />}
-      </Index>
-    </ul>
-  </Group>
-);
+const Capacity = (props: {
+  capacity: WorldSnapshot["capacity"];
+  observed: readonly WorldObserved[];
+}) => {
+  const observedByClass = createMemo(
+    () => new Map<string, WorldObserved>(props.observed.map((entry) => [entry.class, entry])),
+  );
+  return (
+    <Group title="Capacity">
+      <ul class="space-y-3">
+        <Index each={capacityGauges(props.capacity, props.observed)}>
+          {(gauge) => <CapacityRow gauge={gauge()} observed={observedByClass().get(gauge().key)} />}
+        </Index>
+      </ul>
+    </Group>
+  );
+};
 
 /** Beyond this, single slots are too small to count. */
 const MAX_SLOTS = 12;
 
-function CapacityRow(props: { gauge: Gauge }) {
+function CapacityRow(props: { gauge: Gauge; observed?: WorldObserved }) {
   const known = () => (props.gauge.state === "known" ? props.gauge : undefined);
   const full = () => known()?.free === 0;
   const slots = () => Array.from({ length: Math.min(known()?.total ?? 0, MAX_SLOTS) });
@@ -231,6 +263,9 @@ function CapacityRow(props: { gauge: Gauge }) {
     const { used = 0, total = 1 } = known() ?? {};
     return index < Math.round((Math.min(used, total) / total) * slots().length);
   };
+  const observedLine = createMemo(() =>
+    props.observed ? formatObserved(props.observed, known()?.used ?? null) : undefined,
+  );
   return (
     <li data-capacity={props.gauge.key}>
       <div class="flex items-baseline justify-between gap-2 text-sm">
@@ -248,7 +283,7 @@ function CapacityRow(props: { gauge: Gauge }) {
                   <span class="font-medium text-foreground">
                     {gauge().used} / {gauge().total}
                   </span>{" "}
-                  used, {full() ? "none" : gauge().free} free
+                  leased, {full() ? "none" : gauge().free} free
                 </>
               )}
             </Match>
@@ -266,6 +301,25 @@ function CapacityRow(props: { gauge: Gauge }) {
             )}
           </For>
         </div>
+      </Show>
+      <Show when={observedLine()}>
+        {(line) => (
+          <p
+            data-observed={props.gauge.key}
+            data-unleased={line().unleased ? "" : undefined}
+            class={
+              line().unleased
+                ? "mt-1.5 flex items-start gap-1.5 rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-xs font-medium text-warning"
+                : "mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+            }
+            title={line().text}
+          >
+            <Show when={line().unleased}>
+              <IconAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            </Show>
+            <span class="min-w-0 [overflow-wrap:anywhere]">{line().text}</span>
+          </p>
+        )}
       </Show>
     </li>
   );
