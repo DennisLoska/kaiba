@@ -208,6 +208,11 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   /** The whole epic stays in sight until the user looks somewhere else. */
   let following = true;
   let followsReplay = true;
+  /**
+   * The layout changed while a card was chosen. The sizes of the window and of the drawer arrive only
+   * after that, so the card is brought into sight again with each of them, until the user takes over.
+   */
+  let settling = false;
 
   /** There is no room for a panel at each side. */
   const isTight = () => viewport().width < 1180;
@@ -224,7 +229,12 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     const sheet = selected() !== undefined && isPhone() ? drawerHeight() : 0;
     return { ...home, right: home.right + coverRight(), bottom: home.bottom + sheet };
   };
-  const fit = () => fitCamera(content(), viewport(), insets());
+  const fit = () => {
+    const free = insets();
+    // On a short phone the drawer leaves nothing, so everything fits behind it.
+    const isCovered = viewport().height - free.top - free.bottom < 80;
+    return fitCamera(content(), viewport(), isCovered ? homeInsets() : free);
+  };
   /** Everything if it can be read then, and otherwise where the work is. */
   const home = (): Camera => {
     const all = fitCamera(content(), viewport(), homeInsets());
@@ -253,6 +263,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const takeOver = () => {
     following = false;
     followsReplay = false;
+    settling = false;
   };
   const reveal = (id: string) => {
     live.apply((engine) => {
@@ -270,6 +281,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const actualSize = () => command((engine) => engine.flyTo(zoomAt(engine.camera, 1, middle())));
   const showAll = () => {
     live.apply((engine) => engine.flyTo(fit()));
+    settling = false;
     // From here on, a new node or a new window size fits again.
     following = selected() === undefined && fit().zoom >= READABLE;
   };
@@ -286,18 +298,22 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   });
   let lastLayout = layoutKey();
   createEffect(
-    on([viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0], ([size, , key]) => {
+    on([viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0, drawerHeight], (now) => {
+      const [size, , key] = now;
       if (size.width === 0 || size.height === 0) return;
       // Another layout has other coordinates, so the old view would show an accidental place.
       const isNew = key !== lastLayout;
       lastLayout = key;
       const chosen = selected();
-      if (isNew) following = chosen === undefined;
+      if (isNew) {
+        following = chosen === undefined;
+        settling = !following;
+      }
       live.apply((engine) => {
         engine.setBounds(size, content(), insets());
         if (!ready()) engine.jumpTo(home());
         else if (following) engine.flyTo(home());
-        else if (isNew && chosen !== undefined) {
+        else if (settling && chosen !== undefined) {
           engine.flyTo(revealCamera(home(), rectOf(chosen), size, insets()));
         }
       });
@@ -328,6 +344,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     // Whatever else happens, the card that was chosen stays in sight. This comes first, because
     // closing a panel would otherwise fit everything again.
     following = false;
+    settling = false;
     if (isTight()) setSettingsOpen(false);
     setSelected(id);
     reveal(id);

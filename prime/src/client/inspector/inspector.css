@@ -27,6 +27,26 @@
   }
 }
 
+.inspector-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.inspector-full-title {
+  display: none;
+}
+
+/* A short phone has one line for the title, and all of it is in the overview. */
+@media (width < 48rem) and (height < 45rem) {
+  .inspector-title {
+    -webkit-line-clamp: 1;
+  }
+  .inspector-full-title {
+    display: block;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   /* Leaves quickly, and arrives with some weight. */
   .inspector {

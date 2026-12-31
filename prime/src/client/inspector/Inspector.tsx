@@ -158,7 +158,7 @@ export function Inspector(props: InspectorProps) {
       <header class="flex items-start gap-3 border-b border-border p-4 pr-3 max-md:py-2">
         <Show when={type()}>
           {(look) => (
-            <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+            <span class="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground max-md:hidden">
               <Dynamic component={look().icon} class="size-4.5" aria-hidden="true" />
             </span>
           )}
@@ -169,12 +169,15 @@ export function Inspector(props: InspectorProps) {
           </p>
           <h2
             id={titleId}
-            class="line-clamp-3 text-base max-md:line-clamp-1 leading-snug font-semibold [overflow-wrap:anywhere]"
+            class="inspector-title text-base leading-snug font-semibold [overflow-wrap:anywhere]"
             title={known()?.label ?? event()?.summary}
           >
             {known()?.label ?? event()?.summary ?? "Nothing selected"}
           </h2>
-          <div class="flex flex-wrap items-center gap-1.5 max-md:flex-nowrap max-md:overflow-hidden">
+          <div
+            class="flex flex-wrap items-center gap-1.5 max-md:flex-nowrap max-md:overflow-hidden"
+            data-testid="chips"
+          >
             <Show when={node()}>{(current) => <StatusBadge status={current().status} />}</Show>
             <Show when={type()}>{(look) => <Chip>{look().label}</Chip>}</Show>
             <Show when={(node() ?? known())?.wave !== undefined}>
@@ -233,6 +236,7 @@ export function Inspector(props: InspectorProps) {
                 data-panel="overview"
                 class={cn(TAB_PANEL, "space-y-5", tab() !== "overview" && "invisible")}
               >
+                <p class="inspector-full-title text-sm font-semibold">{known()?.label}</p>
                 <Show
                   when={node()}
                   fallback={

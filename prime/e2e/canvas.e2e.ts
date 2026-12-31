@@ -417,6 +417,12 @@ test("the inspector has room for its content on a short phone", async ({ page },
     expect(sheet.y).toBeGreaterThanOrEqual(stage.y);
     expect(sheet.y + sheet.height).toBeLessThanOrEqual(bar.y);
     expect((await box(drawer.locator('[data-panel="overview"]'))).height).toBeGreaterThan(least);
+    // Every chip fits, and the whole title can be read.
+    const strip = drawer.getByTestId("chips");
+    expect(await strip.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    await expect(
+      drawer.locator('[data-panel="overview"]').getByText("Add a transactional note store"),
+    ).toBeVisible();
     await drawer.getByRole("tab", { name: /^Events/ }).click();
     const row = drawer.locator("[data-event]").nth(4);
     await row.locator("button").first().click();
@@ -424,6 +430,49 @@ test("the inspector has room for its content on a short phone", async ({ page },
     await expect(row.locator("button").first()).toBeInViewport({ ratio: 1 });
     await shot(page, testInfo, `inspector-short-${width}`);
   }
+});
+
+test("the chosen card stays in sight when the window becomes a phone, and back", async ({
+  page,
+}, testInfo) => {
+  test.skip(isMobile(testInfo), "starts wide");
+  const expectInSight = async (isPhone: boolean) => {
+    await page.waitForTimeout(700);
+    await settled(page);
+    const [node, stage] = [await box(card(page, "issue:43")), await box(page.getByTestId("stage"))];
+    const side = await box(inspector(page));
+    expect(node.x).toBeGreaterThanOrEqual(stage.x);
+    expect(node.y).toBeGreaterThanOrEqual(stage.y);
+    expect(node.x + node.width).toBeLessThanOrEqual(isPhone ? stage.x + stage.width : side.x);
+    expect(node.y + node.height).toBeLessThanOrEqual(isPhone ? side.y : stage.y + stage.height);
+  };
+  for (const [width, height] of [
+    [390, 844],
+    [700, 800],
+  ] as const) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page);
+    await card(page, "issue:43").focus();
+    await page.keyboard.press("Enter");
+    await expectInSight(false);
+    await page.setViewportSize({ width, height });
+    await expectInSight(true);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expectInSight(false);
+  }
+});
+
+test("everything still fits where the inspector leaves no room", async ({ page }, testInfo) => {
+  test.skip(!isMobile(testInfo), "a phone has a sheet");
+  await page.setViewportSize({ width: 700, height: 550 });
+  await open(page);
+  await card(page, "issue:43").focus();
+  await page.keyboard.press("Enter");
+  await expect(inspector(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.getByRole("button", { name: "Fit to screen" }).focus();
+  await page.keyboard.press("Enter");
+  expect((await settled(page)).zoom).toBeGreaterThan(0.05);
 });
 
 test("a node that was renamed shows its title of that moment", async ({ page }) => {
@@ -596,6 +645,7 @@ test("nothing makes the inspector scroll sideways", async ({ page }, testInfo) =
     const wide = await drawer.locator("[data-panel], [data-panel] *").evaluateAll((all) => {
       const panel = all[0]?.closest(".inspector")?.getBoundingClientRect();
       const isOutside = (element: Element) => {
+        if (element.getClientRects().length === 0) return false;
         const { left, right } = element.getBoundingClientRect();
         return !panel || left < panel.left - 1 || right > panel.right + 1;
       };
