@@ -10,7 +10,9 @@
       "acquired_at": "2026-01-05T11:02:00.000Z",
       "expires_at": "2026-01-05T11:32:00.000Z",
       "stale": false,
-      "source": "agent-world"
+      "source": "agent-world",
+      "device": null,
+      "need_bytes": 2147483648
     },
     {
       "class": "repo-release",
@@ -21,7 +23,9 @@
       "acquired_at": "2026-01-05T11:10:00.000Z",
       "expires_at": "2026-01-05T11:40:00.000Z",
       "stale": false,
-      "source": "agent-world"
+      "source": "agent-world",
+      "device": null,
+      "need_bytes": null
     },
     {
       "class": "emulators",
@@ -32,7 +36,9 @@
       "acquired_at": "2026-01-05T10:20:00.000Z",
       "expires_at": "2026-01-05T10:50:00.000Z",
       "stale": true,
-      "source": "agent-world"
+      "source": "agent-world",
+      "device": "emulator-5556",
+      "need_bytes": null
     },
     {
       "class": "emulators",
@@ -43,7 +49,9 @@
       "acquired_at": "2026-01-05T11:05:00.000Z",
       "expires_at": "2026-01-05T12:05:00.000Z",
       "stale": false,
-      "source": "emu-pool"
+      "source": "emu-pool",
+      "device": "emulator-5554",
+      "need_bytes": null
     }
   ],
   "capacity": [
@@ -51,11 +59,6 @@
       "class": "emulators",
       "used": 2,
       "total": 3
-    },
-    {
-      "class": "heavy-tmp-db",
-      "used": 1,
-      "total": 2
     },
     {
       "class": "repo-release:example/app",
@@ -76,6 +79,7 @@
           "name": "example-render",
           "bytes": 17179869184,
           "reserved_bytes": 0,
+          "activity": "active",
           "uses": [
             {
               "owner": "child:43",
@@ -94,6 +98,7 @@
           "name": "example-voice",
           "bytes": 1342177280,
           "reserved_bytes": 0,
+          "activity": "idle",
           "uses": [
             {
               "owner": "example-batch",
@@ -107,6 +112,7 @@
           "name": "example-train",
           "bytes": 0,
           "reserved_bytes": 8589934592,
+          "activity": null,
           "uses": [
             {
               "owner": "child:45",
@@ -130,6 +136,7 @@
           "name": "Example-Chat-35B",
           "bytes": 24159191040,
           "reserved_bytes": 0,
+          "activity": "idle",
           "uses": [
             {
               "owner": "child:44",
@@ -149,6 +156,7 @@
           "name": "example-browser",
           "bytes": 536870912,
           "reserved_bytes": 0,
+          "activity": "idle",
           "uses": [],
           "change": null
         },
@@ -156,6 +164,7 @@
           "name": "example-music",
           "bytes": 0,
           "reserved_bytes": 0,
+          "activity": null,
           "uses": [
             {
               "owner": "child:46",
@@ -180,7 +189,9 @@
   "tmp": {
     "total_bytes": 68719476736,
     "used_bytes": 51539607552,
-    "used_percent": 75
+    "used_percent": 75,
+    "limit_bytes": 54975581388,
+    "reserved_bytes": 2147483648
   },
   "postgres": "accepting",
   "quota": [
@@ -224,8 +235,25 @@
   "observed": [
     {
       "class": "emulators",
-      "names": [
-        "example-avd"
+      "devices": [
+        {
+          "name": "example-avd",
+          "serial": "emulator-5554",
+          "started_at": "2026-01-05T11:06:00.000Z",
+          "holder": {
+            "owner": "example-mobile",
+            "epic_id": null,
+            "source": "emu-pool"
+          },
+          "unheld": null
+        },
+        {
+          "name": "example-old-avd",
+          "serial": "emulator-5556",
+          "started_at": "2025-12-27T09:00:00.000Z",
+          "holder": null,
+          "unheld": "expired"
+        }
       ]
     }
   ],

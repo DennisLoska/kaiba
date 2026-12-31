@@ -8,6 +8,9 @@ case "${1:-}" in
   --query-compute-apps=*)
     cat "$DIR/apps.csv"
     ;;
+  pmon)
+    cat "$DIR/pmon.txt"
+    ;;
   *)
     echo "unsupported arguments: $*" >&2
     exit 2
