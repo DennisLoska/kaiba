@@ -178,6 +178,41 @@ describe("pan", () => {
   });
 });
 
+test("a late release does not cut short what came after the drag", () => {
+  const target = engine();
+  const goal = { x: -300, y: -40, zoom: 0.6 };
+  target.dragBy(10, 0);
+  target.flyTo(goal);
+  target.release();
+  settle(target);
+  expect(target.camera).toEqual(goal);
+});
+
+test("the camera may rest as far away as it was sent, and a click there changes nothing", () => {
+  const target = engine();
+  target.setBounds(viewport, { x: 0, y: 0, width: 9_000, height: 900 });
+  // A panel covers a third of the viewport.
+  const goal = { x: 20, y: 200, zoom: 0.07 };
+  target.flyTo(goal);
+  settle(target);
+  target.grab();
+  target.release();
+  settle(target);
+  expect(target.camera.zoom).toBe(0.07);
+});
+
+test("taking hold of a pinch beyond the limit again causes no jump", () => {
+  const target = engine();
+  const middle = { x: 500, y: 300 };
+  target.grab();
+  target.pinchBy(4, middle, middle);
+  const { zoom } = target.camera;
+  expect(zoom).toBeGreaterThan(MAX_ZOOM);
+  target.grab();
+  target.pinchBy(1, middle, middle);
+  expect(target.camera.zoom).toBeCloseTo(zoom, 9);
+});
+
 test("flying ends exactly at its goal", () => {
   const target = engine();
   const goal = { x: -300, y: -40, zoom: 0.6 };

@@ -1,4 +1,5 @@
 .replay-dock {
+  container-type: inline-size;
   display: grid;
   gap: 0.5rem;
   padding: 0.625rem 0.75rem;
@@ -25,7 +26,10 @@
   grid-area: speeds;
 }
 
-@media (width < 48rem) {
+@container (width < 32rem) {
+  .replay-time {
+    display: none;
+  }
   .replay-controls {
     grid-template:
       "track track track"

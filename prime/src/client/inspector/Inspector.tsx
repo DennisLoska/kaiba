@@ -62,6 +62,12 @@ export function Inspector(props: InspectorProps) {
     const id = nodeId();
     return node() ?? (id === undefined ? undefined : props.timeline.nodes[id]);
   };
+  const wasRemoved = () => {
+    const id = nodeId();
+    const mentions = ({ seq, patch }: EpicEvent) =>
+      seq <= props.seq && id !== undefined && Object.hasOwn(Object(patch.nodes), id);
+    return props.timeline.events.some(mentions);
+  };
   const event = createMemo(() => {
     const { seq } = shown();
     return seq === undefined ? undefined : props.timeline.eventAt(seq);
@@ -122,7 +128,9 @@ export function Inspector(props: InspectorProps) {
         <Show when={event()}>{(current) => <EventDetails event={current()} />}</Show>
         <Show when={nodeId() !== undefined && !node()}>
           <p class="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
-            This node did not exist yet at this moment.
+            {wasRemoved()
+              ? "This node was removed before this moment."
+              : "This node did not exist yet at this moment."}
           </p>
         </Show>
         <Show when={node()}>
@@ -154,7 +162,8 @@ export function Inspector(props: InspectorProps) {
 function NodeDetails(props: { node: EpicNode; hazards: readonly Hazard[] }) {
   const took = () => {
     const { started_at: start, ended_at: end } = props.node;
-    return start && end ? formatDuration(Date.parse(end) - Date.parse(start)) : undefined;
+    const ms = start && end ? Date.parse(end) - Date.parse(start) : Number.NaN;
+    return ms >= 0 ? formatDuration(ms) : undefined;
   };
   return (
     <>

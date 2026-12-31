@@ -12,7 +12,7 @@ export function ExternalLink(
         <a
           href={href()}
           // A thread opens in its own app, so an empty tab would stay behind.
-          target={href().startsWith("https:") ? "_blank" : undefined}
+          target={/^https:/i.test(href()) ? "_blank" : undefined}
           rel="noopener noreferrer"
           aria-label={props.label}
           class={`inline-flex min-w-0 items-center gap-1 rounded-sm text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${props.class ?? ""}`}

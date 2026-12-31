@@ -48,6 +48,7 @@ describe("Timeline", () => {
     const whole = new Timeline(events);
     let parts = new Timeline(events.slice(0, 10));
     parts = parts.extend(events.slice(5, 70)).extend(events.slice(60)).extend([]);
+    expect(parts.extend(events)).toBe(parts);
     expect(parts.events).toEqual(whole.events);
     expect(parts.latest).toEqual(whole.latest);
     expect(parts.nodes).toEqual(whole.nodes);
@@ -57,11 +58,8 @@ describe("Timeline", () => {
   test("a deleted node stays known, so the layout has room for it in a replay", () => {
     const last = events.at(-1);
     if (!last) throw new Error("no events");
-    const deletion = { ...last, seq: 81, patch: { nodes: { "issue:46": null }, edges: null } };
-    const timeline = new Timeline([
-      ...events,
-      { ...deletion, patch: { nodes: { "issue:46": null } } },
-    ]);
+    const deletion = { ...last, seq: 81, patch: { nodes: { "issue:46": null } } };
+    const timeline = new Timeline([...events, deletion]);
     expect(timeline.latest?.nodes["issue:46"]).toBeUndefined();
     expect(timeline.nodes["issue:46"]?.label).toContain("Import notes");
     expect(timeline.stateAt(80)?.nodes["issue:46"]?.status).toBe("skipped");

@@ -1,4 +1,4 @@
-import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { EpicEvent, EpicState } from "../../shared/contracts.ts";
 import type { Timeline } from "./timeline.ts";
 
@@ -48,6 +48,14 @@ export function createReplay(timeline: Accessor<Timeline>): Replay {
     clearTimeout(timer);
     setPlaying(false);
   };
+  // At the end, or beyond it after a re-ingest that shortened the history, only live is left.
+  // Otherwise the next events would turn the old position into a replay that nobody asked for.
+  createEffect(() => {
+    const at = cursor();
+    if (at === undefined || at < maxSeq()) return;
+    pause();
+    setCursor(undefined);
+  });
   const move = (to: number) => {
     const target = Math.max(0, Math.round(to));
     setCursor(target >= maxSeq() ? undefined : target);

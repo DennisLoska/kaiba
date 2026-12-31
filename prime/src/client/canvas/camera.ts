@@ -153,7 +153,9 @@ export class CameraEngine {
   reduced = false;
   #viewport: Size = { width: 1, height: 1 };
   #content: Rect = { x: 0, y: 0, width: 1, height: 1 };
-  #minZoom = MIN_ZOOM;
+  #fittingZoom = MIN_ZOOM;
+  /** Where the camera was last sent. It may rest there, although a panel made it go far away. */
+  #sentZoom = 1;
   #motion: Motion = { kind: "still" };
   #pull: Point = { x: 0, y: 0 };
   #zoomPull = 0;
@@ -163,23 +165,25 @@ export class CameraEngine {
   }
 
   get minZoom(): number {
-    return this.#minZoom;
+    return Math.min(this.#fittingZoom, this.#sentZoom);
   }
 
   setBounds(viewport: Size, content: Rect): void {
     this.#viewport = viewport;
     this.#content = content;
     // A large epic must still fit on a small screen.
-    this.#minZoom = Math.min(MIN_ZOOM, fitCamera(content, viewport).zoom * 0.8);
+    this.#fittingZoom = Math.min(MIN_ZOOM, fitCamera(content, viewport).zoom * 0.8);
   }
 
   jumpTo(camera: Camera): void {
     this.camera = camera;
+    this.#sentZoom = camera.zoom;
     this.#motion = { kind: "still" };
   }
 
   flyTo(to: Camera): void {
     if (this.reduced) return this.jumpTo(to);
+    this.#sentZoom = to.zoom;
     this.#motion = { kind: "fly", from: this.camera, to, at: 0, speed: 0 };
   }
 
@@ -194,7 +198,9 @@ export class CameraEngine {
       x: endX + pullFor(x - endX, this.#viewport.width),
       y: endY + pullFor(y - endY, this.#viewport.height),
     };
-    this.#zoomPull = Math.log(zoom);
+    const pull = Math.log(zoom);
+    const end = clamp(pull, Math.log(this.minZoom), Math.log(MAX_ZOOM));
+    this.#zoomPull = end + pullFor(pull - end, ZOOM_GIVE);
   }
 
   dragBy(dx: number, dy: number): void {
@@ -225,7 +231,9 @@ export class CameraEngine {
 
   /** Lets go with a velocity in pixels per second. */
   release(vx = 0, vy = 0): void {
-    const zoom = clamp(this.camera.zoom, this.#minZoom, MAX_ZOOM);
+    // Something else may have moved it since, and that must not be cut short.
+    if (this.#motion.kind !== "held") return;
+    const zoom = clamp(this.camera.zoom, this.minZoom, MAX_ZOOM);
     if (this.reduced) return this.#settle();
     if (zoom !== this.camera.zoom) {
       const { width, height } = this.#viewport;
@@ -241,7 +249,7 @@ export class CameraEngine {
     const motion = this.#motion;
     const from = motion.kind === "zoom" ? motion.pull : Math.log(this.camera.zoom);
     // Without a limit, turning back after a long pull would do nothing for a while.
-    const [min, max] = [Math.log(this.#minZoom) - 1, Math.log(MAX_ZOOM) + 1];
+    const [min, max] = [Math.log(this.minZoom) - 1, Math.log(MAX_ZOOM) + 1];
     const pull = clamp(from + amount, min, max);
     if (this.reduced) {
       this.camera = zoomAt(this.camera, this.#limitedZoom(pull), anchor);
@@ -292,17 +300,17 @@ export class CameraEngine {
   }
 
   #settle(): void {
-    const zoom = clamp(this.camera.zoom, this.#minZoom, MAX_ZOOM);
+    const zoom = clamp(this.camera.zoom, this.minZoom, MAX_ZOOM);
     this.jumpTo(clampCamera({ ...this.camera, zoom }, this.#content, this.#viewport));
   }
 
   #limitedZoom(pull: number): number {
-    return clamp(Math.exp(pull), this.#minZoom, MAX_ZOOM);
+    return clamp(Math.exp(pull), this.minZoom, MAX_ZOOM);
   }
 
   #yieldingZoom(pull: number): number {
     const give = this.reduced ? 0 : ZOOM_GIVE;
-    return elastic(pull, Math.log(this.#minZoom), Math.log(MAX_ZOOM), give);
+    return elastic(pull, Math.log(this.minZoom), Math.log(MAX_ZOOM), give);
   }
 }
 

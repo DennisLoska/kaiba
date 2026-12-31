@@ -51,6 +51,7 @@ export class Timeline {
 
   /** A timeline with later events added. Events that it already has are ignored. */
   extend(events: readonly EpicEvent[]): Timeline {
+    if (!events.some(({ seq }) => seq > this.lastSeq)) return this;
     return new Timeline(events, this);
   }
 
@@ -106,7 +107,7 @@ export function hazardsAt(timeline: Timeline, hazards: readonly Hazard[], seq: n
   const mentioned = new Set<string>();
   for (const event of timeline.events) {
     const id = event.data.hazard_id;
-    if (typeof id !== "string") continue;
+    if (typeof id !== "string" || !event.kind.startsWith("hazard.")) continue;
     mentioned.add(id);
     if (event.seq > seq) continue;
     if (event.kind === "hazard.opened") status.set(id, "open");

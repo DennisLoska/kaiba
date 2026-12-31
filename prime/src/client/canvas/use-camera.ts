@@ -31,7 +31,13 @@ export function createCamera(): LiveCamera {
     apply(change) {
       change(engine);
       setCamera(engine.camera);
-      if (!engine.moving || frame !== 0) return;
+      if (!engine.moving) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        setMoving(false);
+        return;
+      }
+      if (frame !== 0) return;
       last = performance.now();
       setMoving(true);
       frame = requestAnimationFrame(tick);

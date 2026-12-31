@@ -51,7 +51,7 @@ export function ReplayDock(props: {
             <time
               dateTime={event().ts}
               title={event().ts}
-              class="shrink-0 text-muted-foreground tabular-nums max-sm:hidden"
+              class="replay-time shrink-0 text-muted-foreground tabular-nums"
             >
               {formatDay(event().ts)}, {formatClock(event().ts)}
             </time>
@@ -131,9 +131,9 @@ export function ReplayDock(props: {
           />
         </div>
 
-        <output class="replay-position shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">
+        <span class="replay-position shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">
           {position()}
-        </output>
+        </span>
         <div
           class="replay-speeds flex items-center rounded-lg bg-muted p-0.5"
           role="group"

@@ -39,6 +39,8 @@
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
+  /* What sticks to the top must not cover a row that gets the focus. */
+  scroll-padding-top: calc(var(--head) + var(--band));
 }
 
 .sequence-lanes,

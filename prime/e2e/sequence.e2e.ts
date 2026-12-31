@@ -197,3 +197,43 @@ test("an imported epic says so", async ({ page }) => {
   await open(page);
   await expect(page.getByText("Reconstructed from GitHub")).toBeVisible();
 });
+
+test("the keyboard never lands below what sticks to the top", async ({ page }) => {
+  await open(page);
+  await button(page, 30).focus();
+  for (let seq = 29; seq >= 20; seq -= 1) {
+    await page.keyboard.press("ArrowUp");
+    await expect(button(page, seq)).toBeFocused();
+    const card = await row(page, seq).locator(".step-card").boundingBox();
+    const band = await page.locator(".phase-band").filter({ hasText: "Execution" }).boundingBox();
+    expect(card?.y ?? 0).toBeGreaterThanOrEqual((band?.y ?? 0) + (band?.height ?? 0));
+  }
+});
+
+test("a new event keeps the rows and the focus", async ({ page }) => {
+  let served = 35;
+  await page.route("**/api/epics/example-app-42/events?**", async (route) => {
+    const body = await (await route.fetch()).json();
+    const events = body.events.filter(({ seq }: { seq: number }) => seq <= served);
+    await route.fulfill({ json: { events, last_seq: served, has_more: false } });
+  });
+  const news = Promise.withResolvers<void>();
+  let connections = 0;
+  await page.route("**/api/stream", async (route) => {
+    connections += 1;
+    if (connections > 1) return;
+    await news.promise;
+    const changed = 'event: epic.changed\ndata: {"epic_id":"example-app-42","last_seq":80}\n\n';
+    await route.fulfill({ contentType: "text/event-stream", body: changed });
+  });
+  await open(page);
+  await expect(rows(page)).toHaveCount(35);
+  await button(page, 3).focus();
+  served = 80;
+  news.resolve();
+  await expect(rows(page)).toHaveCount(80);
+  // Even a full load keeps the rows.
+  await expect(button(page, 3)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(button(page, 4)).toBeFocused();
+});

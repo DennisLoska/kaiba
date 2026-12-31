@@ -355,7 +355,6 @@
   bottom: 0.75rem;
   left: calc(50% + (var(--cover-left, 0px) - var(--cover-right, 0px)) / 2);
   width: min(45rem, calc(100% - var(--cover-left, 0px) - var(--cover-right, 0px) - 12rem));
-  min-width: 27rem;
   translate: -50% 0;
 }
 
@@ -381,7 +380,6 @@
     bottom: 0.5rem;
     left: 0.5rem;
     width: auto;
-    min-width: 0;
     translate: none;
   }
   /* Above everything, because it takes most of the screen. */

@@ -490,3 +490,166 @@ test("new events arrive while the page is open, and a replay stays where it is",
   await page.getByRole("button", { name: "Jump to live" }).click();
   await expect(card(page, "issue:45")).toHaveAttribute("data-status", "merged");
 });
+
+/** An epic of which the test decides how much has happened, and when the page hears about it. */
+async function serveLive(page: Page, initial: number) {
+  const live = { served: initial, asked: [] as number[] };
+  const all = "http://127.0.0.1";
+  await page.route("**/api/epics/example-app-42/events?**", async (route) => {
+    const after = Number(new URL(route.request().url(), all).searchParams.get("after"));
+    live.asked.push(after);
+    const body = await (await route.fetch()).json();
+    const events = body.events.filter(({ seq }: EpicEvent) => seq <= live.served);
+    await route.fulfill({ json: { events, last_seq: live.served, has_more: false } });
+  });
+  await page.route("**/api/epics/example-app-42", async (route) => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, state: { ...body.state, seq: live.served } } });
+  });
+  // The page reads the stream with fetch, so a stream that the test can write to replaces it there.
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    const replacement = (input: URL | RequestInfo, init?: RequestInit) => {
+      if (input !== "/api/stream") return original(input, init);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          Object.assign(window, {
+            say: (text: string) => controller.enqueue(new TextEncoder().encode(text)),
+          });
+        },
+      });
+      const headers = { "Content-Type": "text/event-stream" };
+      return Promise.resolve(new Response(body, { headers }));
+    };
+    window.fetch = Object.assign(replacement, original);
+  });
+  const say = (kind: string, data: object) =>
+    page.evaluate(
+      (text) => (Reflect.get(window, "say") as (text: string) => void)(text),
+      `event: ${kind}\ndata: ${JSON.stringify({ epic_id: "example-app-42", ...data })}\n\n`,
+    );
+  return {
+    asked: live.asked,
+    async grow(to: number) {
+      live.served = to;
+      await say("epic.event", { seq: to });
+    },
+    async rewrite(to: number) {
+      live.served = to;
+      await say("epic.changed", { last_seq: to });
+    },
+  };
+}
+
+test("a new event is added to what is there, also while a card is in the hand", async ({
+  page,
+}) => {
+  const live = await serveLive(page, 35);
+  await open(page);
+  await expect(dock(page)).toContainText("35/35");
+  const node = card(page, "phase:charter");
+  // A phone starts where the work is, which is further down.
+  await page.keyboard.press("Tab");
+  await node.focus();
+  await settled(page);
+  const at = await box(node);
+  const from = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 30, from.y + 60, { steps: 5 });
+  // This one brings new nodes, so the layout changes.
+  await live.grow(76);
+  await expect(dock(page)).toContainText("76/76");
+  await page.waitForTimeout(400);
+  const held = await box(node);
+  await expect(node).toHaveAttribute("data-held", "");
+  expect(held.x + held.width / 2).toBeCloseTo(from.x + 30, 0);
+  expect(held.y + held.height / 2).toBeCloseTo(from.y + 60, 0);
+  await page.mouse.up();
+  await expect(card(page, "deploy:app")).toHaveCount(1);
+  expect(live.asked.at(-1)).toBe(35);
+});
+
+test("a history that got shorter does not leave a replay behind", async ({ page }) => {
+  const live = await serveLive(page, 35);
+  await open(page);
+  await scrubber(page).fill("20");
+  await expect(dock(page)).toContainText("REPLAY");
+  await live.rewrite(15);
+  await expect(dock(page)).toContainText("15/15");
+  await expect(dock(page)).toContainText("LIVE");
+  await live.grow(30);
+  await expect(dock(page)).toContainText("30/30");
+  await expect(dock(page)).toContainText("LIVE");
+});
+
+test("a setting that is not about the layout leaves the view alone", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Zoom in" }).first().click();
+  const before = await settled(page);
+  await page.getByRole("switch", { name: "Animations" }).click();
+  await page.getByRole("switch", { name: "Lanes for phases and waves" }).click();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(300);
+  expect(await settled(page)).toEqual(before);
+});
+
+test("pressing a card stops a canvas that is still moving", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "a throw leaves the narrow layout");
+  await open(page);
+  const start = await ground(page);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 160, start.y, { steps: 4 });
+  await page.mouse.up();
+  const node = card(page, "scout:sync");
+  const at = await node.evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  });
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  const first = await box(node);
+  await page.waitForTimeout(200);
+  expect(await box(node)).toEqual(first);
+  await page.mouse.move(at.x + 20, at.y + 90, { steps: 4 });
+  const moved = await box(node);
+  // The face of a card in the hand is larger, its place is not.
+  expect(moved.x - first.x).toBeCloseTo(20, 0);
+  expect(moved.y - first.y).toBeCloseTo(90, 0);
+  await page.mouse.up();
+});
+
+test("a button released outside of the window ends the drag", async ({ page }) => {
+  const before = await open(page);
+  const start = await ground(page);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 40, start.y, { steps: 3 });
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  const left = await settled(page);
+  await page.mouse.move(start.x + 90, start.y, { steps: 3 });
+  expect(await settled(page)).toEqual(left);
+  await page.mouse.up();
+  await page.mouse.wheel(0, -240);
+  await expect.poll(async () => (await readView(page)).zoom).toBeGreaterThan(before.zoom);
+});
+
+test("the dock stays usable between the panels of a narrow window", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "a phone has other panels");
+  await page.setViewportSize({ width: 800, height: 700 });
+  await open(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await card(page, "acceptance:app").focus();
+  await settled(page);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("complementary", { name: "Canvas settings" })).toBeHidden();
+  await settled(page);
+  await page.waitForTimeout(500);
+  const [side, bar] = [await box(inspector(page)), await box(dock(page))];
+  expect(bar.x).toBeGreaterThanOrEqual(0);
+  expect(bar.x + bar.width).toBeLessThanOrEqual(side.x);
+  await page.getByRole("button", { name: "4x" }).click();
+  await shot(page, testInfo, "canvas-narrow");
+});

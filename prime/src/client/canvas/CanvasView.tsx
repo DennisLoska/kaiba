@@ -114,10 +114,12 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   // The layout, of everything that ever existed, so a replay does not move anything
 
   const direction = () => (isPhone() ? "down" : "right");
+  // Memos, so another setting does not count as another layout.
+  const mode = createMemo(() => settings().mode);
+  const layoutKey = createMemo((): LayoutKey => `${mode()}-${direction()}`);
   const layout = createMemo(() =>
-    layoutEpic(props.timeline.nodes, props.timeline.edges, settings().mode, direction()),
+    layoutEpic(props.timeline.nodes, props.timeline.edges, mode(), direction()),
   );
-  const layoutKey = (): LayoutKey => `${settings().mode}-${direction()}`;
   const [placements, setPlacements] = createSignal<Placements>(loadPlacements(store, props.epicId));
   const placement = () => placements()[layoutKey()] ?? {};
   const target = createMemo(() => {
@@ -130,9 +132,14 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     setPlacements(all);
     savePlacements(store, props.epicId, all);
   };
-  const { shown, hold } = createPositions(target, calm);
+  const { shown, hold } = createPositions(target, calm, () => gestures.held());
   const at = (id: string): Point => shown[id] ?? target()[id] ?? { x: 0, y: 0 };
-  const content = createMemo(() => unionOf(layout().bounds, boundsOf(target(), layout().size)));
+  // Most events change no position, and then the camera has nothing to do.
+  const content = createMemo(
+    () => unionOf(layout().bounds, boundsOf(target(), layout().size)),
+    undefined,
+    { equals: isSameRect },
+  );
   /** In the order of the layout, which is also the order of the Tab key. */
   const nodeIds = createMemo(() => {
     const lanes = layoutEpic(props.timeline.nodes, props.timeline.edges, "lanes", "right").lanes;
@@ -180,6 +187,8 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   let following = true;
   let followsReplay = true;
 
+  /** There is no room for a panel at each side. */
+  const isTight = () => viewport().width < 1180;
   const coverLeft = () => (settingsOpen() && !isPhone() ? 292 : 0);
   const coverRight = () => (selected() !== undefined && !isPhone() ? 388 : 0);
   const homeInsets = (): Insets => {
@@ -241,22 +250,23 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   };
 
   createEffect(() => live.apply((engine) => (engine.reduced = calm())));
+  let lastLayout = layoutKey();
   createEffect(
-    // Another layout has other coordinates, so the old view would show an accidental place.
-    on(layoutKey, () => {
-      following = true;
-    }),
-  );
-  createEffect(
-    on([viewport, content, settingsOpen, () => dockHeight() > 0], ([size, bounds]) => {
-      if (size.width === 0 || size.height === 0) return;
-      live.apply((engine) => {
-        engine.setBounds(size, bounds);
-        if (!ready()) engine.jumpTo(home());
-        else if (following) engine.flyTo(home());
-      });
-      setReady(true);
-    }),
+    on(
+      [viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0],
+      ([size, bounds, key]) => {
+        if (size.width === 0 || size.height === 0) return;
+        // Another layout has other coordinates, so the old view would show an accidental place.
+        if (key !== lastLayout) following = true;
+        lastLayout = key;
+        live.apply((engine) => {
+          engine.setBounds(size, bounds);
+          if (!ready()) engine.jumpTo(home());
+          else if (following) engine.flyTo(home());
+        });
+        setReady(true);
+      },
+    ),
   );
   // While playing, the card that something happens to stays in sight.
   createEffect(
@@ -275,10 +285,13 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
   let stage: HTMLDivElement | undefined;
   let inspector: HTMLElement | undefined;
+  let settingsButton: HTMLButtonElement | undefined;
   const cardOf = (id: string) =>
     stage?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`);
   const select = (id: string, byKeyboard: boolean) => {
-    if (isPhone()) setSettingsOpen(false);
+    if (isTight()) setSettingsOpen(false);
+    // Whatever else happens, the card that was chosen stays in sight.
+    following = false;
     setSelected(id);
     reveal(id);
     // The drawer is far from the card in the order of the Tab key.
@@ -313,7 +326,10 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     if (event.key === "Escape" && !event.defaultPrevented) {
       if (!onStage && !root?.contains(focus)) return;
       if (selected() !== undefined) deselect();
-      else if (isPhone()) setSettingsOpen(false);
+      else if (isPhone() && settingsOpen()) {
+        setSettingsOpen(false);
+        settingsButton?.focus();
+      }
       return;
     }
     if (!onStage || event.ctrlKey || event.metaKey) return;
@@ -323,6 +339,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       const [x, y] = ARROWS[event.key];
       if (node !== undefined && event.altKey) {
         const from = target()[node];
+        following = false;
         if (from) place({ ...placement(), [node]: { x: from.x + x * 24, y: from.y + y * 24 } });
         reveal(node);
       } else if (node !== undefined) {
@@ -349,7 +366,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       "-": () => zoom(-0.3),
       "0": actualSize,
       f: showAll,
-    }[event.key];
+    }[event.key.toLowerCase()];
     if (!action) return;
     event.preventDefault();
     action();
@@ -463,7 +480,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                             TERMINAL_NODE_STATUSES.includes(status),
                           ).length
                         }
-                        /{lane.nodeIds.length}
+                        /{laneNodes(lane.nodeIds).length}
                         <span class="sr-only"> finished</span>
                       </span>
                     </div>
@@ -534,11 +551,14 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         <Button
           variant="outline"
           class="press pointer-events-auto shrink-0 bg-popover shadow-md max-md:w-11 max-md:px-0"
+          ref={(element: HTMLButtonElement) => {
+            settingsButton = element;
+          }}
           aria-label="Settings"
           aria-expanded={settingsOpen()}
           aria-controls="canvas-settings"
           onClick={() => {
-            if (isPhone()) setSelected(undefined);
+            if (isTight()) setSelected(undefined);
             setSettingsOpen((open) => !open);
           }}
         >
@@ -549,10 +569,16 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
           <h1 class="min-w-0 truncate text-sm font-semibold" title={epic()?.title}>
             {epic()?.title ?? props.epicId}
           </h1>
-          <span class="text-xs text-muted-foreground max-md:hidden">
-            {epic()?.repo} #{epic()?.issue}
-          </span>
-          <Show when={epic()}>{(info) => <ProvenanceBadge provenance={info().provenance} />}</Show>
+          <Show when={epic()}>
+            {(info) => (
+              <>
+                <span class="text-xs text-muted-foreground max-md:hidden">
+                  {info().repo} #{info().issue}
+                </span>
+                <ProvenanceBadge provenance={info().provenance} />
+              </>
+            )}
+          </Show>
         </div>
       </div>
 
@@ -614,6 +640,9 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     </div>
   );
 }
+
+const isSameRect = (a: Rect, b: Rect) =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 const ARROWS = {
   ArrowUp: [0, -1],

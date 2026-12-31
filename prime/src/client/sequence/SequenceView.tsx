@@ -20,6 +20,7 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Actor, EpicEvent, Hazard } from "../../shared/contracts.ts";
@@ -113,6 +114,10 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
       return events.length > 0 ? [{ ...group, events, all: group.events }] : [];
     });
   });
+  /** By the number of its first event. The rows below are keyed by numbers, so they outlive a load. */
+  const groupOf = createMemo(
+    () => new Map(groups().map((group) => [group.all[0]?.seq ?? 0, group])),
+  );
   const tops = createMemo(() => {
     const result = new Map<number, number>();
     let top = 0;
@@ -202,7 +207,7 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
       }}
       class="sequence"
       style={{
-        "--lanes": actors().length,
+        "--lanes": Math.max(actors().length, 1),
         "--row": `${ROW}px`,
         "--band": `${BAND}px`,
         "--arrow": `${ARROW}px`,
@@ -310,26 +315,34 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
                 )}
               </For>
             </div>
-            <For each={groups()}>
-              {(group) => (
-                <section aria-label={bandTitle(group)}>
-                  <PhaseBand group={group} total={group.all.length} />
-                  <ol>
-                    <For each={group.events}>
-                      {(event) => (
-                        <EventRow
-                          event={event}
-                          from={laneOf().get(event.actor) ?? 0}
-                          to={event.target ? laneOf().get(event.target) : undefined}
-                          span={spanOf().get(event.seq)}
-                          timeline={props.timeline}
-                          selected={selection()?.seq === event.seq}
-                          onSelect={(byKeyboard) => select(event, byKeyboard)}
-                        />
-                      )}
-                    </For>
-                  </ol>
-                </section>
+            <For each={[...groupOf().keys()]}>
+              {(first) => (
+                <Show when={groupOf().get(first)}>
+                  {(group) => (
+                    <section aria-label={bandTitle(group())}>
+                      <PhaseBand group={group()} total={group().all.length} />
+                      <ol>
+                        <For each={group().events.map(({ seq }) => seq)}>
+                          {(seq) => (
+                            <Show when={props.timeline.eventAt(seq)}>
+                              {(event) => (
+                                <EventRow
+                                  event={event()}
+                                  from={laneOf().get(event().actor) ?? 0}
+                                  to={laneOf().get(event().target ?? event().actor)}
+                                  span={spanOf().get(seq)}
+                                  timeline={props.timeline}
+                                  selected={selection()?.seq === seq}
+                                  onSelect={(byKeyboard) => select(event(), byKeyboard)}
+                                />
+                              )}
+                            </Show>
+                          )}
+                        </For>
+                      </ol>
+                    </section>
+                  )}
+                </Show>
               )}
             </For>
           </div>
@@ -412,7 +425,11 @@ function EventRow(props: {
   /** What went wrong matters more than what kind of event it was. */
   const icon = () => (props.event.severity === "info" ? kindLook(props.event.kind) : look());
   const to = () => props.to ?? props.from;
-  const links = createMemo(() => eventLinks(props.event, props.timeline));
+  // The past of an event does not change without the event, so later events are no reason to look again.
+  const links = createMemo(() => {
+    const { event } = props;
+    return untrack(() => eventLinks(event, props.timeline));
+  });
   const route = () =>
     props.event.target ? `${props.event.actor} to ${props.event.target}` : props.event.actor;
   return (
@@ -434,6 +451,7 @@ function EventRow(props: {
         <button
           type="button"
           class="step-button"
+          title={props.event.summary}
           aria-label={`${props.event.summary}, ${props.event.kind}, ${route()}`}
           aria-expanded={props.selected}
           onClick={(event) => props.onSelect(event.detail === 0)}
@@ -444,9 +462,7 @@ function EventRow(props: {
           aria-label={look().label}
         />
         <span class="min-w-0 flex-1">
-          <span class="block truncate text-xs leading-4 font-semibold" title={props.event.summary}>
-            {props.event.summary}
-          </span>
+          <span class="block truncate text-xs leading-4 font-semibold">{props.event.summary}</span>
           <span class="flex items-center gap-2 text-[11px] leading-4 text-muted-foreground">
             <span class="truncate font-mono">{props.event.kind}</span>
             <Show when={props.span}>
