@@ -203,11 +203,13 @@ The read-only web app for epics. It follows the files that `epic-gate` writes an
 
 | View | What it shows |
 | --- | --- |
-| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic, who holds which lease and for how long, leased capacity, measured GPU memory and claims, observed emulators, `/tmp`, Postgres and model quota |
-| [**Resources**](docs/assets/kaiba-resources.png) | The hardware of the host, live: CPU, memory, every GPU and storage. The header of every page has the short version, on wide screens |
+| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
+| [**World**](docs/assets/kaiba-resources.png) | What the host shares: who holds which lease and for how long, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
 | [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
+
+The header is the same on every page. Its switcher selects the epic that Canvas, Sequence and Summary show, a dot tells whether the page is live, and wide screens also get CPU, memory and GPU.
 
 <p align="center">
   <a href="docs/assets/kaiba-resources.png"><img src="docs/assets/kaiba-resources.png" alt="The resources of the host: CPU, memory, two GPUs and storage, each with its history or usage" width="860"></a>
@@ -222,7 +224,7 @@ The read-only web app for epics. It follows the files that `epic-gate` writes an
   <a href="docs/assets/kaiba-summary.png"><img src="docs/assets/kaiba-summary.png" alt="The executive summary: status, key figures and the change of three metrics" width="426"></a>
 </p>
 
-All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures).
+All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures). They are from before the World page and the switcher: there, leases, capacity and quota are still on the dashboard, and the hardware has a page called Resources.
 
 [Get started](#2-start-mission-control-optional) shows how to run it on your own epics. To try it with the synthetic epic first:
 
