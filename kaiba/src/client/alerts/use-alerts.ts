@@ -1,4 +1,4 @@
-import { type Accessor, createEffect, createMemo, createSignal } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, on } from "solid-js";
 import type { Hazard, WorldSnapshot } from "../../shared/contracts.ts";
 import type { Store } from "../canvas/storage.ts";
 import { type Alert, epicAlerts, hostAlerts, sortAlerts } from "./alerts.ts";
@@ -12,11 +12,16 @@ import {
   pruneDismissals,
 } from "./dismissals.ts";
 
+/** A new object for each, because two in a row can have the same words. */
+export interface News {
+  text: string;
+}
+
 export interface Alerts {
   /** Without the dismissed ones, the most important first. */
   shown: Accessor<readonly Alert[]>;
   /** What a live region says. */
-  message: Accessor<string>;
+  message: Accessor<News | undefined>;
   dismiss: (alert: Alert) => void;
 }
 
@@ -54,17 +59,20 @@ export function createAlerts(options: {
   );
   const present = createMemo(() => sortAlerts([...ofEpic(), ...ofHost().raised]));
 
-  createEffect(() => {
-    const before = dismissals();
-    const left = pruneDismissals(before, present(), isKnown());
-    if (left === before) return;
-    // Another tab may have dismissed more since, which this one has not judged yet.
-    const isOver = ([id, signature]: [string, string]) =>
-      before[id] === signature && !Object.hasOwn(left, id);
-    update((all) => Object.fromEntries(Object.entries(all).filter((entry) => !isOver(entry))));
-  });
+  // Only when something new is known. What another tab dismissed can be ahead of this one, so it
+  // must not be judged by what this one knew before.
+  createEffect(
+    on([options.world, options.hazards, options.live], () => {
+      const before = dismissals();
+      const left = pruneDismissals(before, present(), isKnown());
+      if (left === before) return;
+      const isOver = ([id, signature]: [string, string]) =>
+        before[id] === signature && !Object.hasOwn(left, id);
+      update((all) => Object.fromEntries(Object.entries(all).filter((entry) => !isOver(entry))));
+    }),
+  );
 
-  const [message, setMessage] = createSignal("");
+  const [message, setMessage] = createSignal<News>();
   let heard: Heard = NOTHING_HEARD;
   createEffect(() => {
     // Whatever appears during a replay is announced when the page is live again.
@@ -73,8 +81,8 @@ export function createAlerts(options: {
     const news = hear(heard, present(), sources, isKnown());
     heard = news.heard;
     const fresh = news.fresh.filter((alert) => !isDismissed(dismissals(), alert));
-    // Empty in between, or the same alert would not be read out a second time.
-    if (fresh.length > 0 || news.isAnyGone) setMessage(announcement(fresh));
+    if (fresh.length > 0) setMessage({ text: announcement(fresh) });
+    else if (news.isAnyGone) setMessage(undefined);
   });
 
   return {

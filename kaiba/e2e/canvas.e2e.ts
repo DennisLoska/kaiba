@@ -2408,7 +2408,8 @@ test("a dismissed alert stays away until its trouble changes or comes back", asy
   await expect(alertOf(page, QUOTA_ID)).toHaveCount(0);
   const back = { ...quota, state: "recovered" as const };
   await live.world(await worldAfter(page, 3, { quota: [back, ...others] }));
-  await expect.poll(() => dismissed(page)).not.toContain(QUOTA_ID);
+  // Nothing is left, as the hazard in its first words is over too.
+  await expect.poll(() => dismissed(page)).toBeNull();
   await live.world(await worldAfter(page, 4));
   await expect(alertOf(page, QUOTA_ID)).toHaveCount(1);
 });
@@ -2438,6 +2439,68 @@ test("a dismissed alert about /tmp stays away after a reload just below the limi
   await expect.poll(() => dismissed(page)).toBeNull();
   await live.world(await worldAfter(page, 3, tmp(90)));
   await expect(news(page)).toHaveText("New alert: /tmp is almost full");
+});
+
+test("a dismissed alert that changed and changed back shows again", async ({ page }) => {
+  const live = await serveLive(page, 36);
+  await serveWorld(page, { postgres: "no-response", quota: [] });
+  await open(page);
+  await openAlerts(page);
+  await alertOf(page, "host:postgres").getByRole("button", { name: /^Dismiss/ }).click();
+  await expect(alerts(page)).toContainText("No alerts");
+  await live.world(await worldAfter(page, 1, { postgres: "rejecting", quota: [] }));
+  await expect(alertOf(page, "host:postgres")).toContainText("Postgres rejects connections");
+  await live.world(await worldAfter(page, 2, { postgres: "no-response", quota: [] }));
+  await expect(alertOf(page, "host:postgres")).toContainText("Postgres is down");
+  await expect(news(page)).toHaveText("New alert: Postgres is down");
+});
+
+test("a tab that is behind does not forget what another tab dismissed", async ({ page }) => {
+  const live = await serveLive(page, 36);
+  await serveWorld(page, { postgres: "no-response" });
+  await open(page);
+  await openAlerts(page);
+  await expect(alertOf(page, "host:postgres")).toContainText("Postgres is down");
+  // The other tab has the next snapshot already.
+  await page.evaluate(() =>
+    localStorage.setItem("kaiba:alerts:dismissed", '{"host:postgres":"rejecting"}'),
+  );
+  await alertOf(page, QUOTA_ID).getByRole("button", { name: /^Dismiss/ }).click();
+  await expect.poll(() => dismissed(page)).toContain(QUOTA_ID);
+  // The clock of the page ticks, which is no news about the host.
+  await page.waitForTimeout(1_200);
+  expect(await dismissed(page)).toContain('"host:postgres":"rejecting"');
+  await live.world(await worldAfter(page, 1, { postgres: "rejecting" }));
+  await expect(alertsButton(page)).toHaveAccessibleName("No alerts");
+});
+
+test("two alerts with the same words are both read out, and each only once", async ({ page }) => {
+  const live = await serveLive(page, 16);
+  live.setHazards([]);
+  await open(page);
+  await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 1, warning");
+  // A screen reader reads what is added to the region.
+  await news(page).evaluate((region) => {
+    const said: string[] = [];
+    Object.assign(window, { said });
+    new MutationObserver((changes) => {
+      if (changes.some(({ type, addedNodes }) => type !== "childList" || addedNodes.length > 0)) {
+        said.push(region.textContent ?? "");
+      }
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  const said = () => page.evaluate(() => Reflect.get(window, "said") as string[]);
+  const text = "New alert: Temp disk is 91% full";
+  live.setHazards([DISK]);
+  await live.rewrite(16);
+  await expect.poll(said).toEqual([text]);
+  live.setHazards([DISK, { ...DISK, hazard_id: "b", node: "phase:execution" }]);
+  await live.rewrite(16);
+  await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 3, highest critical");
+  await expect.poll(said).toEqual([text, text]);
+  // Nothing is said again when the clock of the page ticks.
+  await page.waitForTimeout(1_200);
+  expect(await said()).toEqual([text, text]);
 });
 
 test("a tab forgets only what it knew, and not what another tab just dismissed", async ({

@@ -64,15 +64,15 @@ export function openDismissals(store: Store | undefined) {
 export const isDismissed = (all: Dismissals, { id, signature }: Alert) =>
   Object.hasOwn(all, id) && all[id] === signature;
 
-/** Forgets what is over, so the same trouble shows again when it comes back. */
+/** Forgets what is over or changed, so the same trouble shows again when it comes back. */
 export function pruneDismissals(
   all: Dismissals,
   present: readonly Alert[],
   isKnown: (id: string) => boolean,
 ): Dismissals {
-  const ids = new Set(present.map(({ id }) => id));
+  const signatures = new Map(present.map(({ id, signature }) => [id, signature]));
   const entries = Object.entries(all);
-  const left = entries.filter(([id]) => ids.has(id) || !isKnown(id));
+  const left = entries.filter(([id, signature]) => signatures.get(id) === signature || !isKnown(id));
   return left.length === entries.length ? all : Object.fromEntries(left);
 }
 

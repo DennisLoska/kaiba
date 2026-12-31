@@ -153,6 +153,21 @@ describe("pruneDismissals", () => {
     expect(pruneDismissals(all, [alert("here")], () => true)).toEqual({ here: "sig" });
   });
 
+  test("forgets an alert that changed, so it shows when it changes back", () => {
+    const all: Dismissals = { "host:postgres": "no-response" };
+    const [down, rejecting] = ["no-response", "rejecting"].map((s) => alert("host:postgres", s));
+    if (!down || !rejecting) throw new Error("no alerts");
+    expect(isDismissed(all, down)).toBe(true);
+    const later = pruneDismissals(all, [rejecting], () => true);
+    expect(later).toEqual({});
+    expect(isDismissed(later, down)).toBe(false);
+  });
+
+  test("keeps an alert that looks different where nobody can judge it, as in a replay", () => {
+    const all: Dismissals = { here: "now" };
+    expect(pruneDismissals(all, [alert("here", "then")], () => false)).toBe(all);
+  });
+
   test("returns the same object when nothing changes", () => {
     const all: Dismissals = { here: "sig", unknown: "sig" };
     expect(pruneDismissals(all, [alert("here")], () => false)).toBe(all);

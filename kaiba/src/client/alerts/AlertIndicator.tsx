@@ -5,12 +5,13 @@ import { Dynamic } from "solid-js/web";
 import { SEVERITY_LOOKS } from "../inspector/looks.tsx";
 import type { Alert } from "./alerts.ts";
 import "./alerts.css";
+import type { News } from "./use-alerts.ts";
 
 /** Says that there are alerts, and opens them. Nothing opens by itself. */
 export function AlertIndicator(props: {
   /** The most severe first. */
   alerts: readonly Alert[];
-  message: string;
+  message: News | undefined;
   /** The id of the drawer. */
   controls: string;
   open: boolean;
@@ -66,7 +67,10 @@ export function AlertIndicator(props: {
         </Show>
       </Button>
       <span role="status" aria-live="polite" class="sr-only" data-testid="alert-news">
-        {props.message}
+        {/* Keyed, so the same words again are a new element, which a screen reader reads out. */}
+        <Show when={props.message} keyed>
+          {({ text }) => <span>{text}</span>}
+        </Show>
       </span>
     </>
   );
