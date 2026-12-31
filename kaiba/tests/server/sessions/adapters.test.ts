@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { SessionAdapter } from "../../../server/sessions/adapter.ts";
+import { NotReadyError, type SessionAdapter } from "../../../server/sessions/adapter.ts";
 import { createAntigravityAdapter, readField } from "../../../server/sessions/antigravity.ts";
 import { createClaudeAdapter } from "../../../server/sessions/claude.ts";
 import { createCodexAdapter } from "../../../server/sessions/codex.ts";
@@ -82,6 +82,22 @@ describe("Claude Code", () => {
     expect(await adapter.isHeld(uuid(2))).toBe(false);
     await host.startProcess(77, "501");
     expect(await adapter.isHeld(uuid(1))).toBe(false);
+  });
+
+  test("does not call a session free when it cannot be certain", async () => {
+    const { adapter, dir, host } = await setUpClaude();
+    const entry = join(dir, "sessions", "77.json");
+    await writeFile(entry, `{"sessionId":"${uuid(1)}`);
+    // The process has ended, so its broken entry does not matter.
+    expect(await adapter.isHeld(uuid(1))).toBe(false);
+    await host.startProcess(77, "500");
+    expect(await adapter.isHeld(uuid(1))).toBeNull();
+    await writeFile(entry, " ".repeat(70_000));
+    expect(await adapter.isHeld(uuid(1))).toBeNull();
+
+    await writeFile(entry, JSON.stringify({ sessionId: uuid(1), procStart: "500" }));
+    const procDir = join(dir, "no-proc");
+    expect(await createClaudeAdapter(dir, { ...host.options, procDir }).isHeld(uuid(1))).toBeNull();
   });
 
   test("resumes with an argument array and the text on stdin", async () => {
@@ -225,6 +241,18 @@ describe("OpenCode", () => {
       reset: false,
       entries: [{ id: "m2.2", text: "Done, really" }],
     });
+  });
+
+  test("notices that a session was deleted", async () => {
+    const { adapter, dir } = await setUpOpenCode();
+    const first = await adapter.tail("ses_a", null);
+    writeDatabase(join(dir, "opencode.db"), "", [["DELETE FROM session_v2 WHERE id = ?", "ses_a"]]);
+    expect(await adapter.tail("ses_a", first?.cursor)).toBeNull();
+    expect(await adapter.sendMode("ses_a")).toEqual({
+      sendMode: "unsupported",
+      sendReason: "Kaiba cannot read this session",
+    });
+    expect(adapter.send("ses_a", "next", signal)).rejects.toBeInstanceOf(NotReadyError);
   });
 
   test("waits for the end of a turn, as another server can run it", async () => {
@@ -384,6 +412,28 @@ describe("T3 Code", () => {
   });
 });
 
+test("a deleted T3 Code thread takes no messages and has no entries", async () => {
+  const { root, host } = await setUp();
+  writeDatabase(
+    join(root, "statev2.sqlite"),
+    `CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, deleted_at TEXT);
+     CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, role TEXT,
+       created_at TEXT, payload_json TEXT);`,
+    [
+      ["INSERT INTO orchestration_v2_projection_threads VALUES ('gone', '2026-01-05')"],
+      ["INSERT INTO orchestration_v2_projection_messages VALUES ('a', 'gone', 'user', '2026', '{}')"],
+    ],
+  );
+  const adapter = createT3CodeAdapter(root, host.options);
+  for (const id of ["gone", "never"]) {
+    expect(await adapter.tail(id, null)).toBeNull();
+    expect(await adapter.sendMode(id)).toEqual({
+      sendMode: "unsupported",
+      sendReason: "This thread no longer exists",
+    });
+  }
+});
+
 describe("processes", () => {
   test("isFileLocked is unknown without the table of the kernel", async () => {
     const root = await makeTempDir();
@@ -402,6 +452,18 @@ describe("processes", () => {
     const error = await failing.catch((reason: Error) => reason.message);
     expect(error).toBe("The agent ended with code 3. password=[redacted]");
     expect(runCli({ ...call, command: join(root, "missing"), args: [] })).rejects.toThrow("did not start");
+  });
+
+  test("runCli leaves out a line that is cut, as it can hold a part of a secret", async () => {
+    const root = await makeTempDir();
+    const run = (script: string) =>
+      runCli({ command: "/bin/sh", args: ["-c", script], cwd: root, env: { PATH: process.env.PATH }, signal })
+        .catch((reason: Error) => reason.message);
+    const long = "printf 'password=%05000d' 7 >&2";
+    expect(await run(`${long}; exit 3`)).toBe("The agent ended with code 3.");
+    expect(await run(`${long}; echo >&2; echo No quota >&2; exit 3`)).toBe(
+      "The agent ended with code 3. No quota",
+    );
   });
 
   test("runCli ends the process when Kaiba stops", async () => {

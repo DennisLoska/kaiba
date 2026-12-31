@@ -9,7 +9,7 @@ import type { Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
 import type { NodeQuery, SessionAdapter, SessionTail } from "./adapter.ts";
 import { createAntigravityAdapter } from "./antigravity.ts";
-import { findCheckouts } from "./checkouts.ts";
+import { findCheckouts, isOwnBranch } from "./checkouts.ts";
 import { createClaudeAdapter } from "./claude.ts";
 import { createCodexAdapter } from "./codex.ts";
 import { DeliveryQueue, type DeliveryQueueOptions } from "./delivery.ts";
@@ -126,10 +126,12 @@ export class SessionService {
       [node.thread?.url, ...handoffs.filter((handoff) => handoff.issue === issue).map(({ thread_url }) => thread_url)]
         .flatMap((url) => (url ? threadIdsOf(url) : [])),
     );
+    const defaultBranch = epic.default_branch ?? null;
     const [links, own] = await Promise.all([
       t3 && threadIds.size > 0 ? t3.resolveThreads(threadIds) : null,
-      findCheckouts(meta.source_dir, node.pr?.head_sha ?? null, epic.default_branch ?? null, env),
+      findCheckouts(meta.source_dir, node.pr?.head_sha ?? null, defaultBranch, env),
     ]);
+    const linkedBranches = links?.branches.filter((branch) => isOwnBranch(branch, defaultBranch));
     const startedMs = epic.started_at ? Date.parse(epic.started_at) - DAY_MS : null;
     return {
       nodeId,
@@ -141,7 +143,7 @@ export class SessionService {
       threadIds,
       threadSessions: new Set(links?.sessions),
       worktrees: [...own.worktrees, ...(links?.worktrees ?? [])],
-      branches: new Set([...own.branches, ...(links?.branches ?? [])]),
+      branches: new Set([...own.branches, ...(linkedBranches ?? [])]),
       checkouts: own.checkouts,
       sinceMs: startedMs ?? this.#now() - DEFAULT_AGE_MS,
     };

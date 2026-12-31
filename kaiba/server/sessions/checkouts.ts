@@ -13,6 +13,11 @@ export interface NodeCheckouts {
 
 const NONE: NodeCheckouts = { worktrees: [], branches: [], checkouts: [] };
 
+/** Whether a branch can belong to one node. Many sessions of a repo share the others. */
+export function isOwnBranch(branch: string, defaultBranch: string | null): boolean {
+  return branch !== defaultBranch && !SHARED_BRANCHES.has(branch);
+}
+
 /** `<git dir>/info/epics/<epic>` is where `epic-gate` keeps an epic. */
 function gitDirOf(epicDir: string): string | null {
   const epics = dirname(epicDir);
@@ -30,7 +35,7 @@ export async function findCheckouts(
   const gitDir = gitDirOf(epicDir);
   if (!gitDir) return NONE;
   const git = (...args: string[]) => runGit([`--git-dir=${gitDir}`, ...args], env);
-  const isOwn = (branch: string) => branch !== defaultBranch && !SHARED_BRANCHES.has(branch);
+  const isOwn = (branch: string) => isOwnBranch(branch, defaultBranch);
 
   const [worktreeList, refs] = await Promise.all([
     git("worktree", "list", "--porcelain"),

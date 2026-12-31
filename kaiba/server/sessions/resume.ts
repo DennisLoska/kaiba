@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { SendSupport } from "../../src/shared/sessions.ts";
-import { SendError, type SessionRecord } from "./adapter.ts";
+import { NotReadyError, SendError, type SessionRecord } from "./adapter.ts";
 import type { TranscriptFile, TranscriptHead } from "./files.ts";
 import { type CliCall, type Env, findCommand, type RunCli } from "./processes.ts";
 
@@ -17,9 +17,13 @@ export const unsupported = (sendReason: string): SendSupport => ({
   sendReason,
 });
 
+export const UNREADABLE = "Kaiba cannot read this session";
+
 /**
  * Two processes with one session mix up its turns: Antigravity and Claude Code accept a second one, and
  * Codex ends with an error. So a session is only resumed when it is certain that none has it.
+ *
+ * `cwd` is undefined when the session could not be read, and null when it has no folder.
  */
 export function checkResume(
   command: string,
@@ -28,6 +32,7 @@ export function checkResume(
   held: boolean | null,
 ): SendSupport {
   if (!findCommand(command, env)) return unsupported(`\`${command}\` is not on the PATH of Kaiba`);
+  if (cwd === undefined) return unsupported(UNREADABLE);
   if (!isFolder(cwd)) return unsupported("The folder of this session no longer exists");
   if (held === null) return unsupported("Kaiba cannot tell whether a process holds this session");
   return {
@@ -46,6 +51,7 @@ export async function resume(
   const { cwd } = call;
   const command = findCommand(call.command, call.env);
   if (!command) throw new SendError(`\`${call.command}\` is not on the PATH of Kaiba`);
+  if (cwd === undefined) throw new NotReadyError(UNREADABLE);
   if (!isFolder(cwd)) throw new SendError("The folder of this session no longer exists");
   await run({ ...call, command, cwd });
 }

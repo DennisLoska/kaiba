@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { listDir, regularDirStat, regularFileStat } from "../fs-util.ts";
-import { asRecord, parseRecord, SendError } from "./adapter.ts";
+import { parseRecord, SendError } from "./adapter.ts";
 import { redactSecrets } from "./redact.ts";
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -27,7 +27,8 @@ export async function isFileLocked(path: string, procDir: string): Promise<boole
 
 /**
  * Whether a running Claude Code process has the session, from `sessions/<pid>.json`. A PID can belong to
- * another process by now, so its start time has to match. Null without that registry.
+ * another process by now, so its start time has to match. Null when that is not certain: without the
+ * registry or the process table, or when a running process has an entry that cannot be read.
  */
 export async function isHeldByClaude(
   registryDir: string,
@@ -35,20 +36,28 @@ export async function isHeldByClaude(
   procDir: string,
 ): Promise<boolean | null> {
   if (!(await regularDirStat(registryDir))) return null;
+  // Without a process table, every process would look like one that has ended.
+  if ((await readFile(join(procDir, "locks"), "utf8").catch(() => null)) === null) return null;
+  let isUncertain = false;
   for (const name of await listDir(registryDir)) {
     // The `.key` files next to them are credentials, so they are never opened.
     if (!/^\d+\.json$/.test(name)) continue;
     const path = join(registryDir, name);
     const stat = await regularFileStat(path);
-    if (!stat || stat.size > MAX_REGISTRY_FILE_BYTES) continue;
-    const entry = asRecord(parseRecord(await readFile(path, "utf8").catch(() => "")));
-    if (entry?.sessionId !== sessionId) continue;
+    const isReadable = stat !== null && stat.size <= MAX_REGISTRY_FILE_BYTES;
+    const entry = isReadable ? parseRecord(await readFile(path, "utf8").catch(() => "")) : null;
+    if (entry && entry.sessionId !== sessionId) continue;
     const startTime = await processStartTime(procDir, name.slice(0, -".json".length));
+    if (!entry) {
+      // Claude Code may be writing it at this moment.
+      if (startTime !== null) isUncertain = true;
+      continue;
+    }
     if (startTime !== null && (entry.procStart === undefined || `${entry.procStart}` === startTime)) {
       return true;
     }
   }
-  return false;
+  return isUncertain ? null : false;
 }
 
 /** Field 22 of `/proc/<pid>/stat`, or null for a process that has ended. */
@@ -91,6 +100,7 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal }) =>
       stdio: ["pipe", "ignore", "pipe"],
     });
     let stderr = "";
+    let isCut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const abort = () => {
       child.kill("SIGTERM");
@@ -105,22 +115,25 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal }) =>
     };
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      stderr = (stderr + chunk).slice(-STDERR_BYTES);
+      stderr += chunk;
+      isCut ||= stderr.length > STDERR_BYTES;
+      stderr = stderr.slice(-STDERR_BYTES);
     });
     child.on("error", () => finish(new SendError("The command of the agent did not start")));
     child.on("close", (code) => {
       if (signal.aborted) finish(new SendError("Kaiba stopped before the turn ended"));
       else if (code === 0) finish(null);
-      else finish(new SendError(`The agent ended with code ${code}. ${lastLines(stderr)}`.trim()));
+      else finish(new SendError(`The agent ended with code ${code}. ${lastLines(stderr, isCut)}`.trim()));
     });
     // The agent can end before it reads everything.
     child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
   });
 
-/** The first line can be cut inside a secret, which would no longer look like one, so it is left out. */
-function lastLines(stderr: string): string {
-  const text = stderr.length < STDERR_BYTES ? stderr : stderr.slice(stderr.indexOf("\n") + 1);
+/** A first line that is cut inside a secret no longer looks like one, so it is left out. */
+function lastLines(stderr: string, isCut: boolean): string {
+  const firstEnd = stderr.indexOf("\n");
+  const text = !isCut ? stderr : firstEnd === -1 ? "" : stderr.slice(firstEnd + 1);
   const lines = redactSecrets(text.replace(/\u001b\[[0-9;]*m/g, "")).trim().split("\n");
   let last = (lines.pop() ?? "").slice(0, MAX_ERROR_CHARS);
   while (lines.length > 0 && last.length + (lines.at(-1) ?? "").length < MAX_ERROR_CHARS) {

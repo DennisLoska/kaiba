@@ -68,6 +68,11 @@ export class SendError extends Error {
   override name = "SendError";
 }
 
+/** Nothing was sent, and a later try can work. */
+export class NotReadyError extends SendError {
+  override name = "NotReadyError";
+}
+
 const MAX_ENTRY_CHARS = 8_000;
 const MAX_TOOL_CHARS = 300;
 /** Longer text is cut before the search for secrets, far behind the last character that is sent. */

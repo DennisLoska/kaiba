@@ -7,7 +7,6 @@ const HEAD_CHUNK_BYTES = 64 * 1024;
 const MAX_HEAD_BYTES = 768 * 1024;
 const LIST_TTL_MS = 5_000;
 const STAT_TTL_MS = 60_000;
-const MAX_HEADS = 1_500;
 const PARALLEL_HEADS = 16;
 
 /** Opens a regular file below `root`, or null. It follows no symlink that leads out of `root`. */
@@ -78,14 +77,12 @@ export class TranscriptIndex {
     this.#now = options.now ?? Date.now;
   }
 
-  /** The transcripts that changed since `sinceMs` with their heads, latest first. */
+  /** The transcripts that changed since `sinceMs` with their heads. A limit here would hide old epics. */
   async recent(sinceMs: number): Promise<(TranscriptFile & TranscriptHead)[]> {
     await this.#update();
     const files = [...this.#dirs.values()]
       .flatMap(({ files }) => [...files.values()])
-      .filter(({ stat }) => stat.mtimeMs >= sinceMs)
-      .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)
-      .slice(0, MAX_HEADS);
+      .filter(({ stat }) => stat.mtimeMs >= sinceMs);
     const found: (TranscriptFile & TranscriptHead)[] = [];
     for (let start = 0; start < files.length; start += PARALLEL_HEADS) {
       const heads = await Promise.all(

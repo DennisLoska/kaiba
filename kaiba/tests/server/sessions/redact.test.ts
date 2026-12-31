@@ -24,6 +24,16 @@ const SECRETS: Record<string, [text: string, secret: string]> = {
   JSON: ['{"api_key": "hunter2", "a": 1}', "hunter2"],
   "escaped JSON": [String.raw`"{\"client_secret\": \"hunter2 and more\"}"`, "hunter2"],
   flag: ["mysql --password hunter2 -u me", "hunter2"],
+  "short names": ["SMTP_PASS=hunter2", "hunter2"],
+  "camel case name": ['{"smtpPass":"hunter2"}', "hunter2"],
+  "database password": ["MYSQL_PWD=hunter2 mysql", "hunter2"],
+  "encryption key": ["ENCRYPTION_KEY=hunter2", "hunter2"],
+  "signing key": ["signing-key: hunter2", "hunter2"],
+  "other quote in the value": [`PASSWORD="abc'hunter2"`, "hunter2"],
+  "escaped quote in the value": [String.raw`{"password":"abc\"hunter2"}`, "hunter2"],
+  "escaped quote in escaped JSON": [String.raw`"{\"password\":\"abc\\\"hunter2\"}"`, "hunter2"],
+  "query string": ["https://x.example/?a=1&access_token=hunter2", "hunter2"],
+  "flag with two words": [`gpg --passphrase "correct horse battery"`, "battery"],
   "URL with a password": ["postgres://me:hunter2@db/app", "hunter2"],
   "URL with a token": [`https://${letters}@github.com/a/b`, letters],
   "private key": [
@@ -53,6 +63,8 @@ describe("redactSecrets", () => {
       "The token count went down, and the basic understanding is good.",
       "function check(token: string, password: string): boolean {",
       "max_tokens: 4096, input_tokens=12",
+      "PWD=/home/me and key: value, primary_key: id, passed=12, compass: north",
+      "run --keyword store --passed 3",
       "https://github.com/example/app/pull/51 and git@github.com:example/app.git",
       "commit 7726b0e1e645f66dafdb24b1290915cff551945f",
       "t3-thread://v2/example/43",
@@ -63,7 +75,7 @@ describe("redactSecrets", () => {
 
   test("stays fast on hostile text", () => {
     const start = performance.now();
-    for (const part of ["a-", "token", "secret.", "://a:", "-----BEGIN PRIVATE KEY-----", "eyJaaaaaaaa.", " ", "\\"]) {
+    for (const part of ["a-", "token", "secret.", "://a:", "-----BEGIN PRIVATE KEY-----", "eyJaaaaaaaa.", " ", "\\", "pass='", "a='", "--pass "]) {
       redactSecrets(part.repeat(Math.ceil(64_000 / part.length)));
     }
     expect(performance.now() - start).toBeLessThan(2_000);

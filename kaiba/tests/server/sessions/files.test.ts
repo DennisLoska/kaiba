@@ -42,6 +42,18 @@ describe("TranscriptIndex", () => {
     expect(files.find(({ id }) => id === uuid(1))?.prompt).toBe("prompt 1");
   });
 
+  test("finds an old session behind thousands of newer ones", async () => {
+    const { root, index, path } = await makeIndex();
+    const line = `${JSON.stringify(claudeUser("new", { cwd: "/repo" }))}\n`;
+    const others = Array.from({ length: 2_000 }, (_, n) => join(root, "app", `${uuid(n + 10)}.jsonl`));
+    await Promise.all(others.map((file) => writeFile(file, line)));
+    await writeLines(path(1), [claudeUser("old", { cwd: "/repo" })]);
+    await utimes(path(1), 5_000, 5_000);
+    const files = await index.recent(1_000_000);
+    expect(files).toHaveLength(2_001);
+    expect(files.find(({ id }) => id === uuid(1))?.prompt).toBe("old");
+  });
+
   test("does not read files that are too old", async () => {
     const { index, path } = await makeIndex();
     await writeLines(path(1), [claudeUser("old", { cwd: "/repo" })]);

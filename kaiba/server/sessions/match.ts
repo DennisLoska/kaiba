@@ -16,7 +16,7 @@ export function matchType(
   const { cwd, branch } = session;
   if (cwd !== null && isInsideAny(cwd, node.worktrees)) return "worktree";
   if (branch !== null && node.branches.has(branch) && isOfRepo(cwd, node)) return "branch";
-  return mentionsNode(session.prompt, node) ? "mention" : null;
+  return quotesThread(session.prompt, node) || mentionsNode(session.prompt, node) ? "mention" : null;
 }
 
 export function matchSessions(
@@ -32,10 +32,15 @@ export function matchSessions(
 
 function matchesThread(provider: SessionProvider, session: SessionRecord, node: NodeQuery): boolean {
   if (node.threadIds.has(session.nativeId)) return true;
-  if (node.threadSessions.has(`${provider}:${session.nativeId}`)) return true;
-  return [...node.threadIds].some(
-    (id) => id.length >= MIN_THREAD_ID_LENGTH && session.prompt.includes(id),
-  );
+  return node.threadSessions.has(`${provider}:${session.nativeId}`);
+}
+
+/**
+ * T3 Code names the sender of a prompt, so a prompt with the thread of the node is mostly one that the
+ * node sent to another agent. It must not rank above the session of the node itself.
+ */
+function quotesThread(prompt: string, node: NodeQuery): boolean {
+  return [...node.threadIds].some((id) => id.length >= MIN_THREAD_ID_LENGTH && prompt.includes(id));
 }
 
 export function isInsideAny(path: string, dirs: readonly string[]): boolean {

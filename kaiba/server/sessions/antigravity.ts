@@ -15,7 +15,6 @@ import { isFileLocked, runCli } from "./processes.ts";
 import { type AdapterOptions, checkResume, resume } from "./resume.ts";
 
 const CONVERSATION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const MAX_CONVERSATIONS = 300;
 const MAX_PROMPT_CHARS = 16_000;
 const MAX_STEP_BYTES = 1024 * 1024;
 
@@ -45,15 +44,18 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
         )
       : Promise.resolve(null);
 
-  const readFolder = (id: string) =>
-    readDatabase(join(dataDir, "conversation_summaries.db"), dataDir, (db) => {
+  /** Undefined when the conversation cannot be read, and null when it has no folder. */
+  const readFolder = async (id: string): Promise<string | null | undefined> => {
+    const found = await readDatabase(join(dataDir, "conversation_summaries.db"), dataDir, (db) => {
       const row = db
         .query<{ workspace_uris: string }, [string]>(
           "SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?",
         )
         .get(id);
-      return row && firstFolder(row.workspace_uris);
+      return row && { folder: firstFolder(row.workspace_uris) };
     });
+    return found?.folder;
+  };
 
   const readPrompt = async (id: string): Promise<string> => {
     const known = prompts.get(id);
@@ -75,13 +77,12 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
         db
           .query<
             { conversation_id: string; title: string; workspace_uris: string; updated: string },
-            [number]
+            []
           >(
             `SELECT conversation_id, title, workspace_uris, last_modified_time AS updated
-             FROM conversation_summaries WHERE parent_conversation_id = ''
-             ORDER BY last_modified_time DESC LIMIT ?`,
+             FROM conversation_summaries WHERE parent_conversation_id = ''`,
           )
-          .all(MAX_CONVERSATIONS),
+          .all(),
       );
       const sessions: SessionRecord[] = [];
       for (const row of rows ?? []) {

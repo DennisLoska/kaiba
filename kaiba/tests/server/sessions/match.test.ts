@@ -10,9 +10,10 @@ const match = (session: Parameters<typeof sessionRecord>[0], node: Parameters<ty
 describe("matchType", () => {
   test("prefers thread, then worktree, then branch, then mention", () => {
     const everything = {
+      nativeId: thread,
       cwd: "/trees/a/src",
       branch: "feat/store",
-      prompt: `Thread ${thread}: do issue #43 of epic #42`,
+      prompt: "Do issue #43 of epic #42",
     };
     const node = {
       threadIds: new Set([thread]),
@@ -34,6 +35,13 @@ describe("matchType", () => {
     expect(matchType("opencode", sessionRecord({ nativeId: uuid(7) }), nodeQuery({ threadSessions }))).toBeNull();
     // A short thread ID is in too many prompts.
     expect(match({ prompt: "about 43" }, { threadIds: new Set(["43"]) })).toBeNull();
+  });
+
+  test("a prompt that only quotes the thread is a mention", () => {
+    const node = { threadIds: new Set([thread]), worktrees: ["/trees/a"] };
+    const prompt = `[The agent in T3 thread "${thread}" sent this message.] Review this`;
+    expect(match({ prompt }, node)).toBe("mention");
+    expect(match({ prompt, cwd: "/trees/a" }, node)).toBe("worktree");
   });
 
   test("a worktree covers its subfolders, but no folder that starts with the same name", () => {

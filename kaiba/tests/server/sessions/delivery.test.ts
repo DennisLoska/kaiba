@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionAdapter } from "../../../server/sessions/adapter.ts";
-import { SendError } from "../../../server/sessions/adapter.ts";
+import { NotReadyError, SendError } from "../../../server/sessions/adapter.ts";
 import { DeliveryQueue, MAX_QUEUED } from "../../../server/sessions/delivery.ts";
 import type { SendMode } from "../../../src/shared/sessions.ts";
 import { until } from "./helpers.ts";
@@ -77,7 +77,8 @@ describe("DeliveryQueue", () => {
 
   test("reports a failure and goes on with the next message", async () => {
     const { adapter, state } = makeAdapter();
-    const queue = new DeliveryQueue();
+    let now = 0;
+    const queue = new DeliveryQueue({ retryMs: 5, now: () => now });
     state.send = async (text) => {
       if (text === "one") throw new SendError("No quota");
     };
@@ -87,9 +88,30 @@ describe("DeliveryQueue", () => {
     expect(queue.list("a")[0]).toMatchObject({ status: "failed", error: "No quota" });
     state.sendMode = "unsupported";
     queue.add("a", adapter, "s", "three");
+    await Bun.sleep(30);
+    expect(statuses(queue)[2]).toBe("queued");
+    now = 61_000;
     await until(() => statuses(queue)[2] === "failed", "the third failure");
     expect(queue.list("a")[2]?.error).toBe("because");
     expect(state.sent).toEqual(["one", "two"]);
+    await queue.stop();
+  });
+
+  test("a short problem does not lose a message", async () => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue({ retryMs: 5 });
+    state.sendMode = "unsupported";
+    queue.add("a", adapter, "s", "one");
+    queue.add("a", adapter, "s", "two");
+    await Bun.sleep(30);
+    expect(statuses(queue)).toEqual(["queued", "queued"]);
+    let failures = 2;
+    state.send = async () => {
+      if (failures-- > 0) throw new NotReadyError("The database is busy");
+    };
+    state.sendMode = "when-idle";
+    await until(() => statuses(queue).every((status) => status === "delivered"), "both delivered");
+    expect(state.sent).toEqual(["one", "one", "one", "two"]);
     await queue.stop();
   });
 

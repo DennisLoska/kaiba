@@ -15,7 +15,6 @@ import { matchSessions } from "./match.ts";
 import { runCli } from "./processes.ts";
 import { type AdapterOptions, checkResume, resume } from "./resume.ts";
 
-const MAX_SESSIONS = 1_000;
 const MAX_PROMPT_CHARS = 16_000;
 
 interface SessionRow {
@@ -65,11 +64,11 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
     async list(node) {
       const sessions = await readDatabase(path, dataDir, (db) => {
         const rows = db
-          .query<{ id: string; directory: string; title: string | null; time_updated: number }, [number, number]>(
+          .query<{ id: string; directory: string; title: string | null; time_updated: number }, [number]>(
             `SELECT id, directory, title, time_updated FROM session_v2
-             WHERE parent_id IS NULL AND time_updated >= ? ORDER BY time_updated DESC LIMIT ?`,
+             WHERE parent_id IS NULL AND time_updated >= ?`,
           )
-          .all(Math.floor(node.sinceMs), MAX_SESSIONS);
+          .all(Math.floor(node.sinceMs));
         const firstMessage = db.query<{ text: string | null }, [number, string]>(
           `SELECT substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message
            WHERE session_id = ? AND type = 'user' ORDER BY seq LIMIT 1`,
@@ -85,6 +84,7 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
     },
     async tail(sessionId, cursor) {
       const entries = await readDatabase(path, dataDir, (db) => {
+        if (!db.query("SELECT 1 FROM session_v2 WHERE id = ?").get(sessionId)) return null;
         const messages = db
           .query<MessageRow, [string, number]>(
             `SELECT id, type, time_created, data FROM session_message

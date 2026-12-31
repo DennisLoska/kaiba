@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { SessionDelivery } from "../../src/shared/sessions.ts";
-import { type SessionAdapter, SendError } from "./adapter.ts";
+import { NotReadyError, type SessionAdapter, SendError } from "./adapter.ts";
 
 const RETRY_MS = 2_000;
 /** A message that arrives a day later would surprise the agent and its operator. */
 const MAX_WAIT_MS = 12 * 60 * 60 * 1000;
+/** A database can be busy and a file half-written, so only a lasting problem fails a message. */
+const GRACE_MS = 60_000;
 export const MAX_QUEUED = 20;
 const MAX_FINISHED = 10;
 
@@ -12,6 +14,8 @@ interface Item {
   readonly text: string;
   readonly queuedAt: number;
   delivery: SessionDelivery;
+  /** Since when sending is not possible, or null while it is. */
+  blockedAt: number | null;
 }
 
 interface Lane {
@@ -56,7 +60,7 @@ export class DeliveryQueue {
     const queuedAt = this.#now();
     const createdAt = new Date(queuedAt).toISOString();
     const delivery: SessionDelivery = { id: randomUUID(), status: "queued", createdAt, error: null };
-    lane.waiting.push({ text, queuedAt, delivery });
+    lane.waiting.push({ text, queuedAt, delivery, blockedAt: null });
     this.#pump(lane);
     return delivery;
   }
@@ -109,13 +113,20 @@ export class DeliveryQueue {
           if (started.length > MAX_FINISHED) started.shift();
         }
       };
+      /** Whether the problem is new, so the message stays first in the queue for the next try. */
+      const waitsOut = (): boolean => {
+        item.blockedAt ??= this.#now();
+        return this.#now() - item.blockedAt < GRACE_MS;
+      };
       const { sendMode, sendReason } = await adapter.sendMode(sessionId);
       if (sendMode === "unsupported") {
+        if (waitsOut()) return;
         start("failed", sendReason);
         continue;
       }
       // Checked last, so the time in which another process can take the session stays short.
       if (sendMode === "when-idle" && (await adapter.isHeld(sessionId)) !== false) {
+        item.blockedAt = null;
         if (this.#now() - item.queuedAt < MAX_WAIT_MS) return;
         start("failed", "A process held the session for too long");
         continue;
@@ -126,6 +137,12 @@ export class DeliveryQueue {
         await adapter.send(sessionId, item.text, signal);
         start("delivered");
       } catch (error) {
+        if (error instanceof NotReadyError && waitsOut()) {
+          started.pop();
+          waiting.unshift(item);
+          item.delivery = { ...item.delivery, status: "queued" };
+          return;
+        }
         if (!(error instanceof SendError)) console.error("kaiba: sending failed:", error);
         start("failed", error instanceof SendError ? error.message : "Sending failed");
       }

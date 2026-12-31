@@ -1,12 +1,11 @@
+import type { Database } from "bun:sqlite";
 import { dirname, join } from "node:path";
 import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
 import { changedEntries, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
 import { readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
 import { findCommand, runCli } from "./processes.ts";
-import { type AdapterOptions, resume, unsupported } from "./resume.ts";
-
-const MAX_THREADS = 1_000;
+import { type AdapterOptions, resume, UNREADABLE, unsupported } from "./resume.ts";
 
 interface ThreadRow {
   readonly thread_id: string;
@@ -36,6 +35,13 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
     json_extract(payload_json, '$.worktreePath') AS worktree,
     json_extract(payload_json, '$.branch') AS branch`;
 
+  const exists = (db: Database, id: string) =>
+    db
+      .query(
+        `SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL`,
+      )
+      .get(id) !== null;
+
   return {
     provider: "t3code",
     async resolveThreads(threadIds) {
@@ -63,13 +69,12 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
     async list(node) {
       const threads = await readDatabase(path, userdataDir, (db) =>
         db
-          .query<ThreadRow, [string, number]>(
+          .query<ThreadRow, [string]>(
             `SELECT ${threadColumns} FROM orchestration_v2_projection_threads
              WHERE deleted_at IS NULL AND updated_at >= ?
-               AND json_extract(payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
-             ORDER BY updated_at DESC LIMIT ?`,
+               AND json_extract(payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'`,
           )
-          .all(new Date(node.sinceMs).toISOString(), MAX_THREADS)
+          .all(new Date(node.sinceMs).toISOString())
           .map(
             (row): SessionRecord => ({
               nativeId: row.thread_id,
@@ -84,8 +89,9 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
       return matchSessions("t3code", threads ?? [], node);
     },
     async tail(sessionId, cursor) {
-      const entries = await readDatabase(path, userdataDir, (db) =>
-        db
+      const entries = await readDatabase(path, userdataDir, (db) => {
+        if (!exists(db, sessionId)) return null;
+        return db
           .query<{ message_id: string; role: string; created_at: string; text: string | null }, [string, number]>(
             `SELECT message_id, role, created_at, json_extract(payload_json, '$.text') AS text
              FROM orchestration_v2_projection_messages
@@ -96,16 +102,20 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
           .reverse()
           .map(({ message_id, role, created_at, text }) =>
             toEntry(message_id, role === "user" ? "user" : "assistant", text ?? "", created_at),
-          ),
-      );
+          );
+      });
       return entries && changedEntries(entries.filter((entry) => entry !== null), cursor);
     },
     // T3 Code queues a message for a busy thread by itself.
     isHeld: async () => null,
-    sendMode: async () =>
-      findCommand("t3", env)
+    async sendMode(sessionId) {
+      if (!findCommand("t3", env)) return unsupported("`t3` is not on the PATH of Kaiba");
+      const found = await readDatabase(path, userdataDir, (db) => exists(db, sessionId));
+      if (found === null) return unsupported(UNREADABLE);
+      return found
         ? { sendMode: "live", sendReason: null }
-        : unsupported("`t3` is not on the PATH of Kaiba"),
+        : unsupported("This thread no longer exists");
+    },
     async send(sessionId, text, signal) {
       const args = ["thread", "send", "--base-dir", dirname(userdataDir), sessionId, "-"];
       await resume(run, { command: "t3", args, cwd: userdataDir, env, input: text, signal });
