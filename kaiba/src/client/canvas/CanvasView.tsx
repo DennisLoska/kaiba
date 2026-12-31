@@ -35,7 +35,7 @@ import {
   zoomAt,
 } from "./camera.ts";
 import { EdgeLine, edgeTone } from "./EdgeLine.tsx";
-import { type Arrow, arrowOf, isBehindModal, takesKeys } from "./keys.ts";
+import { type Arrow, arrowOfPress, isBehindModal, takesKeys } from "./keys.ts";
 import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
 import { NodeCard } from "./NodeCard.tsx";
 import { SettingsPanel, type WaveFilter, ZoomButtons } from "./SettingsPanel.tsx";
@@ -125,10 +125,15 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   );
   const [placements, setPlacements] = createSignal<Placements>(loadPlacements(store, props.epicId));
   const placement = () => placements()[layoutKey()] ?? {};
-  const target = createMemo(() => {
-    const moved = Object.entries(placement()).filter(([id]) => layout().positions[id]);
-    return { ...layout().positions, ...Object.fromEntries(moved) };
-  });
+  // Most events move nothing, and then nothing on its way may start again.
+  const target = createMemo(
+    (): Record<string, Point> => {
+      const moved = Object.entries(placement()).filter(([id]) => layout().positions[id]);
+      return { ...layout().positions, ...Object.fromEntries(moved) };
+    },
+    undefined,
+    { equals: areSamePoints },
+  );
   const isMoved = () => Object.keys(placement()).length > 0;
   const place = (next: Record<string, Point>) => {
     const all = { ...placements(), [layoutKey()]: next };
@@ -187,11 +192,13 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const [viewport, setViewport] = createSignal<Size>({ width: 0, height: 0 });
   const [drawerHeight, setDrawerHeight] = createSignal(0);
   const [settingsOpen, setSettingsOpen] = createSignal(window.innerWidth >= 1536);
+  const [choice, setChoice] = createSignal(undefined, { equals: false });
   /**
    * The address says which node is chosen, so a reload and a copied link show the same card. A node
-   * that nobody knows is ignored, also when it turns up later.
+   * that nobody knows is ignored, also when it turns up later, until somebody chooses its card.
    */
   const selected = createMemo(() => {
+    choice();
     const id = new URLSearchParams(currentSearch()).get("node") ?? undefined;
     const isKnown = id !== undefined && untrack(() => Object.hasOwn(props.timeline.nodes, id));
     return isKnown ? id : undefined;
@@ -365,7 +372,11 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   );
   const select = (id: string, byKeyboard: boolean) => {
     if (id === selected()) show(id);
-    else setSelected(id);
+    else {
+      setSelected(id);
+      // The address may have named this node before anybody knew it, and then it did not change.
+      setChoice();
+    }
     // The drawer is far from the card in the order of the Tab key.
     if (byKeyboard) drawer.focusInspector();
   };
@@ -410,7 +421,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     if (!onStage || event.ctrlKey || event.metaKey) return;
     if (takesKeys(focus) || isBehindModal(root)) return;
     const node = focus.closest<HTMLElement>("[data-node]")?.dataset.node;
-    const arrow = arrowOf(event.key);
+    const arrow = arrowOfPress(event);
     if (arrow) {
       event.preventDefault();
       const [x, y] = STEPS[arrow];
@@ -724,6 +735,14 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
 const isSameRect = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+const areSamePoints = (a: Record<string, Point>, b: Record<string, Point>) => {
+  const all = Object.entries(a);
+  return (
+    all.length === Object.keys(b).length &&
+    all.every(([id, { x, y }]) => b[id]?.x === x && b[id]?.y === y)
+  );
+};
 
 const STEPS: Record<Arrow, readonly [x: number, y: number]> = {
   ArrowUp: [0, -1],

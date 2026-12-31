@@ -485,6 +485,26 @@ test("the Animations switch also stops the way to another layout", async ({ page
   await expect(world(page)).not.toHaveAttribute("data-morph");
 });
 
+test("live updates that move nothing do not keep the edges away", async ({ page }) => {
+  const live = await serveLive(page, 79);
+  await open(page);
+  await openPanel(page);
+  await panel(page).locator('[aria-label="Layout"] [aria-pressed="false"]').click();
+  await expect(world(page)).toHaveAttribute("data-morph", "");
+  let seq = 79;
+  let isOver = false;
+  const end = Date.now() + 3_000;
+  // Closer together than the way of the cards takes.
+  while (!isOver && Date.now() < end) {
+    seq = seq === 79 ? 80 : 79;
+    await live.rewrite(seq);
+    await page.waitForTimeout(100);
+    isOver = (await world(page).getAttribute("data-morph")) === null;
+  }
+  expect(isOver).toBe(true);
+  await expect(page.locator(".canvas-edges")).toHaveCSS("opacity", "1");
+});
+
 test("a card that is moved with the keyboard swings, without CSS", async ({ page }) => {
   await open(page);
   await card(page, "phase:charter").focus();
@@ -1449,6 +1469,10 @@ async function serveLive(page: Page, initial: number) {
     );
   return {
     asked: live.asked,
+    /** For the next page load, without a word to this one. */
+    reset(to: number) {
+      live.served = to;
+    },
     async grow(to: number) {
       live.served = to;
       await say("epic.event", { seq: to });
@@ -1792,6 +1816,26 @@ test("a link to a node that nobody knows is ignored", async ({ page }) => {
     await settled(page);
     await expect(inspector(page)).toHaveCount(0);
     await expect(page.locator('[data-node][aria-expanded="true"]')).toHaveCount(0);
+  }
+});
+
+test("a card that its link came too early for can still be chosen", async ({ page }) => {
+  const live = await serveLive(page, 35);
+  for (const how of ["click", "Enter"]) {
+    live.reset(35);
+    await page.goto(linkTo("deploy:app"));
+    await expect(card(page, "phase:charter")).toBeVisible();
+    await settled(page);
+    await live.grow(76);
+    // The link itself stays ignored.
+    await expect(card(page, "deploy:app")).toHaveAttribute("aria-expanded", "false");
+    await settled(page);
+    await expect(inspector(page)).toHaveCount(0);
+    if (how === "click") await card(page, "deploy:app").click();
+    else await choose(page, "deploy:app");
+    await expect(card(page, "deploy:app")).toHaveAttribute("aria-expanded", "true");
+    await expect(inspector(page)).toContainText("deploy:app");
+    await expect(page).toHaveURL(linkTo("deploy:app"));
   }
 });
 

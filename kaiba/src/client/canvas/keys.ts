@@ -16,6 +16,16 @@ export function arrowOf(key: string): Arrow | undefined {
   return ARROWS.get(key) ?? ARROWS.get(key.length === 1 ? key.toLowerCase() : "");
 }
 
+/** The same for a whole key press. On a Mac, Alt turns the letters into other characters. */
+export function arrowOfPress({
+  key,
+  code,
+  altKey,
+}: Pick<KeyboardEvent, "key" | "code" | "altKey">): Arrow | undefined {
+  const isLetter = altKey && code.startsWith("Key");
+  return arrowOf(key) ?? (isLetter ? arrowOf(code.slice("Key".length)) : undefined);
+}
+
 /** Whether a key belongs to `focus` itself, because one can type there or because it is a dialog. */
 export function takesKeys(focus: Element): boolean {
   if (focus instanceof HTMLElement && focus.isContentEditable) return true;

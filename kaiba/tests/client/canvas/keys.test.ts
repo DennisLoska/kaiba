@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { arrowOf } from "../../../src/client/canvas/keys.ts";
+import { arrowOf, arrowOfPress } from "../../../src/client/canvas/keys.ts";
 
 test("the arrow keys stand for themselves", () => {
   expect(arrowOf("ArrowUp")).toBe("ArrowUp");
@@ -19,4 +19,20 @@ test("other keys are not arrows", () => {
   for (const key of ["a", "f", "+", "-", "0", "Enter", "Escape", "Tab", "Home", "", "hh"]) {
     expect(arrowOf(key)).toBeUndefined();
   }
+});
+
+test("with Alt the place of the key counts when its letter is another one", () => {
+  const press = (key: string, code: string, altKey = true) => arrowOfPress({ key, code, altKey });
+  // What Option makes of them on a Mac.
+  expect(press("˙", "KeyH")).toBe("ArrowLeft");
+  expect(press("∆", "KeyJ")).toBe("ArrowDown");
+  expect(press("˚", "KeyK")).toBe("ArrowUp");
+  expect(press("¬", "KeyL")).toBe("ArrowRight");
+  expect(press("l", "KeyL")).toBe("ArrowRight");
+  expect(press("ArrowUp", "ArrowUp")).toBe("ArrowUp");
+  // The letter goes first, also where the keyboard has it at another place.
+  expect(press("h", "KeyJ")).toBe("ArrowLeft");
+  expect(press("ƒ", "KeyF")).toBeUndefined();
+  expect(press("˙", "KeyH", false)).toBeUndefined();
+  expect(press("d", "KeyH", false)).toBeUndefined();
 });
