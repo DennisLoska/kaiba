@@ -21,6 +21,14 @@ const SECRETS: Record<string, [text: string, secret: string]> = {
   "env file": ["DB_HOST=db\nDB_PASSWORD=hunter2\nPORT=1", "hunter2"],
   "numeric password": ["password=123456", "123456"],
   "quoted value with spaces": ["password: 'correct horse battery'", "horse"],
+  "a sign that a shell escaped": [
+    String.raw`{"text":"{\"text\":\"curl -H Cookie\\\\:\\\\ hunter2 https://x\"}"}`,
+    "hunter2",
+  ],
+  "a value with an escaped quote before a quoted one": [
+    String.raw`{"text":"DB_PASS=\\\"x run DB_PASSWORD=\"\\\"),hunter2\""}`,
+    "hunter2",
+  ],
   JSON: ['{"api_key": "hunter2", "a": 1}', "hunter2"],
   "escaped JSON": [String.raw`"{\"client_secret\": \"hunter2 and more\"}"`, "hunter2"],
   flag: ["mysql --password hunter2 -u me", "hunter2"],
@@ -34,6 +42,38 @@ const SECRETS: Record<string, [text: string, secret: string]> = {
   "escaped quote in escaped JSON": [String.raw`"{\"password\":\"abc\\\"hunter2\"}"`, "hunter2"],
   "query string": ["https://x.example/?a=1&access_token=hunter2", "hunter2"],
   "flag with two words": [`gpg --passphrase "correct horse battery"`, "battery"],
+  "nested object": ['{"credentials": {"password": "hunter2"}}', "hunter2"],
+  "object with an open name": [`secrets = {"db": "hunter2", 'x': 1}`, "hunter2"],
+  "object over several lines": ['credentials: {\n  "db": "hunter2"\n}', "hunter2"],
+  "bracket inside of a value": ['{"secrets": {"db": "a}hunter2"}}', "hunter2"],
+  "object that is cut": ['{"credentials": {"password": "a", "db": "hunter2', "hunter2"],
+  "list of tokens": ['tokens: ["a b", "hunter2"]', "hunter2"],
+  "escaped nested object": [String.raw`"{\"credentials\": {\"db\": \"hunter2\"}}"`, "hunter2"],
+  "compact JSON with a space": ['{"credentials":{"password":"a hunter2"}}', "hunter2"],
+  "object that is cut after a line": ['credentials: {\n  "db": "hunter2",\n  "x": "', "hunter2"],
+  "very long value": [`password='${"x ".repeat(4_000)}hunter2'`, "hunter2"],
+  "shell quote in a flag": [`mysql --password 'a'\\''hunter2' -u me`, "hunter2"],
+  "shell quote in an assignment": [`DB_PASSWORD='a'\\''b hunter2' run`, "hunter2"],
+  "joined quotes": [`DB_PASSWORD="a b"'hunter2' run`, "hunter2"],
+  "quotes behind a bare part": [`DB_PASSWORD=a'b hunter2' run`, "hunter2"],
+  "double sign": ['password := "hunter2"', "hunter2"],
+  comparison: ['if (password == "hunter2") {', "hunter2"],
+  "Ruby hash": [`{ :password => "hunter2" }`, "hunter2"],
+  "value that ends in a backslash": [String.raw`PASSWORD="abc\\" DB_PASS="hunter2"`, "hunter2"],
+  "flag that ends in a backslash": [String.raw`cmd --password "abc\\" --api-key "hunter2"`, "hunter2"],
+  "Windows folder before a secret": [String.raw`PASSWORD="c:\\a\" DB_PASS="hunter2"`, "hunter2"],
+  "backslash in escaped JSON": [String.raw`"{\"password\":\"a\\\\\",\"db_pass\":\"hunter2\"}"`, "hunter2"],
+  "quoted header": [`Authorization: "abc'hunter2"`, "hunter2"],
+  "cookie variable": [`COOKIE="abc'hunter2"`, "hunter2"],
+  "quoted cookie": ['Set-Cookie: sid="hunter2"; HttpOnly', "hunter2"],
+  "cookie in JSON": [String.raw`{"cookie":"sid=\"hunter2\""}`, "hunter2"],
+  "digest header": ['Authorization: Digest username="u", response="hunter2"', "hunter2"],
+  "digest header of curl": [`curl -H 'Authorization: Digest username="u", response="hunter2"' x`, "hunter2"],
+  "cookie flag": ['curl --cookie "sid=a b hunter2" x', "hunter2"],
+  "acronym before a name": ['{"SMTPPass":"hunter2"}', "hunter2"],
+  "acronym before a key": ["SSHKey: hunter2", "hunter2"],
+  "second key": ["primary_key_signing_key=hunter2", "hunter2"],
+  "upper case pass": ["PASS=hunter2", "hunter2"],
   "URL with a password": ["postgres://me:hunter2@db/app", "hunter2"],
   "URL with a token": [`https://${letters}@github.com/a/b`, letters],
   "private key": [
@@ -58,6 +98,21 @@ describe("redactSecrets", () => {
     );
   });
 
+  test("keeps the shape of JSON and of a command", () => {
+    for (const [text, expected] of [
+      ['{"password": "hunter2", "a": 1}', '{"password": "[redacted]", "a": 1}'],
+      ['{"password": "", "a": "b"}', '{"password": "", "a": "b"}'],
+      ['{"credentials": {"db": "x"}, "a": 1}', '{"credentials": [redacted], "a": 1}'],
+      ['curl -H "token: abc" https://x.example -d "y"', 'curl -H "token: [redacted]" https://x.example -d "y"'],
+      ['curl -H "Cookie: a=b; c=d" https://x.example', 'curl -H "Cookie: [redacted]" https://x.example'],
+      ['{"cookie": "a=b", "n": 1}', '{"cookie": "[redacted]", "n": 1}'],
+      [String.raw`"-H \"Authorization: Basic abc\" x"`, String.raw`"-H \"Authorization: [redacted]\" x"`],
+      [`mysql --password 'a'\\''b' -u me`, "mysql --password [redacted]"],
+    ] as const) {
+      expect(redactSecrets(text)).toBe(expected);
+    }
+  });
+
   test("keeps ordinary text, code and links", () => {
     for (const text of [
       "The token count went down, and the basic understanding is good.",
@@ -65,6 +120,8 @@ describe("redactSecrets", () => {
       "max_tokens: 4096, input_tokens=12",
       "PWD=/home/me and key: value, primary_key: id, passed=12, compass: north",
       "run --keyword store --passed 3",
+      "PASS: F3 fixed, and a first-pass review",
+      "The access-token expired, so a multi-pass compiler has a non-secret 'quoted phrase'.",
       "https://github.com/example/app/pull/51 and git@github.com:example/app.git",
       "commit 7726b0e1e645f66dafdb24b1290915cff551945f",
       "t3-thread://v2/example/43",
@@ -75,7 +132,7 @@ describe("redactSecrets", () => {
 
   test("stays fast on hostile text", () => {
     const start = performance.now();
-    for (const part of ["a-", "token", "secret.", "://a:", "-----BEGIN PRIVATE KEY-----", "eyJaaaaaaaa.", " ", "\\", "pass='", "a='", "--pass "]) {
+    for (const part of ["a-", "token", "secret.", "://a:", "-----BEGIN PRIVATE KEY-----", "eyJaaaaaaaa.", " ", "\\", "pass='", "a='", "--pass ", "secret={", "secret=[\"", "token='a'", "secret=(a\n", '"password":null,', "pass=x ", "cookie='", "\\\\'", "\"Cookie: "]) {
       redactSecrets(part.repeat(Math.ceil(64_000 / part.length)));
     }
     expect(performance.now() - start).toBeLessThan(2_000);
