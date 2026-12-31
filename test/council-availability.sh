@@ -54,4 +54,27 @@ require(re.search(r"skip(?:ped)?[^.\n]{0,100}(?:not|never) (?:a )?(?:council )?p
         "a skipped review must not be represented as PASS")
 require(re.search(r"(?:skip(?:ped)? review|review skipped)[^.\n]{0,180}(?:green|checks?)[^.\n]{0,120}(?:merge|land)", all_text),
         "merge handling must allow an explicitly skipped review when verification is green")
+
+# A rate limit is an availability event, never a reason to wait or to stop.
+# Every document that seats, watches or orchestrates reviewers says so verbatim.
+headline = "A rate-limited or exhausted council member NEVER blocks the council."
+for path in ("AGENTS.md", "skills/council/SKILL.md", "skills/babysit/SKILL.md", "skills/kaiba/SKILL.md"):
+    require(headline in (root / path).read_text(), f"{path}: missing headline invariant: {headline}")
+
+rule = next(line for line in docs["council"].splitlines() if headline in line)
+position = -1
+for step in ("skip it at once", "use an eligible fallback", "continue with a single reviewer", "or record `SKIPPED`"):
+    found = rule.lower().find(step.lower(), position + 1)
+    require(found > position, f"council: progression step missing or out of order: {step}")
+    position = found
+require(re.search(r"record each step in `council_member:` with its reason", rule, re.I),
+        "council: each progression step must be recorded in council_member with its reason")
+require("nobody waits for a quota reset to finish a review" in rule.lower(),
+        "council: must forbid waiting for a quota reset")
+require("`SKIPPED` is never PASS" in rule and "FAIL votes and unresolved accepted findings still block" in rule,
+        "council: progression must keep SKIPPED, FAIL and accepted-finding gates")
+
+for path in ("AGENTS.md", "skills/babysit/SKILL.md", "skills/kaiba/SKILL.md"):
+    line = next(line for line in (root / path).read_text().splitlines() if headline in line)
+    require(re.search(r"(?:never|nobody) waits? for a quota reset", line, re.I), f"{path}: must forbid waiting for a quota reset")
 PY
