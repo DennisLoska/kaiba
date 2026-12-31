@@ -20,7 +20,10 @@ export class ApiError extends Error {
 
 export type Api = ReturnType<typeof createApi>;
 
-export function createApi(fetcher: (url: string) => Promise<Response> = (url) => fetch(url)) {
+// A request that hangs would block every later one of the same createLiveQuery.
+const fetchInTime = (url: string) => fetch(url, { signal: AbortSignal.timeout(30_000) });
+
+export function createApi(fetcher: (url: string) => Promise<Response> = fetchInTime) {
   async function get<T>(path: string): Promise<T> {
     const response = await fetcher(path);
     if (!response.ok) throw new ApiError(response.status, await errorMessage(response));

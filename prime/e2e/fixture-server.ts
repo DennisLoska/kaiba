@@ -133,7 +133,7 @@ app.use(async (c, next) => {
   c.header("X-Content-Type-Options", "nosniff");
   if (!c.res.headers.has("Content-Security-Policy")) c.header("Content-Security-Policy", PAGE_CSP);
 });
-app.use("/api/*", async (c, next) => {
+app.use(async (c, next) => {
   if (c.req.method === "GET" || c.req.method === "HEAD") return next();
   c.header("Allow", "GET, HEAD");
   return fail(c, 405, "Prime is read-only");
@@ -177,7 +177,8 @@ app.get("/api/epics/:id/assets/:name", (c) => {
   return c.body(Bun.file(`${GOLDEN}/summary/assets/${asset.name}`).stream());
 });
 app.get("/api/world", (c) => c.json(world));
-app.get("/api/system", (c) => systemHandler(c.req.raw));
+// The handler of @pelen/kit answers only GET. Hono drops the body for HEAD.
+app.get("/api/system", (c) => systemHandler(new Request(c.req.url)));
 
 const STREAM_HEADERS = {
   "Content-Type": "text/event-stream",
@@ -191,6 +192,8 @@ app.get("/api/stream", (c) => {
   const last = integer(c.req.header("Last-Event-ID"), state.seq, 0, Number.MAX_SAFE_INTEGER);
   const missed = events.filter(({ seq }) => seq > (last ?? state.seq));
   let heartbeat: ReturnType<typeof setInterval>;
+  const stop = () => clearInterval(heartbeat);
+  c.req.raw.signal.addEventListener("abort", stop);
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const encoder = new TextEncoder();
@@ -199,7 +202,7 @@ app.get("/api/stream", (c) => {
       send(frame("world", world));
       heartbeat = setInterval(() => send(": heartbeat\n\n"), STREAM_HEARTBEAT_MS);
     },
-    cancel: () => clearInterval(heartbeat),
+    cancel: stop,
   });
   return c.body(stream, 200, STREAM_HEADERS);
 });

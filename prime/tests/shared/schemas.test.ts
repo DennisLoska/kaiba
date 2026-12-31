@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
+import { basename } from "node:path";
 import {
   EVENT_KINDS,
   type EpicEvent,
   type ExecutiveSummary,
   type Handoff,
   TERMINAL_NODE_STATUSES,
+  type WorldLease,
 } from "../../src/shared/contracts.ts";
 import {
   epicEventSchema,
@@ -14,6 +16,7 @@ import {
   executiveSummarySchema,
   handoffSchema,
   hazardSchema,
+  leaseFileSchema,
   parse,
   worldSnapshotSchema,
 } from "../../src/shared/schemas.ts";
@@ -111,10 +114,33 @@ describe("the golden epic", () => {
   });
 });
 
-test("world.json is a valid snapshot", async () => {
+test("world.json is what the lease files say at that time", async () => {
   const world = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
-  expect(world.leases.map(({ source }) => source)).toContain("emu-pool");
-  for (const { stale, expires_at } of world.leases) expect(stale).toBe(expires_at < world.ts);
+  const leases: WorldLease[] = [];
+  for (const directory of await readdir(`${FIXTURES}/agent-world/leases`)) {
+    const path = `${FIXTURES}/agent-world/leases/${directory}/lease.json`;
+    const file = parse(leaseFileSchema, await readJson(path));
+    const { v: _v, pid: _pid, renewed_at: _renewed, ...lease } = file;
+    const scope = lease.scope === null ? [] : [encodeURIComponent(lease.scope)];
+    expect(directory).toBe(`${[lease.class, ...scope, lease.slot].join("__")}.lock`);
+    leases.push({ ...lease, stale: lease.expires_at <= world.ts, source: "agent-world" });
+  }
+  const emu = JSON.parse(
+    await Bun.file(`${FIXTURES}/emu-pool/leases/slot-1.lock/lease.json`).text(),
+  );
+  leases.push({
+    class: "emulators",
+    scope: null,
+    slot: emu.slot,
+    owner: basename(emu.worktree),
+    epic_id: null,
+    acquired_at: emu.acquiredAt,
+    expires_at: new Date(Date.parse(emu.lastHeartbeatAt) + emu.ttlMs).toISOString(),
+    stale: false,
+    source: "emu-pool",
+  });
+  const byClass = (a: WorldLease, b: WorldLease) => a.class.localeCompare(b.class);
+  expect(leases.sort(byClass)).toEqual([...world.leases].sort(byClass));
 });
 
 describe("invalid documents are rejected with the path of the problem", () => {
@@ -124,12 +150,15 @@ describe("invalid documents are rejected with the path of the problem", () => {
     ["seq 0", event({ seq: 0 }), "seq"],
     ["a local timestamp", event({ ts: "2026-01-05T09:00:00+01:00" }), "ts"],
     ["an impossible date", event({ ts: "2026-13-45T09:00:00.000Z" }), "ts"],
+    ["a day that does not exist", event({ ts: "2026-02-30T09:00:00.000Z" }), "ts"],
     ["an epic ID that leaves its directory", event({ epic_id: "../other" }), "epic_id"],
     ["an unknown actor", event({ actor: "child:" }), "actor"],
     ["a node ID without a known type", event({ node: "robot:1" }), "node"],
     ["a patch of the envelope", event({ patch: { seq: 3 } }), "patch.seq"],
     ["a patch that is no object", event({ patch: null }), "patch"],
     ["a patch with a bad node ID", event({ patch: { nodes: { "__proto__x": {} } } }), "patch.nodes.__proto__x"],
+    ["a patch that deletes all nodes", event({ patch: { nodes: null } }), "patch.nodes"],
+    ["null in an array of a patch", event({ patch: { epic: { charter: { a: [{ b: null }] } } } }), "patch.epic.charter.a[0].b"],
     ["a missing summary", event({ summary: undefined }), "summary"],
     ["a null target", event({ target: null }), "target"],
   ])("%s", (_name, value, path) => {
@@ -155,6 +184,24 @@ describe("invalid documents are rejected with the path of the problem", () => {
       expect(() => parse(executiveSummarySchema, { ...summary, assets })).toThrow("assets[0].name: ");
     }
   });
+});
+
+test("a summary with assets that contradict each other is rejected", async () => {
+  const path = `${GOLDEN}/summary/executive-summary.json`;
+  const summary = parse(executiveSummarySchema, await readJson(path));
+  const [light, dark] = summary.assets;
+  const [shown] = summary.showcase;
+  for (const [change, message] of [
+    [{ assets: [{ ...light, mime: "image/png" }, dark] }, "assets[0].mime: "],
+    [{ assets: [light, light] }, "assets[1].name: "],
+    [{ showcase: [{ ...shown, asset: "missing.png" }] }, "showcase[0].asset: "],
+  ] as const) {
+    expect(() => parse(executiveSummarySchema, { ...summary, ...change })).toThrow(message);
+  }
+});
+
+test("a patch may delete a node", () => {
+  parse(epicEventSchema, event({ patch: { nodes: { "issue:43": null } } }));
 });
 
 test("unknown fields are accepted and kept", () => {

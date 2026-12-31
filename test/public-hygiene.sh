@@ -22,7 +22,10 @@ report() {
   ((status <= 1)) || fail "grep failed while checking for: $rule"
   [[ -n "$matches" ]] || return 0
   if [[ -n "$allowed" ]]; then
-    matches="$(LC_ALL=C grep -vEi -e "$allowed" <<<"$matches")" || return 0
+    status=0
+    matches="$(LC_ALL=C grep -vEi -e "$allowed" <<<"$matches")" || status=$?
+    ((status <= 1)) || fail "grep failed while checking for: $rule"
+    [[ -n "$matches" ]] || return 0
   fi
   awk -v rule="$rule" '{ print rule ": " $0 }' <<<"$matches"
 }
@@ -63,7 +66,7 @@ EOF
   cat >"$dir/good" <<'EOF'
 100.63.1.1 100.128.0.1 1100.64.1.1 10.100.64.1 100.64.0.0/10
 fd7a:115c:a1e0::/48
-flux.example.ts.net example.ts.net <tailnet>.ts.net *.ts.net
+box.example.ts.net example.ts.net <tailnet>.ts.net *.ts.net
 /home/<user>/work /home/$USER /home/user/work ~/work
 a hyphen - and an en dash –
 EOF
@@ -78,14 +81,13 @@ EOF
 self_test
 
 cd "$ROOT_DIR"
-# Untracked files count too, so the check works before a commit. Ignored files do not.
-listing="$(git ls-files --cached --others --exclude-standard -- "${SCAN_PATHS[@]}" | sort -u)" ||
-  fail "git ls-files failed"
+# Untracked files count too, so the check works before a commit. Ignored files do not. With -z, git
+# prints every name as it is. Without it, "café.md" would come out quoted and look like a missing file.
 files=()
-while IFS= read -r file; do
+while IFS= read -r -d '' file; do
   # Skips files that are deleted but not committed yet, and links to directories.
   [[ -f "$file" ]] && files+=("$file")
-done <<<"$listing"
+done < <(git ls-files -z --cached --others --exclude-standard -- "${SCAN_PATHS[@]}")
 ((${#files[@]} > 0)) || fail "found no files to scan"
 
 violations="$(scan "${files[@]}")"

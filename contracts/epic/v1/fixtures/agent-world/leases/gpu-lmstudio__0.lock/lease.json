@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "class": "gpu-lmstudio",
+  "scope": null,
+  "slot": 0,
+  "owner": "example-batch",
+  "epic_id": null,
+  "pid": null,
+  "acquired_at": "2026-01-05T10:20:00.000Z",
+  "renewed_at": "2026-01-05T10:20:00.000Z",
+  "expires_at": "2026-01-05T10:50:00.000Z"
+}

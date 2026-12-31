@@ -13,13 +13,17 @@ import {
   type Handoff,
   type Hazard,
   type JsonObject,
+  LEASE_CLASSES,
+  type LeaseFile,
   NODE_ID_PATTERN,
   NODE_STATUSES,
   NODE_TYPES,
   PR_STATES,
   PROVENANCES,
+  REPO_PATTERN,
   RISK_TIERS,
   SEVERITIES,
+  type SummaryAsset,
   VERDICTS,
   VOTES,
   type WorldSnapshot,
@@ -66,14 +70,21 @@ function matching<T extends string = string>(expected: string, pattern: RegExp):
   return check<T>(expected, (value) => typeof value === "string" && pattern.test(value));
 }
 
+/** Date.parse turns February 30 into March 2, which Python rejects. */
+function isRealTime(text: string): boolean {
+  const ms = Date.parse(text);
+  return !Number.isNaN(ms) && new Date(ms).toISOString() === text;
+}
+
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 const time = check<string>(
   "a time like 2026-01-02T03:04:05.678Z",
-  (value) => typeof value === "string" && TIME.test(value) && !Number.isNaN(Date.parse(value)),
+  (value) => typeof value === "string" && TIME.test(value) && isRealTime(value),
 );
 const uuid = matching("a UUID", /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const sha = matching("a 40-digit SHA", /^[0-9a-f]{40}$/);
 const slug = matching("a slug", EPIC_ID_PATTERN);
+const repo = matching("a repo like example/app", REPO_PATTERN);
 const nodeId = matching("a node ID like issue:43", NODE_ID_PATTERN);
 const assetName = matching("an asset name like chart.png", ASSET_NAME_PATTERN);
 const actor = check<Actor>("an actor", (value) => {
@@ -145,7 +156,18 @@ const patch: Schema<JsonObject> = (value, path) => {
     if (!schema) throw new SchemaError(`${at(path, name)}: expected only epic, nodes and edges`);
     schema(part, at(path, name));
   }
+  noNullInArrays(value, path, false);
 };
+
+/** A merge patch would carry such a null into the state, which never contains one. */
+function noNullInArrays(value: unknown, path: string, inArray: boolean): void {
+  if (value === null && inArray) throw new SchemaError(`${path}: expected no null inside an array`);
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) noNullInArrays(item, `${path}[${index}]`, true);
+  } else if (isObject(value)) {
+    for (const [name, item] of Object.entries(value)) noNullInArrays(item, at(path, name), inArray);
+  }
+}
 
 export const epicEventSchema = object<EpicEvent>({
   v: version,
@@ -171,7 +193,7 @@ export const epicStateSchema = object<EpicState>({
   updated_at: time,
   epic: object({
     title: string,
-    repo: string,
+    repo,
     issue: positive,
     url: string,
     status: oneOf(EPIC_STATUSES),
@@ -193,7 +215,7 @@ export const epicStateSchema = object<EpicState>({
       label: string,
       status: oneOf(NODE_STATUSES),
       wave: optional(count),
-      repo: optional(string),
+      repo: optional(repo),
       url: optional(string),
       role: optional(string),
       model: optional(string),
@@ -248,7 +270,7 @@ export const handoffSchema = object<Handoff>({
   v: version,
   epic_id: slug,
   issue: slug,
-  repo: string,
+  repo,
   status: oneOf(["ready", "blocked", "interrupted"]),
   thread_url: nullable(string),
   prs: array(
@@ -269,14 +291,14 @@ export const handoffSchema = object<Handoff>({
   ts: time,
 });
 
-export const executiveSummarySchema = object<ExecutiveSummary>({
+const summaryFields = object<ExecutiveSummary>({
   v: version,
   epic_id: slug,
   title: string,
   status: oneOf(["shipped", "partial", "aborted"]),
   provenance: oneOf(PROVENANCES),
   pitch: string,
-  repos: array(string),
+  repos: array(repo),
   safety_tag: nullable(string),
   final_sha: nullable(sha),
   closed_at: nullable(time),
@@ -303,7 +325,7 @@ export const executiveSummarySchema = object<ExecutiveSummary>({
   merged_prs: array(
     object({
       issue: nullable(slug),
-      repo: string,
+      repo,
       number: positive,
       url: string,
       title: string,
@@ -343,12 +365,52 @@ export const executiveSummarySchema = object<ExecutiveSummary>({
   owner_notes: array(string),
 });
 
+const MIME_TYPES: Record<string, SummaryAsset["mime"]> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+};
+
+export const executiveSummarySchema: Schema<ExecutiveSummary> = (value, path) => {
+  summaryFields(value, path);
+  const { assets, showcase } = value as ExecutiveSummary;
+  const names = new Set<string>();
+  for (const [index, { name, mime }] of assets.entries()) {
+    const asset = at(path, `assets[${index}]`);
+    if (names.has(name)) throw new SchemaError(`${asset}.name: expected a unique name`);
+    names.add(name);
+    const expected = MIME_TYPES[name.slice(name.lastIndexOf(".") + 1)];
+    if (mime !== expected) throw new SchemaError(`${asset}.mime: expected ${expected}`);
+  }
+  for (const [index, { asset }] of showcase.entries()) {
+    if (names.has(asset)) continue;
+    throw new SchemaError(`${at(path, `showcase[${index}]`)}.asset: expected the name of an asset`);
+  }
+};
+
+const leaseClass = oneOf(LEASE_CLASSES);
+const leaseScope = nullable(repo);
+
+export const leaseFileSchema = object<LeaseFile>({
+  v: version,
+  class: leaseClass,
+  scope: leaseScope,
+  slot: count,
+  owner: string,
+  epic_id: nullable(slug),
+  pid: nullable(positive),
+  acquired_at: time,
+  renewed_at: time,
+  expires_at: time,
+});
+
 export const worldSnapshotSchema = object<WorldSnapshot>({
   ts: time,
   leases: array(
     object({
-      class: string,
-      scope: nullable(string),
+      class: leaseClass,
+      scope: leaseScope,
       slot: count,
       owner: string,
       epic_id: nullable(slug),

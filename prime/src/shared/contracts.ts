@@ -117,6 +117,7 @@ export const TERMINAL_NODE_STATUSES: readonly NodeStatus[] = [
 
 export const EPIC_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const NODE_ID_PATTERN = new RegExp(`^(?:${NODE_TYPES.join("|")}):[a-z0-9][a-z0-9._-]{0,63}$`);
+export const REPO_PATTERN = /^[a-z0-9_.-]{1,39}\/[a-z0-9_.-]{1,100}$/;
 export const ASSET_NAME_PATTERN = /^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,99}\.(?:png|jpg|webp|svg)$/;
 
 export interface EpicEvent {
@@ -315,8 +316,32 @@ export interface ExecutiveSummary {
   owner_notes: string[];
 }
 
+export const LEASE_CLASSES = [
+  "emulators",
+  "heavy-tmp-db",
+  "gpu-lmstudio",
+  "repo-release",
+  "repo-migration",
+] as const;
+export type LeaseClass = (typeof LEASE_CLASSES)[number];
+
+/** `lease.json` in a directory below `agent-world/leases/`. */
+export interface LeaseFile {
+  v: 1;
+  class: LeaseClass;
+  /** `<owner>/<repo>` for the two repo classes, otherwise null. */
+  scope: string | null;
+  slot: number;
+  owner: string;
+  epic_id: string | null;
+  pid: number | null;
+  acquired_at: string;
+  renewed_at: string;
+  expires_at: string;
+}
+
 export interface WorldLease {
-  class: string;
+  class: LeaseClass;
   scope: string | null;
   slot: number;
   owner: string;
@@ -340,6 +365,7 @@ export interface WorldQuota {
 export interface WorldSnapshot {
   ts: string;
   leases: WorldLease[];
+  /** `class` is `<class>:<scope>` for a lease class with a scope. */
   capacity: { class: string; used: number; total: number }[];
   tmp: { total_bytes: number; used_bytes: number; used_percent: number } | null;
   postgres: "accepting" | "rejecting" | "no-response" | "unknown";

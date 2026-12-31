@@ -103,6 +103,10 @@ test.describe("when something is missing", () => {
 
   test("a lost stream is shown, and it recovers", async ({ page }) => {
     let down = true;
+    let requests = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/epics") requests += 1;
+    });
     await page.route("**/api/stream", (route) =>
       down ? route.fulfill({ status: 502 }) : route.continue(),
     );
@@ -110,9 +114,37 @@ test.describe("when something is missing", () => {
     await expect(page.getByRole("banner").getByText("Reconnecting")).toBeVisible();
     // Without the stream the page still loads over REST.
     await expect(page.getByRole("link", { name: /Offline mode/ })).toBeVisible();
+    expect(requests).toBe(1);
     down = false;
     await expect(live(page)).toBeVisible({ timeout: 10_000 });
+    // Whatever was missed meanwhile is loaded again.
+    await expect.poll(() => requests).toBe(2);
   });
+});
+
+test("a message about an epic loads the list again, once for a burst", async ({ page }) => {
+  let requests = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/epics") requests += 1;
+  });
+  const listShown = Promise.withResolvers<void>();
+  let connections = 0;
+  await page.route("**/api/stream", async (route) => {
+    connections += 1;
+    // Only the first connection is answered. Reconnecting would load the list again, too.
+    if (connections > 1) return;
+    await listShown.promise;
+    const changed = 'event: epic.changed\ndata: {"epic_id":"example-app-42","last_seq":80}\n\n';
+    await route.fulfill({ contentType: "text/event-stream", body: changed.repeat(5) });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: /Offline mode/ })).toBeVisible();
+  expect(requests).toBe(1);
+  listShown.resolve();
+  // One more when the stream opens, and one for the five messages.
+  await expect.poll(() => requests).toBe(3);
+  await page.waitForTimeout(400);
+  expect(requests).toBe(3);
 });
 
 test("the fixture server follows the contract", async ({ request }) => {
@@ -153,9 +185,13 @@ test("the fixture server follows the contract", async ({ request }) => {
     expect(answer, path).toEqual({ status, body: { error: expect.any(String) } });
   }
   for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-    expect((await request.fetch("/api/epics", { method })).status(), method).toBe(405);
+    for (const path of ["/", "/api/epics", "/api/nothing"]) {
+      expect((await request.fetch(path, { method })).status(), `${method} ${path}`).toBe(405);
+    }
   }
-  expect((await request.fetch("/api/stream", { method: "HEAD" })).status()).toBe(200);
+  for (const path of ["/", "/api/epics", "/api/stream", "/api/system", "/api/system/stream"]) {
+    expect((await request.fetch(path, { method: "HEAD" })).status(), path).toBe(200);
+  }
 });
 
 test("the stream resumes after the last event ID", async ({ page }) => {

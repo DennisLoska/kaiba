@@ -41,7 +41,7 @@ export function openStream(options: StreamOptions): () => void {
     onStatus(next);
   };
 
-  async function connect(onOpen: () => void): Promise<void> {
+  async function connect(onData: () => void): Promise<void> {
     const connection = new AbortController();
     const signal = AbortSignal.any([stopped.signal, connection.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -64,14 +64,18 @@ export function openStream(options: StreamOptions): () => void {
         await response.body?.cancel();
         throw new Error(`The stream answered with status ${response.status}`);
       }
-      onOpen();
+      if (signal.aborted) return;
+      report("live");
       const parse = createSseParser();
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       for (;;) {
         const { done, value } = await reader.read();
         if (done || signal.aborted) return;
         heard();
+        onData();
         for (const frame of parse(value)) {
+          // A listener may have closed the stream.
+          if (signal.aborted) return;
           if (frame.id !== undefined) lastEventId = frame.id;
           const message = toMessage(frame);
           if (message) onMessage(message);
@@ -89,7 +93,6 @@ export function openStream(options: StreamOptions): () => void {
       try {
         await connect(() => {
           delay = retryMs;
-          report("live");
         });
       } catch {
         // Every failure has the same answer: try again. The status tells the user.

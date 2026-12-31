@@ -37,7 +37,7 @@
     {
       "class": "emulators",
       "scope": null,
-      "slot": 0,
+      "slot": 1,
       "owner": "example-mobile",
       "epic_id": null,
       "acquired_at": "2026-01-05T11:05:00.000Z",

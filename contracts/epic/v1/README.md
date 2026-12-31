@@ -15,7 +15,10 @@ General rules:
 
 - JSON is UTF-8. A `.jsonl` file holds one compact object per line, and every line ends in `\n`.
 - Every document carries `"v": 1`.
-- Timestamps are UTC in the exact form `2026-01-02T03:04:05.678Z`, so they sort as text.
+- Timestamps are UTC in the exact form `2026-01-02T03:04:05.678Z`, so they sort as text. The day must
+  exist: `2026-02-30` is invalid.
+- A commit SHA is always 40 lowercase hex digits, and a UUID is lowercase.
+- A repo is `<owner>/<repo>` in lowercase.
 - Writers emit only the fields listed here. Readers ignore fields they do not know.
 - A `?` after a field name means it may be absent. `| null` means it is always present and may be null.
 
@@ -30,7 +33,7 @@ General rules:
 ${XDG_STATE_HOME:-~/.local/state}/agent-world/
   registry/<epic-id>.json            {v, epic_id, dir, repo, registered_at}
   imported/<epic-id>/                same layout, for import-github
-  leases/<class>[__<scope>]__<slot>.lock/lease.json
+  leases/<class>[__<encoded scope>]__<slot>.lock/lease.json
   tmp/<epic-id>/<issue-key>/.owner.json
   prime/prime.sqlite  prime/assets/<sha256>.<ext>
 
@@ -40,6 +43,11 @@ ${XDG_STATE_HOME:-~/.local/state}/agent-world/
 `<git-common-dir>` is `git rev-parse --path-format=absolute --git-common-dir`, so every worktree of a
 repo shares one epic directory.
 
+**The registry is the only index.** `epic.started` and `import-github` write the entry, with `dir` as
+an absolute path and `repo` as the parent issue's repo. Writing it again keeps `registered_at`. Every
+`--epic E` finds its directory through `registry/E.json`, from any repo and any directory, and exits
+with 2 when there is no entry. Prime polls only the registry, so it finds imported epics there too.
+
 ### Identifiers
 
 | Name | Form | Example |
@@ -48,7 +56,7 @@ repo shares one epic directory.
 | Issue key | `<number>` in the parent repo, `<owner>-<repo>-<number>` in any other, same pattern | `43`, `example-docs-7` |
 | Node ID | `<node type>:<slug>`, the slug has the same pattern | `issue:43`, `phase:discovery` |
 | Edge ID | `<node ID>-><node ID>` | `issue:43->issue:44` |
-| Asset name | `^[a-z0-9][a-z0-9._-]{0,99}\.(png|jpg|webp|svg)$`, without `..` | `dashboard-light.svg` |
+| Asset name | `^[a-z0-9][a-z0-9._-]{0,99}\.(png\|jpg\|webp\|svg)$`, without `..` | `dashboard-light.svg` |
 
 - The epic ID is used unchanged in paths and URLs.
 - The slug of an `issue` node is its issue key. `handoffs/<issue-key>.json`, `child:<issue-key>` and
@@ -80,10 +88,14 @@ def fold(events):
     return state
 ```
 
-- `patch` holds the top-level keys `epic`, `nodes` and `edges`, and nothing else.
+- `patch` holds the top-level keys `epic`, `nodes` and `edges`, and nothing else. Each is an object. A
+  single node or edge may be null, which deletes it.
 - Only `patch`, `epic_id`, `seq` and `ts` affect the state. Every other event field is for display.
 - Null deletes a key, so the state never contains null. **Absent means unknown.**
-- Arrays are replaced as a whole.
+- Arrays are replaced as a whole. A null inside an array would survive the fold, so a patch with one
+  is invalid.
+- Before `epic-gate` appends an event, it checks the event and the state that the fold gives. If either
+  is invalid, it exits with 2 and writes nothing.
 - Compare states as parsed JSON. Key order carries no meaning.
 
 ### 2.1 Event
@@ -114,6 +126,18 @@ def fold(events):
   `node`, `target` is compared instead.
 - An unchanged watchdog tick emits nothing.
 
+`data` is free-form, but these keys have a fixed meaning. Any of them may be null.
+
+| Kinds | Keys of `data` |
+| --- | --- |
+| `wave.*` | `wave` |
+| `council.*` | `round` |
+| `pr.*` | `number` |
+| `gate.*` | `gate` (`pre-council` or `pre-merge`), `head_sha` |
+| `lease.*` | `class`, `scope`, `slot`, `owner` |
+| `hazard.*` | `hazard_id` |
+| `handoff.written` | `status` |
+
 ### 2.2 State
 
 ```jsonc
@@ -142,7 +166,8 @@ def fold(events):
 | Seat `vote` | `PASS FAIL` |
 | `ci.state` | `pending passed failed none`. `none` means the repo has no applicable workflow |
 
-- `epic.issue`, `wave`, `pr.number`, `council.round` and `council.cap` are integers.
+- `epic.issue`, `pr.number`, `council.round` and `council.cap` are integers from 1, `wave` from 0.
+- `final_sha`, `head_sha` and `merge_sha` are commit SHAs, never shortened.
 - `epic.charter` and `epic.baselines` are free-form objects for display.
 - Terminal node statuses are `passed merged failed skipped`.
 - The first event is `epic.started`. Its patch sets every required `epic` field.
@@ -161,7 +186,8 @@ def fold(events):
 ```
 
 `node` and `mitigation` are `string | null`. To update or resolve a hazard, append a complete line with
-the same `hazard_id`. The last line wins.
+the same `hazard_id`. The last line wins. The severity of a hazard stays, but its `hazard.resolved`
+event has the severity `info`.
 
 ### 2.4 Handoff
 
@@ -182,9 +208,57 @@ the same `hazard_id`. The last line wins.
 - `issue` is the issue key as a string.
 - `thread_url`, `council` and `ci.url` may be null.
 
+### 2.5 Lease
+
+A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `lease.json` in it:
+
+```jsonc
+{"v":1,"class":"repo-release","scope":"example/app","slot":0,"owner":"coordinator",
+ "epic_id":"example-app-42","pid":null,
+ "acquired_at":"...","renewed_at":"...","expires_at":"..."}
+```
+
+| Class | Scope | Capacity |
+| --- | --- | --- |
+| `emulators` | null | 2 |
+| `heavy-tmp-db` | null | 2 |
+| `gpu-lmstudio` | null | 1 |
+| `repo-release` | a repo, required | 1 per repo |
+| `repo-migration` | a repo, required | 1 per repo |
+
+- There are no other classes. `<class>:<scope>` is the short form for text and for `capacity`.
+- `slot` counts from 0 to the capacity minus 1.
+- The directory name has the scope percent-encoded, as by `urllib.parse.quote(scope, safe="")`:
+  `repo-release__example%2Fapp__0.lock`. Readers take every value from `lease.json`, never from the name.
+- `AGENT_WORLD_CAP_<CLASS>` overrides a capacity with an integer from 1. The class is in uppercase with
+  `_` for `-`: `AGENT_WORLD_CAP_HEAVY_TMP_DB`. For a class with a scope it applies to each scope.
+- A lease is stale from `expires_at` on. `pid` is only a hint and never makes a lease stale: agents call
+  the CLI from short-lived shells.
+- A stale lease keeps its slot and counts as used until it is reaped. When no slot is free,
+  `lease acquire` first reaps the stale leases of its own class and scope.
+- A directory without a valid `lease.json` counts as used. It may be reaped 60 seconds after its mtime.
+  Prime leaves it out of `leases`.
+- `owner` is any string of 1 to 100 characters, usually an actor of section 2.1.
+
+**`emu-pool`** is a separate tool for Android emulators. Nothing here ever writes to its directory.
+`AGENT_WORLD_EMU_POOL_DIR` names it. When that is unset or missing, there are no `emu-pool` leases. Each
+of its leases is a `leases/slot-<n>.lock/lease.json` with `slot`, `worktree`, `holderPid`, `acquiredAt`,
+`lastHeartbeatAt` and `ttlMs`, and becomes a lease of the class `emulators`:
+
+| Field | Value |
+| --- | --- |
+| `slot` | `slot`, which counts from 1 there |
+| `owner` | The last path segment of `worktree`, or `emu-pool` without one |
+| `scope`, `epic_id` | null |
+| `acquired_at` | `acquiredAt` |
+| `expires_at` | `lastHeartbeatAt` (or `acquiredAt`) plus `ttlMs` (or 30 minutes) |
+| `stale` | Expired, or `holderPid` is set and that process is gone |
+
+Live `emu-pool` leases count as used `emulators`. Stale ones do not, because that pool reaps them itself.
+
 ## 3. `epic-gate`
 
-Every command prints one JSON object:
+Every command prints exactly one JSON object on stdout, and nothing else there:
 
 ```jsonc
 {"ok":true,"command":"pre-merge","checks":[{"name":"...","status":"pass|fail|skip","detail":"..."}],
@@ -202,26 +276,43 @@ Every command prints one JSON object:
 
 | Command | Contract |
 | --- | --- |
-| `event emit --epic E --kind K --actor A --summary S [--target --node --status --severity --patch JSON --data JSON --ts ISO --repo-dir P]` | `epic.started` creates the directory and the registry entry. `--status` is short for a patch of `nodes[--node].status`, and needs `--node`. `--ts` forces the provenance `backfill` |
-| `hazard emit --epic E --category C --severity S --summary T [--resolve ID]` | Writes the hazard line and its matching event |
+| `event emit --epic E --kind K --actor A --summary S [--target --node --status --severity --patch JSON --data JSON --ts ISO --repo-dir P]` | `epic.started` creates the directory and the registry entry. `--status` is short for a patch of `nodes[--node].status`, and needs `--node`. `--ts` forces the provenance `backfill`. `--repo-dir` only matters for `epic.started` and defaults to the current directory |
+| `hazard emit --epic E --category C --severity S --summary T [--node N --actor A --evidence JSON --mitigation T]` | Opens a hazard: writes its line and `hazard.opened` |
+| `hazard emit --epic E --resolve ID [--summary T --evidence JSON --mitigation T --actor A]` | Resolves it: writes the line and `hazard.resolved`. Everything not given is copied from the last line |
 | `handoff write --epic E --issue N --input F` | Validates and rejects more than 2 PRs |
 | `pre-council --repo-dir P --head SHA [--epic E --issue N]` | Clean tree, exact HEAD, not on the default branch, no U+2014 in added lines |
 | `pre-merge --repo R --pr N --head SHA --owner O [--epic E --issue N] [--allow-zero-ci]` | Remote HEAD matches, all paginated checks are green, mergeable, evidence section present, `repo-release` lease held by `O`. With `--epic`, also a council PASS on that SHA |
-| `closeout --epic E` | All nodes terminal, no open PRs, handoffs present, no leases held, no open critical hazards, valid summary. A pass emits `epic.closed` |
+| `closeout --epic E` | All nodes terminal, no open PRs, a handoff for every `issue` node that is not `skipped`, no leases held with this `epic_id`, no open critical hazards, valid summary. A pass emits `epic.closed` |
 | `lease acquire CLASS [--scope S] --owner O [--epic E --ttl-min 30 --pid N]` | Atomic `mkdir`. The same owner re-acquiring renews the lease |
 | `lease release CLASS [--scope S] --owner O`, `lease list`, `lease reap [--dry-run]` | Owner-checked. Reap verifies the expiry again just before removal |
 | `summary publish --epic E --input F [--assets-dir D]` | Validates, rejects path traversal, computes hashes, copies assets |
 | `tmp init --epic E --issue N`, `tmp cleanup --epic E [--issue N] [--dry-run]` | Prints the path to export as `TMPDIR` |
-| `import-github --repo R --issue N` | Idempotent with deterministic IDs. Builds in a temp directory, then renames |
+| `import-github --repo R --issue N` | Idempotent with deterministic IDs. Builds in a temp directory, then renames, then registers. Exits with 2 when the epic ID is registered to a directory outside `imported/`, so it never replaces a live epic |
+
+| Command | `data` on success |
+| --- | --- |
+| `event emit` | `{id, seq}` |
+| `hazard emit` | `{hazard_id, seq}` |
+| `handoff write`, `summary publish` | `{path, seq}` |
+| `pre-council`, `pre-merge` | `{head_sha}` |
+| `closeout` | `{seq}` |
+| `lease acquire` | `{lease, renewed}`, with `lease` as in `lease.json` and `renewed` true or false |
+| `lease release` | `{lease}` |
+| `lease list` | `{leases}`, each a `WorldLease` of section 5 |
+| `lease reap` | `{reaped}`, each a `WorldLease`. With `--dry-run`, those it would reap |
+| `tmp init` | `{path}`: `export TMPDIR="$(epic-gate tmp init --epic E --issue N \| jq -r .data.path)"` |
+| `tmp cleanup` | `{removed, kept}`: paths, and `{path, reason}` for each one it left |
+| `import-github` | `{epic_id, dir, seq}` |
+
+- **Events of other commands:** with `--epic`, the gates emit `gate.passed` or `gate.failed`, and the
+  lease commands `lease.acquired`, `lease.released` and `lease.reaped`. Renewing a lease emits nothing.
+  Their actor is `--owner` when that is an actor, otherwise `coordinator`, which is also the default of
+  every `--actor` that may be left out.
 
 - **Works without an epic:** without `--epic`, gates emit nothing and mark epic-only checks `skip`.
 - **`--allow-zero-ci`** only passes when the API confirms that the repo has no applicable workflow.
-- **Lease capacities:** `emulators` 2, `heavy-tmp-db` 2, `gpu-lmstudio` 1, `repo-release:<repo>` 1,
-  `repo-migration:<repo>` 1. `AGENT_WORLD_CAP_<CLASS>` overrides them.
-- **Lease expiry:** leases expire by TTL, never because a PID is gone. Agents call the CLI from
-  short-lived shells. A PID is optional extra evidence.
+- **Leases** follow section 2.5.
 - **One merge lock:** `repo-release` covers both merging and releasing.
-- **Emulators:** live `emu-pool` leases count against the capacity and are never written.
 - **`tmp init`** refuses paths over 80 characters, because longer ones can break Unix sockets.
   Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Prime's
   Playwright config works around that with a short link.
@@ -301,7 +392,7 @@ interface WorldSnapshot {
   ts: string;
   leases: { class: string; scope: string | null; slot: number; owner: string; epic_id: string | null;
             acquired_at: string; expires_at: string; stale: boolean; source: "agent-world" | "emu-pool" }[];
-  capacity: { class: string; used: number; total: number }[];
+  capacity: { class: string; used: number; total: number }[]; // "repo-release:example/app" with a scope
   tmp: { total_bytes: number; used_bytes: number; used_percent: number } | null;
   postgres: "accepting" | "rejecting" | "no-response" | "unknown";
   quota: { pool: string; provider: string; exhausted_at: string; retry_after: string; note: string;
@@ -309,7 +400,12 @@ interface WorldSnapshot {
 }
 ```
 
-Unavailable readings are `null` or `unknown`, never zero.
+- `leases` and `used` follow section 2.5. `capacity` holds every class without a scope, and each class
+  with one for every scope that has a lease.
+- `tmp` is the file system of `/tmp`.
+- `quota` comes from `<host-root>/state/quota-ledger.tsv` of every host. When a pool is in several, the
+  latest `retry_after` wins. An entry is `recovered` from `retry_after` on.
+- Unavailable readings are `null` or `unknown`, never zero.
 
 ### Stream
 
@@ -351,9 +447,10 @@ Client routes are `/` and `/epics/:id/{canvas,sequence,summary}`.
 - These may be null: `safety_tag`, `final_sha`, `closed_at`, `kpis[].unit`, `deltas[].unit`,
   `merged_prs[].issue`, `merge_sha` and `council_rounds`, `health[].url` and `checked_at`,
   `assets[].width` and `height`.
+- `closed_at` is null in a summary that was published before the epic closed. The state has the time.
 - `merged_prs[].ci` is a `ci.state` of section 2.2.
 - `mime` is `image/png`, `image/jpeg`, `image/webp` or `image/svg+xml`, and matches the extension.
-- Every `showcase[].asset` names an entry of `assets`.
+- The names in `assets` are unique, and every `showcase[].asset` is one of them.
 - Imported summaries contain only values found on GitHub. A section without data is an empty array,
   and the UI says "Not recorded".
 
@@ -365,7 +462,8 @@ Everything here is synthetic. Never add data from a real repo, person or host.
 | --- | --- |
 | `fixtures/example-app-42/` | A complete, closed epic in the layout of section 1. It contains every event kind |
 | `fixtures/example-app-42/state.json` | The expected result of `fold(events.jsonl)` |
-| `fixtures/world.json` | A `WorldSnapshot` with live, stale and `emu-pool` leases |
+| `fixtures/agent-world/`, `fixtures/emu-pool/` | Lease files in the layout of sections 1 and 2.5 |
+| `fixtures/world.json` | The `WorldSnapshot` at its `ts`, with exactly those leases |
 | `fixtures/merge-patch.json` | The test cases of RFC 7386, Appendix A, and a few more |
 
 An implementation of the fold passes when it reproduces every `result` in `merge-patch.json` and the

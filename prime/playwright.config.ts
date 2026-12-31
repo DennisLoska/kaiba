@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, readlinkSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 // Each checkout gets its own port, so parallel worktrees do not test each other's build. The range is
@@ -17,19 +18,19 @@ const executablePath = [
 ].find((path) => path && existsSync(path));
 
 // Chromium puts a socket 45 characters below TMPDIR, and Linux allows 107 for its whole path. A longer
-// TMPDIR gets a short link, so the files still end up where the caller wants them. Workers inherit it.
-if (process.platform === "linux" && tmpdir().length > 62) process.env.TMPDIR = shortLink(tmpdir());
+// TMPDIR gets a short link for this run, so the files still end up where the caller wants them. The
+// workers inherit it, so only the main process gets here.
+if (process.platform === "linux" && tmpdir().length > 62) useShortLink(resolve(tmpdir()));
 
-function shortLink(target: string): string {
-  const link = `/tmp/prime-e2e-${createHash("sha256").update(target).digest("hex").slice(0, 12)}`;
-  try {
-    symlinkSync(target, link);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  // Fails when the name is taken by anything but this link.
-  if (readlinkSync(link) !== target) throw new Error(`${link} does not point to ${target}`);
-  return link;
+function useShortLink(target: string): void {
+  const directory = mkdtempSync("/tmp/prime-");
+  const link = join(directory, "t");
+  symlinkSync(target, link);
+  process.env.TMPDIR = link;
+  process.on("exit", () => {
+    unlinkSync(link);
+    rmdirSync(directory);
+  });
 }
 
 const desktop = { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } };

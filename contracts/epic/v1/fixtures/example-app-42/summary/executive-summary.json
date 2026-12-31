@@ -11,7 +11,7 @@
   ],
   "safety_tag": "pre-offline-mode-2026-01-05",
   "final_sha": "d594c2cc0a53025004791399d80e20852af4c988",
-  "closed_at": "2026-01-05T13:23:00.000Z",
+  "closed_at": null,
   "kpis": [
     {
       "label": "Issues shipped",

@@ -9,6 +9,7 @@ import {
   useContext,
 } from "solid-js";
 import type { WorldSnapshot } from "../../shared/contracts.ts";
+import { oneAtATime } from "./one-at-a-time.ts";
 import { openStream, type StreamMessage, type StreamStatus } from "./stream.ts";
 
 export interface Live {
@@ -79,31 +80,29 @@ export function createLiveQuery<T>(
   const live = useLive();
   const [data, setData] = createSignal<T>();
   const [error, setError] = createSignal<unknown>();
-  let latest = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const refetch = async () => {
+  // One request at a time, so an older answer never replaces a newer one, and a steady flow of
+  // messages cannot keep every answer from being shown.
+  const refetch = oneAtATime(async () => {
     clearTimeout(timer);
     timer = undefined;
-    latest += 1;
-    const request = latest;
     try {
       const result = await load();
-      if (request !== latest) return;
       setData(() => result);
       setError(undefined);
     } catch (reason) {
-      if (request === latest) setError(reason);
+      setError(reason);
     }
-  };
+  });
 
-  void refetch();
+  refetch();
   // Whatever happened while the stream was down is only in the answer of a new request.
   createEffect(
     on(
       live.status,
       (status) => {
-        if (status === "live") void refetch();
+        if (status === "live") refetch();
       },
       { defer: true },
     ),
@@ -111,12 +110,9 @@ export function createLiveQuery<T>(
   live.listen((message) => {
     if (concerns(message)) timer ??= setTimeout(refetch, 100);
   });
-  onCleanup(() => {
-    clearTimeout(timer);
-    latest = -1;
-  });
+  onCleanup(() => clearTimeout(timer));
 
-  return { data, error, refetch: () => void refetch() };
+  return { data, error, refetch };
 }
 
 /** A `concerns` for everything about one epic. */

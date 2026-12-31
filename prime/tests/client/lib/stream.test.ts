@@ -149,6 +149,31 @@ test("bad data and unknown events are skipped, and the ID still counts", async (
   expect(requests[1]?.get("Last-Event-ID")).toBe("9");
 });
 
+test("closing inside a message drops the rest of the chunk", async () => {
+  const world = "event: world\ndata: {}\n\n";
+  const { fetcher } = serve([body(world + world, false)]);
+  let count = 0;
+  const stop = openStream({
+    fetch: fetcher,
+    onMessage: () => {
+      count += 1;
+      stop();
+    },
+    onStatus: () => {},
+  });
+  await until(() => count === 1);
+  await Bun.sleep(5);
+  expect(count).toBe(1);
+});
+
+test("a server that ends every stream at once is asked less and less", async () => {
+  const { fetcher, requests } = serve(Array.from({ length: 50 }, () => body("", true)));
+  close = openStream({ fetch: fetcher, onMessage: () => {}, onStatus: () => {}, retryMs: 4 });
+  await Bun.sleep(150);
+  // 4, 8, 16, 32 and 64 ms fit, give or take the spread. Without backoff it would be over 25.
+  expect(requests.length).toBeWithin(4, 9);
+});
+
 test("closing stops the stream and further attempts", async () => {
   const { fetcher, requests } = serve([
     (signal) => {
