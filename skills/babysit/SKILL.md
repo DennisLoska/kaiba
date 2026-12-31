@@ -73,7 +73,7 @@ Before starting work on a scarce resource, take its lease, and release it right 
 
 `epic-gate lease acquire <class> [--scope <owner>/<repo>] --owner <owner> [--epic <epic-id>]`
 
-- Classes and capacity: `emulators` 2, `heavy-tmp-db` 2, `gpu-lmstudio` 1, `gpu-nvidia` 1, `repo-release` 1 per repo, `repo-migration` 1 per repo.
+- Classes and capacity: `emulators` 3, `heavy-tmp-db` 2, `gpu-lmstudio` 1, `gpu-nvidia` 1, `repo-release` 1 per repo, `repo-migration` 1 per repo.
 - Without an epic, the owner must be unique on the host, such as the thread ID.
 - Exit 3 means wait for the next tick. Reap expired leases with `epic-gate lease reap`; never delete a lease by hand.
 - Without `epic-gate`, count the running heavy tasks and use the local merge lock of the reference.

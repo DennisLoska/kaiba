@@ -483,13 +483,16 @@ emu = [l for l in leases if l["source"] == "emu-pool"]
 assert len(emu) == 1 and emu[0]["owner"] == "example-mobile" and emu[0]["stale"] is False, emu
 ' "$out" || fail "7i: emu-pool lease projected accurately"
 
-# Capacity for emulators is 2; with 1 live emu-pool lease, only 1 agent-world acquire succeeds!
+# Capacity for emulators is 3; with 1 live emu-pool lease, 2 agent-world acquires succeed!
 out="$(AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease acquire emulators --owner emu-a)"
-assert_json_ok "$out" "7j: first emulators acquire succeeds (1+1 <= 2)"
+assert_json_ok "$out" "7j: first emulators acquire succeeds (1+1 <= 3)"
+out="$(AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease acquire emulators --owner emu-b)"
+assert_json_ok "$out" "7j: second emulators acquire succeeds (1+2 <= 3)"
 rc=0
-AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease acquire emulators --owner emu-b >/dev/null || rc=$?
-[ "$rc" -eq 3 ] || fail "7j: second emulators acquire hits capacity 2 with live emu-pool lease (got $rc)"
+AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease acquire emulators --owner emu-c >/dev/null || rc=$?
+[ "$rc" -eq 3 ] || fail "7j: third emulators acquire hits capacity 3 with live emu-pool lease (got $rc)"
 AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease release emulators --owner emu-a >/dev/null
+AGENT_WORLD_EMU_POOL_DIR="$EMU_COPY" "$GATE" lease release emulators --owner emu-b >/dev/null
 EMU_AFTER="$(find "$EMU_COPY" -type f -exec cksum {} + | sort)"
 [ "$EMU_BEFORE" = "$EMU_AFTER" ] || fail "7j: emu-pool directory was never modified"
 

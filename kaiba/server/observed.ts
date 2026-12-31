@@ -9,6 +9,7 @@ const NVIDIA_SMI_TIMEOUT_MS = 1_500;
 const MAX_OBSERVED_NAME_LENGTH = 100;
 const MAX_OBSERVED_NAMES = 20;
 const OBSERVED_CACHE_TTL_MS = 5_000;
+const AMD_PCI_VENDOR = "0x1002";
 
 export type ObservedExec = (cmd: string, args: readonly string[]) => Promise<string>;
 
@@ -17,14 +18,21 @@ export interface ProbeNvidiaGpuOptions {
   readonly exec?: ObservedExec;
 }
 
+export interface ProbeAmdDeviceOptions {
+  readonly drmDir?: string;
+  readonly procDir?: string;
+}
+
 export interface ReadObservedOptions {
   readonly procDir?: string;
+  readonly drmDir?: string;
   readonly exec?: ObservedExec;
   readonly now?: () => number;
 }
 
 interface ObservedCache {
   readonly procDir: string;
+  readonly drmDir: string;
   readonly exec: ObservedExec | undefined;
   readonly at: number;
   readonly entries: readonly WorldObserved[];
@@ -32,6 +40,7 @@ interface ObservedCache {
 
 interface InFlightObserved {
   readonly procDir: string;
+  readonly drmDir: string;
   readonly exec: ObservedExec | undefined;
   readonly promise: Promise<readonly WorldObserved[]>;
 }
@@ -164,6 +173,13 @@ const NVIDIA_SMI_ARGS = [
   "--format=csv,noheader,nounits",
 ] as const;
 
+const NVIDIA_GPU_NAME_ARGS = ["--query-gpu=name", "--format=csv,noheader"] as const;
+
+function normalizeDeviceName(raw: string): string | null {
+  const name = raw.trim().slice(0, MAX_OBSERVED_NAME_LENGTH);
+  return name.length > 0 ? name : null;
+}
+
 async function readNvidiaComputeApps(
   procDir: string,
   exec: ObservedExec | undefined,
@@ -196,6 +212,84 @@ async function readNvidiaComputeApps(
   }
 }
 
+export async function probeNvidiaDevice(
+  options: ProbeNvidiaGpuOptions = {},
+): Promise<string | null> {
+  const procDir = options.procDir ?? "/proc";
+  let stdout: string | null = null;
+
+  if (options.exec) {
+    try {
+      stdout = await options.exec("nvidia-smi", NVIDIA_GPU_NAME_ARGS);
+    } catch {
+      return null;
+    }
+  } else if (procDir !== "/proc") {
+    // Under a custom procDir, never spawn host nvidia-smi; read optional fixture file instead.
+    try {
+      stdout = await readFile(join(procDir, "nvidia-gpu-name.txt"), "utf8");
+    } catch {
+      return null;
+    }
+  } else {
+    try {
+      stdout = await defaultExec("nvidia-smi", NVIDIA_GPU_NAME_ARGS);
+    } catch {
+      return null;
+    }
+  }
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const name = normalizeDeviceName(rawLine);
+    if (name !== null) return name;
+  }
+  return null;
+}
+
+export async function probeAmdDevice(
+  options: ProbeAmdDeviceOptions = {},
+): Promise<string | null> {
+  const drmDir = options.drmDir ?? "/sys/class/drm";
+  const procDir = options.procDir ?? "/proc";
+
+  try {
+    const cards = (await readdir(drmDir))
+      .filter((entry) => /^card\d+$/.test(entry))
+      .map((entry) => ({ name: entry, index: Number(entry.slice("card".length)) }))
+      .sort((a, b) => a.index - b.index);
+
+    for (const card of cards) {
+      const deviceDir = join(drmDir, card.name, "device");
+      const vendor = await readFile(join(deviceDir, "vendor"), "utf8")
+        .then((text) => text.trim().toLowerCase())
+        .catch(() => null);
+      if (vendor !== AMD_PCI_VENDOR) continue;
+
+      const productName = await readFile(join(deviceDir, "product_name"), "utf8")
+        .then((text) => normalizeDeviceName(text))
+        .catch(() => null);
+      if (productName !== null) return productName;
+    }
+  } catch {
+    // Fall through to /proc/cpuinfo when drmDir is unreadable or absent.
+  }
+
+  try {
+    const cpuinfo = await readFile(join(procDir, "cpuinfo"), "utf8");
+    const modelMatch = /^model name\s*:\s*(.+)$/im.exec(cpuinfo);
+    const radeonMatch = modelMatch?.[1]?.match(/\bRadeon\b.*$/i);
+    if (radeonMatch) {
+      const raw = radeonMatch[0].trim();
+      const label = /^AMD\b/i.test(raw) ? raw : `AMD ${raw}`;
+      return normalizeDeviceName(label);
+    }
+  } catch {
+    // cpuinfo unreadable or absent.
+  }
+
+  return null;
+}
+
 export async function probeNvidiaGpu(
   options: ProbeNvidiaGpuOptions = {},
 ): Promise<string[] | null> {
@@ -221,6 +315,7 @@ export async function probeNvidiaGpu(
 function cloneObserved(entries: readonly WorldObserved[]): WorldObserved[] {
   return entries.map((entry) => ({
     class: entry.class,
+    device: entry.device,
     names: entry.names === null ? null : [...entry.names],
   }));
 }
@@ -229,12 +324,14 @@ export async function readObservedUsage(
   options: ReadObservedOptions = {},
 ): Promise<WorldObserved[]> {
   const procDir = options.procDir ?? "/proc";
+  const drmDir = options.drmDir ?? "/sys/class/drm";
   const exec = options.exec;
   const nowMs = (options.now ?? Date.now)();
 
   if (
     observedCache !== null &&
     observedCache.procDir === procDir &&
+    observedCache.drmDir === drmDir &&
     observedCache.exec === exec &&
     nowMs >= observedCache.at &&
     nowMs - observedCache.at < OBSERVED_CACHE_TTL_MS
@@ -245,28 +342,31 @@ export async function readObservedUsage(
   if (
     inFlightObserved !== null &&
     inFlightObserved.procDir === procDir &&
+    inFlightObserved.drmDir === drmDir &&
     inFlightObserved.exec === exec
   ) {
     return cloneObserved(await inFlightObserved.promise);
   }
 
   const probePromise = (async (): Promise<readonly WorldObserved[]> => {
-    const [emulators, lmStudio, nvidia] = await Promise.all([
+    const [emulators, lmStudio, nvidia, amdDevice, nvidiaDevice] = await Promise.all([
       probeEmulators(procDir),
       probeLmStudio(procDir),
       probeNvidiaGpu({ procDir, exec }),
+      probeAmdDevice({ drmDir, procDir }),
+      probeNvidiaDevice({ procDir, exec }),
     ]);
 
     const entries: WorldObserved[] = [
-      { class: "emulators", names: emulators },
-      { class: "gpu-lmstudio", names: lmStudio },
-      { class: "gpu-nvidia", names: nvidia },
+      { class: "emulators", device: null, names: emulators },
+      { class: "gpu-lmstudio", device: amdDevice, names: lmStudio },
+      { class: "gpu-nvidia", device: nvidiaDevice, names: nvidia },
     ];
-    observedCache = { procDir, exec, at: nowMs, entries };
+    observedCache = { procDir, drmDir, exec, at: nowMs, entries };
     return entries;
   })();
 
-  const flight: InFlightObserved = { procDir, exec, promise: probePromise };
+  const flight: InFlightObserved = { procDir, drmDir, exec, promise: probePromise };
   inFlightObserved = flight;
   try {
     return cloneObserved(await probePromise);

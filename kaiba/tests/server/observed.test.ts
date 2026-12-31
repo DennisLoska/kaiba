@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   OBSERVED_CLASSES,
+  probeAmdDevice,
   probeEmulators,
   probeLmStudio,
+  probeNvidiaDevice,
   probeNvidiaGpu,
   readObservedUsage,
 } from "../../server/observed.ts";
@@ -201,46 +203,145 @@ describe("probeNvidiaGpu", () => {
   });
 });
 
-describe("readObservedUsage", () => {
-  test("returns empty arrays for all classes on an empty custom procDir without spawning nvidia-smi", async () => {
-    const emptyProc = await makeTempDir();
-    const observed = await readObservedUsage({ procDir: emptyProc, now: () => 2_000_000 });
-    expect(observed).toEqual([
-      { class: "emulators", names: [] },
-      { class: "gpu-lmstudio", names: [] },
-      { class: "gpu-nvidia", names: [] },
+describe("probeNvidiaDevice", () => {
+  test("queries nvidia-smi for GPU name and trims output", async () => {
+    const procDir = await makeTempDir();
+    const calls: Array<{ cmd: string; args: readonly string[] }> = [];
+    const exec = async (cmd: string, args: readonly string[]): Promise<string> => {
+      calls.push({ cmd, args });
+      return "NVIDIA GeForce RTX 5090\n";
+    };
+
+    expect(await probeNvidiaDevice({ procDir, exec })).toBe("NVIDIA GeForce RTX 5090");
+    expect(calls).toEqual([
+      { cmd: "nvidia-smi", args: ["--query-gpu=name", "--format=csv,noheader"] },
     ]);
   });
 
-  test("returns entries in fixed order and caches for ~5s to avoid spawning nvidia-smi every second", async () => {
+  test("returns null when nvidia-smi returns empty output or fails", async () => {
     const procDir = await makeTempDir();
+    expect(await probeNvidiaDevice({ procDir, exec: async () => "  \n" })).toBeNull();
+    expect(
+      await probeNvidiaDevice({
+        procDir,
+        exec: async () => {
+          throw new Error("ENOENT");
+        },
+      }),
+    ).toBeNull();
+  });
+
+  test("under a custom procDir without exec, skips host nvidia-smi and reads optional nvidia-gpu-name.txt", async () => {
+    const emptyProc = await makeTempDir();
+    expect(await probeNvidiaDevice({ procDir: emptyProc })).toBeNull();
+    expect(await probeNvidiaDevice({ procDir: join(emptyProc, "missing") })).toBeNull();
+
+    const fixtureProc = await makeTempDir();
+    await writeFile(join(fixtureProc, "nvidia-gpu-name.txt"), "NVIDIA GeForce RTX 5090\n");
+    expect(await probeNvidiaDevice({ procDir: fixtureProc })).toBe("NVIDIA GeForce RTX 5090");
+  });
+});
+
+describe("probeAmdDevice", () => {
+  test("prefers DRM product_name when present on an AMD card", async () => {
+    const root = await makeTempDir();
+    const drmDir = join(root, "drm");
+    const procDir = join(root, "proc");
+    await mkdir(join(drmDir, "card0", "device"), { recursive: true });
+    await writeFile(join(drmDir, "card0", "device", "vendor"), "0x10de\n");
+    await writeFile(join(drmDir, "card0", "device", "product_name"), "Not AMD\n");
+
+    await mkdir(join(drmDir, "card1", "device"), { recursive: true });
+    await writeFile(join(drmDir, "card1", "device", "vendor"), "0x1002\n");
+    await writeFile(join(drmDir, "card1", "device", "product_name"), "AMD Radeon RX 9070 XT\n");
+    await mkdir(procDir, { recursive: true });
+    await writeFile(
+      join(procDir, "cpuinfo"),
+      "processor\t: 0\nmodel name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n",
+    );
+
+    expect(await probeAmdDevice({ drmDir, procDir })).toBe("AMD Radeon RX 9070 XT");
+  });
+
+  test("falls back to Radeon part of /proc/cpuinfo model name when DRM product_name is absent", async () => {
+    const root = await makeTempDir();
+    const drmDir = join(root, "drm");
+    const procDir = join(root, "proc");
+    await mkdir(join(drmDir, "card1", "device"), { recursive: true });
+    await writeFile(join(drmDir, "card1", "device", "vendor"), "0x1002\n");
+    await mkdir(procDir, { recursive: true });
+    await writeFile(
+      join(procDir, "cpuinfo"),
+      "processor\t: 0\nmodel name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n",
+    );
+
+    expect(await probeAmdDevice({ drmDir, procDir })).toBe("AMD Radeon 8060S");
+  });
+
+  test("returns null when neither DRM product_name nor a Radeon cpuinfo model name exists", async () => {
+    const root = await makeTempDir();
+    const drmDir = join(root, "drm");
+    const procDir = join(root, "proc");
+    await mkdir(drmDir, { recursive: true });
+    await mkdir(procDir, { recursive: true });
+    expect(await probeAmdDevice({ drmDir, procDir })).toBeNull();
+
+    await writeFile(join(procDir, "cpuinfo"), "model name\t: AMD Ryzen 9 9950X 16-Core Processor\n");
+    expect(await probeAmdDevice({ drmDir, procDir })).toBeNull();
+  });
+});
+
+describe("readObservedUsage", () => {
+  test("returns empty arrays and null devices on empty custom procDir and drmDir without spawning nvidia-smi", async () => {
+    const emptyProc = await makeTempDir();
+    const emptyDrm = await makeTempDir();
+    const observed = await readObservedUsage({
+      procDir: emptyProc,
+      drmDir: emptyDrm,
+      now: () => 2_000_000,
+    });
+    expect(observed).toEqual([
+      { class: "emulators", device: null, names: [] },
+      { class: "gpu-lmstudio", device: null, names: [] },
+      { class: "gpu-nvidia", device: null, names: [] },
+    ]);
+  });
+
+  test("returns entries in fixed order with device names and caches for ~5s to avoid spawning nvidia-smi every second", async () => {
+    const procDir = await makeTempDir();
+    const drmDir = await makeTempDir();
+    await writeFile(
+      join(procDir, "cpuinfo"),
+      "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n",
+    );
     let execCount = 0;
     let currentTime = 1_000_000;
 
-    const exec = async (): Promise<string> => {
+    const exec = async (_cmd: string, args: readonly string[]): Promise<string> => {
       execCount += 1;
+      if (args.includes("--query-gpu=name")) return "NVIDIA GeForce RTX 5090\n";
       return "";
     };
     const now = () => currentTime;
 
     expect(OBSERVED_CLASSES).toEqual(["emulators", "gpu-lmstudio", "gpu-nvidia"]);
 
-    const first = await readObservedUsage({ procDir, exec, now });
+    const first = await readObservedUsage({ procDir, drmDir, exec, now });
     expect(first).toEqual([
-      { class: "emulators", names: [] },
-      { class: "gpu-lmstudio", names: [] },
-      { class: "gpu-nvidia", names: [] },
+      { class: "emulators", device: null, names: [] },
+      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: [] },
+      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: [] },
     ]);
-    expect(execCount).toBe(1);
+    expect(execCount).toBe(2);
 
     // 2s later: still cached.
     currentTime += 2_000;
-    await readObservedUsage({ procDir, exec, now });
-    expect(execCount).toBe(1);
+    await readObservedUsage({ procDir, drmDir, exec, now });
+    expect(execCount).toBe(2);
 
     // 6s later: cache expired, re-probes.
     currentTime += 4_000;
-    await readObservedUsage({ procDir, exec, now });
-    expect(execCount).toBe(2);
+    await readObservedUsage({ procDir, drmDir, exec, now });
+    expect(execCount).toBe(4);
   });
 });

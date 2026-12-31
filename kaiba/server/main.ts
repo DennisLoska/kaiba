@@ -49,6 +49,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
         homeDir: config.homeDir,
         env: config.env,
         procDir: config.procDir,
+        drmDir: config.drmDir,
       }));
 
   const ingestor = createLiveIngestor({

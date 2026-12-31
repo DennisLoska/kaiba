@@ -231,9 +231,9 @@ test("worldSnapshotSchema requires valid observed entries", async () => {
   const valid = {
     ...base,
     observed: [
-      { class: "emulators", names: [] },
-      { class: "gpu-lmstudio", names: null },
-      { class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] },
+      { class: "emulators", device: null, names: [] },
+      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
+      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
     ],
   };
   expect(parse(worldSnapshotSchema, valid)).toHaveProperty("observed");
@@ -242,19 +242,39 @@ test("worldSnapshotSchema requires valid observed entries", async () => {
   expect(() =>
     parse(worldSnapshotSchema, {
       ...base,
-      observed: [{ class: "heavy-tmp-db", names: [] }],
+      observed: [{ class: "heavy-tmp-db", device: null, names: [] }],
     }),
   ).toThrow("observed[0].class: ");
   expect(() =>
     parse(worldSnapshotSchema, {
       ...base,
-      observed: [{ class: "gpu-nvidia", names: ["x".repeat(101)] }],
+      observed: [{ class: "gpu-nvidia", names: [] }],
+    }),
+  ).toThrow("observed[0].device: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "gpu-nvidia", device: "", names: [] }],
+    }),
+  ).toThrow("observed[0].device: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "gpu-nvidia", device: "x".repeat(101), names: [] }],
+    }),
+  ).toThrow("observed[0].device: ");
+  expect(() =>
+    parse(worldSnapshotSchema, {
+      ...base,
+      observed: [{ class: "gpu-nvidia", device: null, names: ["x".repeat(101)] }],
     }),
   ).toThrow("observed[0].names[0]: ");
   expect(() =>
     parse(worldSnapshotSchema, {
       ...base,
-      observed: [{ class: "gpu-nvidia", names: Array.from({ length: 21 }, (_, i) => `p${i}`) }],
+      observed: [
+        { class: "gpu-nvidia", device: null, names: Array.from({ length: 21 }, (_, i) => `p${i}`) },
+      ],
     }),
   ).toThrow("observed[0].names: ");
 });

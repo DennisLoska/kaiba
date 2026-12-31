@@ -50,7 +50,7 @@
     {
       "class": "emulators",
       "used": 1,
-      "total": 2
+      "total": 3
     },
     {
       "class": "heavy-tmp-db",
@@ -100,16 +100,19 @@
   "observed": [
     {
       "class": "emulators",
+      "device": null,
       "names": [
         "example-avd"
       ]
     },
     {
       "class": "gpu-lmstudio",
+      "device": "Example AMD GPU",
       "names": []
     },
     {
       "class": "gpu-nvidia",
+      "device": "Example NVIDIA GPU",
       "names": [
         "example-render"
       ]

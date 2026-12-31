@@ -28,12 +28,15 @@ test("shows the epic and the world", async ({ page }, testInfo) => {
 
   const leases = world(page).locator("[data-lease]");
   await expect(leases).toHaveCount(4);
+  await expect(page.locator('[data-lease="gpu-lmstudio"]')).toContainText("Example AMD GPU");
   await expect(page.locator('[data-lease="gpu-lmstudio"]')).toContainText("Stale");
   await expect(page.locator('[data-lease="emulators"]')).toContainText("emu-pool");
-  await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 2 leased, 1 free");
+  await expect(page.locator('[data-capacity="emulators"]')).toContainText("1 / 3 leased, 2 free");
   await expect(page.locator('[data-observed="emulators"]')).toContainText("Running: example-avd");
+  await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("Example AMD GPU");
   await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("none free");
   await expect(page.locator('[data-observed="gpu-lmstudio"]')).toContainText("Nothing running");
+  await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("Example NVIDIA GPU");
   await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("0 / 1 leased, 1 free");
   await expect(page.locator('[data-observed="gpu-nvidia"]')).toContainText(
     "Running without a lease: example-render",
@@ -196,15 +199,17 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
     postgres: "unknown",
     quota: [],
     observed: [
-      { class: "emulators", names: null },
-      { class: "gpu-lmstudio", names: null },
-      { class: "gpu-nvidia", names: null },
+      { class: "emulators", device: null, names: null },
+      { class: "gpu-lmstudio", device: null, names: null },
+      { class: "gpu-nvidia", device: null, names: null },
     ],
   }));
   await page.goto("/");
   await expect(world(page).getByTestId("tmp")).toContainText("Unavailable");
   await expect(world(page).getByTestId("postgres")).toContainText("Unknown");
   await expect(page.locator('[data-capacity="emulators"]')).toContainText("Unknown");
+  await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
+  await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
   await expect(page.locator('[data-observed="emulators"]')).toContainText("Use unknown");
   await expect(page.locator('[data-observed="gpu-nvidia"]')).toContainText("Use unknown");
   await expect(world(page)).toContainText("Nobody holds a lease.");
@@ -226,14 +231,17 @@ test("long observed names wrap inside the world panel without horizontal overflo
     observed: [
       {
         class: "emulators",
+        device: null,
         names: ["lothendil_emu_2", "lothendil_emu_3", "musy_emu_1"],
       },
       {
         class: "gpu-lmstudio",
+        device: "AMD Radeon 8060S",
         names: ["qwen4-35b-a3b-instruct-extremely-long-quantized-model-name-q8_0"],
       },
       {
         class: "gpu-nvidia",
+        device: "NVIDIA GeForce RTX 5090",
         names: ["comfy-ui-render-worker", "voicebox-inference-server"],
       },
     ],

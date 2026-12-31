@@ -186,6 +186,9 @@ test("the page follows epic-gate from the first event to the summary, without a 
     const lease = ["heavy-tmp-db", "--owner", "child:78", "--epic", EPIC];
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
     await expect(gauge).toContainText("0 / 2 leased, 2 free");
+    await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
+    await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
+    await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
     for (const observedClass of ["emulators", "gpu-lmstudio", "gpu-nvidia"]) {
       await expect(page.locator(`[data-observed="${observedClass}"]`)).toContainText(
         "Nothing running",
@@ -208,6 +211,9 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await expect(held).toHaveCount(0);
     await expect(page.getByText("Nobody holds a lease.")).toBeVisible();
     await expect(gauge).toContainText("0 / 2 leased, 2 free");
+    await expect(page.locator('[data-capacity="emulators"]')).toContainText("0 / 3 leased, 3 free");
+    await expect(page.locator('[data-capacity="gpu-lmstudio"]')).toContainText("AMD GPU");
+    await expect(page.locator('[data-capacity="gpu-nvidia"]')).toContainText("NVIDIA GPU");
     for (const observedClass of ["emulators", "gpu-lmstudio", "gpu-nvidia"]) {
       await expect(page.locator(`[data-observed="${observedClass}"]`)).toContainText(
         "Nothing running",

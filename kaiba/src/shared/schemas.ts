@@ -484,6 +484,7 @@ const observedName = check<string>(
 export type WorldObserved = Infer<typeof worldObserved>;
 const worldObserved = object({
   class: oneOf(OBSERVED_CLASSES),
+  device: nullable(observedName),
   names: nullable(array(observedName, 20)),
 });
 

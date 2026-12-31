@@ -36,7 +36,7 @@ export const DEFAULT_PORT = 3030;
 export const DEFAULT_POLL_MS = 1_000;
 
 export const DEFAULT_LEASE_CAPACITIES: Readonly<Record<LeaseClass, number>> = {
-  emulators: 2,
+  emulators: 3,
   "heavy-tmp-db": 2,
   "gpu-lmstudio": 1,
   "gpu-nvidia": 1,

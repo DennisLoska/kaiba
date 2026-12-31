@@ -103,9 +103,9 @@ describe("world telemetry snapshot", () => {
       checkPostgres: async () => "unknown",
       readTmpUsage: async () => null,
       readObserved: async () => [
-        { class: "emulators", names: ["pixel_9"] },
-        { class: "gpu-lmstudio", names: null },
-        { class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] },
+        { class: "emulators", device: null, names: ["pixel_9"] },
+        { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
+        { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
       ],
     });
 
@@ -142,9 +142,9 @@ describe("world telemetry snapshot", () => {
     ]);
 
     expect(snapshot.observed).toEqual([
-      { class: "emulators", names: ["pixel_9"] },
-      { class: "gpu-lmstudio", names: null },
-      { class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] },
+      { class: "emulators", device: null, names: ["pixel_9"] },
+      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: null },
+      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: ["comfy-ui", "voicebox"] },
     ]);
 
     // Quota dedup (latest retry_after wins) & exhausted/recovered classification.
@@ -307,6 +307,11 @@ describe("loadConfig quota ledger and gpu-nvidia capacity env handling", () => {
     ]);
   });
 
+  test("defaults emulators capacity to 3 and honors AGENT_WORLD_CAP_EMULATORS", () => {
+    expect(loadConfig({}).capacities.emulators).toBe(3);
+    expect(loadConfig({ AGENT_WORLD_CAP_EMULATORS: "4" }).capacities.emulators).toBe(4);
+  });
+
   test("defaults gpu-nvidia capacity to 1 and honors AGENT_WORLD_CAP_GPU_NVIDIA", () => {
     expect(loadConfig({}).capacities["gpu-nvidia"]).toBe(1);
     expect(loadConfig({ AGENT_WORLD_CAP_GPU_NVIDIA: "2" }).capacities["gpu-nvidia"]).toBe(2);
@@ -318,32 +323,40 @@ describe("loadConfig quota ledger and gpu-nvidia capacity env handling", () => {
   });
 });
 
-describe("readWorldSnapshot procDir isolation", () => {
-  test("passes procDir to observed probes instead of reading host /proc or nvidia-smi", async () => {
+describe("readWorldSnapshot procDir and drmDir isolation", () => {
+  test("passes procDir and drmDir to observed probes instead of reading host /proc, /sys/class/drm, or nvidia-smi", async () => {
     const root = await makeTempDir();
     const procDir = join(root, "proc");
+    const drmDir = join(root, "drm");
     await mkdir(join(procDir, "701"), { recursive: true });
+    await mkdir(drmDir, { recursive: true });
     await writeFile(
       join(procDir, "701", "cmdline"),
       ["/opt/Android/Sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64", "-avd", "fixture_avd"].join(
         "\0",
       ) + "\0",
     );
+    await writeFile(
+      join(procDir, "cpuinfo"),
+      "model name\t: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S\n",
+    );
+    await writeFile(join(procDir, "nvidia-gpu-name.txt"), "NVIDIA GeForce RTX 5090\n");
 
     const snapshot = await readWorldSnapshot({
       leasesDir: join(root, "leases"),
       emuPoolDir: null,
       quotaLedgerPaths: [],
       procDir,
+      drmDir,
       now: () => Date.parse("2026-01-05T11:15:00.000Z"),
       checkPostgres: async () => "unknown",
       readTmpUsage: async () => null,
     });
 
     expect(snapshot.observed).toEqual([
-      { class: "emulators", names: ["fixture_avd"] },
-      { class: "gpu-lmstudio", names: [] },
-      { class: "gpu-nvidia", names: [] },
+      { class: "emulators", device: null, names: ["fixture_avd"] },
+      { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: [] },
+      { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: [] },
     ]);
   });
 });
@@ -362,17 +375,17 @@ describe("worldStateKey reflects observed changes", () => {
     const a = await readWorldSnapshot({
       ...base,
       readObserved: async () => [
-        { class: "emulators", names: [] },
-        { class: "gpu-lmstudio", names: [] },
-        { class: "gpu-nvidia", names: [] },
+        { class: "emulators", device: null, names: [] },
+        { class: "gpu-lmstudio", device: null, names: [] },
+        { class: "gpu-nvidia", device: null, names: [] },
       ],
     });
     const b = await readWorldSnapshot({
       ...base,
       readObserved: async () => [
-        { class: "emulators", names: [] },
-        { class: "gpu-lmstudio", names: [] },
-        { class: "gpu-nvidia", names: ["comfy-ui"] },
+        { class: "emulators", device: null, names: [] },
+        { class: "gpu-lmstudio", device: null, names: [] },
+        { class: "gpu-nvidia", device: null, names: ["comfy-ui"] },
       ],
     });
     expect(worldStateKey(a)).not.toBe(worldStateKey(b));

@@ -34,6 +34,7 @@ export interface WorldReaderOptions {
   readonly homeDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly procDir?: string;
+  readonly drmDir?: string;
   readonly tmpPath?: string;
   readonly now?: () => number;
   readonly isPidAlive?: (pid: number) => boolean;
@@ -133,7 +134,7 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     readQuotaLedgers(ledgerPaths, ts),
     options.readObserved
       ? options.readObserved()
-      : readObservedUsage({ procDir: options.procDir, now: options.now }),
+      : readObservedUsage({ procDir: options.procDir, drmDir: options.drmDir, now: options.now }),
   ]);
 
   const leases = [...agentWorldResult.leases, ...emuLeases].sort(compareLeases);

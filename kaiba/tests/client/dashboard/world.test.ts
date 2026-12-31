@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   capacityGauges,
+  classLabel,
   formatObserved,
   hasRecovered,
   latestWorld,
@@ -45,14 +46,43 @@ describe("leases", () => {
 });
 
 describe("capacity", () => {
-  test("has a gauge for every class, and for every repo with a lease", () => {
-    expect(capacityGauges(world.capacity)).toEqual([
-      gauge("emulators", "Android emulators", null, 1, 2),
+  test("has a gauge for every class, and uses observed GPU device names when present", () => {
+    expect(capacityGauges(world.capacity, world.observed)).toEqual([
+      gauge("emulators", "Android emulators", null, 1, 3),
       gauge("heavy-tmp-db", "Heavy temp databases", null, 1, 2),
-      gauge("gpu-lmstudio", "LM Studio GPU", null, 1, 1),
-      gauge("gpu-nvidia", "NVIDIA GPU", null, 0, 1),
+      gauge("gpu-lmstudio", "Example AMD GPU", null, 1, 1),
+      gauge("gpu-nvidia", "Example NVIDIA GPU", null, 0, 1),
       gauge("repo-release:example/app", "Release lock", "example/app", 1, 1),
       { key: "repo-migration", label: "Migration lock", scope: null, state: "idle" },
+    ]);
+  });
+
+  test("falls back to AMD GPU and NVIDIA GPU when observed device is null or absent", () => {
+    expect(classLabel("gpu-lmstudio")).toBe("AMD GPU");
+    expect(classLabel("gpu-nvidia")).toBe("NVIDIA GPU");
+    expect(
+      classLabel("gpu-lmstudio", [{ class: "gpu-lmstudio", device: null, names: [] }]),
+    ).toBe("AMD GPU");
+    expect(
+      classLabel("gpu-nvidia", [{ class: "gpu-nvidia", device: null, names: [] }]),
+    ).toBe("NVIDIA GPU");
+    expect(
+      classLabel("gpu-lmstudio", [
+        { class: "gpu-lmstudio", device: "AMD Radeon 8060S", names: [] },
+      ]),
+    ).toBe("AMD Radeon 8060S");
+    expect(
+      classLabel("gpu-nvidia", [
+        { class: "gpu-nvidia", device: "NVIDIA GeForce RTX 5090", names: [] },
+      ]),
+    ).toBe("NVIDIA GeForce RTX 5090");
+    expect(capacityGauges(world.capacity).map(({ key, label }) => [key, label])).toEqual([
+      ["emulators", "Android emulators"],
+      ["heavy-tmp-db", "Heavy temp databases"],
+      ["gpu-lmstudio", "AMD GPU"],
+      ["gpu-nvidia", "NVIDIA GPU"],
+      ["repo-release:example/app", "Release lock"],
+      ["repo-migration", "Migration lock"],
     ]);
   });
 
@@ -79,26 +109,32 @@ describe("capacity", () => {
 
 describe("observed usage formatting", () => {
   test("distinguishes unknown, empty, running with lease, and running without a lease", () => {
-    expect(formatObserved({ class: "gpu-nvidia", names: null }, 0)).toEqual({
+    expect(formatObserved({ class: "gpu-nvidia", device: null, names: null }, 0)).toEqual({
       text: "Use unknown",
       unleased: false,
     });
-    expect(formatObserved({ class: "gpu-nvidia", names: [] }, 0)).toEqual({
+    expect(formatObserved({ class: "gpu-nvidia", device: null, names: [] }, 0)).toEqual({
       text: "Nothing running",
       unleased: false,
     });
-    expect(formatObserved({ class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] }, 1)).toEqual({
+    expect(
+      formatObserved({ class: "gpu-nvidia", device: null, names: ["comfy-ui", "voicebox"] }, 1),
+    ).toEqual({
       text: "Running: comfy-ui, voicebox",
       unleased: false,
     });
-    expect(formatObserved({ class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] }, 0)).toEqual({
+    expect(
+      formatObserved({ class: "gpu-nvidia", device: null, names: ["comfy-ui", "voicebox"] }, 0),
+    ).toEqual({
       text: "Running without a lease: comfy-ui, voicebox",
       unleased: true,
     });
   });
 
   test("does not mark running workloads unleased when capacity is unknown", () => {
-    expect(formatObserved({ class: "gpu-nvidia", names: ["comfy-ui", "voicebox"] }, null)).toEqual({
+    expect(
+      formatObserved({ class: "gpu-nvidia", device: null, names: ["comfy-ui", "voicebox"] }, null),
+    ).toEqual({
       text: "Running: comfy-ui, voicebox",
       unleased: false,
     });
