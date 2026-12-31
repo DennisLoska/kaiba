@@ -1,7 +1,8 @@
 import { Button, EmptyState, Skeleton } from "@pelen/kit/ui";
+import Bot from "lucide-solid/icons/bot";
 import Maximize from "lucide-solid/icons/maximize";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import {
   type EpicEvent,
   type Hazard,
@@ -34,7 +35,10 @@ import {
   type Size,
   zoomAt,
 } from "./camera.ts";
-import { EdgeLine, edgeTone } from "./EdgeLine.tsx";
+import { EdgeLine } from "./EdgeLine.tsx";
+import { edgeTone } from "./edge-tone.ts";
+import { JobsPanel } from "./JobsPanel.tsx";
+import { liveJobs } from "./jobs.ts";
 import { type Arrow, arrowOfPress, isBehindModal, takesKeys } from "./keys.ts";
 import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
 import { NodeCard } from "./NodeCard.tsx";
@@ -53,6 +57,7 @@ import { createCamera } from "./use-camera.ts";
 import { createGestures } from "./use-gestures.ts";
 import { createMorph } from "./use-morph.ts";
 import { createPositions } from "./use-positions.ts";
+import { createWorld } from "./use-world.ts";
 
 /** Below this zoom the small print cannot be read, so the cards show less in larger letters. */
 const FAR = 0.62;
@@ -166,6 +171,18 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     return new Set(free);
   });
 
+  // Who works
+
+  const world = createWorld();
+  const jobs = createMemo(() =>
+    liveJobs(nodes(), layout().order, props.timeline.events, replay.seq()),
+  );
+  /** The time that the page shows: that of the server, or of the event in a replay. */
+  const shownTime = () => {
+    const event = replay.live() ? undefined : replay.event();
+    return event ? Date.parse(event.ts) : world.now();
+  };
+
   // Filters
 
   const [hiddenStatuses, setHiddenStatuses] = createSignal<ReadonlySet<NodeStatus>>(new Set());
@@ -209,6 +226,19 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     if (route.name !== "epic" || route.view !== "canvas" || route.epicId !== props.epicId) return;
     navigate(`${currentPath()}${withParam(currentSearch(), "node", id)}`, { replace: true });
   };
+  /** The choice of the user for the live jobs, or while there is none, whether they are of use. */
+  const [jobsOpen, setJobsOpen] = createSignal(
+    untrack(
+      () =>
+        !isPhone() && (settings().jobs ?? (window.innerWidth >= 1280 && jobs().length > 0)),
+    ),
+  );
+  /** The panel at the right that shows. The inspector covers it, and it returns after that. */
+  const shownSide = createMemo(() => {
+    if (selected() !== undefined) return undefined;
+    return jobsOpen() ? "jobs" : undefined;
+  });
+  const [sideHeight, setSideHeight] = createSignal(0);
   const [ready, setReady] = createSignal(false);
   /** The whole epic stays in sight until the user looks somewhere else. */
   let following = true;
@@ -226,7 +256,11 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const isTight = () => viewport().width > 0 && viewport().width < 1180;
   const coverLeft = () => (settingsOpen() && !isPhone() ? 292 : 0);
   const coverRight = () => (selected() !== undefined && !isPhone() ? 388 : 0);
-  const homeInsets = (): Insets => {
+  /** The side panel hangs below the title bar, so only the camera makes room for it. */
+  const sideWidth = createMemo(() => (shownSide() && !isPhone() ? 332 : 0));
+  const sheetHeight = createMemo(() => (shownSide() && isPhone() ? sideHeight() + 8 : 0));
+  /** Without the inspector and the panels at its place. */
+  const bareInsets = (): Insets => {
     const side = isPhone() ? 12 : 28;
     // On a phone the origin of an imported epic and the replay take lines of their own in the title.
     const lines = isPhone()
@@ -235,19 +269,25 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     // The buttons for the zoom are at the bottom.
     return { top: 68 + 24 * lines, right: side, bottom: 64, left: coverLeft() + side };
   };
+  /** On a short phone a sheet leaves nothing, so everything goes behind it. */
+  const orBare = (free: Insets) =>
+    viewport().height - free.top - free.bottom < 80 ? bareInsets() : free;
+  const homeInsets = (): Insets => {
+    const bare = bareInsets();
+    return orBare({
+      ...bare,
+      right: bare.right + sideWidth(),
+      bottom: bare.bottom + sheetHeight(),
+    });
+  };
   const insets = (): Insets => {
-    const home = homeInsets();
-    if (selected() === undefined) return home;
+    if (selected() === undefined) return homeInsets();
+    const bare = bareInsets();
     // The drawer of a phone covers the buttons too.
-    if (isPhone()) return { ...home, bottom: drawerHeight() + 28 };
-    return { ...home, right: home.right + coverRight() };
+    if (isPhone()) return { ...bare, bottom: drawerHeight() + 28 };
+    return { ...bare, right: bare.right + coverRight() };
   };
-  const fit = () => {
-    const free = insets();
-    // On a short phone the drawer leaves nothing, so everything fits behind it.
-    const isCovered = viewport().height - free.top - free.bottom < 80;
-    return fitCamera(content(), viewport(), isCovered ? homeInsets() : free);
-  };
+  const fit = () => fitCamera(content(), viewport(), orBare(insets()));
   /** Everything if it can be read then, and otherwise where the work is. */
   const home = (): Camera => {
     const all = fitCamera(content(), viewport(), homeInsets());
@@ -312,11 +352,16 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   );
   // Also when the window gets narrower while both are open.
   createEffect(() => {
-    if (isTight() && settingsOpen() && selected() !== undefined) setSettingsOpen(false);
+    if (!isTight() || !settingsOpen()) return;
+    if (selected() !== undefined || shownSide()) setSettingsOpen(false);
+  });
+  // The choice of the user stays for the next wide window.
+  createEffect(() => {
+    if (isPhone()) closeSides();
   });
   let lastLayout = layoutKey();
   createEffect(
-    on([viewport, content, layoutKey, settingsOpen, drawerHeight], (now) => {
+    on([viewport, content, layoutKey, settingsOpen, drawerHeight, sideWidth, sheetHeight], (now) => {
       const [size, , key] = now;
       if (size.width === 0 || size.height === 0) return;
       const chosen = selected();
@@ -334,7 +379,8 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         const goal = () =>
           chosen === undefined ? home() : revealCamera(home(), rectOf(chosen), size, insets());
         if (!ready()) engine.jumpTo(goal());
-        else if (following) engine.flyTo(home());
+        // A card that was chosen just now only has to be in sight, see `show`.
+        else if (following && chosen === undefined) engine.flyTo(home());
         // Not after the card was closed again.
         else if (settling && chosen !== undefined) engine.flyTo(goal());
       });
@@ -360,6 +406,18 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   let stage: HTMLDivElement | undefined;
   let inspector: HTMLElement | undefined;
   let settingsButton: HTMLButtonElement | undefined;
+  let jobsButton: HTMLButtonElement | undefined;
+  let jobsPanel: HTMLElement | undefined;
+  const closeSides = () => setJobsOpen(false);
+  /** Only a click of the user counts as a choice, and none on a phone does. */
+  const chooseJobs = (open: boolean) => {
+    if (!open && jobsPanel?.contains(document.activeElement)) jobsButton?.focus();
+    batch(() => {
+      if (open) setSelected(undefined);
+      setJobsOpen(open);
+    });
+    if (!isPhone()) change({ jobs: open });
+  };
   const cardOf = (id: string) =>
     stage?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`);
   const show = (id: string) => {
@@ -368,6 +426,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     following = false;
     settling = !ready();
     if (isTight()) setSettingsOpen(false);
+    if (isPhone()) closeSides();
     if (ready()) reveal(id);
   };
   // However it was chosen: by a click, by a link, or by going back.
@@ -473,6 +532,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     onEscape: () => {
       if (isBehindModal(root)) return;
       if (selected() !== undefined) deselect();
+      else if (isPhone() && shownSide() === "jobs") chooseJobs(false);
       else if (isPhone() && settingsOpen()) {
         setSettingsOpen(false);
         settingsButton?.focus();
@@ -594,7 +654,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                 const kind = createMemo(() => replay.state()?.edges[id]?.kind);
                 const tone = createMemo(() => {
                   const [start, end] = [nodes()[from], nodes()[to]];
-                  return start && end && edgeTone(start.status, end.status);
+                  return start && end && edgeTone(start, end);
                 });
                 return (
                   <Show when={tone()}>
@@ -647,39 +707,61 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         </div>
       </Show>
 
-      <div class="canvas-title pointer-events-none z-10 flex items-start gap-2">
-        <Button
-          variant="outline"
-          class="press pointer-events-auto shrink-0 bg-popover shadow-md max-md:w-11 max-md:px-0"
-          ref={settingsButton}
-          aria-label="Settings"
-          aria-expanded={settingsOpen()}
-          aria-controls="canvas-settings"
-          onClick={() => {
-            if (isTight()) setSelected(undefined);
-            setSettingsOpen((open) => !open);
-          }}
-        >
-          <SlidersHorizontal class="size-4" aria-hidden="true" />
-          <span class="max-md:hidden">Settings</span>
-        </Button>
-        <div class="pointer-events-auto flex min-h-9 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-border bg-popover px-3 py-1.5 shadow-md max-md:min-h-11">
-          <h1 class="min-w-0 truncate text-sm font-semibold" title={epic()?.title}>
-            {epic()?.title ?? props.epicId}
-          </h1>
-          <Show when={epic()}>
-            {(info) => (
-              <>
-                <span class="text-xs text-muted-foreground max-md:hidden">
-                  {info().repo} #{info().issue}
-                </span>
-                <ProvenanceBadge provenance={info().provenance} />
-              </>
-            )}
-          </Show>
-          <Show when={isReplayHidden()}>
-            <ReplayChip replay={replay} />
-          </Show>
+      <div class="canvas-bar">
+        <div class="canvas-title pointer-events-none z-10 flex items-start gap-2">
+          <Button
+            variant="outline"
+            class="press pointer-events-auto shrink-0 bg-popover shadow-md max-md:w-11 max-md:px-0"
+            ref={settingsButton}
+            aria-label="Settings"
+            aria-expanded={settingsOpen()}
+            aria-controls="canvas-settings"
+            onClick={() => {
+              batch(() => {
+                if (isTight() && !settingsOpen()) {
+                  closeSides();
+                  setSelected(undefined);
+                }
+                setSettingsOpen((open) => !open);
+              });
+            }}
+          >
+            <SlidersHorizontal class="size-4" aria-hidden="true" />
+            <span class="max-md:hidden">Settings</span>
+          </Button>
+          <div class="pointer-events-auto flex min-h-9 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-border bg-popover px-3 py-1.5 shadow-md max-md:min-h-11">
+            <h1 class="min-w-0 truncate text-sm font-semibold" title={epic()?.title}>
+              {epic()?.title ?? props.epicId}
+            </h1>
+            <Show when={epic()}>
+              {(info) => (
+                <>
+                  <span class="text-xs text-muted-foreground max-md:hidden">
+                    {info().repo} #{info().issue}
+                  </span>
+                  <ProvenanceBadge provenance={info().provenance} />
+                </>
+              )}
+            </Show>
+            <Show when={isReplayHidden()}>
+              <ReplayChip replay={replay} />
+            </Show>
+          </div>
+        </div>
+        <div class="canvas-sides z-10 flex gap-2">
+          <Button
+            variant="outline"
+            class="press bg-popover px-3 shadow-md"
+            ref={jobsButton}
+            aria-label={`Jobs: ${jobs().length || "none"} active`}
+            aria-expanded={shownSide() === "jobs"}
+            aria-controls="canvas-jobs"
+            onClick={() => chooseJobs(shownSide() !== "jobs")}
+          >
+            <Bot class="size-4" aria-hidden="true" />
+            Jobs
+            <Count value={jobs().length} />
+          </Button>
         </div>
       </div>
 
@@ -724,6 +806,19 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         </Button>
       </div>
 
+      <JobsPanel
+        ref={(element) => {
+          jobsPanel = element;
+          observe(element, ({ height }) => setSideHeight(height));
+        }}
+        open={shownSide() === "jobs"}
+        jobs={jobs()}
+        replaying={!replay.live()}
+        now={shownTime()}
+        onPick={select}
+        onClose={() => chooseJobs(false)}
+      />
+
       <Inspector
         ref={(element) => {
           inspector = element;
@@ -739,6 +834,14 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     </div>
   );
 }
+
+const Count = (props: { value: number }) => (
+  <Show when={props.value > 0}>
+    <span class="rounded-full bg-muted px-1.5 text-[11px] leading-4 font-semibold tabular-nums">
+      {props.value}
+    </span>
+  </Show>
+);
 
 const isSameRect = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;

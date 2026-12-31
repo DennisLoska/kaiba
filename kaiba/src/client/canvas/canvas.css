@@ -2,11 +2,11 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow: clip;
   background: var(--background);
 }
 
-/* clip and not hidden, because focusing a card far away would scroll a hidden overflow. */
+/* Both clip and do not hide, because focusing a card far away would scroll a hidden overflow. */
 .canvas-stage {
   position: absolute;
   inset: 0;
@@ -284,13 +284,32 @@
   max-height: calc(100% - 4.5rem);
 }
 
-/* Both end where the inspector begins. */
-.canvas-title {
+/* Below its button, and above those for the zoom. */
+.canvas-side {
+  --slide-off: calc(100% + 1.5rem) 0;
   position: absolute;
+  top: 3.75rem;
+  right: 0.75rem;
+  width: 20rem;
+  max-height: calc(100% - 7.25rem);
+  &:focus { outline: none; }
+}
+
+/* Both end where the inspector begins. */
+.canvas-bar {
+  position: absolute;
+  z-index: 10;
   top: 0.75rem;
   right: calc(var(--cover-right, 0px) + 0.75rem);
   left: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  pointer-events: none;
 }
+.canvas-title { min-width: 0; flex: 1 1 20rem; }
+.canvas-sides { pointer-events: auto; }
 .canvas-zoom {
   position: absolute;
   right: calc(var(--cover-right, 0px) + 0.75rem);
@@ -306,10 +325,20 @@
     width: min(20rem, calc(100% - 1.5rem));
     max-height: calc(100% - 4.25rem);
   }
+  /* The title keeps its line, and the buttons are where the thumb is. */
+  .canvas-bar { display: contents; }
+  .canvas-title { position: absolute; top: 0.75rem; right: 0.75rem; left: 0.75rem; }
+  .canvas-sides { position: absolute; bottom: 0.75rem; left: 0.75rem; }
+  .canvas-side {
+    --slide-off: 0 calc(100% + 5rem);
+    inset: auto 0.75rem 4rem;
+    width: auto;
+    max-height: min(46%, 100% - 9rem);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .canvas-title,
+  .canvas-bar,
   .canvas-zoom { transition: right 420ms var(--ease-spring); }
 
   .node-face {

@@ -109,3 +109,19 @@ test("a stored mode is ignored, because the layout is the orientation alone", ()
   expect(loaded).toEqual({ orientation: "vertical", animate: false, lanes: true });
   expect(Object.hasOwn(loaded, "mode")).toBe(false);
 });
+
+test("the jobs choice survives a reload, and is absent until the user chooses", () => {
+  const store = memory();
+  expect(Object.hasOwn(loadSettings(store), "jobs")).toBe(false);
+  for (const jobs of [true, false]) {
+    saveSettings(store, { ...DEFAULT_SETTINGS, jobs });
+    expect(loadSettings(store)).toEqual({ ...DEFAULT_SETTINGS, jobs });
+  }
+});
+
+test("a jobs value that is not a boolean is ignored", () => {
+  for (const text of ['{"jobs":"yes"}', '{"jobs":1}', '{"jobs":null}']) {
+    const loaded = loadSettings(memory({ "kaiba:canvas:settings": text }));
+    expect(Object.hasOwn(loaded, "jobs")).toBe(false);
+  }
+});

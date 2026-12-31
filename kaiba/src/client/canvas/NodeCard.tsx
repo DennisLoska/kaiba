@@ -25,13 +25,17 @@ export interface NodeCardProps {
   openHazards: number;
 }
 
+/** The number of an issue as on GitHub. Nothing else has one. */
+export const issueNumber = (id: string, node: EpicNode): string | undefined =>
+  node.type === "issue"
+    ? `#${id.slice(id.indexOf(":") + 1).replace(/^.*-(?=\d+$)/, "")}`
+    : undefined;
+
 /** The stage handles the pointer, so a card only has to look right and to be a button. */
 export function NodeCard(props: NodeCardProps) {
   const status = () => STATUS_LOOKS[props.node.status];
   const type = () => TYPE_LOOKS[props.node.type];
-  const slug = () => props.id.slice(props.id.indexOf(":") + 1);
-  const name = () =>
-    props.node.type === "issue" ? `#${slug().replace(/^.*-(?=\d+$)/, "")}` : type().label;
+  const name = () => issueNumber(props.id, props.node) ?? type().label;
 
   const hazards = () =>
     props.openHazards === 1 ? "1 open hazard" : `${props.openHazards} open hazards`;

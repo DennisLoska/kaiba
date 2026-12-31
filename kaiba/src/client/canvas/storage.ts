@@ -18,13 +18,15 @@ export interface CanvasSettings {
   animate: boolean;
   /** Whether nodes stand on the ground of their phase and wave. */
   lanes: boolean;
+  /** Whether the live jobs show. Missing until the user chooses. */
+  jobs?: boolean;
 }
 export const DEFAULT_SETTINGS: CanvasSettings = { animate: true, lanes: true };
 
 const SETTINGS_KEY = "kaiba:canvas:settings";
 const placementsKey = (epicId: string) => `kaiba:canvas:positions:${epicId}`;
 
-type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 /** The storage of the browser. Without it, for example in private mode, nothing is remembered. */
 export function browserStore(): Store | undefined {
@@ -60,11 +62,12 @@ export function loadSettings(store: Store | undefined): CanvasSettings {
   const saved = read(store, SETTINGS_KEY);
   const flag = (value: unknown, fallback: boolean) =>
     typeof value === "boolean" ? value : fallback;
-  const { orientation } = saved;
+  const { orientation, jobs } = saved;
   return {
     ...(orientation === "horizontal" || orientation === "vertical" ? { orientation } : {}),
     animate: flag(saved.animate, DEFAULT_SETTINGS.animate),
     lanes: flag(saved.lanes, DEFAULT_SETTINGS.lanes),
+    ...(typeof jobs === "boolean" ? { jobs } : {}),
   };
 }
 

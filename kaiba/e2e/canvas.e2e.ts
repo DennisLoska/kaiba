@@ -1,7 +1,8 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
-import type { EpicEvent, EpicState } from "../src/shared/contracts.ts";
+import type { EpicEvent, EpicState, WorldSnapshot } from "../src/shared/contracts.ts";
 import { fold } from "../src/shared/fold.ts";
 import { syntheticEpic } from "../tests/client/replay/synthetic.ts";
+import { expectNoOverflow, patchJson } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 const CANVAS = "/epics/example-app-42/canvas";
@@ -1452,14 +1453,20 @@ test("new events arrive while the page is open, and a replay stays where it is",
 });
 
 /** An epic of which the test decides how much has happened, and when the page hears about it. */
-async function serveLive(page: Page, initial: number) {
+async function serveLive(
+  page: Page,
+  initial: number,
+  change: (event: EpicEvent) => Partial<EpicEvent> = () => ({}),
+) {
   const live = { served: initial, asked: [] as number[] };
   const all = "http://127.0.0.1";
   await page.route("**/api/epics/example-app-42/events?**", async (route) => {
     const after = Number(new URL(route.request().url(), all).searchParams.get("after"));
     live.asked.push(after);
     const body = await (await route.fetch()).json();
-    const events = body.events.filter(({ seq }: EpicEvent) => seq <= live.served);
+    const events = body.events
+      .filter(({ seq }: EpicEvent) => seq <= live.served)
+      .map((event: EpicEvent) => ({ ...event, ...change(event) }));
     await route.fulfill({ json: { events, last_seq: live.served, has_more: false } });
   });
   await page.route("**/api/epics/example-app-42", async (route) => {
@@ -1927,6 +1934,9 @@ test("a card that its link came too early for can still be chosen", async ({ pag
     await expect(card(page, "deploy:app")).toHaveAttribute("aria-expanded", "false");
     await settled(page);
     await expect(inspector(page)).toHaveCount(0);
+    // The live jobs opened, and next to them not everything is in sight.
+    await page.getByRole("button", { name: "Fit to screen" }).click();
+    await settled(page);
     if (how === "click") await card(page, "deploy:app").click();
     else await choose(page, "deploy:app");
     await expect(card(page, "deploy:app")).toHaveAttribute("aria-expanded", "true");
@@ -1968,4 +1978,310 @@ test("the address follows the choice, and back and forward follow the address", 
   await expect(page).toHaveURL("/epics/example-app-42/summary");
   await page.goBack();
   await expectChosen(page, "issue:43", testInfo);
+});
+
+const jobs = (page: Page) => page.getByRole("complementary", { name: "Live jobs" });
+const jobsButton = (page: Page) => page.getByRole("button", { name: /^Jobs/ });
+const jobOf = (page: Page, id: string) => jobs(page).locator(`[data-job="${id}"]`);
+const jobIds = (page: Page) =>
+  jobs(page)
+    .locator("[data-job]")
+    .evaluateAll((all) => all.map((row) => (row as HTMLElement).dataset.job));
+/** A phone never opens them by itself. */
+async function openJobs(page: Page) {
+  if ((await jobsButton(page).getAttribute("aria-expanded")) === "false") {
+    await jobsButton(page).click();
+  }
+  await expect(jobs(page)).toBeVisible();
+}
+/** What the host said last, at a time of its own clock. */
+const serveWorld = (page: Page, change: Partial<WorldSnapshot>) =>
+  patchJson<WorldSnapshot>(page, "/api/world", (body) => ({ ...body, ...change }));
+const storedSettings = async (page: Page) =>
+  JSON.parse((await page.evaluate(() => localStorage.getItem("kaiba:canvas:settings"))) ?? "{}");
+
+test("the live jobs say who works on what, and since when", async ({ page }, testInfo) => {
+  await serveLive(page, 36);
+  // Some 50 seconds before the next minute of both times below, as a busy machine takes a while.
+  await serveWorld(page, { ts: "2026-01-05T11:30:10.000Z" });
+  await open(page);
+  await expect(jobsButton(page)).toHaveAccessibleName("Jobs: 3 active");
+  // Work is going on, and there is room for it.
+  await expect(jobs(page)).toBeVisible({ visible: !isMobile(testInfo) });
+  await openJobs(page);
+  expect(await jobIds(page)).toEqual(["issue:44", "issue:45", "phase:execution"]);
+  const waiting = jobOf(page, "issue:45");
+  await expect(waiting).toContainText("#45");
+  await expect(waiting).toContainText("Show the sync state");
+  await expect(waiting).toContainText("implementer");
+  await expect(waiting).toContainText("example/builder-2");
+  await expect(waiting).toContainText("Waiting");
+  await expect(waiting).toContainText("PR #52 opened");
+  await expect(waiting).toContainText("9 minutes ago");
+  await expect(waiting).toContainText("36 min");
+  await expect(jobOf(page, "issue:44")).not.toContainText("Running");
+  await expect(jobOf(page, "phase:execution")).toContainText("Phase");
+  await expectNoOverflow(page);
+  await page.waitForTimeout(600);
+  await shot(page, testInfo, "jobs");
+});
+
+test("without work the live jobs stay closed and say so", async ({ page }) => {
+  await open(page);
+  await expect(jobs(page)).toBeHidden();
+  await expect(jobsButton(page)).toHaveAccessibleName("Jobs: none active");
+  await openJobs(page);
+  await expect(jobs(page)).toContainText("No agent is working");
+  await jobs(page).getByRole("button", { name: "Close the live jobs" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(jobs(page)).toBeHidden();
+  await expect(jobsButton(page)).toBeFocused();
+});
+
+test("a job opens its card, and the inspector takes the place of the jobs", async ({
+  page,
+}, testInfo) => {
+  await serveLive(page, 36);
+  await open(page);
+  await openJobs(page);
+  await jobOf(page, "issue:45").focus();
+  await page.keyboard.press("Enter");
+  await expect(inspector(page)).toContainText("issue:45");
+  await expect(inspector(page)).toBeFocused();
+  await expect(page).toHaveURL(linkTo("issue:45"));
+  await expect(jobs(page)).toBeHidden();
+  await expect(jobsButton(page)).toHaveAttribute("aria-expanded", "false");
+  await page.waitForTimeout(600);
+  await settled(page);
+  await expectInSight(page, "issue:45", isMobile(testInfo));
+  await page.keyboard.press("Escape");
+  await expect(inspector(page)).toHaveCount(0);
+  await expect(card(page, "issue:45")).toBeFocused();
+  if (isMobile(testInfo)) {
+    await expect(jobs(page)).toBeHidden();
+    return;
+  }
+  // They were open before, and come back.
+  await expect(jobs(page)).toBeVisible();
+  await jobOf(page, "issue:44").click();
+  await expect(inspector(page)).toContainText("issue:44");
+  // The button of a panel that the inspector covers brings the panel back.
+  await jobsButton(page).click();
+  await expect(inspector(page)).toHaveCount(0);
+  await expect(jobs(page)).toBeVisible();
+  // On a wide screen Escape has nothing to close here.
+  await page.keyboard.press("Escape");
+  await expect(jobs(page)).toBeVisible();
+});
+
+test("a focused job keeps the focus when events arrive", async ({ page }) => {
+  const live = await serveLive(page, 35);
+  await open(page);
+  await openJobs(page);
+  const row = jobOf(page, "issue:45");
+  await row.focus();
+  const element = await row.elementHandle();
+  await expect(row).toContainText("Thread launched for 45");
+  await live.grow(39);
+  await expect(row).toContainText("Round 1 started");
+  await expect(row).toContainText("Waiting");
+  await expect(row).toBeFocused();
+  expect(await element?.evaluate((node) => node.isConnected)).toBe(true);
+  // Other jobs come and go around it.
+  await live.rewrite(38);
+  await expect(row).toContainText("Checks passed on #52");
+  await expect(row).toBeFocused();
+});
+
+test("a replay shows the jobs of its moment", async ({ page }, testInfo) => {
+  await open(page);
+  await scrub(page, 36);
+  await openJobs(page);
+  expect(await jobIds(page)).toEqual(["issue:44", "issue:45", "phase:execution"]);
+  // Against the time of the event, and not of today.
+  await expect(jobOf(page, "issue:44")).toContainText("27 minutes ago");
+  await expect(jobOf(page, "issue:45")).toContainText("just now");
+  await page.waitForTimeout(600);
+  await shot(page, testInfo, "jobs-replay");
+  await scrub(page, 0);
+  await openJobs(page);
+  await expect(jobs(page)).toContainText("No agent is working at this moment");
+});
+
+test("the page remembers whether the jobs were open, but not on a phone", async ({
+  page,
+}, testInfo) => {
+  await serveLive(page, 36);
+  await open(page);
+  if (isMobile(testInfo)) {
+    await jobsButton(page).click();
+    await expect(jobs(page)).toBeVisible();
+    expect(await storedSettings(page)).toEqual({});
+    await page.reload();
+    await appears(page, "phase:charter");
+    await expect(jobs(page)).toBeHidden();
+    return;
+  }
+  await expect(jobs(page)).toBeVisible();
+  await jobsButton(page).click();
+  await expect(jobs(page)).toBeHidden();
+  expect((await storedSettings(page)).jobs).toBe(false);
+  await page.reload();
+  await appears(page, "phase:charter");
+  await expect(jobs(page)).toBeHidden();
+  await jobsButton(page).click();
+  await expect(jobs(page)).toBeVisible();
+  // Without room for both panels, the settings only take its place for now.
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await openPanel(page);
+  await expect(jobs(page)).toBeHidden();
+  expect((await storedSettings(page)).jobs).toBe(true);
+  await jobsButton(page).click();
+  await expect(panel(page)).toBeHidden();
+  await expect(jobs(page)).toBeVisible();
+  await page.reload();
+  await expect(jobs(page)).toBeVisible();
+  // A phone starts over.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(jobs(page)).toBeHidden();
+  expect((await storedSettings(page)).jobs).toBe(true);
+});
+
+test("the view makes room for the jobs, until the user takes over", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "a phone has a sheet");
+  await serveLive(page, 36);
+  await open(page);
+  await page.waitForTimeout(600);
+  const expectFree = async () => {
+    const side = await box(jobs(page));
+    const rights = await page
+      .locator("[data-node]")
+      .evaluateAll((all) => all.map((node) => node.getBoundingClientRect().right));
+    expect(Math.max(...rights)).toBeLessThanOrEqual(side.x);
+  };
+  await expectFree();
+  const narrow = await readView(page);
+  await jobsButton(page).click();
+  await expect.poll(async () => (await settled(page)).zoom).toBeGreaterThan(narrow.zoom * 1.1);
+  await jobsButton(page).click();
+  await expect.poll(async () => (await settled(page)).zoom).toBeCloseTo(narrow.zoom, 3);
+  await expectFree();
+  // The panel hangs below its button, which does not move, and ends above the zoom.
+  const [button, side, zoom] = [
+    await box(jobsButton(page)),
+    await box(jobs(page)),
+    await box(page.locator(".canvas-zoom")),
+  ];
+  expect(side.y).toBeGreaterThanOrEqual(button.y + button.height);
+  expect(side.y + side.height).toBeLessThanOrEqual(zoom.y);
+  // Choosing a card in sight moves nothing, and neither does closing it.
+  await card(page, "phase:discovery").click();
+  await expect(inspector(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  const chosen = await settled(page);
+  expect(chosen).toEqual(await readView(page));
+  await page.keyboard.press("Escape");
+  await expect(jobs(page)).toBeVisible();
+  expect(await settled(page)).toEqual(chosen);
+  await jobsButton(page).click();
+  await page.waitForTimeout(300);
+  expect(await settled(page)).toEqual(chosen);
+  await page.getByRole("button", { name: "Fit to screen" }).click();
+  await jobsButton(page).click();
+  await page.waitForTimeout(600);
+  await settled(page);
+  await expectFree();
+});
+
+test("a card chosen while the view still follows moves it no further than needed", async ({
+  page,
+}, testInfo) => {
+  test.skip(isMobile(testInfo), "a phone starts without the jobs");
+  await serveLive(page, 36);
+  const before = await open(page);
+  await expect(jobs(page)).toBeVisible();
+  await card(page, "phase:discovery").click();
+  await expect(inspector(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await settled(page)).toEqual(before);
+});
+
+test("the jobs of a phone are a sheet above the buttons", async ({ page }, testInfo) => {
+  test.skip(!isMobile(testInfo), "a wide screen has a panel");
+  await serveLive(page, 36);
+  for (const [width, height] of [
+    [390, 844],
+    [390, 600],
+    [320, 520],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await open(page);
+    await jobsButton(page).click();
+    await expect(jobs(page)).toBeVisible();
+    await page.waitForTimeout(600);
+    await settled(page);
+    const [stage, sheet, button] = [
+      await box(page.getByTestId("stage")),
+      await box(jobs(page)),
+      await box(jobsButton(page)),
+    ];
+    expect(sheet.x).toBeGreaterThanOrEqual(0);
+    expect(sheet.x + sheet.width).toBeLessThanOrEqual(width);
+    expect(sheet.y).toBeGreaterThan(stage.y + 60);
+    expect(sheet.y + sheet.height).toBeLessThanOrEqual(button.y);
+    expect(button.height).toBeGreaterThanOrEqual(44);
+    for (const control of await jobs(page).getByRole("button").all()) {
+      expect((await box(control)).height).toBeGreaterThanOrEqual(43.5);
+    }
+    await expectNoOverflow(page);
+    // The settings and the sheet are never open together.
+    await settingsButton(page).click();
+    await expect(jobs(page)).toBeHidden();
+    await jobsButton(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(panel(page)).toBeHidden();
+    await expect(jobs(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(jobs(page)).toBeHidden();
+    await expect(jobsButton(page)).toBeFocused();
+    await jobsButton(page).click();
+    await jobOf(page, "issue:44").click();
+    await expect(inspector(page)).toContainText("issue:44");
+    await page.keyboard.press("Escape");
+    await expect(inspector(page)).toHaveCount(0);
+    await expect(jobs(page)).toBeHidden();
+  }
+});
+
+const pulseInto = (page: Page) => page.locator('[data-edge="issue:43->issue:45"] .edge-pulse');
+
+test("an edge flows into a waiting node for as long as its agent works", async ({ page }) => {
+  // The PR stays open after the thread is done.
+  const live = await serveLive(page, 36, ({ seq }) => {
+    const done = { nodes: { "issue:45": { thread: { status: "completed" } } } };
+    return seq === 37 ? { patch: done } : {};
+  });
+  await open(page);
+  await expect(card(page, "issue:45")).toHaveAttribute("data-status", "waiting");
+  await expect(pulseInto(page)).toHaveCSS("animation-name", "canvas-flow");
+  await live.grow(37);
+  await expect(pulseInto(page)).toHaveCount(0);
+  await expect(card(page, "issue:45")).toHaveAttribute("data-status", "waiting");
+  await expect(page.locator('[data-edge="issue:43->issue:45"]')).toHaveAttribute(
+    "data-tone",
+    "done",
+  );
+});
+
+test("the edge of a waiting node stays still without animations", async ({ page }) => {
+  await serveLive(page, 36);
+  await open(page);
+  await expect(pulseInto(page)).toHaveCSS("animation-name", "canvas-flow");
+  await openPanel(page);
+  await page.getByRole("switch", { name: "Animations" }).click();
+  await expect(pulseInto(page)).toHaveCSS("display", "none");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.reload();
+  await appears(page, "phase:charter");
+  await expect(pulseInto(page)).toHaveCSS("display", "none");
 });
