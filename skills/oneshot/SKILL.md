@@ -31,7 +31,7 @@ Autonomous end-to-end SDLC: task -> spec -> plan -> implementation -> verificati
 
 <HARD-GATE>
 Before entering Phase 1 or spawning ANY subagent, complete all three bootstrap checks:
-1. **Load `HARNESS.md` and `PROVIDERS.md` into context:** Verify that `# Cybernetic SDLC Harness` (`HARNESS.md`) AND the active provider profile routing table (`PROVIDERS.md`) are BOTH already loaded verbatim in this session. If either is missing, read `../_harness/HARNESS.md` and `../_harness/PROVIDERS.md` (or `../../HARNESS.md` and `../../PROVIDERS.md`) relative to this skill's directory NOW before taking any other action (quota ledger read/updated via shell at `../../state/quota-ledger.tsv`).
+1. **Load `HARNESS.md` and `PROVIDERS.md` into context:** Verify that `# Kaiba - Cybernetic SDLC Harness` (`HARNESS.md`) AND the active provider profile routing table (`PROVIDERS.md`) are BOTH already loaded verbatim in this session. If either is missing, read `../_harness/HARNESS.md` and `../_harness/PROVIDERS.md` (or `../../HARNESS.md` and `../../PROVIDERS.md`) relative to this skill's directory NOW before taking any other action (quota ledger read/updated via shell at `../../state/quota-ledger.tsv`).
 2. **Select the `HARNESS.md` Dispatch Adapter path (including lazy MCP servers):** Inspect both eager tools and any lazy-loaded MCP server schemas in your environment before choosing a subagent tool. Run the one-time session capability check required by `HARNESS.md` `## Dispatch Adapter` Path 1 when cross-provider orchestration tools are present (reading their lazy MCP schema files first when needed), and NEVER fall back to native same-session subagent tools while Path 1 orchestration tools are available. Hold the active Dispatch Adapter path and resolved primary rungs in session memory until Phase 1 step 1 activates the feature branch or worktree.
 3. **Forbid same-model inheritance:** Every subagent (`scout`, `tester`, `implementer`, `implementer-deep`, `patch`, `task-reviewer`, `designer`, `planner`, `design`, `reviewer-a`, `reviewer-b`, `reviewer-c`, captain ruling) MUST resolve its exact `<provider>/<model> (<effort>)` rung from `PROVIDERS.md` per `HARNESS.md` `## Dispatch Adapter`: seat dispatches (`scout`, `tester`, `implementer`, `implementer-deep`, `patch`, `reviewer-*`) carry `Role contract:` + `Rung:` (or `Rung:` only on autoloaded pinned seats), while `task-reviewer`, `designer`, `planner` and `design` carry `Rung:` only (no `Role contract:`, as they have no agent file). Spawning native `inherit`/same-model subagents across roles when `PROVIDERS.md` routes those roles to distinct providers or models is a hard protocol violation.
 </HARD-GATE>
@@ -92,15 +92,15 @@ Phase 0 routes requests to the `tiny` fast-track, standard `single-pr` Phases 1 
 
 ## Epic Mode
 
-When Phase 0 classifies a task as `epic`, the main `oneshot` thread becomes the coordinator. The full procedure lives in the `epic-orchestrate` skill, not here.
+When Phase 0 classifies a task as `epic`, the main `oneshot` thread becomes the coordinator. The full procedure lives in the `kaiba` skill, not here.
 
 1. **Size and record:** Announce the track and complete the Phase 0 state bootstrap for `epic`. A child thread that runs `oneshot` for an epic issue never enters Epic Mode: when its issue outgrows 2 PRs, it hands a proposed split back to its coordinator.
-2. **Delegate:** Look for `../epic-orchestrate/SKILL.md` relative to this skill's directory. When it exists, read it and follow it to the end, starting with its `## Coordinator Contract`. Hand over the user's request and constraints verbatim, `risk_tier_requested`, `risk_tier`, `auto-approve` (when active), any explicit merge, release or deploy authorization, `[confidential]`, and existing tickets. Keep the same `oneshot-state.md` and `run_id:`. Do not run Phases 1-7 or the fallback below for the epic itself.
+2. **Delegate:** Look for `../kaiba/SKILL.md` relative to this skill's directory. When it exists, read it and follow it to the end, starting with its `## Coordinator Contract`. Hand over the user's request and constraints verbatim, `risk_tier_requested`, `risk_tier`, `auto-approve` (when active), any explicit merge, release or deploy authorization, `[confidential]`, and existing tickets. Keep the same `oneshot-state.md` and `run_id:`. Do not run Phases 1-7 or the fallback below for the epic itself.
 3. **Transport:** In T3 Code, child threads are top-level worktree threads from `t3_thread_launch` with `workspaceStrategy`. They remain distinct from `delegate_task` (`childThreadId` rules still forbid calling `create_threads`, `t3_thread_launch`, or `t3_thread_interrupt` on a `delegate_task` `childThreadId`).
 
 ### Standalone fallback
 
-Only when `epic-orchestrate` is not installed. Announce `epic-orchestrate not installed: using the built-in fallback`, then:
+Only when `kaiba` is not installed. Announce `kaiba not installed: using the built-in fallback`, then:
 
 1. **Decompose** into bounded child workstreams with non-overlapping files and explicit dependency order, and file or reuse tickets per `## Issue Tracker Strategy`. Persist `epic_ticket:` and one `epic_child:` record per workstream, with its `thread=<id>` once launched.
 2. **Approval gate:** without `auto-approve: true`, present the workstreams, dependency order, sizing (`tiny`/`scoped`/`oneshot`) and tickets, and wait for explicit user approval before launching any child thread.
@@ -114,7 +114,7 @@ Only when `epic-orchestrate` is not installed. Announce `epic-orchestrate not in
 
 ## Issue Tracker Strategy
 
-Epic Mode and `epic-orchestrate` use a lightweight, provider-agnostic strategy pattern configured by `issue_tracker:` (falling back to `backlog_tracker:`, default `github`) under `## Project management` in `PROVIDERS.md` (bound via `install.sh --pm <auto|github|linear|jira|none>`). Honor repository `AGENTS.md` issue rules when present. Strictly no custom MCP server, API client, or SDK connector code is introduced.
+Epic Mode and `kaiba` use a lightweight, provider-agnostic strategy pattern configured by `issue_tracker:` (falling back to `backlog_tracker:`, default `github`) under `## Project management` in `PROVIDERS.md` (bound via `install.sh --pm <auto|github|linear|jira|none>`). Honor repository `AGENTS.md` issue rules when present. Strictly no custom MCP server, API client, or SDK connector code is introduced.
 
 - **`github` (GitHub Issues):** Use the GitHub CLI (`gh issue list`, `gh issue create`, `gh issue edit`, `gh issue close`) to deduplicate, create, link, and close epic and child issues.
 - **`linear` (Linear):** Use the harness-exposed Linear MCP server (or Linear CLI if available) to create, link, and update epic/project issues and child tickets.

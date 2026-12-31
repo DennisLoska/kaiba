@@ -3095,8 +3095,16 @@ OPENCODE_CONFIG="$ESC_DEST" "$INSTALL" </dev/null >"$TMPROOT/esc-retire.out" 2>&
 if grep -qxF 'agents/reviewer-esc.md' "$ESC_DEST/.harness-manifest"; then fail "80a: manifest does not record reviewer-esc"; fi
 printf 'stale escalation seat\n' >"$ESC_DEST/agents/reviewer-esc.md"
 printf 'agents/reviewer-esc.md\n' >>"$ESC_DEST/.harness-manifest"
+mkdir -p "$ESC_DEST/skills/epic-orchestrate/references"
+for rel in skills/epic-orchestrate/SKILL.md skills/epic-orchestrate/references/templates.md; do
+  printf 'stale epic skill\n' >"$ESC_DEST/$rel"
+  printf '%s\n' "$rel" >>"$ESC_DEST/.harness-manifest"
+done
 OPENCODE_CONFIG="$ESC_DEST" "$INSTALL" --force </dev/null >"$TMPROOT/esc-retire-refresh.out" 2>&1 || { cat "$TMPROOT/esc-retire-refresh.out" >&2; fail "80a: refresh exits 0"; }
 [ ! -e "$ESC_DEST/agents/reviewer-esc.md" ] || fail "80a: refresh without --prune removes the manifest-owned reviewer-esc.md"
+[ ! -e "$ESC_DEST/skills/epic-orchestrate/SKILL.md" ] || fail "80a: refresh without --prune removes the epic skill under its former name"
+[ ! -e "$ESC_DEST/skills/epic-orchestrate/references/templates.md" ] || fail "80a: refresh without --prune removes the templates of the former epic skill"
+[ -f "$ESC_DEST/skills/kaiba/SKILL.md" ] || fail "80a: refresh installs the epic skill as kaiba"
 grep -qxF 'removed retired file: agents/reviewer-esc.md' "$TMPROOT/esc-retire-refresh.out" || fail "80a: refresh announces the retired file removal"
 if grep -qxF 'agents/reviewer-esc.md' "$ESC_DEST/.harness-manifest"; then fail "80a: refresh drops reviewer-esc from the manifest"; fi
 printf 'user-owned escalation notes\n' >"$ESC_DEST/agents/reviewer-esc.md"
@@ -4351,7 +4359,7 @@ runtime_ag_harness="$runtime_ag_dest/skills/_harness/HARNESS.md"
 [ -f "$runtime_ag_harness" ] ||
   fail "81d: Antigravity on-demand harness exists at skills/_harness/HARNESS.md"
 
-grep -qF '# Cybernetic SDLC Harness' "$runtime_ag_harness" ||
+grep -qF '# Kaiba - Cybernetic SDLC Harness' "$runtime_ag_harness" ||
   fail "81d: Antigravity on-demand harness carries harness header"
 
 grep -qF 'Runtime & Process Cleanup contract at verification exit and every finish/stop' "$runtime_ag_harness" ||
@@ -4362,7 +4370,7 @@ grep -qF 'Runtime & Process Cleanup contract at verification exit and every fini
 
 pass "81d: installed cleanup contracts and Antigravity on-demand harness limit"
 
-# 82. bin/epic-gate installation, executable bit, --verify, --prune, source guard, and zero prime/ refs
+# 82. bin/epic-gate installation, executable bit, --verify, --prune, source guard, and zero web app refs
 BIN_HOME="$TMPROOT/bin-home"
 rc82=0
 HOME="$BIN_HOME" "$INSTALL" --target all --pm none </dev/null >"$TMPROOT/case82.out" 2>&1 || rc82=$?
@@ -4403,6 +4411,20 @@ HOME="$BIN_HOME" "$INSTALL" --force --prune --target opencode --pm none </dev/nu
 [ ! -e "$BIN_HOME/.config/opencode/bin/stale-tool" ] || fail "82: --prune removes stale manifest-owned bin/stale-tool"
 [ -f "$BIN_HOME/.config/opencode/bin/foreign-tool" ] || fail "82: --prune keeps foreign bin/foreign-tool"
 
+# --verify accepts the header of an install from before the Kaiba name, and still rejects any other
+BRAND_HARNESS="$BIN_HOME/.config/opencode/HARNESS.md"
+for header in '# Cybernetic SDLC Harness' '# Some Other Harness'; do
+  { printf '%s\n' "$header"; tail -n +2 "$ROOT/AGENTS.md"; } >"$BRAND_HARNESS"
+  rc82h=0
+  HOME="$BIN_HOME" "$INSTALL" --verify --target opencode >"$TMPROOT/case82h.out" 2>&1 || rc82h=$?
+  case "$header" in
+    '# Cybernetic SDLC Harness')
+      [ "$rc82h" -eq 0 ] || { cat "$TMPROOT/case82h.out" >&2; fail "82: --verify accepts the header from before the Kaiba name"; } ;;
+    *) [ "$rc82h" -eq 1 ] || fail "82: --verify rejects an unknown harness header" ;;
+  esac
+done
+cp "$ROOT/AGENTS.md" "$BRAND_HARNESS"
+
 # Source guard rejects a checkout missing bin/
 NOBIN_SRC="$TMPROOT/nobin-src"
 mkdir -p "$NOBIN_SRC/agents" "$NOBIN_SRC/skills" "$NOBIN_SRC/providers"
@@ -4414,11 +4436,11 @@ OPENCODE_CONFIG="$TMPROOT/nobin-dest" "$NOBIN_SRC/install.sh" --pm none </dev/nu
 [ "$rc82nb" -eq 1 ] || fail "82: source guard exits 1 when bin/ is missing"
 grep -qF 'bin/' "$TMPROOT/case82nb.out" || fail "82: source guard error mentions bin/"
 
-# install.sh must never reference prime/
-if grep -qE '(^|[^A-Za-z0-9_])prime/' "$INSTALL"; then
-  fail "82: install.sh must not reference prime/"
+# install.sh must never reference the web app, by its current or its former directory name
+if grep -qE '(^|[^A-Za-z0-9_])(kaiba|p[r]ime)/' "$INSTALL"; then
+  fail "82: install.sh must not reference kaiba/ or its former directory"
 fi
-pass "82: bin/epic-gate install, executable bit, --verify, --prune, source guard, and zero prime/ refs"
+pass "82: bin/epic-gate install, executable bit, --verify, --prune, source guard, and zero web app refs"
 
 printf 'all install tests passed (%d passed, 0 failed)\n' "$passed"
 

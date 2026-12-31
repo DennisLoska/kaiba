@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SCAN_PATHS=(bin contracts prime skills agents README.md)
+SCAN_PATHS=(bin contracts kaiba skills agents README.md)
 EMDASH="$(printf '\342\200\224')"
 
 fail() {

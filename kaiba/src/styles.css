@@ -1,0 +1,119 @@
+@import "tailwindcss";
+@import "@pelen/kit/themes/tailwind.css";
+@import "@pelen/kit/ui/tailwind.css";
+@source "./";
+
+/*
+ * One color per node status, from the theme, so light, dark and every other palette work. Use them as
+ * text-status-running, bg-status-failed and so on, and always next to an icon or a word.
+ */
+@theme inline {
+  --color-status-pending: var(--muted-foreground);
+  --color-status-running: var(--info);
+  --color-status-waiting: var(--warning);
+  --color-status-passed: var(--success);
+  --color-status-merged: var(--primary);
+  --color-status-failed: var(--destructive);
+  --color-status-blocked: var(--destructive);
+  --color-status-skipped: var(--muted-foreground);
+}
+
+@theme {
+  /* Overshoots by 5 % and settles, like something with weight. */
+  --ease-spring: linear(0, 0.32 11%, 0.78 24%, 1.02 37%, 1.055 46%, 1.02 62%, 0.995 78%, 1);
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@layer components {
+  /* A glow on the horizon, tinted by the theme. */
+  .horizon {
+    background-image: radial-gradient(
+      60rem 24rem at 50% -8rem,
+      color-mix(in oklab, var(--primary) 12%, transparent),
+      transparent
+    );
+    background-repeat: no-repeat;
+  }
+
+  /* The "ai" of Kaiba, in the blue of the eyes in the icon. */
+  .kaiba-brand-ai {
+    color: light-dark(#0284c7, #38bdf8);
+  }
+}
+
+@layer utilities {
+  /* The rows of ThemeSwitcher in @pelen/kit are 36px high, too low for a thumb. */
+  @media (width < 48rem) {
+    [role="dialog"] [role="radiogroup"] > button[role="radio"] {
+      min-height: 2.75rem;
+    }
+  }
+}
+
+/* All motion is opt-in, so reduced motion needs no exceptions. */
+@media (prefers-reduced-motion: no-preference) {
+  /* Gives way under the finger. */
+  .press {
+    transition: scale 260ms var(--ease-spring);
+  }
+
+  .press:active {
+    scale: 0.97;
+    transition-duration: 60ms;
+  }
+
+  /* Rises toward the pointer. */
+  @media (hover: hover) {
+    .lift {
+      transition:
+        translate 260ms var(--ease-spring),
+        border-color 160ms,
+        box-shadow 260ms;
+    }
+
+    .lift:hover {
+      translate: 0 -2px;
+      border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+      box-shadow: 0 10px 28px -14px color-mix(in oklab, var(--primary) 55%, transparent);
+    }
+  }
+
+  /* Enters from below. Set --i on siblings to let them follow each other. */
+  .rise {
+    animation: kaiba-rise 420ms var(--ease-spring) backwards;
+    animation-delay: calc(min(var(--i, 0), 12) * 28ms);
+  }
+
+  /* Pops into place, for badges and small panels. */
+  .spring-in {
+    animation: kaiba-spring-in 360ms var(--ease-spring) backwards;
+  }
+
+  /* Breathes while something is running. */
+  .pulse-live {
+    animation: kaiba-pulse 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes kaiba-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes kaiba-spring-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+
+@keyframes kaiba-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}

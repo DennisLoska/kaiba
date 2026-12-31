@@ -1,14 +1,14 @@
 # Epic contract v1
 
-The files, commands and API that `epic-gate`, the epic skills and Prime agree on.
+The files, commands and API that `epic-gate`, the epic skills and Kaiba agree on.
 
 **Frozen.** Any change to this document, or to the meaning of a fixture, needs its own PR.
 
 | Part | Implemented by |
 | --- | --- |
 | Epic files and `epic-gate` | `bin/epic-gate` (Python 3 standard library) |
-| SQLite, REST and SSE | `prime/server/` |
-| Types, validation and fold | `prime/src/shared/` |
+| SQLite, REST and SSE | `kaiba/server/` |
+| Types, validation and fold | `kaiba/src/shared/` |
 | Golden data for all of them | [`fixtures/`](#fixtures) |
 
 General rules:
@@ -35,7 +35,7 @@ ${XDG_STATE_HOME:-~/.local/state}/agent-world/
   imported/<epic-id>/                same layout, for import-github
   leases/<class>[__<encoded scope>]__<slot>.lock/lease.json
   tmp/<epic-id>/<issue-key>/.owner.json
-  prime/prime.sqlite  prime/assets/<sha256>.<ext>
+  kaiba/kaiba.sqlite  kaiba/assets/<sha256>.<ext>
 
 <host-root>/bin/epic-gate            installed copy, e.g. ~/.claude/bin/
 ```
@@ -46,7 +46,7 @@ repo shares one epic directory.
 **The registry is the only index.** `epic.started` and `import-github` write the entry, with `dir` as
 an absolute path and `repo` as the parent issue's repo. Writing it again keeps `registered_at`. Every
 `--epic E` finds its directory through `registry/E.json`, from any repo and any directory, and exits
-with 2 when there is no entry. Prime polls only the registry, so it finds imported epics there too.
+with 2 when there is no entry. Kaiba polls only the registry, so it finds imported epics there too.
 
 ### Identifiers
 
@@ -239,7 +239,7 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
   `lease acquire` first reaps the stale leases of its own class and scope.
 - A process may die between the `mkdir` and the `lease.json`. A directory without a valid `lease.json`
   counts as used by the class and scope in its name, and is reaped like a stale lease once its mtime is
-  60 seconds old. Prime counts it in `capacity` and leaves it out of `leases`.
+  60 seconds old. Kaiba counts it in `capacity` and leaves it out of `leases`.
 - `owner` is any string of 1 to 100 characters, usually an actor of section 2.1.
 - **The holder is `owner` and `epic_id` together.** Leases are shared by the whole host, and every epic
   has a `coordinator`. Renewing, releasing and the lease check of `pre-merge` compare both, and without
@@ -325,15 +325,15 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 - **Leases** follow section 2.5.
 - **One merge lock:** `repo-release` covers both merging and releasing.
 - **`tmp init`** refuses paths over 80 characters, because longer ones can break Unix sockets.
-  Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Prime's
+  Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Kaiba's
   Playwright config works around that with a short link. Use it so that a refusal stops the caller:
   `path="$(epic-gate tmp init --epic E --issue N | jq -er .data.path)" && export TMPDIR="$path"`.
 - **`tmp cleanup`** requires a real path under the tmp root, a matching `.owner.json`, no symlinked
   parent, and no live process with its cwd or open files inside.
 
-## 4. Prime SQLite
+## 4. Kaiba SQLite
 
-Prime is the only writer. `epic-gate` writes files and never opens the database. It uses WAL,
+Kaiba is the only writer. `epic-gate` writes files and never opens the database. It uses WAL,
 `busy_timeout=5000` and `foreign_keys=ON`. The directory is `0700` and the file `0600`.
 
 ```sql
@@ -372,7 +372,7 @@ Every route accepts only `GET` and `HEAD`. Anything else returns 405.
 
 | Route | Response |
 | --- | --- |
-| `/api/health` | `{ok, service:"prime", version, db}` |
+| `/api/health` | `{ok, service:"kaiba", version, db}` |
 | `/api/epics` | `{epics: EpicListItem[]}`, last updated first |
 | `/api/epics/:id` | `{state, hazards, handoffs, has_summary}` |
 | `/api/epics/:id/events?after=0&limit=1000` | `{events, last_seq, has_more}` |

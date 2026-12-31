@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="188" height="52" viewBox="0 0 188 52" role="img" aria-label="Kaiba">
+  <defs>
+    <linearGradient id="ai-grad" x1="56" y1="8" x2="112" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0D9488"/>
+      <stop offset="0.55" stop-color="#0284C7"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <text x="94" y="40" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="44" font-weight="800" letter-spacing="-1.6">
+    <tspan fill="#0F172A">K</tspan><tspan fill="url(#ai-grad)">ai</tspan><tspan fill="#0F172A">ba</tspan>
+  </text>
+</svg>

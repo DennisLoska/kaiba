@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# epic-orchestrate, babysit and oneshot: standalone operation, epic rules, and agreement of every
+# kaiba, babysit and oneshot: standalone operation, epic rules, and agreement of every
 # documented epic-gate command, event and document with contracts/epic/v1.
 set -euo pipefail
 
@@ -73,8 +73,8 @@ def fences(text, language):
 
 
 paths = {
-    "epic": "skills/epic-orchestrate/SKILL.md",
-    "epic-ref": "skills/epic-orchestrate/references/templates.md",
+    "epic": "skills/kaiba/SKILL.md",
+    "epic-ref": "skills/kaiba/references/templates.md",
     "babysit": "skills/babysit/SKILL.md",
     "babysit-ref": "skills/babysit/references/commands-and-templates.md",
 }
@@ -311,7 +311,7 @@ def t_merge_holder():
 
 
 def t_boundaries():
-    """epic-orchestrate calls epic-gate at every boundary and acts on each exit code"""
+    """kaiba calls epic-gate at every boundary and acts on each exit code"""
     boundary = section(epic, "### Boundary map")
     for command in set(flags) - {"import-github", "lease list"}:
         require(f"epic-gate {command}" in boundary, f"boundary map misses {command}")
@@ -393,6 +393,27 @@ def t_epic_rules():
             require(not granted.search(line), f"{name}: {line.strip()}")
 
 
+def t_kaiba_trigger():
+    """the skill is called kaiba, and its description answers to that, to epics and to its former name"""
+    require(re.search(r"^name: kaiba$", epic, re.M), "skill name")
+    description = re.search(r"^description: (.+)$", epic, re.M)[1]
+    has(description, r'"kaiba"', r'"use kaiba"', r'"orchestrate an epic"', r'"run an epic"',
+        r'"create an epic and swarm it"', r'"curate an epic and work on it end-to-end"', r'"epic-orchestrate"',
+        r"overhaul, refactor, redesign, or cross-repo initiative", r"oneshot Phase 0 sizes a request as epic")
+
+
+def t_kaiba_liveness():
+    """Phase 0 checks whether Kaiba runs, asks before starting it, and never blocks on it"""
+    phase = section(epic, "## Phase 0: Charter and Preflight")
+    checks = [block.strip() for block in fences(phase, "bash") if "/api/health" in block]
+    require(checks == ['curl -sf --max-time 2 "http://127.0.0.1:${KAIBA_PORT:-3030}/api/health" >/dev/null 2>&1'],
+            f"liveness check: {checks}")
+    has(phase, r"never blocks the epic", r"\*\*Running:\*\* give the user the live URL",
+        r"not running, interactive:\*\* ask the user", r"only after a yes: `systemctl --user start kaiba\.service`",
+        r"`auto-approve: true`:\*\* start it only when the user authorized local service starts",
+        r"note once that Kaiba mission control is offline and continue", r"`epic-gate` is installed: it still records the full history on disk")
+
+
 def t_ttls():
     """TTLs: boot warning 45s, boot stall 3m, zero progress 10m, checkpoint before the 2nd PR"""
     ttl = section(epic, "### Child lifetime TTLs")
@@ -421,17 +442,17 @@ def t_telemetry():
 
 
 def t_standalone():
-    """oneshot, babysit and epic-orchestrate each work when the other skills are absent"""
+    """oneshot, babysit and kaiba each work when the other skills are absent"""
     fallback = section(oneshot, "### Standalone fallback")
-    has(oneshot_epic, r"`\.\./epic-orchestrate/SKILL\.md` relative to this skill's directory",
+    has(oneshot_epic, r"`\.\./kaiba/SKILL\.md` relative to this skill's directory",
         r"child thread that runs `oneshot` for an epic issue never enters Epic Mode")
-    has(fallback, r"only when `epic-orchestrate` is not installed", r"approval gate", r"isolated worktree child thread",
+    has(fallback, r"only when `kaiba` is not installed", r"approval gate", r"isolated worktree child thread",
         r"explicit user merge authorization", r"one PR at a time in dependency order",
         r"`land` Part 4 backlog filing", r"final integrated verification", r"never merge directly to the default branch",
         r"keeps all child PRs open")
     require("babysit" not in oneshot_epic, "oneshot Epic Mode depends on babysit")
     standalone = next(l for l in babysit.splitlines() if l.startswith("**Standalone usability:**"))
-    has(standalone, r"no `oneshot-state\.md`", r"none of `epic-orchestrate`, `oneshot` or `epic-gate`")
+    has(standalone, r"no `oneshot-state\.md`", r"none of `kaiba`, `oneshot` or `epic-gate`")
     has(section(babysit, "## Modes"), r"standalone \(default\)", r"--epic <epic-id>")
     for name in ("babysit", "babysit-ref"):
         links = re.findall(r"\]\(([^)#]+)", docs[name]) + re.findall(r"`(\.\./(?!_harness|\.\.)[^`]+)`", docs[name])
@@ -562,7 +583,7 @@ def t_pg_state():
 
 
 for test in (t_contract_parsed, t_commands, t_replay, t_child_order,
-             t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_ttls,
+             t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_kaiba_trigger, t_kaiba_liveness, t_ttls,
              t_turns, t_telemetry, t_standalone, t_fallbacks, t_links, t_hygiene, t_syntax, t_pre_council,
              t_merge_fallback, t_pg_state):
     check(test)

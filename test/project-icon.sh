@@ -27,7 +27,19 @@ cmp -s "$LOGO" "$FAVICON" || fail "favicon.svg must be byte-identical to docs/as
 grep -q 'docs/assets/logo\.svg' "$README" || fail "README.md must display docs/assets/logo.svg"
 grep -B1 'docs/assets/logo\.svg' "$README" | grep -q '<p align="center">' ||
   fail "README.md must center the logo"
-grep -q '<h1 align="center">Cybernetic SDLC Harness</h1>' "$README" ||
-  fail "README.md must center the title"
+grep -q '<img src="docs/assets/logo\.svg" alt="Kaiba logo"' "$README" || fail "README.md must name the logo"
+
+# The title is a wordmark: a picture with one file per color scheme, and text for everyone who cannot see it.
+for scheme in light dark; do
+  wordmark="${ROOT_DIR}/docs/assets/wordmark-${scheme}.svg"
+  check_svg "$wordmark"
+  grep -q 'aria-label="Kaiba"' "$wordmark" || fail "$wordmark must be labelled Kaiba"
+done
+title="$(sed -n '/<h1 align="center">/,/<\/h1>/p' "$README")"
+[[ -n "$title" ]] || fail "README.md must center the title"
+grep -q '<source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark\.svg">' <<<"$title" ||
+  fail "README.md must show the dark wordmark in dark mode"
+grep -q '<img src="docs/assets/wordmark-light\.svg" alt="Kaiba"' <<<"$title" ||
+  fail "README.md must show the light wordmark, with alt text"
 
 echo "PASS: project icon checks succeeded"
