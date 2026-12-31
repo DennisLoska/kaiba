@@ -9,11 +9,11 @@ const DAMPING = 20;
 
 /**
  * The positions on the screen. They swing to `target` whenever it changes, so cards and edges move
- * together. The card in the hand of the user is left alone.
+ * together, or take it at once while `jumps` is true. The card in the hand of the user is left alone.
  */
 export function createPositions(
   target: Accessor<Positions>,
-  calm: Accessor<boolean>,
+  jumps: Accessor<boolean>,
   held: Accessor<string | undefined>,
 ) {
   const [shown, setShown] = createStore<Positions>({});
@@ -29,16 +29,17 @@ export function createPositions(
   createEffect(
     on([target, held], ([goal, inHand]) => {
       cancelAnimationFrame(frame);
-      const jumps: [string, Point][] = [];
+      const arrived: [string, Point][] = [];
+      const isJump = untrack(jumps);
       const moves: { id: string; from: Point; to: Point }[] = [];
       for (const [id, to] of Object.entries(goal)) {
         if (id === inHand) continue;
         const from = untrack(() => shown[id]);
         if (from && from.x === to.x && from.y === to.y) continue;
-        if (from && !untrack(calm)) moves.push({ id, from, to });
-        else jumps.push([id, to]);
+        if (from && !isJump) moves.push({ id, from, to });
+        else arrived.push([id, to]);
       }
-      place(jumps);
+      place(arrived);
       if (moves.length === 0) return;
 
       let at = 0;

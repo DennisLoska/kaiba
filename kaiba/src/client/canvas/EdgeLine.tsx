@@ -1,7 +1,7 @@
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import type { EdgeKind, NodeStatus } from "../../shared/contracts.ts";
 import type { Point, Size } from "./camera.ts";
-import { type Direction, edgeCurve } from "./layout.ts";
+import { type EdgeCurve, edgeCurve, type Orientation } from "./layout.ts";
 
 export type EdgeTone = "idle" | "done" | "active" | "stuck";
 
@@ -19,13 +19,18 @@ export function EdgeLine(props: {
   from: Point;
   to: Point;
   size: Size;
-  direction: Direction;
-  crowded: boolean;
+  orientation: Orientation;
   /** No other card lies on the way down. */
   clear: boolean;
   faded: boolean;
+  /** Keeps its path, although its cards are already on their way to another layout. */
+  frozen: boolean;
 }) {
-  const curve = () => edgeCurve(props.from, props.to, props.size, props.direction, props);
+  const curve = createMemo<EdgeCurve>((before) =>
+    props.frozen && before
+      ? before
+      : edgeCurve(props.from, props.to, props.size, props.orientation, props),
+  );
   return (
     <g
       class="edge"

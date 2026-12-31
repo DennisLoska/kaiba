@@ -22,13 +22,22 @@ test("positions survive a reload, separately per epic and layout", () => {
   const store = memory();
   const placements = {
     "lanes-right": { "issue:43": { x: 1.5, y: -2 } },
-    "lanes-rows": { "issue:43": { x: 7, y: 8 } },
     "compact-down": { "issue:44": { x: 3, y: 4 } },
     "compact-rows": { "issue:44": { x: 5, y: 6 } },
   };
   savePlacements(store, "example-app-42", placements);
   expect(loadPlacements(store, "example-app-42")).toEqual(placements);
   expect(loadPlacements(store, "example-app-43")).toEqual({});
+});
+
+test("positions of layouts that are gone are dropped on load", () => {
+  const gone = {
+    "lanes-down": { "issue:43": { x: 7, y: 8 } },
+    "lanes-rows": { "issue:43": { x: 7, y: 8 } },
+    "compact-right": { "issue:44": { x: 9, y: 10 } },
+  };
+  const store = memory({ [KEY]: JSON.stringify({ ...gone, "lanes-right": { a: { x: 1, y: 1 } } }) });
+  expect(loadPlacements(store, "example-app-42")).toEqual({ "lanes-right": { a: { x: 1, y: 1 } } });
 });
 
 test("a reset leaves nothing behind", () => {
@@ -77,7 +86,7 @@ test("storage that is missing or throws only forgets", () => {
 
 test("settings survive a reload, and unknown values become the default", () => {
   const store = memory();
-  const settings = { mode: "compact", animate: false, lanes: false } as const;
+  const settings = { animate: false, lanes: false } as const;
   saveSettings(store, settings);
   expect(loadSettings(store)).toEqual(settings);
   // Without a choice the page decides, so none is stored along with another setting.
@@ -88,6 +97,15 @@ test("settings survive a reload, and unknown values become the default", () => {
   }
   const askew = memory({ "kaiba:canvas:settings": '{"orientation":"diagonal"}' });
   expect(loadSettings(askew)).toEqual(DEFAULT_SETTINGS);
-  const odd = memory({ "kaiba:canvas:settings": '{"mode":"spiral","animate":"no"}' });
+  const odd = memory({ "kaiba:canvas:settings": '{"animate":"no"}' });
   expect(loadSettings(odd)).toEqual(DEFAULT_SETTINGS);
+});
+
+test("a stored mode is ignored, because the layout is the orientation alone", () => {
+  const store = memory({
+    "kaiba:canvas:settings": '{"mode":"compact","orientation":"vertical","animate":false}',
+  });
+  const loaded = loadSettings(store);
+  expect(loaded).toEqual({ orientation: "vertical", animate: false, lanes: true });
+  expect(Object.hasOwn(loaded, "mode")).toBe(false);
 });

@@ -1,7 +1,7 @@
 import { Button, EmptyState, Skeleton } from "@pelen/kit/ui";
 import Maximize from "lucide-solid/icons/maximize";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import {
   type EpicEvent,
   type Hazard,
@@ -13,8 +13,10 @@ import { countBy } from "../../shared/epic-list.ts";
 import { createInspectorFocus, Inspector } from "../inspector/Inspector.tsx";
 import { ProvenanceBadge } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
+import { currentPath, currentSearch, navigate, withParam } from "../lib/navigation.ts";
+import { parseRoute } from "../lib/route.ts";
 import { toggleSet } from "../lib/util.ts";
-import { ReplayDock } from "../replay/ReplayDock.tsx";
+import { ReplayChip, ReplayControls } from "../replay/ReplayControls.tsx";
 import { createReplay } from "../replay/replay.ts";
 import { hazardsAt, type Timeline } from "../replay/timeline.ts";
 import { EpicLoader } from "../ui.tsx";
@@ -33,6 +35,7 @@ import {
   zoomAt,
 } from "./camera.ts";
 import { EdgeLine, edgeTone } from "./EdgeLine.tsx";
+import { type Arrow, arrowOfPress, isBehindModal, takesKeys } from "./keys.ts";
 import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
 import { NodeCard } from "./NodeCard.tsx";
 import { SettingsPanel, type WaveFilter, ZoomButtons } from "./SettingsPanel.tsx";
@@ -48,6 +51,7 @@ import {
 } from "./storage.ts";
 import { createCamera } from "./use-camera.ts";
 import { createGestures } from "./use-gestures.ts";
+import { createMorph } from "./use-morph.ts";
 import { createPositions } from "./use-positions.ts";
 
 /** Below this zoom the small print cannot be read, so the cards show less in larger letters. */
@@ -102,30 +106,46 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   // The layout, of everything that ever existed, so a replay does not move anything
 
   // Columns suit a wide screen, and rows suit a phone. The user may choose otherwise on both.
-  const orientation = () => settings().orientation ?? (isPhone() ? "vertical" : "horizontal");
   // Memos, so another setting does not count as another layout.
-  const mode = createMemo(() => settings().mode);
-  const direction = createMemo(() => (orientation() === "vertical" ? "down" : "right"));
+  const orientation = createMemo(
+    () => settings().orientation ?? (isPhone() ? "vertical" : "horizontal"),
+  );
+  const isVertical = () => orientation() === "vertical";
   const layoutKey = createMemo((): LayoutKey => {
-    const isWide = direction() === "down" && !isPhone();
-    return `${mode()}-${isWide ? "rows" : direction()}`;
+    if (!isVertical()) return "lanes-right";
+    return isPhone() ? "compact-down" : "compact-rows";
   });
   const layout = createMemo(() =>
-    layoutEpic(props.timeline.nodes, props.timeline.edges, mode(), direction(), isPhone()),
+    layoutEpic(
+      props.timeline.nodes,
+      props.timeline.edges,
+      orientation(),
+      layoutKey() === "compact-down",
+    ),
   );
   const [placements, setPlacements] = createSignal<Placements>(loadPlacements(store, props.epicId));
   const placement = () => placements()[layoutKey()] ?? {};
-  const target = createMemo(() => {
-    const moved = Object.entries(placement()).filter(([id]) => layout().positions[id]);
-    return { ...layout().positions, ...Object.fromEntries(moved) };
-  });
+  // Most events move nothing, and then nothing on its way may start again.
+  const target = createMemo(
+    (): Record<string, Point> => {
+      const moved = Object.entries(placement()).filter(([id]) => layout().positions[id]);
+      return { ...layout().positions, ...Object.fromEntries(moved) };
+    },
+    undefined,
+    { equals: areSamePoints },
+  );
   const isMoved = () => Object.keys(placement()).length > 0;
   const place = (next: Record<string, Point>) => {
     const all = { ...placements(), [layoutKey()]: next };
     setPlacements(all);
     savePlacements(store, props.epicId, all);
   };
-  const { shown, hold } = createPositions(target, calm, () => gestures.held());
+  const { frozen, morphing } = createMorph(layoutKey, target, calm);
+  const { shown, hold } = createPositions(
+    target,
+    () => calm() || morphing(),
+    () => gestures.held(),
+  );
   const at = (id: string): Point => shown[id] ?? target()[id] ?? { x: 0, y: 0 };
   // Most events change no position, and then the camera has nothing to do.
   const content = createMemo(
@@ -136,9 +156,9 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   /** In the canonical order of the layout, which is also the order of the Tab key. */
   const visibleIds = createMemo(() => layout().order.filter((id) => nodes()[id]));
   const edges = createMemo(() => Object.keys(replay.state()?.edges ?? {}));
-  /** The edges that can run straight down. To the right they never look for a way around. */
+  /** The edges that can run straight down. In columns they never look for a way around. */
   const clearEdges = createMemo(() => {
-    if (direction() === "right") return new Set<string>();
+    if (!isVertical()) return new Set<string>();
     const free = Object.keys(props.timeline.edges).filter((id) => {
       const ends = edgeEnds(id);
       return ends && !isBlocked(...ends, target(), layout().size);
@@ -170,34 +190,57 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   const live = createCamera();
   const { camera } = live;
   const [viewport, setViewport] = createSignal<Size>({ width: 0, height: 0 });
-  const [dockHeight, setDockHeight] = createSignal(0);
   const [drawerHeight, setDrawerHeight] = createSignal(0);
   const [settingsOpen, setSettingsOpen] = createSignal(window.innerWidth >= 1536);
-  const [selected, setSelected] = createSignal<string>();
+  const [choice, setChoice] = createSignal(undefined, { equals: false });
+  /**
+   * The address says which node is chosen, so a reload and a copied link show the same card. A node
+   * that nobody knows is ignored, also when it turns up later, until somebody chooses its card.
+   */
+  const selected = createMemo(() => {
+    choice();
+    const id = new URLSearchParams(currentSearch()).get("node") ?? undefined;
+    const isKnown = id !== undefined && untrack(() => Object.hasOwn(props.timeline.nodes, id));
+    return isKnown ? id : undefined;
+  });
+  const setSelected = (id: string | undefined) => {
+    const route = parseRoute(currentPath());
+    // On the way to another page the address is no longer about this canvas.
+    if (route.name !== "epic" || route.view !== "canvas" || route.epicId !== props.epicId) return;
+    navigate(`${currentPath()}${withParam(currentSearch(), "node", id)}`, { replace: true });
+  };
   const [ready, setReady] = createSignal(false);
   /** The whole epic stays in sight until the user looks somewhere else. */
   let following = true;
   let followsReplay = true;
   /**
-   * The layout changed while a card was chosen. The sizes of the window and of the drawer arrive only
-   * after that, so the card is brought into sight again with each of them, until the user takes over.
+   * The layout changed while a card was chosen, or the page opened with one. The sizes of the window
+   * and of the drawer arrive only after that, so the card is brought into sight again with each of
+   * them, until the user takes over.
    */
   let settling = false;
 
+  /** The page shows the past, and nothing else says so. */
+  const isReplayHidden = () => !replay.live() && !settingsOpen();
   /** There is no room for a panel at each side. */
-  const isTight = () => viewport().width < 1180;
+  const isTight = () => viewport().width > 0 && viewport().width < 1180;
   const coverLeft = () => (settingsOpen() && !isPhone() ? 292 : 0);
   const coverRight = () => (selected() !== undefined && !isPhone() ? 388 : 0);
   const homeInsets = (): Insets => {
     const side = isPhone() ? 12 : 28;
-    // On a phone the origin of an imported epic takes a second line in the title.
-    const top = isPhone() && epic()?.provenance === "imported-github" ? 88 : 68;
-    return { top, right: side, bottom: dockHeight() + 28, left: coverLeft() + side };
+    // On a phone the origin of an imported epic and the replay take lines of their own in the title.
+    const lines = isPhone()
+      ? Number(epic()?.provenance === "imported-github") + Number(isReplayHidden())
+      : 0;
+    // The buttons for the zoom are at the bottom.
+    return { top: 68 + 24 * lines, right: side, bottom: 64, left: coverLeft() + side };
   };
   const insets = (): Insets => {
     const home = homeInsets();
-    const sheet = selected() !== undefined && isPhone() ? drawerHeight() : 0;
-    return { ...home, right: home.right + coverRight(), bottom: home.bottom + sheet };
+    if (selected() === undefined) return home;
+    // The drawer of a phone covers the buttons too.
+    if (isPhone()) return { ...home, bottom: drawerHeight() + 28 };
+    return { ...home, right: home.right + coverRight() };
   };
   const fit = () => {
     const free = insets();
@@ -211,14 +254,13 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     if (all.zoom >= READABLE) return all;
     const { width, height, x, y } = content();
     const free = homeInsets();
-    const isDown = direction() === "down";
     const freeWidth = viewport().width - free.left - free.right;
-    const across = isDown
+    const across = isVertical()
       ? freeWidth / width
       : (viewport().height - free.top - free.bottom) / height;
     const zoom = Math.max(Math.min(across, 0.8), READABLE);
     // Rows that are narrower than the window are in its middle.
-    const indent = isDown ? Math.max(freeWidth - width * zoom, 0) / 2 : 0;
+    const indent = isVertical() ? Math.max(freeWidth - width * zoom, 0) / 2 : 0;
     const running = visibleIds().find((id) => nodes()[id]?.status === "running");
     const start: Camera = { x: free.left + indent - x * zoom, y: free.top - y * zoom, zoom };
     const view = running ? revealCamera(start, rectOf(running), viewport(), free) : start;
@@ -230,12 +272,18 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     const { width, height } = viewport();
     return { x: (left + width - right) / 2, y: (top + height - bottom) / 2 };
   };
-  const takeOver = () => {
+  /** From here on, no new size brings the whole epic or the chosen card back. */
+  const stayHere = () => {
     following = false;
-    followsReplay = false;
     settling = false;
   };
+  const takeOver = () => {
+    stayHere();
+    followsReplay = false;
+  };
   const reveal = (id: string) => {
+    // Also when the card is in sight already, because the user is there now.
+    settling = false;
     live.apply((engine) => {
       const next = revealCamera(engine.camera, rectOf(id), viewport(), insets());
       if (next.x === engine.camera.x && next.y === engine.camera.y) return;
@@ -268,24 +316,27 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   });
   let lastLayout = layoutKey();
   createEffect(
-    on([viewport, content, layoutKey, settingsOpen, () => dockHeight() > 0, drawerHeight], (now) => {
+    on([viewport, content, layoutKey, settingsOpen, drawerHeight], (now) => {
       const [size, , key] = now;
       if (size.width === 0 || size.height === 0) return;
+      const chosen = selected();
+      // The first view must not have to move away from the drawer.
+      if (!ready() && chosen !== undefined && isPhone() && drawerHeight() === 0) return;
       // Another layout has other coordinates, so the old view would show an accidental place.
       const isNew = key !== lastLayout;
       lastLayout = key;
-      const chosen = selected();
       if (isNew) {
         following = chosen === undefined;
         settling = !following;
       }
       live.apply((engine) => {
         engine.setBounds(size, content(), insets());
-        if (!ready()) engine.jumpTo(home());
+        const goal = () =>
+          chosen === undefined ? home() : revealCamera(home(), rectOf(chosen), size, insets());
+        if (!ready()) engine.jumpTo(goal());
         else if (following) engine.flyTo(home());
-        else if (settling && chosen !== undefined) {
-          engine.flyTo(revealCamera(home(), rectOf(chosen), size, insets()));
-        }
+        // Not after the card was closed again.
+        else if (settling && chosen !== undefined) engine.flyTo(goal());
       });
       setReady(true);
     }),
@@ -311,14 +362,27 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
   let settingsButton: HTMLButtonElement | undefined;
   const cardOf = (id: string) =>
     stage?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`);
-  const select = (id: string, byKeyboard: boolean) => {
+  const show = (id: string) => {
     // Whatever else happens, the card that was chosen stays in sight. This comes first, because
     // closing a panel would otherwise fit everything again.
     following = false;
-    settling = false;
+    settling = !ready();
     if (isTight()) setSettingsOpen(false);
-    setSelected(id);
-    reveal(id);
+    if (ready()) reveal(id);
+  };
+  // However it was chosen: by a click, by a link, or by going back.
+  createEffect(
+    on(selected, (id) => {
+      if (id !== undefined) show(id);
+    }),
+  );
+  const select = (id: string, byKeyboard: boolean) => {
+    if (id === selected()) show(id);
+    else {
+      setSelected(id);
+      // The address may have named this node before anybody knew it, and then it did not change.
+      setChoice();
+    }
     // The drawer is far from the card in the order of the Tab key.
     if (byKeyboard) drawer.focusInspector();
   };
@@ -332,37 +396,51 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
   // Input
 
+  /** Where a card is right now, on its way to another layout. */
+  const drawnAt = (id: string): Point | undefined => {
+    const element = cardOf(id);
+    if (!element) return undefined;
+    const { e, f } = new DOMMatrix(getComputedStyle(element).transform);
+    return { x: e, y: f };
+  };
   const gestures = createGestures({
     live,
-    positionOf: at,
+    positionOf: (id) => (morphing() && drawnAt(id)) || at(id),
     onHold: hold,
     onDrop: (id, point) => {
-      following = false;
+      stayHere();
       place({ ...placement(), [id]: point });
     },
     onTakeOver: takeOver,
   });
 
+  /** Without the nodes that a filter leaves out. */
+  const reachableIds = () => visibleIds().filter((id) => !isFaded(id));
+  const goTo = (id: string | undefined) => {
+    if (id === undefined) return;
+    cardOf(id)?.focus({ preventScroll: true });
+    reveal(id);
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     const focus = event.target as HTMLElement;
     const onStage = focus === document.body || stage?.contains(focus);
     if (!onStage || event.ctrlKey || event.metaKey) return;
+    if (takesKeys(focus) || isBehindModal(root)) return;
     const node = focus.closest<HTMLElement>("[data-node]")?.dataset.node;
-    if (isArrow(event.key)) {
+    const arrow = arrowOfPress(event);
+    if (arrow) {
       event.preventDefault();
-      const [x, y] = ARROWS[event.key];
+      const [x, y] = STEPS[arrow];
       if (node !== undefined && event.altKey) {
         const from = target()[node];
-        following = false;
+        // First, because a new place can change the bounds.
+        stayHere();
         if (from) place({ ...placement(), [node]: { x: from.x + x * 24, y: from.y + y * 24 } });
         reveal(node);
       } else if (node !== undefined) {
-        const reachable = visibleIds().filter((id) => !isFaded(id));
-        const points = Object.fromEntries(reachable.map((id) => [id, target()[id] ?? at(id)]));
-        const next = neighborOf(node, event.key, points);
-        if (next === undefined) return;
-        cardOf(next)?.focus({ preventScroll: true });
-        reveal(next);
+        const points = Object.fromEntries(reachableIds().map((id) => [id, target()[id] ?? at(id)]));
+        const next = neighborOf(node, arrow, points);
+        if (next !== undefined) goTo(next);
       } else {
         const step = event.shiftKey ? 240 : 80;
         command((engine) => {
@@ -380,7 +458,10 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       "-": () => zoom(-0.3),
       "0": actualSize,
       f: showAll,
-    }[event.key.toLowerCase()];
+      F: showAll,
+      g: () => goTo(reachableIds()[0]),
+      G: () => goTo(reachableIds().at(-1)),
+    }[event.key];
     if (!action) return;
     event.preventDefault();
     action();
@@ -390,6 +471,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     root: () => root,
     inspector: () => inspector,
     onEscape: () => {
+      if (isBehindModal(root)) return;
       if (selected() !== undefined) deselect();
       else if (isPhone() && settingsOpen()) {
         setSettingsOpen(false);
@@ -428,12 +510,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       ref={root}
       class="canvas"
       data-calm={calm() ? "" : undefined}
-      data-narrow={viewport().width - coverLeft() - coverRight() < 1080 ? "" : undefined}
-      style={{
-        "--dock-height": `${dockHeight()}px`,
-        "--cover-left": `${coverLeft()}px`,
-        "--cover-right": `${coverRight()}px`,
-      }}
+      style={{ "--cover-right": `${coverRight()}px` }}
     >
       <div
         ref={(element) => {
@@ -465,12 +542,14 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         }}
       >
         <p id="canvas-keys" class="sr-only">
-          Arrow keys pan, plus and minus zoom, 0 shows 100 percent and F fits everything. On a card,
-          arrow keys go to the next card, and Alt with an arrow key moves the card.
+          Arrow keys or H, J, K and L pan, plus and minus zoom, 0 shows 100 percent and F fits
+          everything. On a card, the same keys go to the next card, and with Alt they move the card.
+          G goes to the first card, Shift with G to the last, and Escape closes the details.
         </p>
         <div
           class="canvas-world"
           data-testid="world"
+          data-morph={morphing() ? "" : undefined}
           data-moving={live.moving() || gestures.grip() ? "" : undefined}
           style={{
             transform: `translate(${camera().x}px, ${camera().y}px) scale(${camera().zoom})`,
@@ -488,7 +567,6 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                     <div
                       class="lane"
                       data-lane={lane.id}
-                      data-header={layout().header}
                       style={{
                         left: `${lane.rect.x}px`,
                         top: `${lane.rect.y}px`,
@@ -527,10 +605,10 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                       from={at(from)}
                       to={at(to)}
                       size={layout().size}
-                      direction={direction()}
-                      crowded={mode() === "compact" || direction() === "down"}
+                      orientation={orientation()}
                       clear={clearEdges().has(id)}
                       faded={isFaded(from) || isFaded(to)}
+                      frozen={frozen()}
                     />
                   </Show>
                 );
@@ -546,7 +624,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                     node={node()}
                     at={at(id)}
                     size={layout().size}
-                    mode={settings().mode}
+                    orientation={orientation()}
                     selected={selected() === id}
                     current={!replay.live() && replay.event()?.node === id}
                     faded={isFaded(id)}
@@ -569,7 +647,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         </div>
       </Show>
 
-      <div class="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-start gap-2">
+      <div class="canvas-title pointer-events-none z-10 flex items-start gap-2">
         <Button
           variant="outline"
           class="press pointer-events-auto shrink-0 bg-popover shadow-md max-md:w-11 max-md:px-0"
@@ -599,11 +677,15 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
               </>
             )}
           </Show>
+          <Show when={isReplayHidden()}>
+            <ReplayChip replay={replay} />
+          </Show>
         </div>
       </div>
 
       <SettingsPanel
         open={settingsOpen()}
+        replay={<ReplayControls replay={replay} timeline={props.timeline} />}
         settings={settings()}
         orientation={orientation()}
         onChange={change}
@@ -642,11 +724,6 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         </Button>
       </div>
 
-      <ReplayDock
-        ref={(element) => observe(element, ({ height }) => setDockHeight(height))}
-        replay={replay}
-        timeline={props.timeline}
-      />
       <Inspector
         ref={(element) => {
           inspector = element;
@@ -666,10 +743,17 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 const isSameRect = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
-const ARROWS = {
+const areSamePoints = (a: Record<string, Point>, b: Record<string, Point>) => {
+  const all = Object.entries(a);
+  return (
+    all.length === Object.keys(b).length &&
+    all.every(([id, { x, y }]) => b[id]?.x === x && b[id]?.y === y)
+  );
+};
+
+const STEPS: Record<Arrow, readonly [x: number, y: number]> = {
   ArrowUp: [0, -1],
   ArrowDown: [0, 1],
   ArrowLeft: [-1, 0],
   ArrowRight: [1, 0],
-} as const;
-const isArrow = (key: string): key is keyof typeof ARROWS => Object.hasOwn(ARROWS, key);
+};

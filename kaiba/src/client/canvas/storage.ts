@@ -1,31 +1,26 @@
 import { isRecord } from "../lib/util.ts";
 import type { Point } from "./camera.ts";
-import type { Direction, LayoutMode, Orientation } from "./layout.ts";
+import type { Orientation } from "./layout.ts";
 
 /** Where the user put nodes, per layout, because each layout has its own coordinates. */
 export type Placement = Record<string, Point>;
-/** "down" is the two columns of a phone, and "rows" is the vertical layout of a wide screen. */
-export type LayoutKey = `${LayoutMode}-${Direction | "rows"}`;
+/**
+ * The names are older than the layouts, and stay so that saved positions do: horizontal, the two
+ * vertical columns of a phone, and the vertical rows of a wide screen.
+ */
+const LAYOUT_KEYS = ["lanes-right", "compact-down", "compact-rows"] as const;
+export type LayoutKey = (typeof LAYOUT_KEYS)[number];
 export type Placements = Partial<Record<LayoutKey, Placement>>;
 
 export interface CanvasSettings {
-  mode: LayoutMode;
-  /** Missing until the user chooses: horizontal, but top to bottom on a phone. */
+  /** Missing until the user chooses: horizontal, but vertical on a phone. */
   orientation?: Orientation;
   animate: boolean;
   /** Whether nodes stand on the ground of their phase and wave. */
   lanes: boolean;
 }
-export const DEFAULT_SETTINGS: CanvasSettings = { mode: "lanes", animate: true, lanes: true };
+export const DEFAULT_SETTINGS: CanvasSettings = { animate: true, lanes: true };
 
-const LAYOUT_KEYS: LayoutKey[] = [
-  "lanes-right",
-  "lanes-down",
-  "lanes-rows",
-  "compact-right",
-  "compact-down",
-  "compact-rows",
-];
 const SETTINGS_KEY = "kaiba:canvas:settings";
 const placementsKey = (epicId: string) => `kaiba:canvas:positions:${epicId}`;
 
@@ -68,7 +63,6 @@ export function loadSettings(store: Store | undefined): CanvasSettings {
   const { orientation } = saved;
   return {
     ...(orientation === "horizontal" || orientation === "vertical" ? { orientation } : {}),
-    mode: saved.mode === "compact" ? "compact" : "lanes",
     animate: flag(saved.animate, DEFAULT_SETTINGS.animate),
     lanes: flag(saved.lanes, DEFAULT_SETTINGS.lanes),
   };

@@ -6,11 +6,8 @@ import {
 } from "../../shared/contracts.ts";
 import type { Point, Rect, Size } from "./camera.ts";
 
-export type LayoutMode = "lanes" | "compact";
-/** What the user chooses: phases as columns, or phases as rows. */
+/** The way time runs: phases as columns with lanes, or rows of small cards from top to bottom. */
 export type Orientation = "horizontal" | "vertical";
-/** The way time runs. */
-export type Direction = "right" | "down";
 
 export interface Lane {
   id: string;
@@ -24,18 +21,17 @@ export interface Lane {
 
 export interface Layout {
   size: Size;
+  /** Empty in a vertical layout. */
   lanes: Lane[];
-  /** Node IDs in canonical reading and Tab order, even in compact mode where `lanes` is empty. */
+  /** Node IDs in canonical reading and Tab order, the same in every layout. */
   order: string[];
   positions: Record<string, Point>;
   bounds: Rect;
-  /** Where a lane has its name. Beside the cards it costs no height, but a phone has no room there. */
-  header: "top" | "left";
 }
 
-export const CARD: Record<LayoutMode, Size> = {
-  lanes: { width: 236, height: 124 },
-  compact: { width: 208, height: 76 },
+export const CARD: Record<Orientation, Size> = {
+  horizontal: { width: 236, height: 124 },
+  vertical: { width: 208, height: 76 },
 };
 /** The space between lanes is where the edges run. */
 const LANE_GAP = 38;
@@ -45,10 +41,8 @@ const ROW_GAP = 26;
 const COLUMN_GAP = 28;
 /** A lane with more nodes gets another column, so a wave of 40 does not become a tower. */
 const MAX_ROWS = 7;
-/** On a phone, where the lanes run down. */
+/** On a phone, in a vertical layout. */
 const NARROW_COLUMNS = 2;
-/** The name of a lane that is a row of its own. The same width is in canvas.css. */
-const LANE_SIDE = 176;
 /** A row with more nodes goes on in the next line. */
 const MAX_COLUMNS = 7;
 
@@ -82,25 +76,24 @@ export function phaseOf(nodeId: string, node: EpicNode): string {
 const natural = new Intl.Collator("en", { numeric: true }).compare;
 
 /**
- * The same nodes and edges give the same layout, in whatever order they arrive. Time that runs down
- * gives every lane a row as wide as it needs, or two columns where the screen is `narrow`.
+ * The same nodes and edges give the same layout, in whatever order they arrive. A vertical one gives
+ * every phase and wave rows of its own, or two columns in reading order where the screen is `narrow`.
  */
 export function layoutEpic(
   nodes: Nodes,
   edges: Edges,
-  mode: LayoutMode,
-  direction: Direction,
+  orientation: Orientation,
   narrow = false,
 ): Layout {
   const lanes = groupIntoLanes(nodes);
   orderLanes(lanes, nodes, edges);
   const order = lanes.flatMap((lane) => lane.nodeIds);
-  if (mode === "compact") {
-    const positions = direction === "down" && !narrow ? stackTight(lanes) : packTight(order, direction);
-    return { size: CARD.compact, lanes: [], order, positions, bounds: boundsOf(positions, CARD.compact), header: "top" };
-  }
-  const placed = direction === "down" && !narrow ? stackLanes(lanes, nodes) : placeLanes(lanes, nodes, direction);
-  return { ...placed, order };
+  if (orientation === "horizontal") return { ...placeLanes(lanes, nodes), order };
+  const size = CARD.vertical;
+  const positions = narrow
+    ? stackRows([order], NARROW_COLUMNS)
+    : stackRows(lanes.map(({ nodeIds }) => nodeIds), wideColumns(order.length));
+  return { size, lanes: [], order, positions, bounds: boundsOf(positions, size) };
 }
 
 function groupIntoLanes(nodes: Nodes): Lane[] {
@@ -171,15 +164,15 @@ function isMilestone(node: EpicNode | undefined): boolean {
   return node !== undefined && !["scout", "architect", "issue"].includes(node.type);
 }
 
-type PlacedLayout = Omit<Layout, "order">;
-
-const TIGHT_GAP: Size = { width: 36, height: 30 };
-const STEP: Record<LayoutMode, Size> = {
-  lanes: { width: CARD.lanes.width + COLUMN_GAP, height: CARD.lanes.height + ROW_GAP },
-  compact: { width: CARD.compact.width + TIGHT_GAP.width, height: CARD.compact.height + TIGHT_GAP.height },
+const STEP: Record<Orientation, Size> = {
+  horizontal: {
+    width: CARD.horizontal.width + COLUMN_GAP,
+    height: CARD.horizontal.height + ROW_GAP,
+  },
+  vertical: { width: CARD.vertical.width + 36, height: CARD.vertical.height + 30 },
 };
 
-/** Places `ids` into rows of at most `columns`, centered in `span` columns (left-aligned if `span <= 0`). */
+/** Places `ids` into rows of at most `columns`, each centered in `span` columns. Returns their number. */
 function placeRows(
   positions: Record<string, Point>,
   ids: readonly string[],
@@ -191,108 +184,66 @@ function placeRows(
   ids.forEach((id, index) => {
     const row = Math.floor(index / columns);
     const inRow = Math.min(columns, ids.length - row * columns);
-    const indent = span > 0 ? (span - inRow) / 2 : 0;
     positions[id] = {
-      x: origin.x + (indent + (index % columns)) * step.width,
+      x: origin.x + ((span - inRow) / 2 + (index % columns)) * step.width,
       y: origin.y + row * step.height,
     };
   });
   return Math.ceil(ids.length / columns);
 }
 
-function placeLanes(lanes: Lane[], nodes: Nodes, direction: Direction): PlacedLayout {
-  const size = CARD.lanes;
-  const step = STEP.lanes;
+/** Lanes as columns, side by side. */
+function placeLanes(lanes: Lane[], nodes: Nodes): Omit<Layout, "order"> {
+  const step = STEP.horizontal;
   const positions: Record<string, Point> = {};
   const hasSpine = Object.values(nodes).some(isMilestone);
-  const isDown = direction === "down";
-  let along = 0;
-  let across = 0;
+  let left = 0;
+  let tallest = 0;
 
   for (const lane of lanes) {
     const milestones = lane.nodeIds.filter((id) => isMilestone(nodes[id]));
     const work = lane.nodeIds.filter((id) => !isMilestone(nodes[id]));
-    const columns = isDown
-      ? NARROW_COLUMNS
-      : Math.max(1, Math.ceil(work.length / MAX_ROWS), Math.ceil(milestones.length / MAX_ROWS));
-    // To the right, the first row belongs to the spine in every lane, so the spine is a straight line.
-    const spineRows = Math.ceil(milestones.length / columns) || (isDown || !hasSpine ? 0 : 1);
+    const columns = Math.max(
+      1,
+      Math.ceil(work.length / MAX_ROWS),
+      Math.ceil(milestones.length / MAX_ROWS),
+    );
+    // The first row belongs to the spine in every lane, so the spine is a straight line.
+    const spineRows = Math.ceil(milestones.length / columns) || (hasSpine ? 1 : 0);
     const rows = spineRows + Math.ceil(work.length / columns);
     const width = columns * step.width - COLUMN_GAP + 2 * LANE_PADDING;
     const height = LANE_HEADER + rows * step.height - ROW_GAP + LANE_PADDING;
-    const origin = isDown ? { x: 0, y: along } : { x: along, y: 0 };
-    const x = origin.x + LANE_PADDING;
+    const start = { x: left + LANE_PADDING, y: LANE_HEADER };
 
-    placeRows(positions, milestones, columns, columns, { x, y: origin.y + LANE_HEADER }, step);
-    placeRows(positions, work, columns, columns, { x, y: origin.y + LANE_HEADER + spineRows * step.height }, step);
-    lane.rect = { ...origin, width, height };
-    along += (isDown ? height : width) + LANE_GAP;
-    across = Math.max(across, isDown ? width : height);
+    placeRows(positions, milestones, columns, columns, start, step);
+    const below = { x: start.x, y: start.y + spineRows * step.height };
+    placeRows(positions, work, columns, columns, below, step);
+    lane.rect = { x: left, y: 0, width, height };
+    left += width + LANE_GAP;
+    tallest = Math.max(tallest, height);
   }
-  for (const { rect } of lanes) rect[isDown ? "width" : "height"] = across;
-  const length = Math.max(along - LANE_GAP, 1);
-  const bounds = isDown
-    ? { x: 0, y: 0, width: Math.max(across, 1), height: length }
-    : { x: 0, y: 0, width: length, height: Math.max(across, 1) };
-  return { size, lanes, positions, bounds, header: "top" };
+  for (const { rect } of lanes) rect.height = tallest;
+  const bounds = {
+    x: 0,
+    y: 0,
+    width: Math.max(left - LANE_GAP, 1),
+    height: Math.max(tallest, 1),
+  };
+  return { size: CARD.horizontal, lanes, positions, bounds };
 }
 
-/** Lanes as rows from top to bottom, with their names on the left. */
-function stackLanes(lanes: Lane[], nodes: Nodes): PlacedLayout {
-  const size = CARD.lanes;
-  const step = STEP.lanes;
-  const positions: Record<string, Point> = {};
-  // The first column belongs to the spine in every lane, so the spine is a straight line.
-  const indent = Object.values(nodes).some(isMilestone) ? 1 : 0;
-  let y = 0;
-  let columns = 1;
+/** A large epic gets wider rows, or it would become a tower. */
+const wideColumns = (count: number) => Math.max(MAX_COLUMNS, Math.ceil(Math.sqrt(count)));
 
-  for (const lane of lanes) {
-    let row = 0;
-    let column = 0;
-    for (const id of lane.nodeIds) {
-      const first = isMilestone(nodes[id]) ? 0 : indent;
-      if (column >= MAX_COLUMNS) {
-        row += 1;
-        column = first;
-      }
-      column = Math.max(column, first);
-      positions[id] = { x: LANE_SIDE + column * step.width, y: y + LANE_PADDING + row * step.height };
-      columns = Math.max(columns, ++column);
-    }
-    const height = 2 * LANE_PADDING + (row + 1) * step.height - ROW_GAP;
-    lane.rect = { x: 0, y, width: 0, height };
-    y += height + LANE_GAP;
+/** Each group on rows of its own, and all rows around one axis, so nearly all edges run down. */
+function stackRows(groups: readonly (readonly string[])[], columns: number): Record<string, Point> {
+  const step = STEP.vertical;
+  const widest = Math.min(columns, Math.max(1, ...groups.map(({ length }) => length)));
+  const positions: Record<string, Point> = {};
+  let row = 0;
+  for (const ids of groups) {
+    row += placeRows(positions, ids, columns, widest, { x: 0, y: row * step.height }, step);
   }
-  const width = LANE_SIDE + columns * step.width - COLUMN_GAP + LANE_PADDING;
-  for (const { rect } of lanes) rect.width = width;
-  return { size, lanes, positions, bounds: { x: 0, y: 0, width, height: Math.max(y - LANE_GAP, 1) }, header: "left" };
-}
-
-/** Every phase and wave on lines of its own around one axis, so nearly all edges run down. */
-function stackTight(lanes: Lane[]): Record<string, Point> {
-  const step = STEP.compact;
-  const count = lanes.reduce((total, { nodeIds }) => total + nodeIds.length, 0);
-  // A large epic gets wider lines, or it would become a tower.
-  const columns = Math.max(MAX_COLUMNS, Math.ceil(Math.sqrt(count)));
-  const widest = Math.min(columns, Math.max(1, ...lanes.map(({ nodeIds }) => nodeIds.length)));
-  const positions: Record<string, Point> = {};
-  let line = 0;
-  for (const { nodeIds } of lanes) {
-    line += placeRows(positions, nodeIds, columns, widest, { x: 0, y: line * step.height }, step);
-  }
-  return positions;
-}
-
-/** Everything in reading order in one grid, for an epic that is too large to see at once. */
-function packTight(ids: readonly string[], direction: Direction): Record<string, Point> {
-  const step = STEP.compact;
-  const columns =
-    direction === "down"
-      ? NARROW_COLUMNS
-      : Math.max(1, Math.ceil(Math.sqrt((ids.length * 1.7 * step.height) / step.width)));
-  const positions: Record<string, Point> = {};
-  placeRows(positions, ids, columns, 0, { x: 0, y: 0 }, step);
   return positions;
 }
 
@@ -350,26 +301,26 @@ export function isBlocked(
 
 /**
  * A smooth curve between the sides of two cards that face each other: from side to side when time
- * runs to the right, and from bottom to top when it runs down. In a `crowded` layout other cards lie
+ * runs to the right, and from bottom to top when it runs down. In a vertical layout other cards lie
  * between two cards of the same row, so the curve goes over them. A `clear` way down needs no detour.
  */
 export function edgeCurve(
   from: Point,
   to: Point,
   size: Size,
-  direction: Direction,
-  { crowded = false, clear = false }: { crowded?: boolean; clear?: boolean } = {},
+  orientation: Orientation,
+  { clear = false }: { clear?: boolean } = {},
 ): EdgeCurve {
   const { width, height } = size;
   const gapX = Math.abs(to.x - from.x) - width;
   const gapY = Math.abs(to.y - from.y) - height;
 
-  if (crowded && gapX > width && Math.abs(to.y - from.y) < height / 2) {
+  if (orientation === "vertical" && gapX > width && Math.abs(to.y - from.y) < height / 2) {
     const [a, b] = [{ x: from.x + width / 2, y: from.y }, { x: to.x + width / 2, y: to.y }];
     const y = Math.min(a.y, b.y) - 26;
     return curve(a, { x: a.x, y }, { x: b.x, y }, b, 90);
   }
-  if (gapX >= 0 && (direction === "right" || gapY < 0)) return sCurve(from, to, size, "x");
+  if (gapX >= 0 && (orientation === "horizontal" || gapY < 0)) return sCurve(from, to, size, "x");
   // Another card may lie between two cards of the same column, so the curve goes around it.
   if (!clear && gapY > height && Math.abs(to.x - from.x) < width / 2) {
     const [a, b] = [{ x: from.x, y: from.y + height / 2 }, { x: to.x, y: to.y + height / 2 }];

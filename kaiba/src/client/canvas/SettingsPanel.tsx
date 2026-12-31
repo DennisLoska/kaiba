@@ -1,18 +1,16 @@
 import { Button, cn, Switch } from "@pelen/kit/ui";
 import Columns3 from "lucide-solid/icons/columns-3";
-import LayoutGrid from "lucide-solid/icons/layout-grid";
 import Maximize from "lucide-solid/icons/maximize";
 import Minus from "lucide-solid/icons/minus";
 import Plus from "lucide-solid/icons/plus";
 import RotateCcw from "lucide-solid/icons/rotate-ccw";
 import Rows3 from "lucide-solid/icons/rows-3";
-import Workflow from "lucide-solid/icons/workflow";
 import { For, type JSX, type ParentProps, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { NODE_STATUSES, type NodeStatus } from "../../shared/contracts.ts";
 import { STATUS_LOOKS } from "../inspector/looks.tsx";
 import { PanelGroup } from "../ui.tsx";
-import type { LayoutMode, Orientation } from "./layout.ts";
+import type { Orientation } from "./layout.ts";
 import type { CanvasSettings } from "./storage.ts";
 
 /** The wave of an issue. Every other node, and an issue without one, has none. */
@@ -20,6 +18,8 @@ export type WaveFilter = number | "none";
 
 export interface SettingsPanelProps {
   open: boolean;
+  /** The first group, above the settings. */
+  replay: JSX.Element;
   settings: CanvasSettings;
   /** The one that shows, also when the user chose none. */
   orientation: Orientation;
@@ -44,13 +44,9 @@ export interface SettingsPanelProps {
 interface Option<T> {
   value: T;
   label: string;
-  icon: typeof Workflow;
+  icon: typeof Columns3;
 }
-const MODES: Option<LayoutMode>[] = [
-  { value: "lanes", label: "Phase / wave", icon: Workflow },
-  { value: "compact", label: "Compact", icon: LayoutGrid },
-];
-/** The icons show the lanes: columns side by side, or rows from top to bottom. */
+/** The icons show the phases: columns side by side, or rows from top to bottom. */
 const ORIENTATIONS: Option<Orientation>[] = [
   { value: "horizontal", label: "Horizontal", icon: Columns3 },
   { value: "vertical", label: "Vertical", icon: Rows3 },
@@ -70,15 +66,11 @@ export function SettingsPanel(props: SettingsPanelProps) {
       inert={!props.open}
       class="canvas-settings slide-panel pelen-scrollbar z-20 space-y-5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
     >
+      {props.replay}
+
       <Group title="Layout">
         <Segmented
           label="Layout"
-          options={MODES}
-          value={props.settings.mode}
-          onChange={(mode) => props.onChange({ mode })}
-        />
-        <Segmented
-          label="Orientation"
           options={ORIENTATIONS}
           value={props.orientation}
           onChange={(orientation) => props.onChange({ orientation })}
@@ -86,8 +78,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <div class="space-y-2.5 pt-1 text-sm max-md:space-y-0">
           <Switch
             label="Lanes for phases and waves"
-            checked={props.settings.lanes && props.settings.mode === "lanes"}
-            disabled={props.settings.mode === "compact"}
+            checked={props.settings.lanes && props.orientation === "horizontal"}
+            disabled={props.orientation === "vertical"}
             onChange={(lanes) => props.onChange({ lanes })}
           />
           <Switch
