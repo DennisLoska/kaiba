@@ -8,8 +8,13 @@ import { useHost } from "./host.tsx";
 /** CPU, RAM and GPU in the header, as wide as its content. A click leads to the details. */
 export function HostStrip(props: { class?: string }) {
   const { telemetry, status, lastReading } = useHost();
+  // The placeholder is as large as the readings of a host with a GPU, so the strip does not grow.
+  const look = () => {
+    if (!telemetry.snapshot()) return "min-w-[25.45rem]";
+    return lastReading() ? "opacity-60" : "";
+  };
   return (
-    <Show when={telemetry.snapshot() || status() === "connecting"}>
+    <Show when={telemetry.snapshot() || status() !== "lost"}>
       <AppLink
         href={RESOURCES_PATH}
         class={`press group relative inline-flex w-fit rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${props.class ?? ""}`}
@@ -19,7 +24,7 @@ export function HostStrip(props: { class?: string }) {
         <SystemStatusStrip
           telemetry={telemetry}
           variant="compact"
-          class={`flex-nowrap transition-colors group-hover:bg-muted/40 [&_[data-metric=disk]]:hidden ${lastReading() ? "opacity-60" : ""}`}
+          class={`min-h-6.5 flex-nowrap transition-colors group-hover:bg-muted/40 [&_[data-metric=disk]]:hidden ${look()}`}
         />
         <Show when={lastReading()}>
           {(text) => (

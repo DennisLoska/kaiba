@@ -83,8 +83,9 @@ export function App() {
           layout="header"
           navVariant="tabs"
           mobileNav="bottom-bar"
-          // Five tabs fit into the header of a tablet without their icons.
-          class="horizon max-lg:[&_header_nav_svg]:hidden"
+          // Five tabs fit into the header of a tablet without their icons, and into the bar of a
+          // small phone without the space around their labels.
+          class="horizon max-lg:[&_header_nav_svg]:hidden max-[24rem]:[&_nav_li_a]:px-0"
           // The canvas fills the space between the bars. Every other page scrolls.
           fillViewport={epic()?.view === "canvas"}
           currentPath={currentPath()}

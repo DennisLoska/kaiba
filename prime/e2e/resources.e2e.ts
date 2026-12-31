@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import type { SystemSnapshot } from "@pelen/kit/system";
-import { expectNoOverflow, isDark, isMobile, patchJson, shot } from "./pages.ts";
+import { expectNoOverflow, isDark, isMobile, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 const host = (page: Page) => page.getByRole("region", { name: "Host" });
@@ -87,7 +87,8 @@ test("every page and tab shares one connection for the readings", async ({ page 
   // The latest reading is still there, so the page does not start empty.
   await expect(host(page).getByText("37.0%")).toBeVisible();
   expect(streams).toBe(1);
-  expect(snapshots).toBeLessThanOrEqual(1);
+  // The stream starts with the latest reading, so nothing asks for it separately.
+  expect(snapshots).toBe(0);
 });
 
 test.describe("the strip in the header", () => {
@@ -138,22 +139,63 @@ test.describe("the strip in the header", () => {
   });
 
   for (const path of ["/", "/resources", "/epics/example-app-42/canvas"]) {
-    test(`leaves room for one row on every screen, on ${path}`, async ({ page }, testInfo) => {
-      test.skip(isMobile(testInfo));
-      await page.goto(path);
-      await expect(live(page)).toBeVisible();
-      const needed = path.startsWith("/epics") ? 1280 : 1024;
-      for (const width of [320, 390, 767, 768, 1023, 1024, 1279, 1280, 1440]) {
-        await page.setViewportSize({ width, height: 800 });
-        await expect(strip(page)).toBeVisible({ visible: width >= needed });
-        await expectNoOverflow(page);
-        expect((await boxOf(page.getByRole("banner"))).height, `${width}`).toBeLessThan(60);
-        const tabs = page.getByRole("navigation").getByRole("list");
-        const cut = await tabs.evaluate((list) => list.scrollWidth - list.clientWidth);
-        expect(cut, `${width}`).toBe(0);
-      }
-    });
+    for (const status of ["Live", "Reconnecting"]) {
+      test.describe(() => {
+        test.use({ allowedProblems: status === "Live" ? [] : [/Failed to load resource/] });
+
+        test(`leaves room for one row on every screen, on ${path} while ${status}`, async ({
+          page,
+        }, testInfo) => {
+          test.skip(isMobile(testInfo));
+          if (status !== "Live") {
+            await page.route("**/api/stream", (route) => route.fulfill({ status: 502 }));
+          }
+          await page.goto(path);
+          await expect(page.getByRole("banner").getByText(status, { exact: true })).toBeVisible();
+          // The readings, not their placeholder.
+          await expect(strip(page)).toContainText("GPU");
+          const needed = path.startsWith("/epics") ? 1280 : 1024;
+          for (const width of [320, 360, 390, 767, 768, 1023, 1024, 1279, 1280, 1440]) {
+            await page.setViewportSize({ width, height: 800 });
+            await expect(strip(page)).toBeVisible({ visible: width >= needed });
+            await expectNoOverflow(page);
+            expect((await boxOf(page.getByRole("banner"))).height, `${width}`).toBeLessThan(60);
+            const cut = await page
+              .getByRole("navigation")
+              .getByRole("list")
+              .evaluate((list) =>
+                [list, ...list.querySelectorAll("span")]
+                  .filter((element) => element.scrollWidth > element.clientWidth)
+                  .filter((element) => getComputedStyle(element).display !== "inline")
+                  .map((element) => element.textContent),
+              );
+            expect(cut, `${width}`).toEqual([]);
+          }
+        });
+      });
+    }
   }
+
+  test("has its place before the first reading, and keeps the focus", async ({
+    page,
+  }, testInfo) => {
+    test.skip(isMobile(testInfo));
+    const answer = Promise.withResolvers<void>();
+    await page.route("**/api/system/stream", async (route) => {
+      await answer.promise;
+      await route.continue();
+    });
+    await page.goto("/");
+    await expect(live(page)).toBeVisible();
+    await strip(page).focus();
+    const before = await boxOf(strip(page));
+    answer.resolve();
+    await expect(strip(page)).toContainText("GPU");
+    await expect(strip(page)).toBeFocused();
+    const after = await boxOf(strip(page));
+    expect(Math.abs(after.x - before.x)).toBeLessThan(4);
+    expect(after.height).toBe(before.height);
+  });
 
   test("is not there on a phone, where the tab leads to the resources", async ({
     page,
@@ -168,17 +210,50 @@ test.describe("the strip in the header", () => {
   });
 });
 
-test("a GPU, or none, changes what the strip shows", async ({ page, request }, testInfo) => {
+test("the strip leaves out the storage, and a GPU that is not there", async ({
+  page,
+  request,
+}, testInfo) => {
   test.skip(isMobile(testInfo));
   const reading = (await (await request.get("/api/system")).json()) as SystemSnapshot;
-  await patchJson<SystemSnapshot>(page, "/api/system", (body) => ({ ...body, gpus: [] }));
-  const body = `event: snapshot\ndata: ${JSON.stringify({ ...reading, gpus: [] })}\n\n`;
+  const disks = reading.disks.map((disk) => ({
+    ...disk,
+    readBytesPerSec: 5_000_000,
+    writeBytesPerSec: 1_000_000,
+  }));
+  const body = `event: snapshot\ndata: ${JSON.stringify({ ...reading, disks, gpus: [] })}\n\n`;
   await page.route("**/api/system/stream", (route) =>
     route.fulfill({ contentType: "text/event-stream", body }),
   );
   await page.goto("/");
-  await expect(strip(page)).toContainText("CPU");
-  await expect(strip(page)).not.toContainText("GPU");
+  await expect(strip(page).locator('[data-metric="cpu"]')).toBeVisible();
+  await expect(strip(page).locator('[data-metric="gpu"]')).toHaveCount(0);
+  await expect(strip(page).locator('[data-metric="disk"]')).toHaveCount(1);
+  await expect(strip(page).locator('[data-metric="disk"]')).toBeHidden();
+});
+
+test("a hidden tab lets go of the readings, and gets them back", async ({ page }) => {
+  const streams: string[] = [];
+  const isStream = (url: string) => new URL(url).pathname === "/api/system/stream";
+  page.on("request", (request) => {
+    if (isStream(request.url())) streams.push("open");
+  });
+  page.on("requestfailed", (request) => {
+    if (isStream(request.url())) streams.push("closed");
+  });
+  const hide = (hidden: boolean) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await page.goto("/resources");
+  await expect(host(page).getByText("37.0%")).toBeVisible();
+  await hide(true);
+  await expect.poll(() => streams).toEqual(["open", "closed"]);
+  await expect(host(page).getByText(/^Last reading at/)).toBeVisible();
+  await hide(false);
+  await expect(host(page).getByText(/^Last reading at/)).toHaveCount(0);
+  expect(streams).toEqual(["open", "closed", "open"]);
 });
 
 test("an old reading of the host says from when it is", async ({ page, request }, testInfo) => {
