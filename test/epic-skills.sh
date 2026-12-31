@@ -206,7 +206,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 
 def t_replay():
     """the documented events, folded in order, keep the state valid and never carry an old verdict"""
-    state, seen = {"epic": {}, "nodes": {}, "edges": {}}, []
+    state, seen, merged = {"epic": {}, "nodes": {}, "edges": {}}, [], []
     for words in commands(epic_ref):
         if words[:2] != ["event", "emit"]:
             continue
@@ -219,6 +219,12 @@ def t_replay():
             state = fold_patch(state, {"nodes": {option["--node"]: {"status": option["--status"]}}})
         state = fold_patch(state, json.loads(option.get("--patch", "{}")))
         seen.append(kind)
+        if kind == "pr.opened":
+            require(state["nodes"]["issue:43"]["pr"]["number"] == 51 or merged == [51],
+                    "a second PR opens before the first has merged")
+        if kind == "pr.merged":
+            require(state["nodes"]["issue:43"]["status"] == "merged", "pr.merged does not end the issue")
+            merged.append(state["nodes"]["issue:43"]["pr"]["number"])
         if kind == "council.started":
             require("verdict" not in state["nodes"]["issue:43"]["council"], "an old verdict survives council.started")
         for key, node in state["nodes"].items():
@@ -234,7 +240,11 @@ def t_replay():
     require(seen[0] == "epic.started", "the first event is not epic.started")
     require({"architect.finished", "pr.opened", "council.started", "council.finished", "pr.merged",
              "child.finished"} <= set(seen), f"seen: {seen}")
-    require(state["nodes"]["issue:43"]["status"] == "merged", "the issue is not merged at the end")
+    require(merged == [51], f"merged: {merged}")
+    node = state["nodes"]["issue:43"]
+    require(node["status"] == "waiting" and node["pr"]["state"] == "open", "the second PR is not open")
+    require(not {"council", "ci"} & set(node) and "merge_sha" not in node["pr"],
+            "the second PR inherits evidence of the first")
 
 
 def t_child_order():
@@ -247,7 +257,27 @@ def t_child_order():
     child = section(epic_ref, "## 4. Child Worktree Thread Prompt Contract")
     has(child, r"`epic-gate handoff write`, `epic-gate tmp cleanup`, `child\.finished`", r"`\"verdict\":null`",
         r"`epic-gate` executable: `<absolute path", r"`pr\.opened` with `pr` = `number`, `url`, `head_sha`")
+    # Every copy of the moved-HEAD rule has the same order: verify, push, CI, (gate), review.
+    rules = {
+        "epic": next(l for l in phase.splitlines() if l.startswith("**A moved HEAD voids")),
+        "epic-ref": next(l for l in child.splitlines() if "every push repeats the sequence" in l),
+        "babysit": next(l for l in babysit.splitlines() if "**Conflict or `BEHIND`:**" in l),
+        "babysit-ref": next(l for l in babysit_ref.splitlines() if "On merge conflicts or `BEHIND`" in l),
+    }
+    for name, rule in rules.items():
+        steps = ["verif", " push", "CI green"] + (["pre-council"] if name.startswith("epic") else []) + ["fresh"]
+        at = rule.index("order: ") if "order: " in rule else rule.index("verif") if name == "epic-ref" else \
+            rule.index("owning thread")
+        for step in steps:
+            found = rule.find(step if step != "fresh" else "fresh council" if name.startswith("epic") else "fresh review", at)
+            require(found >= at, f"{name}: {step!r} is missing or out of order")
+            at = found
+    for text in (section(epic, "## Coordinator Contract"), section(oneshot, "### Standalone fallback")):
+        has(text, r"only the (child )?PR whose turn (it )?is", r"only when it conflicts, is `BEHIND`, or depends on what")
+    for text in (section(epic, "## Core Laws"), child, section(oneshot, "### Standalone fallback")):
+        has(text, r"second (opens )?only after the (first|coordinator) has merged")
     closeout = section(epic, "## Phase 7: Closeout")
+    has(closeout, r"when PRs stay open.*cancel the watchdog.*tmp cleanup")
     has(closeout, r"when PRs stay open.*none of the steps below apply.*leave the ticket open")
     has(section(epic, "## Phase 4: Watch, Merge, Advance"), r"every rebase costs a fresh council round")
 

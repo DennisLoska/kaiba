@@ -21,7 +21,7 @@ Coordinator playbook for planning, swarming, verifying, merging, deploying and c
 2. **Coordinate, do not implement.** Implementation lives in isolated worktree child threads.
 3. **Measure first.** Record baselines and a revert tag before Wave 0.
 4. **Children own their method.** A child thread decides how to do its issue. The coordinator decides what, in which order, and when it merges.
-5. **Max 2 PRs per child thread.** One PR is normal. A third is a new issue with a new child.
+5. **Max 2 PRs per child thread.** One PR is normal. The second opens only after the first has merged, because the epic record holds one PR and one council result per issue. A third is a new issue with a new child.
 6. **No permission tokens.** Never issue, request, pass or check one. What a thread may do follows from the user's authorization in the charter, the capability preflight, and single-owner leases.
 7. **Gates decide, prose does not.** Run the gate at every boundary below and act on its exit code. The two exceptions in Phase 4 are the only ones.
 8. **Propagate user constraints verbatim** into every child prompt: model rules, round caps, scope rules, restart boundaries.
@@ -43,7 +43,9 @@ Every command prints one JSON object. Act on the exit code:
 | 5 | HEAD SHA mismatch | Verify and review the new HEAD first |
 | 6 | External dependency unavailable | Retry on the next tick, then open a hazard |
 
-**A failing gate is never a missing gate.** Use the plain-shell fallback only when the executable cannot be found, or when the epic has no GitHub parent issue, since an epic ID needs its number. State which mode is active once, at the start.
+**A failing gate is never a missing gate.** Use the plain-shell fallback only when the executable cannot be found. State which mode is active once, at the start.
+
+**No GitHub parent issue** means no epic ID, since that needs the issue's number. When `epic-gate` is installed, still use its leases, `pre-council` and `pre-merge` without `--epic`, with an owner that is unique on the host, so that other sessions see the same merge lock. Only events, hazards, handoffs, workspaces, summary and closeout use the fallback.
 
 **Plain-shell fallback:** keep the same boundaries and checks, using the commands in [references/templates.md](references/templates.md) section 7. Track progress in `oneshot-state.md` and the parent ticket. Never write `state.json`, `events.jsonl`, `hazards.jsonl` or a lease by hand: only `epic-gate` writes those files.
 
@@ -88,10 +90,10 @@ These five steps bind every epic, whether it comes from `oneshot` or was started
    - **`oneshot` / meaty, complex or high-risk (`T3`) child:** assign full `oneshot` for complex, meaty, or high-risk (`T3`) work (at the appropriate risk tier) inside that child's isolated worktree thread, with child gate propagation active and Gate 3 forced to Keep PR open.
    - **The child decides.** After reading the issue and the code, the child chooses between full `oneshot` and individual `HARNESS.md` roles (`scout`, `tester`, `patch`, `implementer`, `implementer-deep`, `reviewer-a`, `reviewer-b`, `reviewer-c`). It may always size up. It may size down only outside `T3` critical surfaces. It reports the change in a checkpoint, and the coordinator updates `sizing=`.
    - **Fixed for every size:** TDD for behavior changes, `verify`, the council its size and tier require, evidence on the exact HEAD, and the cap of 2 PRs. A child never opens an epic of its own: when an issue needs more than 2 PRs, it hands back a proposed split.
-5. **Track, gate merges, and finish:** Track child progress in `oneshot-state.md` (`epic_child: <id> ticket=<ref|local> thread=<id|none> sizing=<tiny|scoped|oneshot> status=<pending|running|pr-open|merged|blocked> pr=<url|none>`). Enforce the PR lifecycle for coordinator-managed, taken-over, rebased, or pushed child PRs where the host offers these tools: call `link_pull_request` / `link_pull_requests` with full PR URLs whenever taking over or pushing child PRs, and call `unwatch_pull_request` for any coordinator-watched child PRs before handback, stopping, or asking Gate 3. Gate coordinator serialized merges to the default branch and any post-merge deployment/rollout/install steps on explicit user merge authorization (Gate 3 confirmation from the user, or an explicit user instruction in the initial request authorizing autonomous merge/deploy). Merge, release and deploy are separate authorizations: permission to merge never covers a release PR, a version tag, a publish or a deployment:
+5. **Track, gate merges, and finish:** Track child progress in `oneshot-state.md` (`epic_child: <id> ticket=<ref|local> thread=<id|none> sizing=<tiny|scoped|oneshot> status=<pending|running|pr-open|merged|blocked> pr=<url|none>`). Enforce the PR lifecycle for coordinator-managed, taken-over, rebased, or pushed child PRs where the host offers these tools: call `link_pull_request` / `link_pull_requests` with full PR URLs whenever taking over or pushing child PRs, and call `unwatch_pull_request` for any coordinator-watched child PRs before handback, stopping, or asking Gate 3. Cancel the watchdog at the same points. Gate coordinator serialized merges to the default branch and any post-merge deployment/rollout/install steps on explicit user merge authorization (Gate 3 confirmation from the user, or an explicit user instruction in the initial request authorizing autonomous merge/deploy). Merge, release and deploy are separate authorizations: permission to merge never covers a release PR, a version tag, a publish or a deployment:
    - **`auto-approve: true` without explicit merge/deploy authorization:** Keep all ready child PRs open (just like standard `oneshot` Phase 7 / `land` Part 2), report their PR URLs, dependency merge order, and verification/council evidence, call `unwatch_pull_request` for any coordinator-watched child PRs, run `verify`'s final runtime cleanup gate, and remove `oneshot-state.md` and the reconciled `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/` directory (preserving any blocked or explicitly retained handle records, and keeping state if cleanup is blocked) as a completed run rather than merging or deploying automatically.
    - **Interactive (non-`auto-approve`) run awaiting Gate 3 confirmation:** Call `unwatch_pull_request` for any coordinator-watched child PRs, present the ready child PRs, dependency merge order, verification/council evidence, and Gate 3 merge options to the user, and wait for user merge instruction. **Preserve `oneshot-state.md`** and run handle records (do NOT delete state while awaiting Gate 3 confirmation). Only remove `oneshot-state.md` and the reconciled `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/` directory after verified final cleanup once the user either chooses Keep PRs open or completes the authorized merge flow.
-   - **When merge IS authorized:** Execute serialized dependency-ordered merges one PR at a time (unblocking dependent waves as prerequisites land), verifying for each child PR: same-HEAD evidence, green CI when configured, and its required Council verdict or verified non-critical `sizing=tiny` exemption; rebase or update remaining dependent or overlapping child PRs after each merge (re-linking via `link_pull_request` / `link_pull_requests` after taking over or pushing updated child PRs) before merging the next. Immediately after each child PR merges, run `land` Part 4 backlog filing for any `## Backlog` entries in that child PR body via `backlog_tracker` (honoring deduplication against open issues and repo `AGENTS.md` backlog rules) so deferred council findings from `scoped` and `oneshot` child PRs are never left stranded unfiled in merged PR bodies. Once the full wave has landed on the default branch, fetch/pull default, run final integrated verification (tests, build, and checks on the merged default branch), execute any authorized release/deployment/rollout/install step, update and close the parent epic ticket (if created), call `unwatch_pull_request` for any coordinator-watched child PRs, run `verify`'s final runtime cleanup gate, remove `oneshot-state.md` and the reconciled `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/` directory (preserving any blocked or explicitly retained handle records, and keeping state if cleanup is blocked), and report the epic summary.
+   - **When merge IS authorized:** Execute serialized dependency-ordered merges one PR at a time (unblocking dependent waves as prerequisites land), verifying for each child PR: same-HEAD evidence, green CI when configured, and its required Council verdict or verified non-critical `sizing=tiny` exemption; before merging the next, rebase or update only the child PR whose turn it is, and only when it conflicts, is `BEHIND`, or depends on what landed (re-linking via `link_pull_request` / `link_pull_requests` after taking over or pushing updated child PRs). Immediately after each child PR merges, run `land` Part 4 backlog filing for any `## Backlog` entries in that child PR body via `backlog_tracker` (honoring deduplication against open issues and repo `AGENTS.md` backlog rules) so deferred council findings from `scoped` and `oneshot` child PRs are never left stranded unfiled in merged PR bodies. Once the full wave has landed on the default branch, fetch/pull default, run final integrated verification (tests, build, and checks on the merged default branch), execute any authorized release/deployment/rollout/install step, update and close the parent epic ticket (if created), call `unwatch_pull_request` for any coordinator-watched child PRs, run `verify`'s final runtime cleanup gate, remove `oneshot-state.md` and the reconciled `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/` directory (preserving any blocked or explicitly retained handle records, and keeping state if cleanup is blocked), and report the epic summary.
 
 ## Turn and Watchdog Discipline
 
@@ -109,7 +111,7 @@ These five steps bind every epic, whether it comes from `oneshot` or was started
 | Boot warning, 45s | The thread has not started | Note it and look again on the next tick. Do not relaunch yet |
 | Boot stall, 3m | Still not started | Recover: stop that run, relaunch the issue once, record the new thread |
 | Zero progress, 10m | No new activity, commit, or running check | Emit `child.stalled`, inspect, then steer, cancel the stuck delegate, or relaunch from the last pushed commit |
-| Soft checkpoint | Before a child opens its 2nd PR | The child emits `child.checkpoint` with the reason and remaining scope. It continues unless the coordinator objects |
+| Soft checkpoint | Before a child opens its 2nd PR | When handing back the first PR, the child emits `child.checkpoint` with the reason and remaining scope. After the first PR has merged it continues, unless the coordinator objected. If merging is not authorized, there is no second PR: the rest is handed back as a new issue |
 | Hard cap | A 3rd PR would be needed | `handoff write` rejects it. File the rest as a new issue |
 
 - A long build, test run or CI job that is still producing output is progress.
@@ -129,7 +131,7 @@ These five steps bind every epic, whether it comes from `oneshot` or was started
    A missing capability is a blocker to report now or a scope cut to record in the charter. It is never something a child discovers in Wave 2.
 3. **Check for siblings.** Scan active threads and `gh pr list --state open` on every target repo for work that overlaps.
 4. **Safety tag and baselines.** On a large change, and when pushing is authorized, push an annotated `pre-<epic-slug>-<date>` tag on the default branch. Record exact starting numbers: LOC, test count and runtime, CI time, eval scores.
-5. **Open the epic.** When the resolved tracker is `github`, find or file the parent issue first, because its number is part of the epic ID. With any other tracker there is no such number: use the plain-shell fallback and file nothing on GitHub. Then emit `epic.started`, and `epic.phase` as each phase begins.
+5. **Open the epic.** When the resolved tracker is `github`, find or file the parent issue first, because its number is part of the epic ID. With any other tracker, file nothing on GitHub and follow the rule for no GitHub parent issue above. Then emit `epic.started`, and `epic.phase` as each phase begins.
 
 ## Phase 1: Discovery
 
@@ -164,7 +166,9 @@ Each child, in its own worktree:
 6. Stops its processes, releases its leases, and writes its handoff with `epic-gate handoff write`.
 7. Only then runs `epic-gate tmp cleanup` for its issue, because the handoff input may live there, and emits `child.finished`.
 
-**A moved HEAD voids the evidence.** After any push, including a rebase, the child verifies again, emits the new `pr.head_sha`, runs `pre-council` and a fresh council round, and writes a new handoff.
+**A moved HEAD voids the evidence.** For any push after the PR is open, including a rebase, the child repeats the whole sequence in this order: `tmp init` if the workspace is gone, verify, push, emit the new `pr.head_sha` in a `child.checkpoint`, CI green, `pre-council`, a fresh council round, a new handoff, `tmp cleanup`.
+
+**A second PR** starts the sequence again on a fresh branch from the updated default branch. The child announces it with `child.checkpoint` when it hands back the first. Its `pr.opened` carries null for `council`, `ci` and `merge_sha`, which clears the evidence of the first PR, and its handoff lists both PRs.
 
 ## Phase 4: Watch, Merge, Advance
 
@@ -173,7 +177,7 @@ Follow `babysit` for the loop. When every gate for a PR is met and merging is au
 1. Read the child's handoff. Status `blocked` or `interrupted` is work for the coordinator, not a reason to wait.
 2. Acquire `repo-release` for that repo as `coordinator`. Exit 3 means that another merge or release is running.
 3. Run `epic-gate pre-merge` on the exact head SHA. Pass `--allow-zero-ci` only for a repo without an applicable workflow; the gate verifies that claim.
-4. Merge with `--squash --match-head-commit <sha>` and emit `pr.merged` with the merge SHA.
+4. Merge with `--squash --match-head-commit <sha>` and emit `pr.merged` with the merge SHA. When the child announced a second PR in a checkpoint, set the node to `running` instead of `merged`, so that closeout cannot pass before that PR lands.
 5. Release `repo-release`, on failure too.
 6. File the backlog.
 7. Before the next merge in that repo, rebase the PR whose turn it is only when it conflicts, is `BEHIND`, or depends on what just landed. Leave the others alone: every rebase costs a fresh council round, and the round cap still applies. When the cap is used up, stop on that PR and report it.
@@ -203,7 +207,7 @@ Only when the user explicitly authorized a release. Otherwise stop before the re
 
 ## Phase 7: Closeout
 
-**When PRs stay open** because merging was not authorized, none of the steps below apply. Finish through Coordinator Contract Step 5 instead: release the epic's leases, comment the open PRs and their merge order on the parent ticket, and leave the ticket open, the issue nodes `waiting` and the epic `active`. Closeout runs after the PRs have been merged.
+**When PRs stay open** because merging was not authorized, none of the steps below apply. Finish through Coordinator Contract Step 5 instead: cancel the watchdog, release the epic's leases, run `epic-gate tmp cleanup --epic <epic-id>`, comment the open PRs and their merge order on the parent ticket, and leave the ticket open, the issue nodes `waiting` and the epic `active`. Closeout runs after the PRs have been merged.
 
 1. **Audit:** no unmerged child, no stray open PR in any touched repo, and a handoff for every issue that was not skipped.
 2. **Release everything:** the epic's leases, then `epic-gate lease reap` and `epic-gate tmp cleanup --epic <epic-id>`. Report whatever cleanup kept, and why.

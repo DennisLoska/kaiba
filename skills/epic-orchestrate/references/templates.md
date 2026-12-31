@@ -109,7 +109,7 @@ auto-approve: true
 - **Discoveries:** <open a new issue linked to #<epic> | defer to `## Backlog`>.
 
 ### Boundaries (MANDATORY)
-- **Max 2 PRs.** One is normal. Before opening a second, emit `child.checkpoint` with the reason and the remaining scope. Never open a third: hand back a proposed split.
+- **Max 2 PRs.** One is normal. Open a second only after the coordinator has merged the first, from the updated default branch. Announce it when you hand back the first: emit `child.checkpoint` with the reason and the remaining scope. Never open a third: hand back a proposed split.
 - **Never merge, release or deploy.** The coordinator owns that.
 - **No permission tokens.** Do not ask for or wait for one. If a capability is missing, report it as a blocker.
 - **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before using a shared emulator, database or GPU, and release it right after.
@@ -119,7 +119,7 @@ auto-approve: true
   - `pr.opened` with `pr` = `number`, `url`, `head_sha` and `state: open`.
   - `council.started` with `round`, `cap`, `head_sha`, `seats` and `"verdict":null`, then `council.finished` with `verdict` and votes.
   - `child.finished`, last of all.
-- **After any push,** rebases included: verify again, emit the new `pr.head_sha`, run a fresh council round, and write a new handoff.
+- **After the PR is open, every push repeats the sequence,** rebases included: `epic-gate tmp init` if the workspace is gone, verify, push, emit the new `pr.head_sha` in a `child.checkpoint`, CI green, `epic-gate pre-council` on the pushed SHA, a fresh council round, a new handoff, `epic-gate tmp cleanup`. Rebase only when the coordinator asks for it.
 - **Without `epic-gate`:** use the plain-shell checks <paste the relevant fallbacks from section 7>.
 
 ### Verification & Handoff
@@ -287,7 +287,7 @@ Take every number from `state.json`, the handoffs and `executive-summary.json`. 
 
 ## 7. `epic-gate` Commands and Plain-Shell Fallbacks
 
-Set these once. The fallbacks apply only when `epic-gate` cannot be found, or the epic has no GitHub parent issue.
+Set these once. The fallbacks apply only when `epic-gate` cannot be found. An epic without a GitHub parent issue has no epic ID: it uses the lease, `pre-council` and `pre-merge` commands without `--epic` and `--issue`, with a host-unique owner, and the fallbacks for the rest.
 
 ```bash
 epic=example-app-42        # <owner>-<repo>-<number> of the parent issue, lowercase
@@ -350,6 +350,14 @@ epic-gate event emit --epic "$epic" --kind child.finished --actor "child:$key" -
 ```
 
 A child emits `child.finished` when it hands back, which is usually before `pr.merged`.
+
+A second PR of the same child, opened after the first has merged, clears what the first one left behind:
+
+```bash
+epic-gate event emit --epic "$epic" --kind pr.opened --actor "child:$key" --target coordinator \
+  --node "issue:$key" --status waiting --summary "PR #55 opened" --data '{"number":55}' \
+  --patch '{"nodes":{"issue:43":{"council":null,"ci":null,"pr":{"number":55,"url":"https://github.com/example/app/pull/55","head_sha":"bb734ac2baaca3561f32944e2e067f0d7aabc120","merge_sha":null,"state":"open"}}}}'
+```
 
 **Fallback:** update the matching `epic_child:` record in `oneshot-state.md` and the checklist of the parent ticket.
 

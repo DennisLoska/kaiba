@@ -107,7 +107,7 @@ With event wakeups, end the turn after arming the watchdog: queued child events 
    - A long build or test run that still produces output is progress.
 4. **Zero-CI trap:** before watching a PR, verify that the repo has a workflow that applies to it. If none does, unwatch, rely on verified local checks on the exact HEAD, and proceed.
 5. **PR health, for every open PR:** remote HEAD, `mergeable`, `mergeStateStatus`, check runs, review comments. On GraphQL rate limits, use the REST fallback of the reference.
-   - **Conflict or `BEHIND`:** have the owning thread rebase onto fresh `origin/<default>`, verify again, and push.
+   - **Conflict or `BEHIND`:** act only on the PR whose turn it is to merge, or on the only open PR of its repo. Queued PRs of the same repo wait for their turn, because each rebase costs a review round. The owning thread rebases onto fresh `origin/<default>`, verifies, pushes, gets CI green, and only then gets a fresh review.
    - **Failing check (follows `make-ci-green`):** read the log first.
      - Proven billing, quota or runner outage before the job started: `BLOCKED_EXTERNAL`, never a blind rerun.
      - Confirmed transient flake: one PR comment with run ID and log excerpt, then rerun only the failed jobs **once**. On a second flake of that check, fix the cause or escalate.
@@ -133,7 +133,7 @@ Immediately before each merge, on the **exact remote HEAD SHA**:
 
 Without `epic-gate`, use section 6 of the reference for the same checks and a local lock.
 
-After each merge: file the PR's `## Backlog` entries as issues (deduplicated), `unwatch_pull_request`, and rebase only a PR that is now `BEHIND` or in conflict, when its turn comes. A moved HEAD needs fresh verification and review.
+After each merge: file the PR's `## Backlog` entries per `backlog_tracker` in `PROVIDERS.md` (default `github`; `none` leaves them in the PR), deduplicated, `unwatch_pull_request`, and rebase only a PR that is now `BEHIND` or in conflict, when its turn comes. A moved HEAD needs fresh verification, green CI and then a fresh review.
 
 ### 2. Package release (when authorized)
 
