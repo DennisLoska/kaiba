@@ -78,16 +78,20 @@ test("every page has the same five tabs, and the last three stay with the epic",
   await expect(page).toHaveURL("/world");
 });
 
-/** Off for everybody: it goes nowhere, and says so to a screen reader. */
+/** Off for everybody: it goes nowhere, is never the current page, and says so to a screen reader. */
 async function expectEpicTabsOff(page: Page): Promise<void> {
   const tabs = page.getByRole("navigation").getByRole("link");
   await expect(tabs).toHaveText(["Dashboard", "World", "Canvas", "Sequence", "Summary"]);
   const address = page.url();
+  if (new URL(address).pathname === "/") {
+    await expect(navLink(page, "Dashboard")).toHaveAttribute("aria-current", "page");
+  }
   for (const name of ["Canvas", "Sequence", "Summary"]) {
     const tab = navLink(page, name);
     await expect(tab).toBeVisible();
     await expect(tab).toHaveAttribute("aria-disabled", "true");
     await expect(tab).not.toHaveAttribute("href");
+    await expect(tab).not.toHaveAttribute("aria-current");
     await tab.click({ force: true });
     await tab.focus();
     await expect(tab).not.toBeFocused();

@@ -43,8 +43,11 @@ const EPIC_VIEW_COMPONENTS = {
   sequence: lazy(() => import("./sequence/SequenceView.tsx")),
   summary: lazy(() => import("./summary/SummaryView.tsx")),
 };
-/** The address of a tab that has no epic to lead to. No link gets it, see `TabLink`. */
-const NOWHERE = "#";
+/**
+ * The address of a tab that has no epic to lead to. No link gets it, see `TabLink`. It has no slash, so it
+ * is never the path of the page. The kit reads "#" as "/", and drops an item with an empty address.
+ */
+const NOWHERE = "no-epic";
 
 export function App() {
   return (
@@ -146,9 +149,7 @@ function TabLink(props: ShellLinkProps) {
   return (
     <Show
       when={own.href !== NOWHERE}
-      fallback={
-        <a {...link} role="link" aria-disabled="true" title="There is no epic yet" />
-      }
+      fallback={<a {...link} role="link" aria-disabled="true" title="No epic to open" />}
     >
       <AppLink {...link} href={own.href} onClick={own.onClick} />
     </Show>

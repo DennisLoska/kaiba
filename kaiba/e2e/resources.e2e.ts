@@ -494,9 +494,7 @@ test("placeholders stand in until the world is known, and the host does not wait
   await expect(page.getByLabel("Loading the world state")).toHaveCount(0);
 });
 
-test("on every screen the cards fill their columns without a hole or an overflow", async ({
-  page,
-}, testInfo) => {
+test("on every screen nothing overflows and no text is cut", async ({ page }, testInfo) => {
   test.skip(isMobile(testInfo));
   await page.goto("/world");
   await expect(page.locator("[data-lease]")).toHaveCount(4);
