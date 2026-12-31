@@ -85,11 +85,11 @@ export function loadConfig(env: Env = process.env): Config {
   const distDir = resolvePath(read("PRIME_DIST_DIR"), resolve(import.meta.dirname, "../dist"));
   const drmDir = resolvePath(read("PRIME_DRM_DIR"), "/sys/class/drm");
 
-  const quotaRaw = read("PRIME_QUOTA_LEDGERS");
+  const quotaEnv = env.PRIME_QUOTA_LEDGERS;
   const quotaLedgerPaths =
-    quotaRaw === null
+    quotaEnv === undefined
       ? null
-      : quotaRaw
+      : quotaEnv
           .split(":")
           .map((entry) => entry.trim())
           .filter(Boolean);

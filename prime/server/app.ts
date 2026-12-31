@@ -40,6 +40,7 @@ export interface PrimeAppOptions {
   readonly streamHub: StreamHub;
   readonly system: PrimeSystemService;
   readonly heartbeatMs?: number;
+  readonly replayBatchSize?: number;
   readonly version?: string;
 }
 
@@ -68,6 +69,7 @@ export function createApp(options: PrimeAppOptions): Hono<{ Bindings: AppBinding
     streamHub,
     system,
     heartbeatMs = STREAM_HEARTBEAT_MS,
+    replayBatchSize,
     version = pkg.version,
   } = options;
 
@@ -148,17 +150,24 @@ export function createApp(options: PrimeAppOptions): Hono<{ Bindings: AppBinding
     const verifiedPath = await verifyRegularFileInside(filePath, assetsDir);
     if (!verifiedPath) return fail(c, 404, "Asset file unavailable");
 
+    const etag = `"${asset.sha256}"`;
     c.header("Content-Security-Policy", ASSET_CSP);
     c.header("X-Content-Type-Options", "nosniff");
+    c.header("Cache-Control", "no-cache");
+    c.header("ETag", etag);
+
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      return c.body(null, 304);
+    }
+
     c.header("Content-Type", asset.mime);
-    c.header("Cache-Control", "public, max-age=31536000, immutable");
     return c.body(Bun.file(verifiedPath).stream());
   });
 
   app.get("/api/world", async (c) => c.json(await getWorld()));
 
   app.get("/api/stream", (c) =>
-    streamHub.createResponse(c, { db, getWorld, heartbeatMs }),
+    streamHub.createResponse(c, { db, getWorld, heartbeatMs, replayBatchSize }),
   );
 
   // @pelen/kit's system handler only accepts GET; pass a GET Request so Hono handles HEAD cleanly.
@@ -234,6 +243,15 @@ export function createApp(options: PrimeAppOptions): Hono<{ Bindings: AppBinding
   });
 
   return app;
+}
+
+function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  for (const part of header.split(",")) {
+    const token = part.trim();
+    if (token === "*" || token === etag || token === `W/${etag}`) return true;
+  }
+  return false;
 }
 
 async function verifyRegularFileInside(

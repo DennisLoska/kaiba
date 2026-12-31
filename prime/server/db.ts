@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, sep } from "node:path";
 import type {
   EpicDetail,
   EpicEvent,
@@ -40,6 +40,7 @@ export interface ReingestEpicPayload {
   readonly hazards: readonly Hazard[];
   readonly handoffs: readonly Handoff[];
   readonly summary: { readonly doc: ExecutiveSummary; readonly publishedAt: string } | null;
+  readonly preserveExistingSummary?: boolean;
   readonly cursors: readonly IngestCursor[];
   readonly staleCursorPaths?: readonly string[];
 }
@@ -160,8 +161,9 @@ export class PrimeDb {
 
   ping(): boolean {
     try {
-      const row = this.db.query<{ ok: number }, []>("SELECT 1 AS ok").get();
-      return row?.ok === 1;
+      // Read an actual table so corrupt or unreadable database pages fail health checks.
+      this.db.query<{ ok: number }, []>("SELECT 1 AS ok FROM epics LIMIT 1").get();
+      return true;
     } catch {
       return false;
     }
@@ -230,7 +232,47 @@ export class PrimeDb {
   reingestEpic(payload: ReingestEpicPayload): StoredEventRow[] {
     const inserted: StoredEventRow[] = [];
     const tx = this.db.transaction(() => {
+      const previousEpic = this.db
+        .query<{ source_dir: string }, [string]>("SELECT source_dir FROM epics WHERE epic_id = ?")
+        .get(payload.epicId);
+
+      let preservedSummary: { summary_json: string; published_at: string } | null = null;
+      let preservedAssets: Array<{
+        name: string;
+        sha256: string;
+        mime: string;
+        bytes: number;
+      }> = [];
+      if (payload.summary === null && payload.preserveExistingSummary) {
+        preservedSummary =
+          this.db
+            .query<{ summary_json: string; published_at: string }, [string]>(
+              "SELECT summary_json, published_at FROM executive_summaries WHERE epic_id = ?",
+            )
+            .get(payload.epicId) ?? null;
+        if (preservedSummary !== null) {
+          preservedAssets = this.db
+            .query<{ name: string; sha256: string; mime: string; bytes: number }, [string]>(
+              "SELECT name, sha256, mime, bytes FROM summary_assets WHERE epic_id = ?",
+            )
+            .all(payload.epicId);
+        }
+      }
+
       this.db.query("DELETE FROM epics WHERE epic_id = ?").run(payload.epicId);
+
+      // Clear all cursors under previous and current source directories so no stale cursor
+      // survives a cascade delete.
+      const dirsToClear = new Set<string>([payload.sourceDir]);
+      if (previousEpic?.source_dir) dirsToClear.add(previousEpic.source_dir);
+      const deleteUnderDir = this.db.query(
+        "DELETE FROM ingest_cursors WHERE substr(path, 1, length(?)) = ?",
+      );
+      for (const dir of dirsToClear) {
+        const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
+        deleteUnderDir.run(prefix, prefix);
+      }
+
       if (payload.staleCursorPaths) {
         const deleteCursor = this.db.query("DELETE FROM ingest_cursors WHERE path = ?");
         for (const path of payload.staleCursorPaths) deleteCursor.run(path);
@@ -264,6 +306,20 @@ export class PrimeDb {
 
       if (payload.summary) {
         this.replaceSummaryRows(payload.epicId, payload.summary.doc, payload.summary.publishedAt);
+      } else if (preservedSummary) {
+        this.db
+          .query(
+            `INSERT INTO executive_summaries (epic_id, summary_json, published_at)
+             VALUES (?, ?, ?)`,
+          )
+          .run(payload.epicId, preservedSummary.summary_json, preservedSummary.published_at);
+        const insertAsset = this.db.query(
+          `INSERT INTO summary_assets (epic_id, name, sha256, mime, bytes)
+           VALUES (?, ?, ?, ?, ?)`,
+        );
+        for (const asset of preservedAssets) {
+          insertAsset.run(payload.epicId, asset.name, asset.sha256, asset.mime, asset.bytes);
+        }
       }
 
       for (const cursor of payload.cursors) {

@@ -15,6 +15,7 @@ export const STREAM_HEADERS: Readonly<Record<string, string>> = {
 
 interface StreamClient {
   sendFrame(frame: string): void;
+  sendWorldFrame(frame: string): void;
   sendEventRow(row: StoredEventRow): void;
 }
 
@@ -28,6 +29,7 @@ export interface StreamHub {
       readonly db: PrimeDb;
       readonly getWorld: () => Promise<WorldSnapshot>;
       readonly heartbeatMs?: number;
+      readonly replayBatchSize?: number;
     },
   ): Response;
   clientCount(): number;
@@ -51,11 +53,13 @@ function parseLastEventId(header: string | undefined): number | null {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+const DEFAULT_REPLAY_BATCH_SIZE = 1_000;
+
 export function createStreamHub(): StreamHub {
   const clients = new Set<StreamClient>();
   const closers = new Set<() => void>();
   let lastWorldKey: string | null = null;
-  let lastWorldSnapshot: WorldSnapshot | null = null;
+  let worldBroadcastVersion = 0;
 
   const broadcast = (frame: string) => {
     for (const client of clients) client.sendFrame(frame);
@@ -73,11 +77,14 @@ export function createStreamHub(): StreamHub {
     },
 
     publishWorld(snapshot) {
+      // Do not cache snapshots while zero clients are connected.
+      if (clients.size === 0) return;
       const key = worldStateKey(snapshot);
-      lastWorldSnapshot = snapshot;
       if (key === lastWorldKey) return;
       lastWorldKey = key;
-      broadcast(formatSseFrame("world", snapshot));
+      worldBroadcastVersion += 1;
+      const frame = formatSseFrame("world", snapshot);
+      for (const client of clients) client.sendWorldFrame(frame);
     },
 
     clientCount() {
@@ -88,7 +95,15 @@ export function createStreamHub(): StreamHub {
       for (const close of [...closers]) close();
     },
 
-    createResponse(c, { db, getWorld, heartbeatMs = STREAM_HEARTBEAT_MS }) {
+    createResponse(
+      c,
+      {
+        db,
+        getWorld,
+        heartbeatMs = STREAM_HEARTBEAT_MS,
+        replayBatchSize = DEFAULT_REPLAY_BATCH_SIZE,
+      },
+    ) {
       if (c.req.method === "HEAD") {
         return c.body(null, 200, { ...STREAM_HEADERS });
       }
@@ -97,12 +112,14 @@ export function createStreamHub(): StreamHub {
       c.env?.server?.timeout(c.req.raw, 0);
 
       const resumeFrom = parseLastEventId(c.req.header("Last-Event-ID"));
+      const batchSize = Math.max(1, Math.trunc(replayBatchSize));
       const encoder = new TextEncoder();
       let closed = false;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
       let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
       let highWaterRowId = resumeFrom ?? db.getLatestEventRowId();
       let ready = false;
+      let receivedBroadcastWorld = false;
       const pendingFrames: Array<{ rowId?: number; frame: string }> = [];
 
       const enqueue = (text: string): boolean => {
@@ -119,6 +136,15 @@ export function createStreamHub(): StreamHub {
       const client: StreamClient = {
         sendFrame(frame) {
           if (closed) return;
+          if (!ready) {
+            pendingFrames.push({ frame });
+            return;
+          }
+          enqueue(frame);
+        },
+        sendWorldFrame(frame) {
+          if (closed) return;
+          receivedBroadcastWorld = true;
           if (!ready) {
             pendingFrames.push({ frame });
             return;
@@ -145,6 +171,9 @@ export function createStreamHub(): StreamHub {
         closed = true;
         clients.delete(client);
         closers.delete(forceClose);
+        if (clients.size === 0) {
+          lastWorldKey = null;
+        }
         if (heartbeat !== null) {
           clearInterval(heartbeat);
           heartbeat = null;
@@ -173,13 +202,18 @@ export function createStreamHub(): StreamHub {
           closers.add(forceClose);
           c.req.raw.signal.addEventListener("abort", forceClose, { once: true });
 
-          // Replay missed rows synchronously before async world snapshot fetch.
+          // Replay every missed row in bounded batches before going live.
           if (resumeFrom !== null) {
-            const missed = db.getEventsAfterRowId(resumeFrom);
-            for (const row of missed) {
-              if (closed) return;
-              if (row.id > highWaterRowId) highWaterRowId = row.id;
-              if (!enqueue(formatSseFrame("epic.event", row.event, row.id))) return;
+            let cursor = resumeFrom;
+            while (!closed) {
+              const missed = db.getEventsAfterRowId(cursor, batchSize);
+              for (const row of missed) {
+                if (closed) return;
+                if (row.id > highWaterRowId) highWaterRowId = row.id;
+                if (!enqueue(formatSseFrame("epic.event", row.event, row.id))) return;
+                cursor = row.id;
+              }
+              if (missed.length < batchSize) break;
             }
           }
 
@@ -200,13 +234,15 @@ export function createStreamHub(): StreamHub {
             enqueue(": heartbeat\n\n");
           }, interval);
 
-          // Send initial world snapshot on connect.
+          // Always read a fresh world snapshot on connect; drop it if a newer broadcast won the race.
+          const versionBefore = worldBroadcastVersion;
           const sendInitialWorld = async () => {
             try {
-              const world = lastWorldSnapshot ?? (await getWorld());
-              if (closed) return;
-              if (lastWorldSnapshot === null) {
-                lastWorldSnapshot = world;
+              const world = await getWorld();
+              if (closed || receivedBroadcastWorld || worldBroadcastVersion !== versionBefore) {
+                return;
+              }
+              if (clients.size > 0 && lastWorldKey === null) {
                 lastWorldKey = worldStateKey(world);
               }
               enqueue(formatSseFrame("world", world));

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SystemSnapshot } from "@pelen/kit/system";
 import { parse, worldSnapshotSchema } from "../../src/shared/schemas.ts";
+import { loadConfig } from "../../server/config.ts";
 import { createPrimeSystemProbe, probeAmdSysfsGpus } from "../../server/system.ts";
 import { readWorldSnapshot } from "../../server/world.ts";
 import { FIXTURES } from "../fixtures.ts";
@@ -271,5 +272,17 @@ describe("deploy-local.sh dry-run render", () => {
       stderr: "pipe",
     });
     expect(proc.exitCode).not.toBe(0);
+  });
+});
+
+describe("loadConfig quota ledger env handling", () => {
+  test("treats unset PRIME_QUOTA_LEDGERS as null (auto-discover) and empty string as [] (disabled)", () => {
+    expect(loadConfig({}).quotaLedgerPaths).toBeNull();
+    expect(loadConfig({ PRIME_QUOTA_LEDGERS: "" }).quotaLedgerPaths).toEqual([]);
+    expect(loadConfig({ PRIME_QUOTA_LEDGERS: "  " }).quotaLedgerPaths).toEqual([]);
+    expect(loadConfig({ PRIME_QUOTA_LEDGERS: "/a/q.tsv:/b/q.tsv" }).quotaLedgerPaths).toEqual([
+      "/a/q.tsv",
+      "/b/q.tsv",
+    ]);
   });
 });

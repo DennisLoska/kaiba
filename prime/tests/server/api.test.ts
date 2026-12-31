@@ -271,23 +271,50 @@ describe("REST endpoints, assets isolation, and SPA fallback", () => {
       expect((await request("/api/epics/example-app-42/summary")).status).toBe(200);
       expect((await request("/api/world")).status).toBe(200);
       expect((await request("/api/system")).status).toBe(200);
-      expect((await request("/api/system", { method: "HEAD" })).status).toBe(200);
+      // Health returns 503 with db: "error" when SQLite cannot be queried.
+      db.close();
+      const unhealthy = await request("/api/health");
+      expect(unhealthy.status).toBe(503);
+      expect(await unhealthy.json()).toEqual({
+        ok: false,
+        service: "prime",
+        version: "0.1.0-test",
+        db: "error",
+      });
     } finally {
       db.close();
     }
   });
 
-  test("serves SVG asset with sandboxed CSP + nosniff and rejects asset path traversal", async () => {
+  test("serves SVG asset with sandboxed CSP, nosniff, no-cache + ETag/304, and rejects path traversal", async () => {
     const { request, db } = await createTestHarness();
     try {
       const svgRes = await request("/api/epics/example-app-42/assets/dashboard-light.svg");
       expect(svgRes.status).toBe(200);
       expect(svgRes.headers.get("Content-Type")).toBe("image/svg+xml");
       expect(svgRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(svgRes.headers.get("Cache-Control")).toBe("no-cache");
+      const etag = svgRes.headers.get("ETag");
+      expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
       expect(svgRes.headers.get("Content-Security-Policy")).toBe(ASSET_CSP);
       expect(svgRes.headers.get("Content-Security-Policy")).toContain("sandbox");
       expect(svgRes.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
       expect(await svgRes.text()).toContain("<svg");
+
+      // Matching If-None-Match returns 304 without body while preserving sandboxed CSP.
+      const notModified = await request("/api/epics/example-app-42/assets/dashboard-light.svg", {
+        headers: { "If-None-Match": etag! },
+      });
+      expect(notModified.status).toBe(304);
+      expect(notModified.headers.get("ETag")).toBe(etag);
+      expect(notModified.headers.get("Cache-Control")).toBe("no-cache");
+      expect(notModified.headers.get("Content-Security-Policy")).toBe(ASSET_CSP);
+
+      // Mismatched ETag returns 200 with full body.
+      const staleEtag = await request("/api/epics/example-app-42/assets/dashboard-light.svg", {
+        headers: { "If-None-Match": `"${"0".repeat(64)}"` },
+      });
+      expect(staleEtag.status).toBe(200);
 
       // Encoded traversal, dot-dot inside name, and disallowed extension all rejected.
       for (const badName of [

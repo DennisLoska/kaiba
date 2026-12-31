@@ -10,6 +10,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -399,5 +400,163 @@ describe("live ingestor", () => {
     } finally {
       db.close();
     }
+  });
+
+  test("re-ingests same-inode events.jsonl overwrites of equal or larger size without stalling", async () => {
+    const root = await makeTempDir();
+    const sourceDir = join(root, "epic-same-inode");
+    const registryDir = join(root, "registry");
+    const assetsDir = join(root, "assets");
+    await mkdir(sourceDir, { recursive: true });
+    await writeRegistry(registryDir, "example-app-42", sourceDir);
+
+    const events = (await readJsonl(`${GOLDEN}/events.jsonl`)) as EpicEvent[];
+    const eventsPath = join(sourceDir, "events.jsonl");
+    const e0 = events[0] as EpicEvent;
+    const e1 = events[1] as EpicEvent;
+    const e2 = events[2] as EpicEvent;
+    const makeFirst = (title: string): EpicEvent => ({
+      ...e0,
+      patch: {
+        ...e0.patch,
+        epic: {
+          ...(e0.patch.epic as Record<string, unknown>),
+          title,
+        },
+      },
+    });
+
+    const firstA = makeFirst("Title Alpha A");
+    const firstB = makeFirst("Title Bravo B"); // exact same byte length as firstA
+    const firstC = makeFirst("Title Charlie Extended"); // longer than firstB
+
+    await writeFile(eventsPath, `${JSON.stringify(firstA)}\n${JSON.stringify(e1)}\n`);
+    const origInode = (await stat(eventsPath)).ino;
+
+    const db = new PrimeDb(join(root, "prime.sqlite"));
+    try {
+      const ingestor = createLiveIngestor({ db, registryDir, assetsDir });
+      await ingestor.pollOnce();
+      expect(db.getEpicDetail("example-app-42")?.state.epic.title).toBe("Title Alpha A");
+
+      // 1) Equal-size in-place overwrite on same inode with updated mtime.
+      const equalContent = `${JSON.stringify(firstB)}\n${JSON.stringify(e1)}\n`;
+      expect(Buffer.byteLength(equalContent)).toBe(
+        Buffer.byteLength(`${JSON.stringify(firstA)}\n${JSON.stringify(e1)}\n`),
+      );
+      await writeFile(eventsPath, equalContent);
+      const bumped = new Date(Date.now() + 5_000);
+      await utimes(eventsPath, bumped, bumped);
+      expect((await stat(eventsPath)).ino).toBe(origInode);
+
+      await ingestor.pollOnce();
+      expect(db.getEpicDetail("example-app-42")?.state.epic.title).toBe("Title Bravo B");
+
+      // 2) Larger in-place overwrite on same inode (stored offset lands mid-line).
+      await writeFile(
+        eventsPath,
+        `${JSON.stringify(firstC)}\n${JSON.stringify(e1)}\n${JSON.stringify(e2)}\n`,
+      );
+      expect((await stat(eventsPath)).ino).toBe(origInode);
+
+      await ingestor.pollOnce();
+      const afterLarger = db.getEpicDetail("example-app-42");
+      expect(afterLarger?.state.epic.title).toBe("Title Charlie Extended");
+      expect(afterLarger?.state.seq).toBe(3);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("preserves and recovers summary when re-ingest occurs during transient asset failure", async () => {
+    const root = await makeTempDir();
+    const sourceDir = join(root, "epic-reingest-summary");
+    const registryDir = join(root, "registry");
+    const assetsDir = join(root, "assets");
+    await cp(GOLDEN, sourceDir, { recursive: true });
+    await writeRegistry(registryDir, "example-app-42", sourceDir);
+
+    const db = new PrimeDb(join(root, "prime.sqlite"));
+    try {
+      const ingestor = createLiveIngestor({
+        db,
+        registryDir,
+        assetsDir,
+        callbacks: { onError: () => {} },
+      });
+      await ingestor.pollOnce();
+      expect(db.getSummary("example-app-42")).not.toBeNull();
+
+      // Break one asset and trigger a full re-ingest via inode swap of events.jsonl.
+      const svgPath = join(sourceDir, "summary", "assets", "dashboard-light.svg");
+      const goodSvg = await readFile(svgPath);
+      await writeFile(svgPath, "<svg>broken</svg>");
+
+      const eventsPath = join(sourceDir, "events.jsonl");
+      const eventsText = await readFile(eventsPath, "utf8");
+      const tmpEvents = join(sourceDir, "events.jsonl.swap");
+      await writeFile(tmpEvents, eventsText);
+      await rename(tmpEvents, eventsPath);
+
+      await ingestor.pollOnce();
+      // Stored summary must be preserved instead of wiped during transient failure.
+      expect(db.getSummary("example-app-42")).not.toBeNull();
+
+      // Repair asset without touching executive-summary.json; next poll must succeed and restore cursor.
+      await writeFile(svgPath, goodSvg);
+      await ingestor.pollOnce();
+      expect(db.getSummary("example-app-42")).not.toBeNull();
+      expect(db.getCursor(join(sourceDir, "summary", "executive-summary.json"))).not.toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  test("stop() awaits an in-flight pollOnce() before resolving so db.close() is safe", async () => {
+    const root = await makeTempDir();
+    const sourceDir = join(root, "epic-stop");
+    const registryDir = join(root, "registry");
+    const assetsDir = join(root, "assets");
+    await cp(GOLDEN, sourceDir, { recursive: true });
+    await writeRegistry(registryDir, "example-app-42", sourceDir);
+
+    const db = new PrimeDb(join(root, "prime.sqlite"));
+    let releaseWorldTick!: () => void;
+    let worldTickEntered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      worldTickEntered = resolve;
+    });
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseWorldTick = resolve;
+    });
+
+    const ingestor = createLiveIngestor({
+      db,
+      registryDir,
+      assetsDir,
+      callbacks: {
+        onWorldTick: async () => {
+          worldTickEntered();
+          await gatePromise;
+        },
+      },
+    });
+
+    const pollPromise = ingestor.pollOnce();
+    await enteredPromise;
+
+    let stopResolved = false;
+    const stopPromise = ingestor.stop().then(() => {
+      stopResolved = true;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(stopResolved).toBe(false);
+
+    releaseWorldTick();
+    await stopPromise;
+    await pollPromise;
+    expect(stopResolved).toBe(true);
+    db.close();
   });
 });

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { WorldSnapshot } from "../src/shared/contracts.ts";
 import { type Config, loadConfig } from "./config.ts";
 import { PrimeDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
@@ -20,25 +21,34 @@ export interface RunningPrimeServer {
 export interface StartPrimeOptions {
   readonly config: Config;
   readonly system?: PrimeSystemService;
+  readonly getWorld?: () => Promise<WorldSnapshot>;
   readonly heartbeatMs?: number;
+  readonly replayBatchSize?: number;
   readonly startIngestor?: boolean;
 }
 
 export function startServer(options: StartPrimeOptions): RunningPrimeServer {
-  const { config, heartbeatMs = 10_000, startIngestor = true } = options;
+  const {
+    config,
+    heartbeatMs = 10_000,
+    replayBatchSize,
+    startIngestor = true,
+  } = options;
   const db = new PrimeDb(config.dbPath);
   const streamHub = createStreamHub();
   const system = options.system ?? createPrimeSystemService({ drmDir: config.drmDir });
 
-  const getWorld = () =>
-    readWorldSnapshot({
-      leasesDir: config.leasesDir,
-      emuPoolDir: config.emuPoolDir,
-      capacities: config.capacities,
-      quotaLedgerPaths: config.quotaLedgerPaths,
-      homeDir: config.homeDir,
-      env: config.env,
-    });
+  const getWorld =
+    options.getWorld ??
+    (() =>
+      readWorldSnapshot({
+        leasesDir: config.leasesDir,
+        emuPoolDir: config.emuPoolDir,
+        capacities: config.capacities,
+        quotaLedgerPaths: config.quotaLedgerPaths,
+        homeDir: config.homeDir,
+        env: config.env,
+      }));
 
   const ingestor = createLiveIngestor({
     db,
@@ -65,6 +75,7 @@ export function startServer(options: StartPrimeOptions): RunningPrimeServer {
     streamHub,
     system,
     heartbeatMs,
+    replayBatchSize,
   });
 
   const server = Bun.serve({
@@ -88,7 +99,7 @@ export function startServer(options: StartPrimeOptions): RunningPrimeServer {
     ingestor,
     streamHub,
     async stop() {
-      ingestor.stop();
+      await ingestor.stop();
       streamHub.closeAll();
       await server.stop(true);
       db.close();

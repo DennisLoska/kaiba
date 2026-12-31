@@ -57,7 +57,7 @@ export interface IngestorOptions {
 
 export interface LiveIngestor {
   start(): void;
-  stop(): void;
+  stop(): Promise<void>;
   pollOnce(): Promise<void>;
 }
 
@@ -97,22 +97,26 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
   }
 
   async function ingestEpic(entry: RegistryEntry): Promise<void> {
+    if (stopped) return;
     const { epic_id: epicId, dir: sourceDir } = entry;
     // Missing source_dir must NEVER delete historical records from SQLite.
     const dirStat = await safeRegularDirStat(sourceDir);
-    if (!dirStat) return;
+    if (!dirStat || stopped) return;
 
     const eventsPath = join(sourceDir, "events.jsonl");
     const eventsStat = await safeRegularFileStat(eventsPath);
-    if (!eventsStat) return;
+    if (!eventsStat || stopped) return;
 
     const cursor = db.getCursor(eventsPath);
     const meta = db.getEpicMeta(epicId);
+    const mtimeMs = Math.trunc(eventsStat.mtimeMs);
     const inodeChanged = cursor !== null && eventsStat.ino !== cursor.inode;
     const fileShrunk = cursor !== null && eventsStat.size < cursor.offset;
+    const sameSizeModified =
+      cursor !== null && eventsStat.size === cursor.offset && mtimeMs !== cursor.mtime_ms;
     const sourceDirChanged = meta !== null && meta.source_dir !== sourceDir;
 
-    if (inodeChanged || fileShrunk || sourceDirChanged) {
+    if (inodeChanged || fileShrunk || sameSizeModified || sourceDirChanged) {
       await fullReingestEpic(epicId, sourceDir, eventsPath, eventsStat);
       return;
     }
@@ -123,6 +127,7 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
     const startOffset = cursor?.offset ?? 0;
     if (eventsStat.size > startOffset) {
       const delta = await readCompleteLinesFromOffset(eventsPath, startOffset, eventsStat.size);
+      if (stopped) return;
       if (delta !== null && delta.lines.length > 0) {
         const parsedEvents: EpicEvent[] = [];
         let shouldReingest = false;
@@ -134,19 +139,27 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
           try {
             event = parse(epicEventSchema, JSON.parse(line));
           } catch (error) {
+            // On a non-zero offset, a same-inode rewrite can land mid-line; try full re-ingest.
+            if (startOffset > 0) {
+              shouldReingest = true;
+              break;
+            }
             reportError(`events.jsonl parse (${epicId})`, error);
             return;
           }
           if (event.epic_id !== epicId) {
+            if (startOffset > 0) {
+              shouldReingest = true;
+              break;
+            }
             reportError(`events.jsonl epic_id mismatch (${epicId})`, `got ${event.epic_id}`);
             return;
           }
-          if (event.seq === 1 && currentLastSeq > 0) {
-            // File was rewritten in-place with a larger size on the same inode.
-            shouldReingest = true;
-            break;
-          }
           if (event.seq !== expectedSeq) {
+            if (startOffset > 0) {
+              shouldReingest = true;
+              break;
+            }
             reportError(
               `events.jsonl seq gap (${epicId})`,
               `expected seq ${expectedSeq}, got ${event.seq}`,
@@ -169,22 +182,27 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
             path: eventsPath,
             inode: eventsStat.ino,
             offset: delta.nextOffset,
-            mtime_ms: Math.trunc(eventsStat.mtimeMs),
+            mtime_ms: mtimeMs,
           };
+          if (stopped) return;
           const inserted = db.appendEpicEvents(sourceDir, validatedState, parsedEvents, nextCursor);
           currentLastSeq = validatedState.seq;
-          if (inserted.length > 0) callbacks.onEpicEvents?.(inserted);
+          if (inserted.length > 0 && !stopped) callbacks.onEpicEvents?.(inserted);
         }
       }
     }
 
+    if (stopped) return;
     // Foreign-key child tables require the parent epic row to exist first.
     if (!db.hasEpic(epicId)) return;
 
     let changed = false;
     if (await ingestHazardsIncremental(epicId, sourceDir)) changed = true;
+    if (stopped) return;
     if (await ingestHandoffsIncremental(epicId, sourceDir)) changed = true;
+    if (stopped) return;
     if (await ingestSummaryIncremental(epicId, sourceDir)) changed = true;
+    if (stopped) return;
 
     if (changed) {
       callbacks.onEpicChanged?.(epicId, currentLastSeq);
@@ -198,8 +216,8 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
     eventsStat: { ino: number; size: number; mtimeMs: number },
   ): Promise<void> {
     const delta = await readCompleteLinesFromOffset(eventsPath, 0, eventsStat.size);
-    // Do not wipe existing DB history if the replaced file does not yet contain a complete event.
-    if (delta === null || delta.lines.length === 0) return;
+    // Do not wipe existing DB history if stopped or the replaced file has no complete event yet.
+    if (stopped || delta === null || delta.lines.length === 0) return;
 
     const events: EpicEvent[] = [];
     let expectedSeq = 1;
@@ -270,8 +288,16 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
       }
     }
 
-    // Read & verify summary + assets if present.
-    const summaryResult = await loadAndStageSummary(epicId, sourceDir, assetsDir, reportError);
+    // Read & verify summary + assets if present. If a summary file exists on disk but fails
+    // staging (e.g., transient missing asset), preserve the previously stored summary and omit
+    // the summary cursor so the next poll retries automatically.
+    const summaryPath = join(sourceDir, "summary", "executive-summary.json");
+    const summaryFileExists = (await safeRegularFileStat(summaryPath)) !== null;
+    if (stopped) return;
+    const summaryResult = summaryFileExists
+      ? await loadAndStageSummary(epicId, sourceDir, assetsDir, reportError)
+      : null;
+    if (stopped) return;
     if (summaryResult) {
       cursors.push(summaryResult.cursor);
     }
@@ -286,16 +312,17 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
       summary: summaryResult
         ? { doc: summaryResult.summary, publishedAt: summaryResult.publishedAt }
         : null,
+      preserveExistingSummary: summaryFileExists && summaryResult === null,
       cursors,
     });
 
-    callbacks.onEpicChanged?.(epicId, state.seq);
+    if (!stopped) callbacks.onEpicChanged?.(epicId, state.seq);
   }
 
   async function ingestHazardsIncremental(epicId: string, sourceDir: string): Promise<boolean> {
     const hazardsPath = join(sourceDir, "hazards.jsonl");
     const stat = await safeRegularFileStat(hazardsPath);
-    if (!stat) return false;
+    if (!stat || stopped) return false;
 
     const cursor = db.getCursor(hazardsPath);
     const replaceAll = cursor !== null && (stat.ino !== cursor.inode || stat.size < cursor.offset);
@@ -304,7 +331,7 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
     if (!replaceAll && stat.size <= startOffset) return false;
 
     const delta = await readCompleteLinesFromOffset(hazardsPath, startOffset, stat.size);
-    if (delta === null) return false;
+    if (stopped || delta === null) return false;
     if (!replaceAll && delta.lines.length === 0) return false;
 
     const hazards: Hazard[] = [];
@@ -328,6 +355,7 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
       offset: delta.nextOffset,
       mtime_ms: Math.trunc(stat.mtimeMs),
     };
+    if (stopped) return false;
     db.upsertHazards(epicId, hazards, nextCursor, replaceAll);
     return hazards.length > 0 || replaceAll;
   }
@@ -338,9 +366,10 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
     let changed = false;
 
     for (const fileName of files) {
+      if (stopped) return changed;
       const handoffPath = join(handoffsDir, fileName);
       const stat = await safeRegularFileStat(handoffPath);
-      if (!stat) continue;
+      if (!stat || stopped) continue;
 
       const mtimeMs = Math.trunc(stat.mtimeMs);
       const cursor = db.getCursor(handoffPath);
@@ -355,6 +384,7 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
 
       try {
         const handoff = parse(handoffSchema, JSON.parse(await readFile(handoffPath, "utf8")));
+        if (stopped) return changed;
         if (handoff.epic_id !== epicId || fileName !== `${handoff.issue}.json`) continue;
         db.upsertHandoff(handoff, {
           path: handoffPath,
@@ -374,7 +404,7 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
   async function ingestSummaryIncremental(epicId: string, sourceDir: string): Promise<boolean> {
     const summaryPath = join(sourceDir, "summary", "executive-summary.json");
     const stat = await safeRegularFileStat(summaryPath);
-    if (!stat) return false;
+    if (!stat || stopped) return false;
 
     const mtimeMs = Math.trunc(stat.mtimeMs);
     const cursor = db.getCursor(summaryPath);
@@ -383,19 +413,21 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
       cursor.inode === stat.ino &&
       cursor.offset === stat.size &&
       cursor.mtime_ms === mtimeMs &&
+      db.getSummary(epicId) !== null &&
       (await allStoredAssetsPresent(db, epicId, assetsDir))
     ) {
       return false;
     }
 
     const result = await loadAndStageSummary(epicId, sourceDir, assetsDir, reportError);
-    if (!result) return false;
+    if (!result || stopped) return false;
 
     db.upsertSummary(epicId, result.summary, result.publishedAt, result.cursor);
     return true;
   }
 
   const pollOnce = async (): Promise<void> => {
+    if (stopped) return;
     if (inFlight) return inFlight;
     const run = runPoll().finally(() => {
       if (inFlight === run) inFlight = null;
@@ -413,11 +445,14 @@ export function createLiveIngestor(options: IngestorOptions): LiveIngestor {
         void pollOnce();
       }, pollMs);
     },
-    stop() {
+    async stop() {
       stopped = true;
       if (timer !== null) {
         clearInterval(timer);
         timer = null;
+      }
+      if (inFlight) {
+        await inFlight.catch(() => {});
       }
     },
     pollOnce,

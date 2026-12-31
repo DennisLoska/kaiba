@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SystemSnapshot } from "@pelen/kit/system";
 import { createSseParser, type SseFrame } from "../../src/client/lib/stream.ts";
-import type { EpicEvent } from "../../src/shared/contracts.ts";
+import type { EpicEvent, WorldSnapshot } from "../../src/shared/contracts.ts";
 import { loadConfig } from "../../server/config.ts";
 import { startServer } from "../../server/main.ts";
 import { createPrimeSystemService } from "../../server/system.ts";
-import { GOLDEN, readJsonl } from "../fixtures.ts";
+import { FIXTURES, GOLDEN, readJson, readJsonl } from "../fixtures.ts";
 
 const tempDirs: string[] = [];
 
@@ -92,6 +92,9 @@ describe("SSE /api/stream with Last-Event-ID resume and heartbeat", () => {
       }),
     );
 
+    const baseWorld = (await readJson(`${FIXTURES}/world.json`)) as WorldSnapshot;
+    let worldSnapshot: WorldSnapshot = baseWorld;
+
     const config = loadConfig({
       PRIME_HOST: "127.0.0.1",
       PRIME_PORT: "0",
@@ -99,6 +102,7 @@ describe("SSE /api/stream with Last-Event-ID resume and heartbeat", () => {
       PRIME_QUOTA_LEDGERS: "",
       PRIME_DIST_DIR: join(root, "dist-empty"),
     });
+    expect(config.quotaLedgerPaths).toEqual([]);
 
     const server = startServer({
       config,
@@ -106,7 +110,9 @@ describe("SSE /api/stream with Last-Event-ID resume and heartbeat", () => {
         baseProbe: { sample: async () => MOCK_SYSTEM },
         drmDir: join(root, "no-drm"),
       }),
+      getWorld: async () => worldSnapshot,
       heartbeatMs: 150,
+      replayBatchSize: 2,
       startIngestor: false,
     });
 
@@ -153,11 +159,19 @@ describe("SSE /api/stream with Last-Event-ID resume and heartbeat", () => {
       ac1.abort();
       await reader1.cancel().catch(() => {});
 
-      // While disconnected, append events 3 and 4 and ingest them.
-      await appendFile(eventsPath, `${JSON.stringify(events[2])}\n${JSON.stringify(events[3])}\n`);
+      // While disconnected, append events 3..7 (5 events > replayBatchSize=2) and update world.
+      await appendFile(
+        eventsPath,
+        events
+          .slice(2, 7)
+          .map((e) => JSON.stringify(e))
+          .join("\n") + "\n",
+      );
       await server.ingestor.pollOnce();
+      worldSnapshot = { ...baseWorld, postgres: "no-response" };
 
-      // Reconnect with Last-Event-ID set to event 2's SQLite row ID: must replay events 3 and 4.
+      // Reconnect with Last-Event-ID set to event 2's SQLite row ID:
+      // must paginate and replay all 5 missed events (3..7) AND deliver the fresh world snapshot.
       const ac2 = new AbortController();
       const res2 = await fetch(`${server.url}/api/stream`, {
         headers: { "Last-Event-ID": event2Id },
@@ -170,15 +184,88 @@ describe("SSE /api/stream with Last-Event-ID resume and heartbeat", () => {
       const resumed = await readSseUntil(
         reader2,
         parser2,
-        (frames) => frames.filter((f) => f.event === "epic.event").length >= 2,
+        (frames) =>
+          frames.filter((f) => f.event === "epic.event").length >= 5 &&
+          frames.some((f) => f.event === "world"),
       );
       const replayedSeqs = resumed.frames
         .filter((f) => f.event === "epic.event")
         .map((f) => (JSON.parse(f.data) as EpicEvent).seq);
-      expect(replayedSeqs).toEqual([3, 4]);
+      expect(replayedSeqs).toEqual([3, 4, 5, 6, 7]);
+
+      const worldFrame = resumed.frames.find((f) => f.event === "world");
+      expect((JSON.parse(worldFrame!.data) as WorldSnapshot).postgres).toBe("no-response");
 
       ac2.abort();
       await reader2.cancel().catch(() => {});
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("drops stale initial getWorld() snapshot when a newer broadcast arrives first", async () => {
+    const root = await makeTempDir();
+    const agentWorldDir = join(root, "agent-world");
+    await mkdir(join(agentWorldDir, "registry"), { recursive: true });
+    const baseWorld = (await readJson(`${FIXTURES}/world.json`)) as WorldSnapshot;
+
+    let releaseSlowWorld!: () => void;
+    let slowWorldStarted!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      slowWorldStarted = resolve;
+    });
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlowWorld = resolve;
+    });
+
+    const config = loadConfig({
+      PRIME_HOST: "127.0.0.1",
+      PRIME_PORT: "0",
+      PRIME_AGENT_WORLD_DIR: agentWorldDir,
+      PRIME_QUOTA_LEDGERS: "",
+      PRIME_DIST_DIR: join(root, "dist-empty"),
+    });
+
+    const server = startServer({
+      config,
+      system: createPrimeSystemService({
+        baseProbe: { sample: async () => MOCK_SYSTEM },
+        drmDir: join(root, "no-drm"),
+      }),
+      getWorld: async () => {
+        slowWorldStarted();
+        await slowGate;
+        return { ...baseWorld, postgres: "rejecting" };
+      },
+      heartbeatMs: 100,
+      startIngestor: false,
+    });
+
+    try {
+      const ac = new AbortController();
+      const res = await fetch(`${server.url}/api/stream`, { signal: ac.signal });
+      expect(res.status).toBe(200);
+      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+      const parser = createSseParser();
+
+      await slowStarted;
+      // Publish newer world while initial getWorld() is still in flight.
+      server.streamHub.publishWorld({ ...baseWorld, postgres: "accepting" });
+      releaseSlowWorld();
+
+      // Wait for at least one heartbeat after the broadcast so any stale frame would have arrived.
+      const collected = await readSseUntil(
+        reader,
+        parser,
+        (frames, raw) => frames.some((f) => f.event === "world") && raw.includes(": heartbeat"),
+      );
+      const worldStates = collected.frames
+        .filter((f) => f.event === "world")
+        .map((f) => (JSON.parse(f.data) as WorldSnapshot).postgres);
+      expect(worldStates).toEqual(["accepting"]);
+
+      ac.abort();
+      await reader.cancel().catch(() => {});
     } finally {
       await server.stop();
     }
