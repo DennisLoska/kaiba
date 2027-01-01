@@ -6,39 +6,37 @@ import { PanelGroup } from "../ui.tsx";
 import { PART } from "./arrival.ts";
 import { Card } from "./Card.tsx";
 import { Emulators } from "./Emulators.tsx";
-import { GpuMemory } from "./GpuMemory.tsx";
 import { partId } from "./parts.ts";
 import { WaitingCount } from "./WaitingCount.tsx";
 import { waitsForCapacity } from "./waiting.ts";
 
-/** What the host has to give, what of it is leased, and what really uses it. */
+/** What the host has to give, what of it is leased, and which emulators really run. */
 export const Capacity = (
-  props: Pick<WorldSnapshot, "capacity" | "observed" | "gpus" | "waits"> & { now: number },
+  props: Pick<WorldSnapshot, "capacity" | "observed" | "waits"> & { now: number },
 ) => (
-  <Card title="Capacity" icon={GaugeIcon}>
-    <PanelGroup title="Leased" labeled>
-      <ul class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] items-start gap-x-6 gap-y-3">
-        <Index each={capacityGauges(props.capacity)}>
-          {(gauge) => (
-            <CapacityRow
-              gauge={gauge()}
-              waiting={waitsForCapacity(
-                gauge().key,
-                props.capacity.map(({ class: key }) => key),
-                props.waits,
-              )}
-            />
-          )}
-        </Index>
-      </ul>
-    </PanelGroup>
+  <Card title="Capacity" icon={GaugeIcon} scrolls>
+    <ul class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7.5rem),1fr))] items-start gap-x-4 gap-y-2 max-md:grid-cols-1">
+      <Index each={capacityGauges(props.capacity)}>
+        {(gauge) => (
+          <CapacityRow
+            gauge={gauge()}
+            waiting={waitsForCapacity(
+              gauge().key,
+              props.capacity.map(({ class: key }) => key),
+              props.waits,
+            )}
+          />
+        )}
+      </Index>
+    </ul>
     <Index each={props.observed}>
       {(observed) => (
         <PanelGroup
           title={RUNNING_TITLES[observed().class]}
           count={observed().devices?.length || undefined}
           labeled
-          class={NEXT_GROUP}
+          class="mt-2.5"
+          headerClass="mb-1"
         >
           <div id={partId("emulators")} class={`rounded-lg ${PART}`} data-observed={observed().class}>
             <Emulators devices={observed().devices} now={props.now} />
@@ -46,20 +44,9 @@ export const Capacity = (
         </PanelGroup>
       )}
     </Index>
-    <PanelGroup
-      title="GPU memory"
-      count={props.gpus?.length || undefined}
-      labeled
-      class={NEXT_GROUP}
-    >
-      <div id={partId("gpu-memory")} class={`rounded-lg ${PART}`}>
-        <GpuMemory gpus={props.gpus} waits={props.waits} />
-      </div>
-    </PanelGroup>
   </Card>
 );
 
-const NEXT_GROUP = "mt-4 border-t border-border/70 pt-3";
 const RUNNING_TITLES: Record<ObservedClass, string> = { emulators: "Running emulators" };
 
 /** Beyond this, single slots are too small to count. */
@@ -77,14 +64,16 @@ function CapacityRow(props: { gauge: Gauge; waiting: number }) {
   };
   return (
     <li data-capacity={props.gauge.key}>
-      <div class="flex items-baseline justify-between gap-2 text-sm">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
         <span class="min-w-0">
           {props.gauge.label}
           <Show when={props.gauge.scope}>
-            {(scope) => <span class="block truncate text-xs text-muted-foreground">{scope()}</span>}
+            {(scope) => (
+              <span class="text-xs [overflow-wrap:anywhere] text-muted-foreground"> {scope()}</span>
+            )}
           </Show>
         </span>
-        <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
+        <span class="text-xs text-muted-foreground tabular-nums">
           <Switch fallback="Unknown">
             <Match when={known()}>
               {(gauge) => (
@@ -100,13 +89,8 @@ function CapacityRow(props: { gauge: Gauge; waiting: number }) {
           </Switch>
         </span>
       </div>
-      <Show when={waiting() > 0}>
-        <p class="mt-1 flex">
-          <WaitingCount count={waiting()} />
-        </p>
-      </Show>
       <Show when={known()}>
-        <div class="mt-1.5 flex gap-1" aria-hidden="true">
+        <div class="mt-1 flex gap-1" aria-hidden="true">
           <For each={slots()}>
             {(_, index) => (
               <span
@@ -115,6 +99,11 @@ function CapacityRow(props: { gauge: Gauge; waiting: number }) {
             )}
           </For>
         </div>
+      </Show>
+      <Show when={waiting() > 0}>
+        <p class="mt-1 flex">
+          <WaitingCount count={waiting()} />
+        </p>
       </Show>
     </li>
   );

@@ -7,7 +7,7 @@ import { classLabel, leaseClock, leaseKey, leaseSubject } from "../dashboard/wor
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { createReconciledList, sameItems } from "../lib/live.tsx";
 import { Quiet } from "../ui.tsx";
-import { EpicName } from "./AgentName.tsx";
+import { AgentLine } from "./AgentName.tsx";
 import { Card, TILE } from "./Card.tsx";
 import { bySoonestEnd } from "./order.ts";
 import { WaitingCount } from "./WaitingCount.tsx";
@@ -32,6 +32,7 @@ export function Leases(props: {
       title="Leases"
       part="leases"
       icon={KeyRound}
+      scrolls
       aside={
         props.leases.length > 0 && (
           <>
@@ -44,7 +45,7 @@ export function Leases(props: {
       }
     >
       <Show when={rows().length > 0} fallback={<Quiet>Nobody holds a lease. An agent takes one at epic-gate before it uses what others need, too.</Quiet>}>
-        <ul class="grid gap-2 md:grid-cols-2 2xl:grid-cols-1">
+        <ul class="space-y-1.5">
           <For each={rows()}>
             {(row) => (
               <Lease
@@ -74,16 +75,14 @@ function Lease(props: {
     <li
       data-lease={props.lease.class}
       data-stale={clock().stale ? "" : undefined}
-      class={`rise relative min-w-0 overflow-hidden px-3 pt-2.5 pb-3 ${clock().stale ? "rounded-lg border border-dashed border-warning/70 bg-warning/10" : TILE}`}
+      class={`rise relative min-w-0 overflow-hidden px-2.5 py-1.5 ${clock().stale ? "rounded-lg border border-dashed border-warning/70 bg-warning/10" : TILE}`}
     >
       <div class="flex items-start justify-between gap-2">
         <p class="min-w-0 text-sm leading-5 font-medium">
           {classLabel(props.lease.class)}
           <Show when={props.lease.scope}>
             {(scope) => (
-              <span class="block truncate text-xs font-normal text-muted-foreground" title={scope()}>
-                {scope()}
-              </span>
+              <span class="text-xs font-normal [overflow-wrap:anywhere] text-muted-foreground"> {scope()}</span>
             )}
           </Show>
         </p>
@@ -106,16 +105,10 @@ function Lease(props: {
           </Show>
         </span>
       </div>
-      <p class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-        <span class="font-medium break-all text-foreground">{props.lease.owner}</span>
-        <Show when={props.lease.epic_id}>
-          {(id) => (
-            <>
-              <span aria-hidden="true">·</span>
-              <EpicName id={id()} epicIds={props.epicIds} />
-            </>
-          )}
-        </Show>
+      <p class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+        <span class="min-w-0">
+          <AgentLine agent={props.lease} epicIds={props.epicIds} />
+        </span>
         <span aria-hidden="true">·</span>
         <span class="tabular-nums">slot {props.lease.slot}</span>
         <Show when={leaseSubject(props.lease)}>

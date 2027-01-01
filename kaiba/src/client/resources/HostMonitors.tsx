@@ -1,33 +1,54 @@
-import { cn, CpuCard, DiskCard, EmptyState, GpuCard, RamCard } from "@pelen/kit/ui";
+import { cn, CpuCard, DiskCard, EmptyState, GpuCard, RamCard, Skeleton } from "@pelen/kit/ui";
+import { formatPercent } from "@pelen/kit/system";
+import Cpu from "lucide-solid/icons/cpu";
+import Gpu from "lucide-solid/icons/gpu";
+import HardDrive from "lucide-solid/icons/hard-drive";
+import MemoryStick from "lucide-solid/icons/memory-stick";
 import Unplug from "lucide-solid/icons/unplug";
-import { type ParentProps, Show } from "solid-js";
-import { Pill, TINTS } from "../inspector/looks.tsx";
+import { createMemo, createSignal, For, Index, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import { type LoadLevel, loadLevel } from "../dashboard/load.ts";
+import { type Icon, Pill, TINTS } from "../inspector/looks.tsx";
 import { PART } from "../world/arrival.ts";
-import { HOST_ID, partId, type WorldPart } from "../world/parts.ts";
+import { TOGGLE } from "../world/Card.tsx";
+import { HOST_ID, partId } from "../world/parts.ts";
 import { useHost } from "./host.tsx";
+import { type HostReading, type HostTile, hostReadings } from "./readings.ts";
 
-/** `class` holds the place of the readings until they are there. */
-const Part = (props: ParentProps<{ part: WorldPart; class?: string }>) => (
-  <div id={partId(props.part)} class={cn("grid min-w-0 grid-cols-1 rounded-xl", PART, props.class)}>
-    {props.children}
-  </div>
-);
+const TILES: readonly { part: HostTile; icon: Icon; card: typeof CpuCard; none: string }[] = [
+  { part: "cpu", icon: Cpu, card: CpuCard, none: "No CPU found." },
+  { part: "ram", icon: MemoryStick, card: RamCard, none: "No memory found." },
+  { part: "gpu", icon: Gpu, card: GpuCard, none: "No GPU found." },
+  { part: "disk", icon: HardDrive, card: DiskCard, none: "No storage found." },
+];
 
+/** The readings of the host in a few lines. Their graphs are there for who asks. */
 export function HostMonitors() {
   const { telemetry, status, lastReading } = useHost();
+  const [isOpen, setIsOpen] = createSignal(false);
+  const readings = createMemo(() => {
+    const snapshot = telemetry.snapshot();
+    return snapshot && hostReadings(snapshot);
+  });
   const lost = () => status() === "lost";
+  const isThere = () => telemetry.snapshot() !== undefined || !lost();
   return (
     <section id={HOST_ID} aria-labelledby="host-title" class={cn("rounded-xl", PART)}>
-      <div class="mb-3 flex min-h-6 flex-wrap items-center gap-2">
-        <h2 id="host-title" class="text-base font-semibold tracking-tight">
+      <div class="mb-1.5 flex min-h-6 flex-wrap items-center gap-2">
+        <h2 id="host-title" class="text-sm font-semibold tracking-tight">
           Host
         </h2>
         <Show when={lastReading()}>
           {(text) => <Pill look={{ icon: Unplug, tint: TINTS.warn, label: text() }} />}
         </Show>
+        <Show when={isThere()}>
+          <button type="button" aria-expanded={isOpen()} onClick={() => setIsOpen(!isOpen())} class={cn(TOGGLE, "ml-auto")}>
+            {isOpen() ? "Hide graphs" : "Show graphs"}
+          </button>
+        </Show>
       </div>
       <Show
-        when={telemetry.snapshot() || !lost()}
+        when={isThere()}
         fallback={
           <EmptyState
             icon={<Unplug class="size-6" />}
@@ -36,28 +57,91 @@ export function HostMonitors() {
           />
         }
       >
-        <div
-          class="grid grid-cols-1 items-start gap-3 transition-opacity md:grid-cols-2"
-          classList={{ "opacity-60": lost() }}
-        >
-          <div class="grid grid-cols-1 gap-3">
-            <Part part="cpu" class="min-h-63">
-              <CpuCard telemetry={telemetry} />
-            </Part>
-            <Part part="ram" class="min-h-49.5">
-              <RamCard telemetry={telemetry} />
-            </Part>
-          </div>
-          <div class="grid grid-cols-1 gap-3">
-            <Part part="gpu" class="min-h-53">
-              <GpuCard telemetry={telemetry} />
-            </Part>
-            <Part part="disk">
-              <DiskCard telemetry={telemetry} />
-            </Part>
-          </div>
+        <div class="world-host transition-opacity" classList={{ "opacity-60": lost() }}>
+          <For each={TILES}>
+            {(tile) => (
+              <div id={partId(tile.part)} class={cn("grid min-w-0 grid-cols-1 rounded-xl", PART)}>
+                <Show
+                  when={isOpen()}
+                  fallback={<Tile icon={tile.icon} readings={readings()?.[tile.part]} none={tile.none} />}
+                >
+                  <Dynamic component={tile.card} telemetry={telemetry} />
+                </Show>
+              </div>
+            )}
+          </For>
         </div>
       </Show>
     </section>
+  );
+}
+
+const Tile = (props: { icon: Icon; readings: readonly HostReading[] | undefined; none: string }) => (
+  <div class="min-h-22 space-y-2 rounded-xl border border-border bg-card px-3 py-2 text-card-foreground shadow-sm">
+    <Show when={props.readings} fallback={<Loading />}>
+      {(readings) => (
+        <Index each={readings()} fallback={<p class="text-xs text-muted-foreground">{props.none}</p>}>
+          {(reading) => <Reading icon={props.icon} reading={reading()} />}
+        </Index>
+      )}
+    </Show>
+  </div>
+);
+
+const Loading = () => (
+  <>
+    <Skeleton class="h-5 w-24" />
+    <Skeleton class="h-1.5 w-full" />
+    <Skeleton class="h-4 w-2/3" />
+  </>
+);
+
+const METERS: Record<LoadLevel | "fine", { text: string; used: string; soft: string }> = {
+  critical: { text: "text-destructive", used: "bg-destructive", soft: "bg-destructive/40" },
+  warning: { text: "text-warning", used: "bg-warning", soft: "bg-warning/40" },
+  fine: { text: "", used: "bg-primary", soft: "bg-primary/40" },
+};
+
+function Reading(props: { icon: Icon; reading: HostReading }) {
+  const look = () => METERS[loadLevel(props.reading.percent) ?? "fine"];
+  const soft = () => Math.min(100 - props.reading.percent, props.reading.soft ?? 0);
+  return (
+    <div>
+      <div class="flex items-baseline justify-between gap-2 text-sm leading-5">
+        <p class="min-w-0 [overflow-wrap:anywhere]">
+          <Dynamic
+            component={props.icon}
+            class="mr-1.5 inline size-3.5 align-[-0.15em] text-muted-foreground"
+            aria-hidden="true"
+          />
+          <span class="font-medium">{props.reading.name}</span>
+          <Show when={props.reading.hint}>
+            {(hint) => (
+              <>
+                {" "}
+                <span class="text-xs text-muted-foreground">{hint()}</span>
+              </>
+            )}
+          </Show>
+        </p>
+        <span class={`font-mono font-semibold tabular-nums ${look().text}`}>
+          {formatPercent(props.reading.percent)}
+        </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={props.reading.label}
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={Math.round(props.reading.percent)}
+        class="mt-1 flex h-1.5 overflow-hidden rounded-full bg-muted-foreground/20"
+      >
+        <div class={`h-full ${look().used}`} style={{ width: `${props.reading.percent}%` }} />
+        <div class={`h-full ${look().soft}`} style={{ width: `${soft()}%` }} />
+      </div>
+      <p class="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
+        <For each={props.reading.facts}>{(fact) => <span>{fact}</span>}</For>
+      </p>
+    </div>
   );
 }

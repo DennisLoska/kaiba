@@ -4,7 +4,7 @@ import type { EpicListResponse, WorldSnapshot } from "../src/shared/contracts.ts
 import { expectNoOverflow, isDark, isMobile, muteStream, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
-const CARDS = ["Leases", "Capacity", "Shared services", "Model quota", "Running agents"] as const;
+const CARDS = ["Leases", "Capacity", "GPU memory", "Shared services", "Model quota", "Running agents"] as const;
 const card = (page: Page, name: (typeof CARDS)[number]) =>
   page.getByRole("region", { name, exact: true });
 const host = (page: Page) => page.getByRole("region", { name: "Host" });
@@ -86,8 +86,7 @@ test("shows every card of the world, and all of the host", async ({ page }, test
   await expect(observed.locator("[data-unleased]")).toHaveCount(1);
   await expect(page.locator('[data-capacity="repo-migration"]')).toContainText("No repo holds it");
 
-  // GPU memory group shows the golden cards, workloads, claims, and changes.
-  await expect(card(page, "Capacity").getByText("GPU memory")).toBeVisible();
+  // The GPU memory card shows the golden cards, workloads, claims, and changes.
   const dedicated = page.locator('[data-gpu="0000:01:00.0"]');
   await expect(dedicated).toContainText("Example Dedicated GPU");
   await expect(dedicated).toContainText("22.0 GiB of 32 GiB");
@@ -103,7 +102,7 @@ test("shows every card of the world, and all of the host", async ({ page }, test
     "Change requested by coordinator (example-app-42): other settings",
   );
   await expect(integrated.locator('[data-workload="example-browser"]')).toContainText("Loaded and idle");
-  await expect(card(page, "Capacity").locator("[data-unclaimed]")).toHaveCount(0);
+  await expect(card(page, "GPU memory").locator("[data-unclaimed]")).toHaveCount(0);
   await expect(integrated.locator('[data-workload="example-music"] [data-changed="gone"]')).toContainText("Changed: gone");
 
   await expect(page.locator('[data-gpu="0000:03:00.0"]')).toContainText("GPU 0000:03:00.0");
@@ -182,8 +181,7 @@ test("an unavailable reading says so, and is never a zero", async ({ page }, tes
   await page.goto("/world");
   await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("Unavailable");
   await expect(card(page, "Shared services").getByTestId("postgres")).toContainText("Unknown");
-  await expect(card(page, "Capacity").getByText("GPU memory")).toBeVisible();
-  await expect(card(page, "Capacity").getByText("Unavailable")).toBeVisible();
+  await expect(card(page, "GPU memory").getByText("Unavailable")).toBeVisible();
   await expect(page.locator('[data-capacity="emulators"]')).toContainText("Unknown");
   await expect(page.locator('[data-observed="emulators"]')).toContainText("Use unknown");
   await expect(card(page, "Leases")).toContainText("Nobody holds a lease.");
@@ -204,7 +202,7 @@ test("empty GPU list and unknown GPU memory values never show 0", async ({ page 
     gpus: [],
   }));
   await page.goto("/world");
-  await expect(card(page, "Capacity").getByText("No GPU found.")).toBeVisible();
+  await expect(card(page, "GPU memory").getByText("No GPU found.")).toBeVisible();
 
   await page.unroute("**/api/world");
   await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({
@@ -237,7 +235,7 @@ test("empty GPU list and unknown GPU memory values never show 0", async ({ page 
   await expect(gpuCard).not.toContainText(/\b0\b/);
 });
 
-test("long observed and GPU names wrap inside the capacity card without horizontal overflow", async ({
+test("long observed and GPU names wrap inside their cards without horizontal overflow", async ({
   page,
 }) => {
   await muteStream(page);
@@ -312,14 +310,15 @@ test("long observed and GPU names wrap inside the capacity card without horizont
   );
   await expectNoOverflow(page);
 
-  const [panelBox, emuBox, gpuBox] = await Promise.all([
+  const [panelBox, gpuPanelBox, emuBox, gpuBox] = await Promise.all([
     card(page, "Capacity").boundingBox(),
+    card(page, "GPU memory").boundingBox(),
     emuObserved.boundingBox(),
     page.locator('[data-gpu="0000:01:00.0"]').boundingBox(),
   ]);
-  if (!panelBox || !emuBox || !gpuBox) throw new Error("Observed or GPU row missing");
+  if (!panelBox || !gpuPanelBox || !emuBox || !gpuBox) throw new Error("Observed or GPU row missing");
   expect(emuBox.x + emuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
-  expect(gpuBox.x + gpuBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+  expect(gpuBox.x + gpuBox.width).toBeLessThanOrEqual(gpuPanelBox.x + gpuPanelBox.width);
 
   const clipped = await emuObserved.evaluate((el) =>
     [el, ...el.querySelectorAll("li, div, p")]

@@ -40,6 +40,7 @@ export function Waiting(
     <Card
       title="Waiting"
       icon={Hourglass}
+      scrolls
       slim={count() === 0}
       aside={
         <Show when={count() > 0} fallback="Nobody waits for anything.">
@@ -54,12 +55,12 @@ export function Waiting(
       }
     >
       <Show when={count() > 0}>
-        <div class="space-y-2">
+        <div class="space-y-1.5">
           <For each={loops()}>
             {(loop) => <Loop loop={loop} now={props.now} epicIds={props.epicIds} />}
           </For>
           <Show when={rows().length > 0}>
-            <ul class="space-y-2">
+            <ul class="space-y-1.5">
               <For each={rows()}>
                 {(row) => <Row row={row} now={props.now} epicIds={props.epicIds} />}
               </For>
@@ -78,12 +79,12 @@ function Row(props: Shared & { row: WaitingRow }) {
     <li
       data-wait={props.row.id}
       data-long={isLong() ? "" : undefined}
-      class={`rise px-3 py-2.5 ${isLong() ? "rounded-lg border border-warning/50 bg-warning/10" : TILE}`}
+      class={`rise px-2.5 py-1.5 ${isLong() ? "rounded-lg border border-warning/50 bg-warning/10" : TILE}`}
     >
       <div
         role="group"
         aria-label={rowInWords(props.row, props.now)}
-        class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5"
+        class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 md:items-center"
       >
         {/* On a phone only the agent is next to the time, and the rest has the whole width. */}
         <div class="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-x-2.5 md:gap-y-1.5">
@@ -91,7 +92,7 @@ function Row(props: Shared & { row: WaitingRow }) {
             {(link, index) => (
               <>
                 <Show when={index() === 0}>
-                  <AgentName agent={link.agent} epicIds={props.epicIds} />
+                  <AgentName agent={link.agent} epicIds={props.epicIds} flat />
                 </Show>
                 <Part word="wants">
                   <ThingName thing={link.wants} />
@@ -117,7 +118,7 @@ function Row(props: Shared & { row: WaitingRow }) {
             )}
           </For>
         </div>
-        <div class="flex flex-col items-end gap-1 text-right max-md:col-start-2 max-md:row-start-1 text-xs text-muted-foreground tabular-nums">
+        <div class="flex flex-col items-end gap-1 text-right md:flex-row-reverse md:items-center md:gap-3 max-md:col-start-2 max-md:row-start-1 text-xs text-muted-foreground tabular-nums">
           <Since ts={props.row.since} now={props.now} />
           <Show when={props.row.place}>
             {(place) => (
@@ -158,7 +159,7 @@ const Part = (props: ParentProps<{ word: string }>) => (
 
 const Box = (props: { class?: string; children: JSX.Element }) => (
   <span
-    class={`block min-w-0 rounded-md border px-2 py-1 text-xs leading-4 ${props.class ?? "border-transparent bg-card"}`}
+    class={`block min-w-0 rounded-md border px-2 py-0.5 text-xs leading-4 md:flex md:flex-wrap md:items-baseline md:gap-x-1.5 ${props.class ?? "border-transparent bg-card"}`}
   >
     {props.children}
   </span>
@@ -175,7 +176,7 @@ const ThingName = (props: { thing: Thing }) => (
 
 const HolderName = (props: { holder: Holder; epicIds: ReadonlySet<string> }) => (
   <Box class={props.holder.also === "circle" ? TINTS.bad : undefined}>
-    <AgentName agent={props.holder} epicIds={props.epicIds} />
+    <AgentName agent={props.holder} epicIds={props.epicIds} flat />
     <Show when={props.holder.isSelf}>
       <span class="block text-muted-foreground">the same agent</span>
     </Show>
@@ -204,7 +205,7 @@ function Loop(props: Shared & { loop: Circle }) {
       role="group"
       aria-label={props.loop.sentence}
       data-circle={props.loop.id}
-      class="rise @container rounded-lg border border-destructive/45 bg-destructive/10 p-3"
+      class="rise @container rounded-lg border border-destructive/45 bg-destructive/10 px-2.5 py-2"
     >
       <div class="flex items-start justify-between gap-3">
         <div class="flex min-w-0 items-start gap-2">
@@ -223,7 +224,7 @@ function Loop(props: Shared & { loop: Circle }) {
         <Since ts={props.loop.since} now={props.now} />
       </div>
       <div
-        class="circle mt-3"
+        class="circle mt-2"
         data-across={isAcross() ? "" : undefined}
         style={{ "--agents": steps().length }}
       >
@@ -237,7 +238,7 @@ function Loop(props: Shared & { loop: Circle }) {
                   </li>
                 </Show>
                 <li
-                  class={`min-w-0 flex-1 rounded-lg border bg-card px-3 py-2 ${index() === 0 ? "border-destructive/60" : "border-transparent"}`}
+                  class={`min-w-0 flex-1 rounded-lg border bg-card px-2.5 py-1.5 ${index() === 0 ? "border-destructive/60" : "border-transparent"}`}
                 >
                   <div class="flex items-start justify-between gap-2">
                     <AgentName agent={step.agent} epicIds={props.epicIds} />
@@ -245,7 +246,7 @@ function Loop(props: Shared & { loop: Circle }) {
                       {(since) => <Since ts={since()} now={props.now} />}
                     </Show>
                   </div>
-                  <dl class="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs leading-4">
+                  <dl class="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs leading-4">
                     <dt class="text-muted-foreground">holds</dt>
                     <dd class="flex flex-wrap items-center gap-1.5 font-medium [overflow-wrap:anywhere]">
                       {step.holds.join(", ")}

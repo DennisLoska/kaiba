@@ -1,17 +1,17 @@
-import { PageHeader, Skeleton } from "@pelen/kit/ui";
+import { Skeleton } from "@pelen/kit/ui";
 import Bot from "lucide-solid/icons/bot";
 import Clock from "lucide-solid/icons/clock";
 import Coins from "lucide-solid/icons/coins";
 import Gauge from "lucide-solid/icons/gauge";
 import Hourglass from "lucide-solid/icons/hourglass";
 import KeyRound from "lucide-solid/icons/key-round";
+import MemoryStick from "lucide-solid/icons/memory-stick";
 import Server from "lucide-solid/icons/server";
-import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { ConnectionBanner } from "../ConnectionBanner.tsx";
 import { latestWorld, serverTime } from "../dashboard/world.ts";
 import { formatClock } from "../inspector/format.ts";
 import { type Icon, Pill, TINTS } from "../inspector/looks.tsx";
-import { createMediaQuery } from "../inspector/motion.ts";
 import { api } from "../lib/api.ts";
 import { useEpics } from "../lib/epics.tsx";
 import { createLiveQuery, useLive } from "../lib/live.tsx";
@@ -23,16 +23,14 @@ import { createArrival } from "./arrival.ts";
 import { Capacity } from "./Capacity.tsx";
 import { Card } from "./Card.tsx";
 import { CpuQueue } from "./CpuQueue.tsx";
+import { GpuMemory } from "./GpuMemory.tsx";
 import { Leases } from "./Leases.tsx";
 import { HOST_PARTS } from "./parts.ts";
 import { Processes } from "./Processes.tsx";
 import { Quota } from "./Quota.tsx";
 import { Services } from "./Services.tsx";
 import { Waiting } from "./Waiting.tsx";
-
-/** Three columns from 2xl on: capacity, leases with the services, and agents with the quota. */
-const COLUMNS =
-  "grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] 2xl:grid-cols-[minmax(0,1fr)_25rem_22rem]";
+import "./world.css";
 
 /** What the host has to share right now, who holds it, and how the host itself is doing. */
 export default function WorldView() {
@@ -60,11 +58,10 @@ export default function WorldView() {
   });
 
   return (
-    <div class="mx-auto w-full max-w-[96rem] space-y-5 px-4 py-6 md:px-6">
-      <PageHeader
-        title="World"
-        description="What this host shares, who holds it, and how much is left."
-        actions={
+    <div class="world">
+      <div class="world-page">
+        <header class="flex min-h-6 items-center justify-between gap-3">
+          <h1 class="text-lg leading-6 font-semibold tracking-tight">World</h1>
           <Show when={live.status() === "reconnecting" && world()}>
             {(last) => (
               <Pill
@@ -72,103 +69,80 @@ export default function WorldView() {
               />
             )}
           </Show>
-        }
-      />
-      <ConnectionBanner />
-      <Switch fallback={<Loading />}>
-        <Match when={world()}>
-          {(snapshot) => (
-            <div class="space-y-4">
-              <Waiting world={snapshot()} now={serverNow()} epicIds={epicIds()} />
-              <Show when={snapshot().cpu}>
-                {(cpu) => <CpuQueue cpu={cpu()} now={serverNow()} epicIds={epicIds()} />}
-              </Show>
-              <Show when={snapshot().processes}>
-                {(processes) => <Processes processes={processes()} now={serverNow()} epicIds={epicIds()} />}
-              </Show>
-              <Columns
-                services={() => <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />}
-                capacity={
-                  <Capacity
-                    capacity={snapshot().capacity}
-                    observed={snapshot().observed}
-                    gpus={snapshot().gpus}
-                    waits={snapshot().waits}
-                    now={serverNow()}
-                  />
-                }
-                leases={
-                  <Leases
-                    leases={snapshot().leases}
-                    waits={snapshot().waits}
-                    now={serverNow()}
-                    epicIds={epicIds()}
-                  />
-                }
-                agents={<Agents agents={snapshot().agents} />}
-                quota={<Quota quota={snapshot().quota} now={serverNow()} />}
-              />
-            </div>
-          )}
-        </Match>
-        <Match when={loaded.error()}>
-          <LoadAlert
-            title="The world state could not be loaded"
-            error={loaded.error()}
-            onRetry={loaded.refetch}
-          />
-        </Match>
-      </Switch>
-      <HostMonitors />
-    </div>
-  );
-}
-
-/** The services are a short card, so they go below the shortest column, which is another one from 2xl on. */
-function Columns(props: {
-  capacity: JSX.Element;
-  leases: JSX.Element;
-  agents: JSX.Element;
-  quota: JSX.Element;
-  /** Made only where it stands. */
-  services: () => JSX.Element;
-}) {
-  const hasThreeColumns = createMediaQuery("(width >= 96rem)");
-  return (
-    <div class={COLUMNS}>
-      <div class="grid min-w-0 gap-4 2xl:contents">
-        {props.capacity}
-        <div class="grid min-w-0 gap-4">
-          {props.leases}
-          <Show when={hasThreeColumns()}>{props.services()}</Show>
-        </div>
-      </div>
-      <div class="grid min-w-0 items-start gap-4 md:max-lg:grid-cols-2">
-        {props.agents}
-        <div class="min-w-0 md:max-lg:row-span-2">{props.quota}</div>
-        <Show when={!hasThreeColumns()}>{props.services()}</Show>
+        </header>
+        <ConnectionBanner />
+        <Switch fallback={<Loading />}>
+          <Match when={world()}>
+            {(snapshot) => {
+              const shared = () => ({ now: serverNow(), epicIds: epicIds() });
+              return (
+                <>
+                  <Waiting world={snapshot()} {...shared()} />
+                  <div class="world-columns">
+                    <div class="world-column">
+                      <Agents agents={snapshot().agents} />
+                      <Show when={snapshot().cpu}>{(cpu) => <CpuQueue cpu={cpu()} {...shared()} />}</Show>
+                      <Show when={snapshot().processes}>
+                        {(processes) => <Processes processes={processes()} {...shared()} />}
+                      </Show>
+                    </div>
+                    <div class="world-column">
+                      <GpuMemory gpus={snapshot().gpus} waits={snapshot().waits} />
+                      <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
+                    </div>
+                    <div class="world-column">
+                      <Leases leases={snapshot().leases} waits={snapshot().waits} {...shared()} />
+                      <Capacity
+                        capacity={snapshot().capacity}
+                        observed={snapshot().observed}
+                        waits={snapshot().waits}
+                        now={serverNow()}
+                      />
+                      <Quota quota={snapshot().quota} now={serverNow()} />
+                    </div>
+                  </div>
+                </>
+              );
+            }}
+          </Match>
+          <Match when={loaded.error()}>
+            <LoadAlert
+              title="The world state could not be loaded"
+              error={loaded.error()}
+              onRetry={loaded.refetch}
+            />
+          </Match>
+        </Switch>
+        <HostMonitors />
       </div>
     </div>
   );
 }
 
-/** The cards with their titles, as large as on a host where some work is going on. */
+/** The cards with their titles, about as large as on a host where some work is going on. */
 const Loading = () => (
-  <div class="space-y-4" aria-busy="true" aria-label="Loading the world state">
+  <>
     <Card title="Waiting" icon={Hourglass} slim />
-    <Columns
-      capacity={<Placeholder title="Capacity" icon={Gauge} class="min-h-[40rem]" lines={8} />}
-      leases={<Placeholder title="Leases" icon={KeyRound} class="min-h-56" lines={2} />}
-      agents={<Placeholder title="Running agents" icon={Bot} class="min-h-56" lines={4} />}
-      quota={<Placeholder title="Model quota" icon={Coins} class="min-h-96" lines={5} />}
-      services={() => <Placeholder title="Shared services" icon={Server} class="min-h-38" lines={2} />}
-    />
-  </div>
+    <div class="world-columns" aria-busy="true" aria-label="Loading the world state">
+      <div class="world-column">
+        <Placeholder title="Running agents" icon={Bot} lines={2} />
+      </div>
+      <div class="world-column">
+        <Placeholder title="GPU memory" icon={MemoryStick} lines={12} />
+        <Placeholder title="Shared services" icon={Server} lines={2} />
+      </div>
+      <div class="world-column">
+        <Placeholder title="Leases" icon={KeyRound} lines={4} />
+        <Placeholder title="Capacity" icon={Gauge} lines={4} />
+        <Placeholder title="Model quota" icon={Coins} lines={5} />
+      </div>
+    </div>
+  </>
 );
 
-const Placeholder = (props: { title: string; icon: Icon; class: string; lines: number }) => (
-  <Card title={props.title} icon={props.icon} class={props.class}>
-    <div class="space-y-4 pt-1">
+const Placeholder = (props: { title: string; icon: Icon; lines: number }) => (
+  <Card title={props.title} icon={props.icon} scrolls>
+    <div class="space-y-2">
       <For each={Array.from({ length: props.lines })}>
         {(_, index) => <Skeleton class={`h-4 ${index() % 2 === 0 ? "w-full" : "w-2/3"}`} />}
       </For>
