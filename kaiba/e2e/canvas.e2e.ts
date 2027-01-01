@@ -56,9 +56,14 @@ async function box(locator: Locator) {
   if (!result) throw new Error("The element is not visible");
   return result;
 }
-/** Where there is no room for both, this closes the inspector. */
+/** This closes the inspector, as both have the same place. */
 async function openPanel(page: Page) {
   if (await panel(page).isVisible()) return;
+  // The sheet of a phone is in front of the tabs.
+  const isPhone = (page.viewportSize()?.width ?? 0) < 768;
+  if (isPhone && (await inspector(page).count()) > 0) {
+    await inspector(page).getByRole("button", { name: "Close the panel" }).click();
+  }
   await settingsButton(page).click();
   await expect(panel(page)).toBeVisible();
 }
@@ -250,9 +255,9 @@ test("the settings filter, change the layout and close again", async ({ page }, 
   await page.reload();
   await expect(card(page, "issue:43")).toHaveCSS("height", "124px");
   await expect(page.locator("[data-lane]")).toHaveCount(0);
-  await toggle.click();
-  await toggle.click();
-  await expect(panel(page)).toBeHidden();
+  // Like every tab it is remembered, but not on a phone, where it covers a lot.
+  await expect(panel(page)).toBeVisible({ visible: !isMobile(testInfo) });
+  await closePanel(page);
 });
 
 test("a phone starts vertical, and a stored mode means nothing", async ({ page }, testInfo) => {
@@ -269,7 +274,11 @@ test("a phone starts vertical, and a stored mode means nothing", async ({ page }
   await expect(orientation(page, other)).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("switch", { name: "Animations" }).click();
   const stored = await page.evaluate((name) => localStorage.getItem(name), key);
-  expect(JSON.parse(stored ?? "")).toEqual({ animate: false, lanes: true });
+  expect(JSON.parse(stored ?? "")).toEqual({
+    animate: false,
+    lanes: true,
+    ...(isMobile(testInfo) ? {} : { tab: "settings" }),
+  });
 });
 
 test("horizontal has columns of lanes, and vertical has rows around one line", async ({
@@ -688,7 +697,9 @@ test("a long summary never widens the replay, and nothing of it is cut off", asy
   const widths = isMobile(testInfo) ? [320, 344, 360, 375, 385, 390] : [768, 1024, 1280];
   await scrubber(page).fill("36");
   await expect(page.getByTestId("caption")).toHaveAttribute("title", long);
-  const top = (await box(scrubber(page))).y;
+  /** In the card, as the sheet of a phone is at the bottom of a window that changes. */
+  const placeOfSlider = async () => (await box(scrubber(page))).y - (await box(replay(page))).y;
+  const top = await placeOfSlider();
   for (const width of widths) {
     await page.setViewportSize({ width, height: 800 });
     await page.waitForTimeout(500);
@@ -700,9 +711,9 @@ test("a long summary never widens the replay, and nothing of it is cut off", asy
   // A short text takes the same room, so playing moves nothing.
   await scrubber(page).fill("0");
   await expect(page.getByTestId("caption")).toHaveText("Before the first event");
-  expect((await box(scrubber(page))).y).toBeCloseTo(top, 0);
+  expect(await placeOfSlider()).toBeCloseTo(top, 0);
 
-  // The title bar has room for the chip in the narrowest window.
+  // The chip fits into the narrowest window.
   await closePanel(page);
   await page.setViewportSize({ width: widths[0] ?? 0, height: 800 });
   await page.waitForTimeout(500);
@@ -712,23 +723,38 @@ test("a long summary never widens the replay, and nothing of it is cut off", asy
   await shot(page, testInfo, "replay-chip");
 });
 
-test("the title bar says that the page shows the past while the panel is closed", async ({
-  page,
-}) => {
+test("a chip says for as long as the page shows the past, and leads back", async ({ page }) => {
   await open(page);
   await expect(chip(page)).toHaveCount(0);
   await openPanel(page);
   await scrubber(page).fill("36");
   const back = page.getByRole("button", { name: "Jump to live" });
-  await expect(back).toHaveCount(1);
-  await expect(chip(page)).toHaveCount(0);
+  await expect(chip(page)).toContainText("REPLAY 36/80");
+  await expect(chip(page)).toBeInViewport({ ratio: 1 });
   await closePanel(page);
   await expect(chip(page)).toContainText("REPLAY 36/80");
+  await choose(page, "issue:43");
+  await expect(chip(page)).toBeInViewport({ ratio: 1 });
   await expect(back).toHaveCount(1);
   await back.click();
   await expect(chip(page)).toHaveCount(0);
   await expect(replay(page)).toContainText("LIVE");
   await expect(card(page, "acceptance:app")).toHaveCount(1);
+});
+
+test("the buttons of the replay are as high as its speeds", async ({ page }, testInfo) => {
+  await open(page);
+  await openPanel(page);
+  await page.waitForTimeout(600);
+  const names = ["Step back", "Play", "Step forward", "1x", "2x", "4x"];
+  const boxes = await Promise.all(
+    names.map((name) => box(replay(page).getByRole("button", { name, exact: true }))),
+  );
+  expect(new Set(boxes.map(({ height }) => Math.round(height))).size).toBe(1);
+  expect(new Set(boxes.map(({ y }) => Math.round(y))).size).toBe(1);
+  if (!isMobile(testInfo)) return;
+  for (const { height } of boxes) expect(height).toBeGreaterThanOrEqual(44);
+  for (const { width } of boxes.slice(0, 3)) expect(width).toBeGreaterThanOrEqual(44);
 });
 
 test("the inspector has room for its content on a short phone", async ({ page }, testInfo) => {
@@ -1364,11 +1390,10 @@ test("the animation switch stops the flow", async ({ page }) => {
   await expect(pulse).toHaveCSS("display", "none");
 });
 
-test("an imported epic says so, and an unsafe address is no link", async ({ page }, testInfo) => {
+test("an unsafe address is no link", async ({ page }) => {
   await page.route("**/api/epics/example-app-42/events?**", async (route) => {
     const response = await route.fetch();
     const text = (await response.text())
-      .replaceAll('"provenance":"live"', '"provenance":"imported-github"')
       .replaceAll("https://github.com/example/app/pull/51", "javascript:alert(1)")
       .replaceAll("t3-thread://v2/example/43", "file:///etc/hostname");
     await route.fulfill({ response, body: text });
@@ -1382,8 +1407,6 @@ test("an imported epic says so, and an unsafe address is no link", async ({ page
     await route.fulfill({ response, body: text });
   });
   await open(page);
-  await expect(page.getByText("Reconstructed from GitHub")).toBeVisible();
-  await shot(page, testInfo, "canvas-imported");
   await card(page, "issue:43").focus();
   await settled(page);
   await card(page, "issue:43").click();
@@ -1605,23 +1628,139 @@ test("a button released outside of the window ends the drag", async ({ page }) =
   await expect.poll(async () => (await readView(page)).zoom).toBeGreaterThan(before.zoom);
 });
 
-test("two open panels become one when the window gets narrower", async ({ page }, testInfo) => {
-  test.skip(isMobile(testInfo), "a phone shows one panel at a time");
-  await page.setViewportSize({ width: 1600, height: 900 });
+test("the tabs are one set: at most one card shows, and never next to a node", async ({ page }, testInfo) => {
   await open(page);
-  await expect(panel(page)).toBeVisible();
-  await card(page, "issue:43").click();
-  await expect(inspector(page)).toBeVisible();
-  await expect(panel(page)).toBeVisible();
-  // Another layout keeps the chosen card in sight.
-  await orientation(page, "Vertical").click();
+  const worldCard = page.getByRole("region", { name: "World", exact: true });
+  const tabs = [
+    [page.getByRole("button", { name: "World", exact: true }), worldCard],
+    [jobsButton(page), jobs(page)],
+    [alertsButton(page), alerts(page)],
+    [settingsButton(page), panel(page)],
+  ] as const;
+  await expect(page.getByRole("group", { name: "Panels" }).getByRole("button")).toHaveCount(4);
+  /** Only this card shows, and only its tab says so. */
+  const expectOnly = async (shown: number | undefined) => {
+    for (const [index, [tab, content]] of tabs.entries()) {
+      await expect(tab).toHaveAttribute("aria-expanded", String(index === shown));
+      await expect(content).toBeVisible({ visible: index === shown });
+    }
+  };
+  await expectOnly(undefined);
+  for (const [index, [tab]] of tabs.entries()) {
+    await tab.click();
+    await expectOnly(index);
+    await page.waitForTimeout(500);
+    await shot(page, testInfo, `tab-${index}`);
+    // A node takes its place, and a tab takes the place of the node.
+    await choose(page, "issue:43");
+    await expectOnly(undefined);
+    await tab.focus();
+    await page.keyboard.press("Enter");
+    await expect(inspector(page)).toHaveCount(0);
+    await expectOnly(index);
+  }
+  // The second click on a tab closes it, and so does Escape.
+  await settingsButton(page).click();
+  await expectOnly(undefined);
+  for (const [index, [tab]] of tabs.entries()) {
+    await tab.click();
+    await expectOnly(index);
+    await page.keyboard.press("Escape");
+    await expectOnly(undefined);
+  }
+});
+
+test("only the toggle, the orchestrator and the tabs are above the canvas", async ({ page }, testInfo) => {
+  await open(page);
+  // The list of epics says which one it is.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCSS("width", "1px");
+  await expect(page.locator(".canvas").getByText("example/app #42")).toHaveCount(0);
+  await expect(page.locator(".canvas").getByText(/^(Done|In progress)$/)).toHaveCount(0);
+  const way = page.getByRole("link", { name: "Orchestrator" });
+  await expect(way).toBeInViewport({ ratio: 1 });
+  const [button, toggle] = [await box(way), await box(page.getByRole("navigation", { name: "View" }))];
+  expect(Math.abs(button.y + button.height / 2 - toggle.y - toggle.height / 2)).toBeLessThan(2);
+  if (isMobile(testInfo)) expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+  await way.click();
+  await expect(page).toHaveURL("/epics/example-app-42/chat/orchestrator");
+});
+
+const handle = (page: Page) => page.getByRole("separator", { name: "Resize the panel" });
+const widthOf = async (page: Page) => (await box(inspector(page))).width;
+
+test("a chat is wider than the overview, and both can be dragged and are remembered", async ({ page }, testInfo) => {
+  await open(page);
+  await choose(page, "issue:44");
+  if (isMobile(testInfo)) {
+    await expect(handle(page)).toBeHidden();
+    return;
+  }
+  const expectBeside = async () => {
+    await page.waitForTimeout(300);
+    await settled(page);
+    const node = await box(card(page, "issue:44"));
+    expect(node.x + node.width).toBeLessThanOrEqual((await box(inspector(page))).x);
+    const zoom = await box(page.locator(".canvas-zoom"));
+    await expect.poll(async () => (await box(page.locator(".canvas-zoom"))).x + zoom.width).toBeLessThanOrEqual((await box(inspector(page))).x);
+  };
+  const overview = await widthOf(page);
+  await chatButton(page).click();
+  await expect(inspector(page)).toHaveAttribute("data-view", "chat");
+  expect(await widthOf(page)).toBeGreaterThan(overview + 150);
+  await expectBeside();
+  await shot(page, testInfo, "node-chat-wide");
+
+  const drag = async (by: number) => {
+    const at = await box(handle(page));
+    await page.mouse.move(at.x + 4, at.y + 80);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 4 - by, at.y + 80, { steps: 5 });
+    await page.mouse.up();
+  };
+  const before = await widthOf(page);
+  await drag(90);
+  expect(await widthOf(page)).toBeCloseTo(before + 90, 0);
+  await expectBeside();
+  // It never takes all of the page.
+  await drag(2_000);
+  const widest = await widthOf(page);
+  expect(widest).toBeLessThanOrEqual((await box(page.getByTestId("stage"))).width - 280);
+  await drag(-60);
+  const chosen = await widthOf(page);
+  expect(chosen).toBeCloseTo(widest - 60, 0);
+  await page.reload();
+  await appears(page, "issue:44");
+  await expect.poll(() => widthOf(page)).toBeCloseTo(chosen, 0);
+  await expectBeside();
+  // The overview has its own width.
+  await inspector(page).getByRole("button", { name: /^Back to/ }).click();
+  expect(await widthOf(page)).toBeCloseTo(overview, 0);
+  await handle(page).focus();
+  await page.keyboard.press("ArrowLeft");
+  expect(await widthOf(page)).toBeCloseTo(overview + 24, 0);
+  await expect(handle(page)).toHaveAttribute("aria-valuenow", String(overview + 24));
+  await handle(page).dblclick({ position: { x: 4, y: 80 } });
+  expect(await widthOf(page)).toBeCloseTo(overview, 0);
+  await page.keyboard.press("Escape");
+  await expect(inspector(page)).toHaveCount(0);
+});
+
+test("a panel that is dragged leaves a view alone that the user has moved", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "a phone has a sheet");
+  await open(page);
+  await choose(page, "issue:44");
   await settled(page);
-  await page.waitForTimeout(700);
-  const node = await box(card(page, "issue:43"));
-  expect(node.x + node.width).toBeLessThanOrEqual((await box(inspector(page))).x);
-  await page.setViewportSize({ width: 800, height: 700 });
-  await expect(panel(page)).toBeHidden();
-  await expect(inspector(page)).toBeVisible();
+  const from = await ground(page);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 300, from.y, { steps: 6 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  const before = await settled(page);
+  await handle(page).focus();
+  for (let press = 0; press < 4; press += 1) await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(300);
+  expect(await settled(page)).toEqual(before);
 });
 
 test("closing the settings by choosing a card moves the view no further than needed", async ({
@@ -1635,10 +1774,7 @@ test("closing the settings by choosing a card moves the view no further than nee
   const before = await readView(page);
   await card(page, "phase:charter").click();
   await expect(inspector(page)).toBeVisible();
-  const after = await settled(page);
-  expect({ x: after.x, zoom: after.zoom }).toEqual({ x: before.x, zoom: before.zoom });
-  // The toggle, the title and the buttons get rows of their own next to the panel, and the cards make room for that at most.
-  expect(Math.abs(after.y - before.y)).toBeLessThan(112);
+  expect(await settled(page)).toEqual(before);
 });
 
 test("the replay stays in reach next to the inspector of a narrow window", async ({
@@ -2047,9 +2183,8 @@ test("a job opens its card, and the inspector takes the place of the jobs", asyn
   await jobsButton(page).click();
   await expect(inspector(page)).toHaveCount(0);
   await expect(jobs(page)).toBeVisible();
-  // On a wide screen Escape has nothing to close here.
   await page.keyboard.press("Escape");
-  await expect(jobs(page)).toBeVisible();
+  await expect(jobs(page)).toBeHidden();
 });
 
 test("a focused job keeps the focus when events arrive", async ({ page }) => {
@@ -2103,26 +2238,24 @@ test("the page remembers whether the jobs were open, but not on a phone", async 
   await expect(jobs(page)).toBeVisible();
   await jobsButton(page).click();
   await expect(jobs(page)).toBeHidden();
-  expect((await storedSettings(page)).jobs).toBe(false);
+  expect((await storedSettings(page)).tab).toBeNull();
   await page.reload();
   await appears(page, "phase:charter");
   await expect(jobs(page)).toBeHidden();
   await jobsButton(page).click();
   await expect(jobs(page)).toBeVisible();
-  // Without room for both panels, the settings only take its place for now.
-  await page.setViewportSize({ width: 1000, height: 800 });
+  // Another tab takes its place, also after a reload.
   await openPanel(page);
   await expect(jobs(page)).toBeHidden();
-  expect((await storedSettings(page)).jobs).toBe(true);
-  await jobsButton(page).click();
-  await expect(panel(page)).toBeHidden();
-  await expect(jobs(page)).toBeVisible();
+  expect((await storedSettings(page)).tab).toBe("settings");
   await page.reload();
-  await expect(jobs(page)).toBeVisible();
+  await appears(page, "phase:charter");
+  await expect(panel(page)).toBeVisible();
+  await jobsButton(page).click();
   // A phone starts over.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(jobs(page)).toBeHidden();
-  expect((await storedSettings(page)).jobs).toBe(true);
+  expect((await storedSettings(page)).tab).toBe("jobs");
 });
 
 test("the view makes room for the jobs, until the user takes over", async ({ page }, testInfo) => {
@@ -2577,7 +2710,7 @@ test("the ring of the alerts stays still without animations", async ({ page }) =
   expect(await ringOf(page)).toBe("none");
 });
 
-test("the alerts and the jobs share one place", async ({ page }, testInfo) => {
+test("the alerts take the place of the jobs, and a phone starts over", async ({ page }) => {
   await serveLive(page, 36);
   await open(page);
   await openJobs(page);
@@ -2585,25 +2718,10 @@ test("the alerts and the jobs share one place", async ({ page }, testInfo) => {
   await expect(jobs(page)).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(alerts(page)).toBeHidden();
-  if (isMobile(testInfo)) {
-    await expect(jobs(page)).toBeHidden();
-    return;
-  }
-  await expect(jobs(page)).toBeVisible();
-  await openAlerts(page);
-  await jobsButton(page).click();
-  await expect(alerts(page)).toBeHidden();
-  await expect(jobs(page)).toBeVisible();
-  // Both have room next to the settings of a wide window, and give way in a narrow one.
+  await expect(jobs(page)).toBeHidden();
   await openAlerts(page);
   await page.setViewportSize({ width: 1600, height: 900 });
-  await openPanel(page);
-  await expect(alerts(page)).toBeVisible();
-  await page.waitForTimeout(600);
-  await shot(page, testInfo, "alerts-1600");
-  await page.setViewportSize({ width: 1000, height: 800 });
-  await expect(panel(page)).toBeHidden();
-  await expect(alerts(page)).toBeVisible();
+  await openAlerts(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(alerts(page)).toBeHidden();
   await expect(jobs(page)).toBeHidden();
@@ -2649,18 +2767,19 @@ test("the buttons never cover the chosen card of a narrow window", async ({ page
         await choose(page, id);
         await page.waitForTimeout(600);
         await settled(page);
-        const [node, buttons, bar, side] = [
+        const [node, tabs, toggle, side] = [
           await box(card(page, id)),
-          await box(page.locator(".canvas-sides")),
-          await box(page.locator(".canvas-title")),
+          await box(page.getByRole("group", { name: "Panels" })),
+          await box(page.getByRole("navigation", { name: "View" })),
           await box(inspector(page)),
         ];
-        const isBeside = node.x >= buttons.x + buttons.width || node.x + node.width <= buttons.x;
-        expect(isBeside || node.y >= buttons.y + buttons.height).toBe(true);
-        expect(node.y).toBeGreaterThanOrEqual(bar.y + bar.height);
-        expect(buttons.x + buttons.width).toBeLessThanOrEqual(side.x);
-        // The title and the buttons do not cover each other.
-        expect(bar.x + bar.width <= buttons.x || bar.y + bar.height <= buttons.y).toBe(true);
+        const isApart = (a: typeof node, b: typeof node) =>
+          a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+        for (const other of [tabs, toggle, side]) expect(isApart(node, other)).toBe(true);
+        for (const other of [toggle, side]) expect(isApart(tabs, other)).toBe(true);
+        if (seq !== undefined) {
+          for (const other of [node, tabs, toggle, side]) expect(isApart(await box(chip(page)), other)).toBe(true);
+        }
       }
     }
     await shot(page, testInfo, `canvas-buttons-${width}`);

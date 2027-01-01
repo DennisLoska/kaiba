@@ -11,6 +11,7 @@ import { NODE_STATUSES, type NodeStatus } from "../../shared/contracts.ts";
 import { STATUS_LOOKS } from "../inspector/looks.tsx";
 import { PanelGroup } from "../ui.tsx";
 import type { Orientation } from "./layout.ts";
+import { SidePanel } from "./SidePanel.tsx";
 import type { CanvasSettings } from "./storage.ts";
 
 /** The wave of an issue. Every other node, and an issue without one, has none. */
@@ -18,6 +19,8 @@ export type WaveFilter = number | "none";
 
 export interface SettingsPanelProps {
   open: boolean;
+  onClose: () => void;
+  ref: (element: HTMLElement) => void;
   /** The first group, above the settings. */
   replay: JSX.Element;
   settings: CanvasSettings;
@@ -59,13 +62,16 @@ const Group = (props: ParentProps<{ title: string; aside?: JSX.Element }>) => (
 export function SettingsPanel(props: SettingsPanelProps) {
   const isFiltered = () => props.hiddenStatuses.size + props.hiddenWaves.size > 0;
   return (
-    <aside
+    <SidePanel
       id="canvas-settings"
-      aria-label="Canvas settings"
-      data-open={props.open ? "" : undefined}
-      inert={!props.open}
-      class="canvas-settings slide-panel pelen-scrollbar z-20 space-y-5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
+      title="Settings"
+      label="Canvas settings"
+      closeLabel="Close the settings"
+      open={props.open}
+      onClose={props.onClose}
+      ref={props.ref}
     >
+      <div class="space-y-5 px-4 pt-1 pb-4">
       {props.replay}
 
       <Group title="Layout">
@@ -185,7 +191,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
           </For>
         </ul>
       </Group>
-    </aside>
+      </div>
+    </SidePanel>
   );
 }
 

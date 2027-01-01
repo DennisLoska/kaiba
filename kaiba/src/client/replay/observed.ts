@@ -1,8 +1,5 @@
-import type { EpicEvent, EpicNode, EpicState, NodeStatus } from "../../shared/contracts.ts";
-import { eventHealth } from "../../shared/epic-list.ts";
-import type { Blocker, EpicHealth } from "../../shared/health.ts";
+import type { EpicNode, NodeStatus } from "../../shared/contracts.ts";
 import type { EpicTruth, NodeTruth } from "../../shared/truth.ts";
-import { isRecord } from "../lib/util.ts";
 
 type Nodes = Readonly<Record<string, EpicNode>>;
 
@@ -42,45 +39,4 @@ export function observedNodes(nodes: Nodes, truth: EpicTruth | undefined): Nodes
   if (!truth) return nodes;
   const all = Object.entries(nodes).map(([id, node]) => [id, observedNode(node, truth.nodes[id])] as const);
   return all.every(([id, node]) => node === nodes[id]) ? nodes : Object.fromEntries(all);
-}
-
-/**
- * How the epic did at a moment of its history, from the events alone: `events` up to that moment, and the state
- * after them. The blocked and failed nodes of that moment stood in its way.
- */
-export function healthAt(state: EpicState, events: readonly EpicEvent[]): EpicHealth {
-  const health = eventHealth(state);
-  if (state.epic.status === "closed" || state.epic.status === "failed") return health;
-  const stuck = new Map<string, EpicNode>();
-  for (const [id, node] of Object.entries(state.nodes)) {
-    if (node.type !== "phase" && (node.status === "blocked" || node.status === "failed")) stuck.set(id, node);
-  }
-  if (stuck.size === 0) return health;
-  const since = statusEvents(events, state.seq);
-  const blockers = [...stuck].map(([id, { status, label }]): Blocker => {
-    const event = since.get(id);
-    return {
-      id: `${status}:${id}`,
-      node: id,
-      kind: status === "failed" ? "failed" : "blocked",
-      since: event?.ts ?? state.updated_at,
-      summary: event?.summary ?? label,
-    };
-  });
-  blockers.sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
-  return { ...health, state: health.running === 0 ? "blocked" : health.state, blockers };
-}
-
-/** The event that gave each node the status it has after the event `seq`. */
-function statusEvents(events: readonly EpicEvent[], seq: number): ReadonlyMap<string, EpicEvent> {
-  const found = new Map<string, { status: unknown; event: EpicEvent }>();
-  for (const event of events) {
-    if (event.seq > seq) break;
-    if (!isRecord(event.patch.nodes)) continue;
-    for (const [id, change] of Object.entries(event.patch.nodes)) {
-      const status = isRecord(change) ? change.status : undefined;
-      if (status !== undefined && found.get(id)?.status !== status) found.set(id, { status, event });
-    }
-  }
-  return new Map([...found].map(([id, { event }]) => [id, event]));
 }

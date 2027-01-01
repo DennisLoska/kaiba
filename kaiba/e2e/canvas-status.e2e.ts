@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import type { EpicEvent, WorldSnapshot } from "../src/shared/contracts.ts";
 import { fold } from "../src/shared/fold.ts";
-import type { Blocker, EpicHealthState } from "../src/shared/health.ts";
+import type { Blocker } from "../src/shared/health.ts";
 import type { NodeThread, NodeTruth } from "../src/shared/truth.ts";
 import { syntheticEpic } from "../tests/client/replay/synthetic.ts";
 import { fixtureTruth } from "./fixtures/truth.ts";
@@ -11,7 +11,7 @@ import { expect, test } from "./problems.ts";
 
 test.beforeEach(({ page }) => hideEpics(page));
 
-// The status of the epic, the two views of the node panel, and how the panels share the canvas. The server
+// What is observed, the two views of the node panel, and how the panels share the canvas. The server
 // observes the threads, so here every answer about them comes from the test.
 
 const CANVAS = "/epics/example-app-42/canvas";
@@ -58,8 +58,6 @@ const blockers: Blocker[] = [
 
 const card = (page: Page, id: string) => page.locator(`[data-node="${id}"]`);
 const inspector = (page: Page) => page.locator(".inspector[data-open]");
-const status = (page: Page) => page.getByTestId("epic-status");
-const news = (page: Page) => page.getByTestId("status-news");
 const chatButton = (page: Page) => inspector(page).locator(".node-chat");
 const field = (page: Page) => inspector(page).getByRole("textbox", { name: /^Message to/ });
 const option = (page: Page, name: string) => inspector(page).getByRole("button", { name, exact: true });
@@ -99,124 +97,6 @@ const still = (locator: Locator) =>
   locator.evaluate((element) =>
     Promise.all(element.getAnimations({ subtree: true }).filter((each) => each.effect?.getTiming().iterations !== Infinity).map(({ finished }) => finished.catch(() => {}))),
   );
-
-test("the title bar says how the epic is in every state, without a need for color", async ({ page }, testInfo) => {
-  const { live, open } = await start(page);
-  const states: [EpicHealthState, string][] = [
-    ["running", "In progress"],
-    ["needs_you", "Needs you"],
-    ["blocked", "Blocked"],
-    ["done", "Done"],
-    ["planned", "Planned"],
-    ["failed", "Failed"],
-  ];
-  live.observe({}, { state: "running", done: 3, total: 8, blockers: [] });
-  await open();
-  const icons = new Set<string>();
-  for (const [state, words] of states) {
-    live.observe({}, { state, done: 3, total: 8, blockers: [] });
-    await live.waitsChanged();
-    await expect(status(page)).toHaveAttribute("data-state", state);
-    await expect(status(page)).toContainText(words);
-    await expect(status(page)).toContainText("3/8");
-    await expect(status(page)).toHaveAccessibleName(`Epic status: ${words}, 3 of 8 done`);
-    await expect(status(page)).toBeInViewport({ ratio: 1 });
-    icons.add(await status(page).locator(".epic-status-word svg").evaluate((icon) => icon.innerHTML));
-  }
-  expect(icons.size).toBe(states.length);
-  await expectNoOverflow(page);
-  await shot(page, testInfo, "status-failed");
-});
-
-test("the oldest blocker shows, and every blocker leads to where it can be solved", async ({ page }, testInfo) => {
-  const { live, open } = await start(page);
-  live.observe({ "issue:44": ASKS }, { state: "needs_you", done: 3, total: 8, blockers });
-  await open();
-  await expect(status(page)).toContainText("Needs you");
-  await expect(status(page)).toContainText("#45");
-  await expect(status(page)).toContainText("13h 59m");
-  await expect(status(page)).toHaveAccessibleName(/3 blockers, the oldest is #45 for 13h 59m$/);
-
-  await status(page).click();
-  const list = page.getByRole("dialog", { name: "What stands in the way" });
-  await expect(list.getByRole("listitem")).toHaveCount(3);
-  await expect(list.getByRole("listitem").nth(0)).toContainText("Quiet for too long");
-  await expect(list.getByRole("listitem").nth(1)).toContainText(`Has a question: ${QUESTION}`);
-  await expect(list.getByRole("listitem").nth(2)).toContainText("Coordinator");
-  await expect(list.getByRole("listitem").nth(2)).toContainText("Usage limit");
-  await still(list);
-  await shot(page, testInfo, "status-blockers");
-
-  // Escape only closes the list.
-  await page.keyboard.press("Escape");
-  await expect(list).toHaveCount(0);
-  await expect(status(page)).toBeFocused();
-
-  // A node opens its overview.
-  await page.keyboard.press("Enter");
-  await list.getByRole("button", { name: /Quiet for too long/ }).click();
-  await expect(list).toHaveCount(0);
-  await expect(inspector(page)).toHaveAttribute("data-about", "issue:45");
-  await isView(page, "overview");
-
-  // A question opens the chat where it can be answered.
-  await status(page).click();
-  await list.getByRole("button", { name: /Has a question/ }).click();
-  await expect(inspector(page)).toHaveAttribute("data-about", "issue:44");
-  await isView(page, "chat");
-  await expect(inspector(page).locator('[data-panel="chat"]').getByText(QUESTION)).toBeVisible();
-});
-
-test("the blocker of the coordinator leads to its thread", async ({ page }) => {
-  const { live, open } = await start(page);
-  live.observe({}, { state: "needs_you", blockers: [blockers[2]!] });
-  live.coordinate(thread("limited", { url: "t3-thread://v2/example/coordinator" }));
-  await open();
-  await status(page).click();
-  await expect(page.getByRole("link", { name: /Coordinator/ })).toHaveAttribute("href", "t3-thread://v2/example/coordinator");
-});
-
-test("a change of the status is read out once, and what stays is not", async ({ page }) => {
-  const { live, open } = await start(page);
-  live.observe({}, { state: "running", done: 3, total: 8 });
-  await open();
-  await expect(status(page)).toContainText("In progress");
-  await expect(news(page)).toHaveText("");
-  await news(page).evaluate((element) => {
-    const said: string[] = [];
-    Object.assign(window, { said });
-    new MutationObserver(() => said.push(element.textContent ?? "")).observe(element, {
-      childList: true,
-      characterData: true,
-      subtree: true,
-    });
-  });
-  const said = () => page.evaluate(() => Reflect.get(window, "said") as string[]);
-  live.observe({}, { state: "needs_you", done: 3, total: 8 });
-  await live.waitsChanged();
-  await expect(news(page)).toHaveText("The epic is now: Needs you, 3 of 8 done");
-  // More is done, and it is still the turn of the user.
-  live.observe({}, { state: "needs_you", done: 4, total: 8 });
-  await live.waitsChanged();
-  await expect(status(page)).toContainText("4/8");
-  expect(await said()).toEqual(["The epic is now: Needs you, 3 of 8 done"]);
-});
-
-test("a replay shows the status of its moment, from the events alone", async ({ page }) => {
-  const { live, open } = await start(page, CANVAS, 80);
-  live.observe({ "issue:44": ASKS }, { state: "needs_you", done: 1, total: 8, blockers });
-  await open();
-  await expect(status(page)).toContainText("Needs you");
-  const settings = page.getByRole("button", { name: "Settings", exact: true });
-  await settings.click();
-  await page.getByLabel("Position in the history").fill("30");
-  await expect(status(page)).toHaveAttribute("title", "As of event 30");
-  await expect(status(page)).not.toContainText("Needs you");
-  await expect(news(page)).toHaveText("");
-  await page.getByRole("button", { name: "Jump to live" }).first().click();
-  await expect(status(page)).toContainText("Needs you");
-  await expect(news(page)).toHaveText("");
-});
 
 test("what is observed shows on the card, in the counts, in the jobs and in the panel", async ({ page }) => {
   const { live, open } = await start(page);
@@ -353,9 +233,9 @@ test("the jobs, the alerts, the world and the node never cover each other", asyn
   const { live, open } = await start(page);
   live.observe({ "issue:44": ASKS }, { state: "needs_you", done: 3, total: 8, blockers });
   const widths = isMobile(testInfo) ? [320, 390, 600, 767] : [768, 1024, 1280, 1400, 1920, 2560];
-  const panels = ["#canvas-jobs[data-open]", "#canvas-alerts[data-open]", ".world-panel", ".inspector[data-open]", ".canvas-head"];
+  const panels = [".canvas-side[data-open]", ".world-panel", ".inspector[data-open]", ".view-toggle", ".view-orchestrator", ".replay-chip"];
   // The sheet of a node is in front of the buttons at the bottom of a phone.
-  const places = [...panels, ...(isMobile(testInfo) ? [] : [".canvas-sides"])];
+  const places = [...panels, ...(isMobile(testInfo) ? [] : [".canvas-tabs"])];
   /** Which two are in front of each other, once all of them have arrived. */
   const covered = () =>
     page.evaluate((selectors) => {
@@ -377,10 +257,14 @@ test("the jobs, the alerts, the world and the node never cover each other", asyn
   for (const width of widths) {
     await page.setViewportSize({ width, height: width < 700 ? 844 : 900 });
     await open();
-    for (const opener of [worldButton(page), jobsButton(page), alertsButton(page)]) {
+    const settings = page.getByRole("button", { name: "Settings", exact: true });
+    for (const opener of [worldButton(page), jobsButton(page), alertsButton(page), settings]) {
       if ((await opener.getAttribute("aria-expanded")) === "false") await opener.click();
       await expect.poll(covered, { message: `${width}px` }).toEqual([]);
     }
+    // The chip of a replay is there from here on.
+    await page.getByLabel("Position in the history").fill("35");
+    await expect.poll(covered, { message: `${width}px with a replay` }).toEqual([]);
     await choose(page, "issue:44");
     await expect.poll(covered, { message: `${width}px with a node` }).toEqual([]);
     await chatButton(page).click();
@@ -421,16 +305,16 @@ test("a refresh animates no card again, and keeps the list where it is", async (
   const { live, open } = await start(page);
   live.observe({ "issue:44": ASKS }, { state: "needs_you", blockers });
   await open();
-  await status(page).click();
-  const row = page.getByRole("button", { name: /Has a question/ });
+  await alertsButton(page).click();
+  const row = side(page, "Alerts").getByRole("button", { name: /^Answer/ });
   await row.focus();
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(800);
   await page.evaluate(() => {
     const began: string[] = [];
     Object.assign(window, { began });
     for (const kind of ["animationstart", "transitionrun"]) {
       document.addEventListener(kind, (event) => {
-        const on = (event.target as Element).closest("[data-node], .epic-blockers, .epic-status");
+        const on = (event.target as Element).closest("[data-node], .canvas-side, .canvas-tab");
         if (on) began.push(`${kind} ${on.getAttribute("data-node") ?? on.className}`);
       }, true);
     }
@@ -516,7 +400,6 @@ test("60 nodes pan smoothly next to the open panel", async ({ page }, testInfo) 
   );
   await page.goto("/epics/example-large-1/canvas");
   await expect(page.locator("[data-node]")).toHaveCount(60);
-  await expect(status(page)).toContainText("Needs you");
   await choose(page, ids[0]!);
   await expect(inspector(page).getByTestId("node-now")).toBeVisible();
   await still(inspector(page));

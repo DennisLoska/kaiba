@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { healthAt, observedNode, observedNodes } from "../../../src/client/replay/observed.ts";
-import { Timeline } from "../../../src/client/replay/timeline.ts";
-import type { EpicEvent, EpicNode, EpicState } from "../../../src/shared/contracts.ts";
+import { observedNode, observedNodes } from "../../../src/client/replay/observed.ts";
+import type { EpicNode } from "../../../src/shared/contracts.ts";
 import type { EpicTruth, NodeThread, NodeTruth } from "../../../src/shared/truth.ts";
-import { GOLDEN, readJsonl } from "../../fixtures.ts";
 
 const AT = "2026-01-05T10:00:00.000Z";
 const EPIC = { status: "active", closed_at: null } as const;
@@ -82,43 +80,5 @@ describe("the observed node", () => {
     const logged = node();
     observedNodes({ a: logged }, { epic: EPIC, nodes: { a: truth() }, coordinator: null, read_at: AT, unread: [] });
     expect(logged.status).toBe("blocked");
-  });
-});
-
-describe("the health at a moment", () => {
-  const events = readJsonl(`${GOLDEN}/events.jsonl`) as Promise<EpicEvent[]>;
-  const at = async (seq: number) => {
-    const timeline = new Timeline(await events);
-    return healthAt(timeline.stateAt(seq) as EpicState, timeline.events);
-  };
-
-  test("names the node that was blocked, since when and why", async () => {
-    const blocked = (await events).find(({ patch }) => JSON.stringify(patch).includes('"blocked"'));
-    if (!blocked?.node) throw new Error("no blocked node in the fixture");
-    const health = await at(blocked.seq);
-    expect(health.blockers).toEqual([
-      { id: `blocked:${blocked.node}`, node: blocked.node, kind: "blocked", since: blocked.ts, summary: blocked.summary },
-    ]);
-    // Nothing else ran at that moment.
-    expect(health.running).toBe(0);
-    expect(health.state).toBe("blocked");
-  });
-
-  test("is in progress before that, and done at the end", async () => {
-    expect((await at(12)).state).toBe("running");
-    const end = await at(80);
-    expect([end.state, end.blockers, end.done === end.total]).toEqual(["done", [], true]);
-  });
-
-  test("goes on while something else runs", () => {
-    const state = {
-      seq: 2,
-      updated_at: AT,
-      epic: { status: "active" },
-      nodes: { "issue:1": node(), "issue:2": node({ status: "running" }), "phase:x": node({ type: "phase" }) },
-    } as unknown as EpicState;
-    const health = healthAt(state, []);
-    expect(health.state).toBe("running");
-    expect(health.blockers.map((each) => each.node)).toEqual(["issue:1"]);
   });
 });

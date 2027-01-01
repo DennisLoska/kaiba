@@ -13,6 +13,7 @@ import {
   Show,
 } from "solid-js";
 import type { EpicEvent, EpicNode, Hazard } from "../../shared/contracts.ts";
+import { browserStore } from "../canvas/storage.ts";
 import { issueNumber, shortName } from "../lib/nodes.ts";
 import { toggleSet } from "../lib/util.ts";
 import type { EpicData } from "../replay/epic-data.ts";
@@ -28,9 +29,11 @@ import { createMediaQuery } from "./motion.ts";
 import { NodeChat } from "./NodeChat.tsx";
 import { ChatButton, HazardList, KeyFacts, NodeDetails, NowLine } from "./NodeOverview.tsx";
 import { differenceInWords, nowInWords, startsAfter } from "./now.ts";
+import { ResizeHandle } from "./ResizeHandle.tsx";
 import { canHaveAgent } from "./session-model.ts";
 import { attachSheetDrag } from "./sheet-drag.ts";
 import type { NodeView } from "./view.ts";
+import { fitWidth, loadWidths, saveWidths, widestIn, type Widths } from "./width.ts";
 
 /**
  * Moves keyboard focus into the inspector on open, returns it on close, and handles Escape while
@@ -247,6 +250,21 @@ export function Inspector(props: InspectorProps) {
     ),
   );
 
+  const store = browserStore();
+  const [widths, setWidths] = createSignal<Widths>(loadWidths(store));
+  /** The width of the page that the panel is on. */
+  const [space, setSpace] = createSignal(0);
+  const shape = (): NodeView => (isChat() ? "chat" : "overview");
+  const width = () => fitWidth(widths()[shape()], shape(), space());
+  onMount(() => {
+    const page = root.offsetParent ?? document.body;
+    const measure = () => setSpace(page.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(page);
+    onCleanup(() => observer.disconnect());
+  });
+
   createEffect(() => {
     if (!props.selection) setTall(false);
   });
@@ -273,8 +291,9 @@ export function Inspector(props: InspectorProps) {
       class="inspector slide-panel z-20 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
       data-open={props.selection ? "" : undefined}
       data-about={nodeId()}
-      data-view={isChat() ? "chat" : "overview"}
+      data-view={shape()}
       data-tall={isTall() ? "" : undefined}
+      style={{ "--node-width": `${width()}px` }}
       inert={!props.selection}
       aria-labelledby={titleId}
       tabindex="-1"
@@ -432,6 +451,17 @@ export function Inspector(props: InspectorProps) {
           )}
         </Show>
       </div>
+
+      <ResizeHandle
+        label="Resize the panel"
+        width={width()}
+        widest={widestIn(space())}
+        onResize={(wanted) =>
+          // What the page cannot give now is not what the user wants later.
+          setWidths((before) => ({ ...before, [shape()]: wanted && fitWidth(wanted, shape(), space()) }))
+        }
+        onDone={() => saveWidths(store, widths())}
+      />
     </aside>
   );
 }

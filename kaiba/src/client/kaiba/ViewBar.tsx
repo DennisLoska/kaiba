@@ -1,12 +1,13 @@
 import { DropdownMenu as Menu } from "@kobalte/core/dropdown-menu";
 import { cn, DropdownMenu, DropdownMenuContent, DropdownMenuItem, IconButton } from "@pelen/kit/ui";
+import Bot from "lucide-solid/icons/bot";
 import Ellipsis from "lucide-solid/icons/ellipsis";
 import Layers from "lucide-solid/icons/layers";
 import MessageCircle from "lucide-solid/icons/message-circle";
 import { For, type JSX, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { AppLink, navigate } from "../lib/navigation.ts";
-import { epicChatPath, epicPath, type EpicView } from "../lib/route.ts";
+import { epicChatPath, epicPath, type EpicView, nodeChatPath, ORCHESTRATOR } from "../lib/route.ts";
 import { EPIC_VIEW_TABS } from "../ui.tsx";
 
 /** What the Kaiba page can show of an epic. */
@@ -29,7 +30,7 @@ export function ViewBar(props: {
 }) {
   return (
     <div class="view-bar">
-      <div class="flex min-w-0 items-center gap-1.5">
+      <div class="col-start-1 flex min-w-0 items-center gap-1.5">
         <Show when={props.onEpics}>
           {(open) => (
             <IconButton label="Epics" title="Epics" variant="ghost" class="pointer-events-auto rounded-lg" onClick={() => open()()}>
@@ -39,6 +40,15 @@ export function ViewBar(props: {
         </Show>
         {props.title}
       </div>
+      {/* The chats have a row for it, and the other views have no room for it. */}
+      <Show when={props.view === "canvas" && props.epicId}>
+        {(id) => (
+          <AppLink href={nodeChatPath(id(), ORCHESTRATOR)} title="Chat with the orchestrator" class="view-orchestrator press">
+            <Bot class="size-4 shrink-0" aria-hidden="true" />
+            <span>Orchestrator</span>
+          </AppLink>
+        )}
+      </Show>
       <Show when={props.epicId}>{(id) => <ViewToggle epicId={id()} view={props.view} />}</Show>
     </div>
   );

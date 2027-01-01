@@ -4,14 +4,16 @@ import type { ParentProps } from "solid-js";
 import { PanelGroup } from "../ui.tsx";
 
 /**
- * On the right, in the rail of the canvas, or a sheet above the buttons on a phone. It always has its size,
- * also while closed.
+ * The card below the tabs of the canvas, or a sheet above them on a phone. It always has its size, also while
+ * closed.
  */
 export function SidePanel(
   props: ParentProps<{
     id: string;
     title: string;
-    count: number;
+    /** What it is called where the title alone says too little. */
+    label?: string;
+    count?: number;
     closeLabel: string;
     open: boolean;
     onClose: () => void;
@@ -22,7 +24,7 @@ export function SidePanel(
     <aside
       ref={(element) => props.ref(element)}
       id={props.id}
-      aria-label={props.title}
+      aria-label={props.label ?? props.title}
       data-open={props.open ? "" : undefined}
       inert={!props.open}
       tabindex="-1"

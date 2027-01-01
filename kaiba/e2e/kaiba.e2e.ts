@@ -303,7 +303,7 @@ for (const width of [900, 1024, 1280, 1440, 1920]) {
           const of = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().toJSON();
           return {
             toggle: of(".view-toggle"),
-            others: { title: of(".canvas-head"), sides: of(".canvas-sides"), inspector: of(".inspector[data-open]") },
+            others: { orchestrator: of(".view-orchestrator"), tabs: of(".canvas-tabs"), inspector: of(".inspector[data-open]") },
             page: of(".kaiba-view"),
           };
         });
@@ -314,10 +314,8 @@ for (const width of [900, 1024, 1280, 1440, 1920]) {
             box.right <= toggle.left || box.left >= toggle.right || box.bottom <= toggle.top || box.top >= toggle.bottom;
           expect(isApart, `${name}: ${other}`).toBe(true);
         }
-        if (query === "") {
-          const middle = (box: DOMRect) => box.left + box.width / 2;
-          expect(Math.abs(middle(toggle) - middle(boxes.page)), name).toBeLessThan(2);
-        }
+        const middle = (box: DOMRect) => box.left + box.width / 2;
+        expect(Math.abs(middle(toggle) - middle(boxes.page)), name).toBeLessThan(2);
         await expectNoOverflow(page);
       }
     }

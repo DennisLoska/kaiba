@@ -110,18 +110,13 @@ test("a stored mode is ignored, because the layout is the orientation alone", ()
   expect(Object.hasOwn(loaded, "mode")).toBe(false);
 });
 
-test("the jobs choice survives a reload, and is absent until the user chooses", () => {
+test("the tab of the user is remembered, also that none is open", () => {
   const store = memory();
-  expect(Object.hasOwn(loadSettings(store), "jobs")).toBe(false);
-  for (const jobs of [true, false]) {
-    saveSettings(store, { ...DEFAULT_SETTINGS, jobs });
-    expect(loadSettings(store)).toEqual({ ...DEFAULT_SETTINGS, jobs });
+  expect(loadSettings(store).tab).toBeUndefined();
+  for (const tab of ["world", "jobs", "alerts", "settings", null] as const) {
+    saveSettings(store, { ...DEFAULT_SETTINGS, tab });
+    expect(loadSettings(store)).toEqual({ ...DEFAULT_SETTINGS, tab });
   }
-});
-
-test("a jobs value that is not a boolean is ignored", () => {
-  for (const text of ['{"jobs":"yes"}', '{"jobs":1}', '{"jobs":null}']) {
-    const loaded = loadSettings(memory({ "kaiba:canvas:settings": text }));
-    expect(Object.hasOwn(loaded, "jobs")).toBe(false);
-  }
+  const unknown = memory({ "kaiba:canvas:settings": '{"tab":"replay"}' });
+  expect(loadSettings(unknown)).toEqual(DEFAULT_SETTINGS);
 });
