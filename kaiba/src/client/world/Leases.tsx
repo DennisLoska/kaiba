@@ -8,7 +8,7 @@ import { Pill, TINTS } from "../inspector/looks.tsx";
 import { createReconciledList, sameItems } from "../lib/live.tsx";
 import { Quiet } from "../ui.tsx";
 import { EpicName } from "./AgentName.tsx";
-import { Card } from "./Card.tsx";
+import { Card, TILE } from "./Card.tsx";
 import { bySoonestEnd } from "./order.ts";
 import { WaitingCount } from "./WaitingCount.tsx";
 import { waitsForLease } from "./waiting.ts";
@@ -30,6 +30,7 @@ export function Leases(props: {
   return (
     <Card
       title="Leases"
+      part="leases"
       icon={KeyRound}
       aside={
         props.leases.length > 0 && (
@@ -42,7 +43,7 @@ export function Leases(props: {
         )
       }
     >
-      <Show when={rows().length > 0} fallback={<Quiet>Nobody holds a lease.</Quiet>}>
+      <Show when={rows().length > 0} fallback={<Quiet>Nobody holds a lease. An agent takes one at epic-gate before it uses what others need, too.</Quiet>}>
         <ul class="grid gap-2 md:grid-cols-2 2xl:grid-cols-1">
           <For each={rows()}>
             {(row) => (
@@ -73,7 +74,7 @@ function Lease(props: {
     <li
       data-lease={props.lease.class}
       data-stale={clock().stale ? "" : undefined}
-      class={`rise relative min-w-0 overflow-hidden rounded-lg border px-3 pt-2.5 pb-3 ${clock().stale ? "border-dashed border-warning/70 bg-warning/10" : "border-border bg-background/60"}`}
+      class={`rise relative min-w-0 overflow-hidden px-3 pt-2.5 pb-3 ${clock().stale ? "rounded-lg border border-dashed border-warning/70 bg-warning/10" : TILE}`}
     >
       <div class="flex items-start justify-between gap-2">
         <p class="min-w-0 text-sm leading-5 font-medium">
@@ -87,7 +88,7 @@ function Lease(props: {
           </Show>
         </p>
         <span class="flex shrink-0 items-center gap-2">
-          <span class="rounded border border-muted-foreground/30 px-1.5 font-mono text-[10px] leading-4 text-muted-foreground">
+          <span class="font-mono text-[11px] leading-5 text-muted-foreground">
             {props.lease.source}
           </span>
           <Show

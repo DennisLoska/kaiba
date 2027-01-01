@@ -4,13 +4,16 @@ import CircleCheck from "lucide-solid/icons/circle-check";
 import CircleDashed from "lucide-solid/icons/circle-dashed";
 import CircleQuestionMark from "lucide-solid/icons/circle-question-mark";
 import CircleX from "lucide-solid/icons/circle-x";
+import Hand from "lucide-solid/icons/hand";
 import OctagonAlert from "lucide-solid/icons/octagon-exclamation-point";
 import Radio from "lucide-solid/icons/radio";
 import Timer from "lucide-solid/icons/timer";
 import Unplug from "lucide-solid/icons/unplug";
-import type { EpicStatus, WorldQuota, WorldSnapshot } from "../../shared/contracts.ts";
+import type { WorldQuota, WorldSnapshot } from "../../shared/contracts.ts";
+import type { EpicHealthState } from "../../shared/health.ts";
 import { type Icon, type PillLook, TINTS } from "../inspector/looks.tsx";
 import type { AttentionLevel } from "./epics.ts";
+import { POSTGRES_LABELS } from "./world.ts";
 
 interface AttentionLook {
   label: string;
@@ -22,11 +25,13 @@ interface AttentionLook {
   card: string;
 }
 
-export const EPIC_STATUS_LOOKS: Record<EpicStatus, PillLook> = {
+/** How an epic is doing, with the same word and icon wherever it is named. */
+export const EPIC_HEALTH_LOOKS: Record<EpicHealthState, PillLook> = {
   planned: { label: "Planned", icon: CircleDashed, tint: TINTS.quiet },
-  active: { label: "Active", icon: Radio, tint: TINTS.info },
+  running: { label: "In progress", icon: Radio, tint: TINTS.info },
+  needs_you: { label: "Needs you", icon: Hand, tint: TINTS.warn },
   blocked: { label: "Blocked", icon: Ban, tint: TINTS.bad },
-  closed: { label: "Closed", icon: CircleCheck, tint: TINTS.good },
+  done: { label: "Done", icon: CircleCheck, tint: TINTS.good },
   failed: { label: "Failed", icon: CircleX, tint: TINTS.bad },
 };
 
@@ -49,10 +54,10 @@ export const ATTENTION_LOOKS: Record<Exclude<AttentionLevel, "none">, AttentionL
 };
 
 export const POSTGRES_LOOKS: Record<WorldSnapshot["postgres"], PillLook> = {
-  accepting: { label: "Accepting", icon: CircleCheck, tint: TINTS.good },
-  rejecting: { label: "Rejecting", icon: Ban, tint: TINTS.warn },
-  "no-response": { label: "No response", icon: Unplug, tint: TINTS.bad },
-  unknown: { label: "Unknown", icon: CircleQuestionMark, tint: TINTS.quiet },
+  accepting: { label: POSTGRES_LABELS.accepting, icon: CircleCheck, tint: TINTS.good },
+  rejecting: { label: POSTGRES_LABELS.rejecting, icon: Ban, tint: TINTS.warn },
+  "no-response": { label: POSTGRES_LABELS["no-response"], icon: Unplug, tint: TINTS.bad },
+  unknown: { label: POSTGRES_LABELS.unknown, icon: CircleQuestionMark, tint: TINTS.quiet },
 };
 
 export const QUOTA_LOOKS: Record<WorldQuota["state"], PillLook> = {

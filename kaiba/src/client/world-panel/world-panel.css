@@ -1,0 +1,39 @@
+/*
+ * Shown and hidden by `data-open`. While closed it takes no space, so it can also stand in the flow of a
+ * page. Every step can be interrupted, as the browser starts from wherever the panel is.
+ */
+.world-panel {
+  display: none;
+  flex-direction: column;
+  opacity: 0;
+  scale: 0.96;
+  translate: 0 -0.375rem;
+  /* A long press on a link is for the list of rows, not for the preview of iOS. */
+  -webkit-touch-callout: none;
+  &[data-open] {
+    display: flex;
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .world-panel { user-select: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .world-panel {
+    transition: opacity 120ms ease-in, scale 120ms ease-in, translate 120ms ease-in, display 120ms allow-discrete;
+    &[data-open] {
+      transition: opacity 120ms ease-out, scale 320ms var(--ease-spring), translate 320ms var(--ease-spring), display 120ms allow-discrete;
+      @starting-style {
+        opacity: 0;
+        scale: 0.96;
+        translate: 0 -0.375rem;
+      }
+    }
+  }
+
+  .world-meter { transition: translate 500ms var(--ease-out-expo), background-color 200ms; }
+}

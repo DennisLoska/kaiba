@@ -1,4 +1,6 @@
 import type { Page, TestInfo } from "@playwright/test";
+import type { EpicListItem } from "../src/shared/contracts.ts";
+import type { EpicHealthState } from "../src/shared/health.ts";
 import { expect } from "./problems.ts";
 
 export const isMobile = (testInfo: TestInfo) => testInfo.project.name.startsWith("mobile");
@@ -31,6 +33,16 @@ export async function patchJson<T>(
     await route.fulfill({ response, json: change((await response.json()) as T) });
   });
 }
+
+/** The health of an epic that is not over, for a list made from the golden one, which is done. */
+export const healthOf = (state: EpicHealthState, change: Partial<EpicListItem["health"]> = {}) => ({
+  state,
+  done: 0,
+  total: 0,
+  running: 0,
+  blockers: [],
+  ...change,
+});
 
 /** The stream never answers, so the page only knows what it got over REST. */
 export const muteStream = (page: Page) => page.route("**/api/stream", () => {});

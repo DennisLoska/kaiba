@@ -1,14 +1,23 @@
-import { CpuCard, DiskCard, EmptyState, GpuCard, RamCard } from "@pelen/kit/ui";
+import { cn, CpuCard, DiskCard, EmptyState, GpuCard, RamCard } from "@pelen/kit/ui";
 import Unplug from "lucide-solid/icons/unplug";
-import { Show } from "solid-js";
+import { type ParentProps, Show } from "solid-js";
 import { Pill, TINTS } from "../inspector/looks.tsx";
+import { PART } from "../world/arrival.ts";
+import { HOST_ID, partId, type WorldPart } from "../world/parts.ts";
 import { useHost } from "./host.tsx";
+
+/** `class` holds the place of the readings until they are there. */
+const Part = (props: ParentProps<{ part: WorldPart; class?: string }>) => (
+  <div id={partId(props.part)} class={cn("grid min-w-0 grid-cols-1 rounded-xl", PART, props.class)}>
+    {props.children}
+  </div>
+);
 
 export function HostMonitors() {
   const { telemetry, status, lastReading } = useHost();
   const lost = () => status() === "lost";
   return (
-    <section aria-labelledby="host-title">
+    <section id={HOST_ID} aria-labelledby="host-title" class={cn("rounded-xl", PART)}>
       <div class="mb-3 flex min-h-6 flex-wrap items-center gap-2">
         <h2 id="host-title" class="text-base font-semibold tracking-tight">
           Host
@@ -32,12 +41,20 @@ export function HostMonitors() {
           classList={{ "opacity-60": lost() }}
         >
           <div class="grid grid-cols-1 gap-3">
-            <CpuCard telemetry={telemetry} />
-            <RamCard telemetry={telemetry} />
+            <Part part="cpu" class="min-h-63">
+              <CpuCard telemetry={telemetry} />
+            </Part>
+            <Part part="ram" class="min-h-49.5">
+              <RamCard telemetry={telemetry} />
+            </Part>
           </div>
           <div class="grid grid-cols-1 gap-3">
-            <GpuCard telemetry={telemetry} />
-            <DiskCard telemetry={telemetry} />
+            <Part part="gpu" class="min-h-53">
+              <GpuCard telemetry={telemetry} />
+            </Part>
+            <Part part="disk">
+              <DiskCard telemetry={telemetry} />
+            </Part>
           </div>
         </div>
       </Show>

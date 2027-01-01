@@ -4,6 +4,7 @@ import type { WorldObserved, WorldObservedDevice } from "../../shared/contracts.
 import { holderLabel } from "../dashboard/gpu.ts";
 import { deviceAge, UNHELD_TEXTS } from "../dashboard/world.ts";
 import { Quiet } from "../ui.tsx";
+import { TILE } from "./Card.tsx";
 
 /** The emulators that run, however they were started. Null when nobody can tell. */
 export const Emulators = (props: { devices: WorldObserved["devices"]; now: number }) => (
@@ -28,7 +29,7 @@ function Emulator(props: { device: WorldObservedDevice; now: number }) {
       data-emulator={props.device.name}
       data-unleased={warning() ? "" : undefined}
       data-unheld={warning() ?? undefined}
-      class="min-w-0 rounded-lg border border-border bg-background/60 px-3 py-2.5 text-xs text-muted-foreground"
+      class={`min-w-0 px-3 py-2.5 text-xs text-muted-foreground ${TILE}`}
     >
       <div class="flex items-baseline justify-between gap-2">
         <span class="min-w-0 text-sm leading-5 font-medium text-foreground [overflow-wrap:anywhere]">
@@ -55,7 +56,7 @@ function Emulator(props: { device: WorldObservedDevice; now: number }) {
       <Switch>
         <Match when={warning()}>
           {(reason) => (
-            <div class="mt-1.5 flex items-start gap-1.5 rounded-md border border-warning/50 bg-warning/10 px-2 py-1 text-warning">
+            <div class="mt-1.5 flex items-start gap-1.5 rounded-md bg-warning/10 px-2 py-1 text-warning">
               <IconAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
               <p class="min-w-0 [overflow-wrap:anywhere]">
                 <span class="font-medium">Nobody holds it</span>

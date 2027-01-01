@@ -8,13 +8,15 @@ import { reservedLabel, usedShare } from "../dashboard/gpu.ts";
 import { POSTGRES_LOOKS } from "../dashboard/looks.ts";
 import { type TmpLevel, tmpLevel } from "../dashboard/tmp.ts";
 import { Pill } from "../inspector/looks.tsx";
+import { PART } from "./arrival.ts";
 import { Card } from "./Card.tsx";
+import { partId } from "./parts.ts";
 
 /** What every program on the host uses together. */
 export const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
   <Card title="Shared services" icon={Server}>
     <div class="space-y-3 text-sm">
-      <div data-testid="tmp">
+      <div id={partId("tmp")} class={`rounded-lg ${PART}`} data-testid="tmp">
         <div class="flex items-baseline justify-between gap-2">
           <span class="inline-flex items-center gap-1.5 self-center">
             <HardDrive class="size-3.5 text-muted-foreground" aria-hidden="true" />
@@ -34,7 +36,11 @@ export const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
         </div>
         <Show when={props.tmp}>{(tmp) => <TmpSpace tmp={tmp()} />}</Show>
       </div>
-      <div class="flex items-center justify-between gap-2" data-testid="postgres">
+      <div
+        id={partId("postgres")}
+        class={`flex items-center justify-between gap-2 rounded-lg ${PART}`}
+        data-testid="postgres"
+      >
         <span class="inline-flex items-center gap-1.5">
           <Database class="size-3.5 text-muted-foreground" aria-hidden="true" />
           Postgres

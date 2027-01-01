@@ -3,9 +3,11 @@ import { For, Index, Match, Show, Switch } from "solid-js";
 import type { ObservedClass, WorldSnapshot } from "../../shared/contracts.ts";
 import { capacityGauges, type Gauge } from "../dashboard/world.ts";
 import { PanelGroup } from "../ui.tsx";
+import { PART } from "./arrival.ts";
 import { Card } from "./Card.tsx";
 import { Emulators } from "./Emulators.tsx";
 import { GpuMemory } from "./GpuMemory.tsx";
+import { partId } from "./parts.ts";
 import { WaitingCount } from "./WaitingCount.tsx";
 import { waitsForCapacity } from "./waiting.ts";
 
@@ -38,7 +40,7 @@ export const Capacity = (
           labeled
           class={NEXT_GROUP}
         >
-          <div data-observed={observed().class}>
+          <div id={partId("emulators")} class={`rounded-lg ${PART}`} data-observed={observed().class}>
             <Emulators devices={observed().devices} now={props.now} />
           </div>
         </PanelGroup>
@@ -50,7 +52,9 @@ export const Capacity = (
       labeled
       class={NEXT_GROUP}
     >
-      <GpuMemory gpus={props.gpus} waits={props.waits} />
+      <div id={partId("gpu-memory")} class={`rounded-lg ${PART}`}>
+        <GpuMemory gpus={props.gpus} waits={props.waits} />
+      </div>
     </PanelGroup>
   </Card>
 );

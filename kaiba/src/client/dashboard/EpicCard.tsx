@@ -8,7 +8,7 @@ import { AppLink } from "../lib/navigation.ts";
 import { type EpicView, epicPath } from "../lib/route.ts";
 import { EPIC_VIEW_TABS, Moment } from "../ui.tsx";
 import { type Attention, epicAttention, epicProgress, type Progress } from "./epics.ts";
-import { ATTENTION_LOOKS, EPIC_STATUS_LOOKS } from "./looks.ts";
+import { ATTENTION_LOOKS, EPIC_HEALTH_LOOKS } from "./looks.ts";
 
 const PART_FILLS: Partial<Record<NodeStatus, string>> = {
   merged: "bg-status-merged",
@@ -39,8 +39,8 @@ export function EpicCard(props: { epic: EpicListItem; index: number; now: number
         <AttentionStrip attention={attention()} />
         <div class="flex flex-wrap items-center gap-1.5">
           <Pill
-            look={EPIC_STATUS_LOOKS[props.epic.status]}
-            iconClass={props.epic.status === "active" ? "pulse-live" : undefined}
+            look={EPIC_HEALTH_LOOKS[props.epic.health.state]}
+            iconClass={props.epic.health.state === "running" ? "pulse-live" : undefined}
           />
           {/* As a reason for attention, the strip has said it already. */}
           <Show when={props.epic.open_hazards > 0 && !look()}>

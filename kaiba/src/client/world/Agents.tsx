@@ -10,6 +10,7 @@ export function Agents(props: { agents: readonly WorldAgents[] }) {
   return (
     <Card
       title="Running agents"
+      part="agents"
       icon={Bot}
       aside={
         <Show when={total().running !== null} fallback="Unknown">
@@ -17,7 +18,7 @@ export function Agents(props: { agents: readonly WorldAgents[] }) {
         </Show>
       }
     >
-      <ul class="divide-y divide-border/70 border-y border-border/70">
+      <ul class="-my-1.5 divide-y divide-border/70">
         <Index each={props.agents}>
           {(agent) => (
             <li

@@ -3,7 +3,7 @@ import { messageText } from "../server/waits/message.ts";
 import type { EpicEvent, EpicListItem, EpicListResponse, WorldSnapshot } from "../src/shared/contracts.ts";
 import type { NodeWait, WaitMessage } from "../src/shared/waits.ts";
 import { serveLive } from "./live.ts";
-import { expectNoOverflow, isMobile, patchJson, shot } from "./pages.ts";
+import { expectNoOverflow, healthOf, isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 // The server derives the waits, so here every answer about them comes from the test.
@@ -374,7 +374,7 @@ test("on the dashboard stuck agents come first, then long waits", async ({ page 
       { epic_id: "example-app-91", waits: { warning: 2, stuck: 0, quiet_since: quiet(25) } },
       { epic_id: "example-app-92", waits: { warning: 0, stuck: 1, quiet_since: quiet(75) } },
       { epic_id: "example-app-93", waits: { warning: 1, stuck: 1, quiet_since: quiet(90) } },
-    ].map((epic) => ({ ...(golden as EpicListItem), status: "active", closed_at: null, ...epic })),
+    ].map((epic) => ({ ...(golden as EpicListItem), status: "active", health: healthOf("running"), closed_at: null, ...epic })),
   }));
   await page.goto("/");
   const epics = page.locator("[data-epic]");

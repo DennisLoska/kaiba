@@ -57,7 +57,7 @@ export function Showcase(props: { summary: ExecutiveSummary }) {
         when={shown().length > 0}
         fallback={
           <p class="rounded-xl border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">
-            No image was made for this theme.
+            No image was made for this theme. The other ones are behind the filters above.
           </p>
         }
       >

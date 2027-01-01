@@ -80,7 +80,7 @@ function DeltaCard(props: { delta: SummaryDelta }) {
         <Pill look={look()} />
       </div>
       <p class="mt-1 flex flex-wrap items-baseline gap-x-2">
-        <span class="text-2xl font-semibold tracking-tight">{headline()}</span>
+        <span class="text-2xl font-semibold tracking-tight tabular-nums">{headline()}</span>
         <span class="text-xs text-muted-foreground">{BETTER_SENTENCE[props.delta.better]}</span>
       </p>
       <div class="mt-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 text-xs">

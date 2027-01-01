@@ -59,7 +59,7 @@ export default defineConfig({
     { name: "mobile-dark", use: { ...mobile, colorScheme: "dark" } },
   ],
   webServer: {
-    command: `bun run build:e2e && bun e2e/fixture-server.ts ${port}`,
+    command: `bun run build:e2e && bunx vite build --mode e2e -c e2e/panel/vite.config.ts && bun e2e/fixture-server.ts ${port}`,
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
     gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
