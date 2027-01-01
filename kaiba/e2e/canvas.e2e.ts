@@ -757,6 +757,8 @@ test("the inspector has room for its content on a short phone", async ({ page },
     await expect(drawer.getByRole("heading", { level: 2 })).toHaveText("Add a transactional note store");
     await expect(chatButton(page)).toBeInViewport({ ratio: 1 });
     await openFold(page, "events");
+    // While the list still opens, Playwright tries the click again with the event at the lower edge of the panel.
+    await page.waitForTimeout(500);
     const row = drawer.locator("[data-event]").nth(4);
     await row.locator("button").first().click();
     await expect(row.getByTestId("event-details")).toBeInViewport();
