@@ -44,18 +44,24 @@ What it waits for, the first that fits:
 | `on` | When | `since` and `id` |
 | --- | --- | --- |
 | `user` | The last entry of its session is a question tool (`AskUserQuestion`, `ExitPlanMode`, `request_user_input`, `question`) | That entry, `question:<entry id>` |
-| named in an event | The latest event of the child with `data.waits_on = {kind, node?, class?}`, until its next event | That event, `event:<seq>` |
+| named in an event | The latest event of the child with `data.waits_on = {kind, node?, class?}`, until its next event | The first event that said so, `event:<seq>` |
 | `child` | `council` without a verdict. `detail` "Council round 2" | `council.started` |
 | `ci` | `ci.state` is `pending` | The event that set it |
 | `gpu` | A pending change claim of `child:<key>` in this epic. `detail` is the workload | `acquired_at`, `gpu:<pool>:<target>:<acquired_at>` |
 | `coordinator` | `child.finished` and no later event of the child or `child.launched` | `child.finished` |
-| from text | The last event of the child or `activity` says that it waits for CI or checks, a lease or emulator, a GPU, or `#<issue>` of this epic | That event |
+| from text | The last event of the child or `activity` says that it waits for CI or checks, a lease or emulator, a GPU, or `#<issue>` of this epic | The first event that said so |
 | `unknown` | Status `waiting` | The event that set `waiting` |
 | `unknown` | Status not `waiting`, and quiet for at least the warning threshold | The last activity, `event:<seq of the last event of the node>` |
 
 `data.waits_on` is an optional addition to the free `data` object of an event. Everything in it is checked
 against the known kinds, node IDs and lease classes, and ignored otherwise. Setting the same status again
 does not start a new wait.
+
+**The same wait, said again, stays the same wait.** It is the same with the same kind, node and lease class,
+whether `data.waits_on`, the text of an event or `activity` says so. What `waits_on` names counts most, then
+the later of the two texts. The wait ends when something else is said, when an event of the child names no
+wait (which also ends an older `activity`), or with `child.launched`. So an agent that answers a message with
+"still waiting for CI" gets no second one.
 
 An event is about a node when `node` or `patch.nodes` names it, or its actor is `child:<key>`.
 
@@ -67,7 +73,8 @@ The latest of `since` and:
   `hazard.*`, and the last change of any session that fits by thread, worktree or branch. A session that
   only mentions the node does not count.
 - **`child` with a target node:** also the last activity of that node, one level deep.
-- **`ci`:** the check counts as running for 2 hours from its start, as no event reports its progress.
+- **`ci`:** the check counts as running for 2 hours from its start, as no event reports its progress. Without an
+  event for it, that is the last time that the agent said so.
 - **`lease`:** now, while another holder has a lease of that class that has not expired.
 - **`gpu`:** now, while another holder has a use claim of the same pool that has not expired.
 - **`user`, `coordinator`:** only events about the node. Nobody works then, so the clock alone decides.

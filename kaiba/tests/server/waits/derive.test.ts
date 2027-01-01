@@ -271,6 +271,15 @@ describe("the last activity", () => {
     expect(wait({ min: 100 }, pending, passed, late)?.last_activity_at).toBe(iso(100));
   });
 
+  test("a wait that is said again keeps its ID, and its checks are those of the last time", () => {
+    const again = { ...named({ kind: "ci" }), min: 100 };
+    expect(wait({ min: 200 }, named({ kind: "ci" }), again)).toMatchObject({
+      id: "event:3",
+      since: iso(1),
+      last_activity_at: iso(200),
+    });
+  });
+
   test("a lease lives while somebody else has one of that class", () => {
     const onLease = named({ kind: "lease", class: "emulators" });
     const last = (given: WorldLease) => wait({ min: 90, leases: [given] }, onLease)?.last_activity_at;

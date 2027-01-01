@@ -265,6 +265,25 @@ describe("automatic messages", () => {
     expect(host.sent).toEqual([]);
   });
 
+  test("are not repeated when the agent answers that it still waits for the same", async () => {
+    const waits = (min: number): Draft => ({ min, actor: "child:43", summary: "Waiting for #44" });
+    const { host, passTo, add, view, wait } = await setup({
+      autoMessage: true,
+      drafts: [waits(1), { min: 2, patch: { nodes: { "issue:44": { status: "merged" } } } }],
+    });
+    await passTo(63);
+    await until(() => host.sent.length === 1, "the message");
+    add({ ...waits(63), summary: "Still waiting for #44", data: { waits_on: { kind: "child", node: "issue:44" } } });
+    (host.sessions[1] as FakeSession).min = 63;
+    await passTo(64);
+    expect(wait()).toMatchObject({ id: "event:2", since: iso(1), level: "waiting" });
+    await passTo(200);
+    await Bun.sleep(20);
+    expect(wait()).toMatchObject({ id: "event:2", level: "stuck", offer: null });
+    expect(view().wait_messages).toHaveLength(1);
+    expect(host.sent).toHaveLength(1);
+  });
+
   test("do not go out when the activity of one provider is unknown", async () => {
     const { host, service, track, passTo, wait } = await setup({ autoMessage: true });
     const { tracker } = track({

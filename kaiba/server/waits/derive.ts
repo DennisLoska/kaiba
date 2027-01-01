@@ -3,14 +3,13 @@ import {
   type EpicNode,
   type EpicState,
   type GpuClaim,
-  LEASE_CLASSES,
   type LeaseClass,
   TERMINAL_NODE_STATUSES,
   type WorldLease,
 } from "../../src/shared/contracts.ts";
 import type { NodeWait, WaitKind, WaitLevel } from "../../src/shared/waits.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
-import type { EpicLog, Mark, NodeLog } from "./log.ts";
+import type { EpicLog, Mark, NodeLog, StatedWait } from "./log.ts";
 
 /** No event reports the progress of checks, so they count as running for this long. */
 const CI_MS = 2 * 60 * 60 * 1000;
@@ -118,11 +117,12 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
   const question = readings.get(id)?.question;
   if (question) return { on: "user", id: `question:${question.id}`, since: question.ts };
 
-  if (log.named) {
-    const { kind, node: named, leaseClass } = log.named;
-    const target = named && named !== id && Object.hasOwn(state.nodes, named) ? named : null;
-    return { on: kind, ...fromEvent(log.named), ...details(kind, node, target, leaseClass) };
-  }
+  const { stated } = log;
+  const ofStated = ({ kind, target, leaseClass, first }: StatedWait): Cause => {
+    const known = target && Object.hasOwn(state.nodes, target) ? target : null;
+    return { on: kind, ...fromEvent(first), ...details(kind, node, known, leaseClass) };
+  };
+  if (stated?.isNamed) return ofStated(stated);
   if (node.council && node.council.verdict === undefined && log.council) {
     return { on: "child", ...fromEvent(log.council), detail: `Council round ${node.council.round}` };
   }
@@ -138,19 +138,7 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
   }
   if (log.finished) return { on: "coordinator", ...fromEvent(log.finished) };
 
-  const texts = [
-    log.said && { mark: log.said, text: log.said.summary },
-    log.activity && { mark: log.activity, text: node.activity ?? "" },
-  ]
-    .filter((entry) => entry !== null)
-    .sort((a, b) => b.mark.seq - a.mark.seq);
-  for (const { mark, text } of texts) {
-    const found = waitInText(text, id, state);
-    if (found) {
-      const { on, target, leaseClass } = found;
-      return { on, ...fromEvent(mark), ...details(on, node, target, leaseClass) };
-    }
-  }
+  if (stated) return ofStated(stated);
   return log.waiting && { on: "unknown", ...fromEvent(log.waiting) };
 }
 
@@ -168,54 +156,6 @@ function details(
 
 /** `#554` for the node of an issue with that number. */
 const nodeRef = (id: string): string => (/^issue:\d+$/.test(id) ? `#${id.slice("issue:".length)}` : id);
-
-const SAYS_WAIT =
-  /(?<!\b(?:not|no longer|stopped|done|finished|without|instead of)\s)\b(?:wait(?:s|ing)?|blocked)\s+(?:for|on|by|until)\b/gi;
-const CLAUSE_END = /[.;!?](?:\s|$)|\n/;
-const THINGS: readonly [WaitKind, RegExp][] = [
-  ["ci", /\b(?:ci|checks|pipeline)\b/i],
-  ["lease", /\b(?:leases?|emulators?)\b/i],
-  ["gpu", /\b(?:gpus?|vram)\b/i],
-];
-const LEASE_WORDS: readonly [LeaseClass, RegExp][] = [
-  ["emulators", /\bemulators?\b/i],
-  ["heavy-tmp-db", /\b(?:database|temp db|tmp db)\b/i],
-  ["repo-release", /\brelease lease\b/i],
-  ["repo-migration", /\bmigration lease\b/i],
-];
-
-/** What a text such as `Round 1 fixed, waiting for CI` names first after the word for waiting. */
-function waitInText(
-  text: string,
-  id: string,
-  { nodes }: EpicState,
-): { on: WaitKind; target: string | null; leaseClass: LeaseClass | null } | null {
-  for (const verb of text.matchAll(SAYS_WAIT)) {
-    const rest = text.slice(verb.index + verb[0].length);
-    const end = rest.search(CLAUSE_END);
-    const clause = end === -1 ? rest : rest.slice(0, end);
-    const found: { at: number; on: WaitKind; target: string | null }[] = [];
-    for (const [on, pattern] of THINGS) {
-      const at = clause.search(pattern);
-      if (at !== -1) found.push({ at, on, target: null });
-    }
-    for (const { index, 1: key = "" } of clause.matchAll(/#([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/gi)) {
-      const target = `issue:${key.toLowerCase()}`;
-      if (target !== id && Object.hasOwn(nodes, target)) found.push({ at: index, on: "child", target });
-    }
-    const [first] = found.sort((a, b) => a.at - b.at);
-    if (first) {
-      const { on, target } = first;
-      return { on, target, leaseClass: on === "lease" ? leaseClassIn(clause) : null };
-    }
-  }
-  return null;
-}
-
-function leaseClassIn(clause: string): LeaseClass | null {
-  const named = LEASE_CLASSES.find((leaseClass) => clause.toLowerCase().includes(leaseClass));
-  return named ?? LEASE_WORDS.find(([, pattern]) => pattern.test(clause))?.[0] ?? null;
-}
 
 interface Holder {
   readonly owner: string;
@@ -245,8 +185,9 @@ function lastActivity(input: DeriveInput, id: string, node: EpicNode, log: NodeL
   }
   if (on === "ci") {
     const changed = log.ci ? Date.parse(log.ci.ts) : Number.NEGATIVE_INFINITY;
-    // Checks that ended before the wait began are not those that it is for.
-    const start = node.ci?.state === "pending" ? changed : changed <= since ? since : null;
+    // Checks that ended before the agent last said so are not those that it waits for.
+    const said = log.stated?.kind === "ci" ? Math.max(since, Date.parse(log.stated.latest.ts)) : since;
+    const start = node.ci?.state === "pending" ? changed : changed <= said ? said : null;
     if (start !== null) times.push(Math.min(now, start + CI_MS));
   }
   if (on === "lease" && cause.leaseClass) {

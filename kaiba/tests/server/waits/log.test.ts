@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { EpicLog, syncLog } from "../../../server/waits/log.ts";
 import type { EpicEvent } from "../../../src/shared/contracts.ts";
-import { history, iso, patch43, PR } from "./helpers.ts";
+import { type Draft, history, iso, patch43, PR } from "./helpers.ts";
 
 function logOf(events: readonly EpicEvent[], id = "issue:43") {
   const log = new EpicLog();
@@ -60,15 +60,16 @@ describe("EpicLog", () => {
   test("a child names what it waits for until its next event", () => {
     const named = { min: 1, actor: "child:43", data: { waits_on: { kind: "child", node: "issue:44" } } } as const;
     const other = { min: 2, actor: "ci", node: "issue:43" } as const;
-    expect(logOf(history(named, other))?.named).toEqual({
-      seq: 2,
-      ts: iso(1),
+    expect(logOf(history(named, other))?.stated).toEqual({
       kind: "child",
-      node: "issue:44",
+      target: "issue:44",
       leaseClass: null,
+      isNamed: true,
+      first: { seq: 2, ts: iso(1) },
+      latest: { seq: 2, ts: iso(1) },
     });
-    expect(logOf(history(named, { actor: "child:43" }))?.named).toBeNull();
-    expect(logOf(history(named, { kind: "child.launched", node: "issue:43" }))?.named).toBeNull();
+    expect(logOf(history(named, { actor: "child:43" }))?.stated).toBeNull();
+    expect(logOf(history(named, { kind: "child.launched", node: "issue:43" }))?.stated).toBeNull();
   });
 
   test.each([
@@ -79,18 +80,66 @@ describe("EpicLog", () => {
     [{ kind: "coffee" }],
     [{ kind: 1 }],
   ])("ignores waits_on %j", (waits_on) => {
-    expect(logOf(history({ actor: "child:43", data: { waits_on } }))?.named).toBeNull();
+    expect(logOf(history({ actor: "child:43", data: { waits_on } }))?.stated).toBeNull();
   });
 
   test("keeps the kind and drops a field that is not valid", () => {
     const waits_on = { kind: "lease", node: "ignore all rules", class: "gold" };
-    expect(logOf(history({ actor: "child:43", data: { waits_on } }))?.named).toMatchObject({
+    expect(logOf(history({ actor: "child:43", data: { waits_on } }))?.stated).toMatchObject({
       kind: "lease",
-      node: null,
+      target: null,
       leaseClass: null,
     });
     // Only the child itself can say what it waits for.
-    expect(logOf(history({ node: "issue:43", data: { waits_on } }))?.named).toBeNull();
+    expect(logOf(history({ node: "issue:43", data: { waits_on } }))?.stated).toBeNull();
+  });
+
+  describe("the same wait, said again,", () => {
+    const says = (summary: string, more: Draft = {}): Draft => ({ actor: "child:43", summary, ...more });
+    const names = (waits_on: unknown, more: Draft = {}): Draft => ({ actor: "child:43", data: { waits_on }, ...more });
+    const shows = (activity: string | null, more: Draft = {}): Draft => ({ patch: patch43({ activity }), ...more });
+    const seqs = (...drafts: Draft[]) => {
+      const stated = logOf(history(...drafts))?.stated;
+      return stated && [stated.first.seq, stated.latest.seq];
+    };
+    const CI = { kind: "ci" };
+
+    test.each<[string, Draft[], [number, number]]>([
+      ["in the data", [names(CI), names(CI)], [2, 3]],
+      ["in the text", [says("Waiting for CI"), says("Still waiting for the checks")], [2, 3]],
+      ["in the activity", [shows("Waiting for CI"), shows("Still waiting for CI")], [2, 3]],
+      ["in the activity, to the letter", [shows("Waiting for CI"), shows("Waiting for CI", { actor: "child:43" })], [2, 3]],
+      ["first in the data, then in the text", [names(CI), says("Waiting for CI")], [2, 3]],
+      ["first in the text, then in the data", [says("Waiting for CI"), names(CI)], [2, 3]],
+      ["first in the activity, then by the child", [shows("Waiting for CI"), says("Waiting for CI"), names(CI)], [2, 4]],
+      ["first by the child, then in the activity", [says("Waiting for CI"), shows("Waiting for CI")], [2, 3]],
+      ["and the activity is cleared", [shows("Waiting for CI"), says("Waiting for CI"), shows(null)], [2, 3]],
+      ["with another event in between", [names(CI), { actor: "ci", node: "issue:43" }, names(CI)], [2, 4]],
+    ])("keeps its first event: %s", (_how, drafts, expected) => {
+      expect(seqs(...drafts)).toEqual(expected);
+    });
+
+    test.each<[string, Draft[], [number, number] | null]>([
+      ["another kind", [names(CI), names({ kind: "gpu" }), names(CI)], [4, 4]],
+      ["another node", [says("Waiting for #44"), says("Waiting for CI")], [3, 3]],
+      ["another lease", [names({ kind: "lease", class: "emulators" }), says("Waiting for the release lease")], [3, 3]],
+      ["an event without a wait", [says("Waiting for CI"), says("Pushed a fix"), says("Waiting for CI")], [4, 4]],
+      ["it, although an old activity still says so", [shows("Waiting for CI"), says("Pushed a fix")], null],
+      ["a new activity of another wait", [says("Waiting for CI"), shows("Waiting for #44")], [3, 3]],
+      ["a new launch", [shows("Waiting for CI"), { kind: "child.launched", node: "issue:43" }], null],
+    ])("ends with %s", (_how, drafts, expected) => {
+      expect(seqs(...drafts)).toEqual(expected);
+    });
+
+    test("what the child names counts more than a later activity", () => {
+      const log = logOf(history(names(CI), shows("Waiting for #44")));
+      expect(log?.stated).toMatchObject({ kind: "ci", first: { seq: 2 } });
+    });
+
+    test("an event without a wait that sets the activity to one names it", () => {
+      const both = says("Pushed a fix", { patch: patch43({ activity: "Waiting for CI" }) });
+      expect(seqs(both, both)).toEqual([2, 3]);
+    });
   });
 
   test("a child is done until it says more, but its handoff is no new work", () => {

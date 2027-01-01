@@ -1,15 +1,8 @@
-import {
-  type EpicEvent,
-  type EpicNode,
-  type Json,
-  LEASE_CLASSES,
-  type LeaseClass,
-  NODE_ID_PATTERN,
-} from "../../src/shared/contracts.ts";
+import type { EpicEvent, EpicNode, Json } from "../../src/shared/contracts.ts";
 import { mergePatch } from "../../src/shared/fold.ts";
-import { WAIT_KINDS, type WaitKind } from "../../src/shared/waits.ts";
 import type { StoredEventRow } from "../db.ts";
 import { asRecord } from "../sessions/adapter.ts";
+import { isSameStatement, type Statement, statementInData, statementInText } from "./statement.ts";
 
 /** An event, as the start of something. */
 export interface Mark {
@@ -17,11 +10,18 @@ export interface Mark {
   readonly ts: string;
 }
 
-/** What a child says in `data.waits_on`. Only checked values get in here. */
-export interface NamedWait extends Mark {
-  readonly kind: WaitKind;
-  readonly node: string | null;
-  readonly leaseClass: LeaseClass | null;
+/** A statement with its source. */
+interface Told extends Statement {
+  readonly mark: Mark;
+  /** In `data.waits_on` and not in a text. */
+  readonly isNamed: boolean;
+}
+
+/** What a node says that it waits for, for as long as it says the same. */
+export interface StatedWait extends Statement {
+  readonly isNamed: boolean;
+  readonly first: Mark;
+  readonly latest: Mark;
 }
 
 export interface NodeLog {
@@ -35,11 +35,11 @@ export interface NodeLog {
   council: Mark | null;
   /** What set the current state of its checks. */
   ci: Mark | null;
-  activity: Mark | null;
   finished: Mark | null;
-  /** The last event of the child itself. */
-  said: (Mark & { readonly summary: string }) | null;
-  named: NamedWait | null;
+  /** From the last event of the child itself. */
+  byChild: Told | null;
+  byActivity: Told | null;
+  stated: StatedWait | null;
 }
 
 /** What each node of one epic waits for according to its events, and since which one. */
@@ -66,16 +66,34 @@ export class EpicLog {
       this.#node(id).last = mark;
     }
 
+    const isNode = (id: string) => this.nodes.get(id)?.node.type !== undefined;
+    /** The activity counts as said again when the event sets it to the same text. */
+    const toldByActivity = (id: string): Told | null => {
+      const { activity } = asRecord(patches[id]) ?? {};
+      const said = typeof activity === "string" ? statementInText(activity, id, isNode) : null;
+      return said && { ...said, mark, isNamed: false };
+    };
+    for (const [id, change] of Object.entries(patches)) {
+      if (Object.hasOwn(asRecord(change) ?? {}, "activity")) this.#node(id).byActivity = toldByActivity(id);
+    }
     if (kind === "child.launched" && event.node) {
-      Object.assign(this.#node(event.node), { said: null, named: null, finished: null });
+      const byActivity = toldByActivity(event.node);
+      Object.assign(this.#node(event.node), { byChild: null, byActivity, finished: null });
     }
     if (child) {
       const node = this.#node(child);
-      node.said = { ...mark, summary };
-      node.named = namedWait(data.waits_on, mark);
+      const named = statementInData(data.waits_on, child, isNode);
+      const said = named ?? statementInText(summary, child, isNode);
+      node.byChild = said && { ...said, mark, isNamed: named !== null };
+      // An activity from before is no longer true when the child now says something else.
+      if (!said) node.byActivity = toldByActivity(child);
       if (kind === "child.finished") node.finished = mark;
       // A child often writes its handoff last. It has still handed its work back.
       else if (kind !== "handoff.written") node.finished = null;
+    }
+    for (const id of new Set([event.node, child, ...Object.keys(patches)])) {
+      const node = id ? this.nodes.get(id) : undefined;
+      if (node) node.stated = nextStated(node);
     }
   }
 
@@ -88,10 +106,10 @@ export class EpicLog {
         waiting: null,
         council: null,
         ci: null,
-        activity: null,
         finished: null,
-        said: null,
-        named: null,
+        byChild: null,
+        byActivity: null,
+        stated: null,
       };
       this.nodes.set(id, node);
     }
@@ -112,17 +130,17 @@ export class EpicLog {
     const { ci } = after;
     // Checks of another commit are others, also when those before never ended.
     if (ci?.state !== before.ci?.state || ci?.head_sha !== before.ci?.head_sha) log.ci = ci ? mark : null;
-    if (after.activity !== before.activity) log.activity = after.activity ? mark : null;
   }
 }
 
-function namedWait(value: unknown, mark: Mark): NamedWait | null {
-  const named = asRecord(value);
-  const kind = WAIT_KINDS.find((known) => known === named?.kind);
-  if (!named || !kind) return null;
-  const node = typeof named.node === "string" && NODE_ID_PATTERN.test(named.node) ? named.node : null;
-  const leaseClass = LEASE_CLASSES.find((known) => known === named.class) ?? null;
-  return { ...mark, kind, node, leaseClass };
+/** The same wait keeps its first event, also when another source says it. */
+function nextStated({ byChild, byActivity, stated }: NodeLog): StatedWait | null {
+  const isActivity = byActivity && !byChild?.isNamed && byActivity.mark.seq > (byChild?.mark.seq ?? 0);
+  const told = isActivity ? byActivity : byChild;
+  if (!told) return null;
+  const { mark, ...statement } = told;
+  if (!stated || !isSameStatement(stated, told)) return { ...statement, first: mark, latest: mark };
+  return { ...statement, first: stated.first, latest: mark.seq > stated.latest.seq ? mark : stated.latest };
 }
 
 /** Adds the new events to `log`, or starts over when the history was rewritten. */
