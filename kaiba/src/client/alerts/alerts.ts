@@ -5,8 +5,11 @@ import {
   type Severity,
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
+import type { NodeWait } from "../../shared/waits.ts";
 import { formatCountdown } from "../dashboard/time.ts";
+import { type TmpLevel, tmpLevel } from "../dashboard/tmp.ts";
 import { quotaState } from "../dashboard/world.ts";
+import { elapsedSince, type NameOf, waitedOn } from "../lib/waits.ts";
 
 export interface Alert {
   /** The same for as long as the same trouble lasts. */
@@ -22,12 +25,8 @@ export interface Alert {
   signature: string;
 }
 
-/** `/tmp` is full from here on, as on the dashboard. */
-const TMP_FULL = 90;
-/** And until it is below this, so writes around the limit do not raise the alert again and again. */
-const TMP_FREE = 85;
-
 export const epicAlertId = (epicId: string, hazardId: string) => `epic:${epicId}:${hazardId}`;
+export const waitAlertId = (epicId: string, node: string) => epicAlertId(epicId, `wait:${node}`);
 export const TMP_ID = "host:tmp";
 export const POSTGRES_ID = "host:postgres";
 
@@ -46,25 +45,58 @@ export function epicAlerts(epicId: string, hazards: readonly Hazard[]): Alert[] 
     }));
 }
 
+/** One for each node that waits for too long. Time changes only the detail, so each is said once. */
+export function waitAlerts(
+  epicId: string,
+  waits: readonly NodeWait[],
+  nameOf: NameOf,
+  now: number,
+): Alert[] {
+  return waits.flatMap((wait): Alert[] => {
+    const { id, node, level, since, last_activity_at: active } = wait;
+    if (level === "waiting") return [];
+    const name = nameOf(node) ?? node;
+    return [
+      {
+        id: waitAlertId(epicId, node),
+        source: "epic",
+        severity: level === "stuck" ? "error" : "warn",
+        title: level === "stuck" ? `${name} is stuck` : `${name} has been waiting a while`,
+        detail: `Waits for ${waitedOn(wait, nameOf)}, quiet for ${elapsedSince(active, now)}`,
+        node,
+        ts: since,
+        signature: `${level}:${id}`,
+      },
+    ];
+  });
+}
+
+const TMP_ALERTS: Record<TmpLevel, Pick<Alert, "severity" | "title">> = {
+  critical: { severity: "critical", title: "Temp space is almost full" },
+  warning: { severity: "warn", title: "Temp space is filling up" },
+};
+const isTmpLevel = (text: string | undefined): text is TmpLevel =>
+  text !== undefined && Object.hasOwn(TMP_ALERTS, text);
+
 /**
- * `before` is what was raised already, and `now` the time of the server. An unknown value raises
- * nothing.
+ * `before` is what was raised already, the latest first, and `now` the time of the server. An unknown
+ * value raises nothing.
  */
 export function hostAlerts(
   { tmp, postgres, quota }: WorldSnapshot,
   now: number,
-  before: readonly Pick<Alert, "id">[],
+  before: readonly Pick<Alert, "id" | "signature">[],
 ): Alert[] {
   const alerts: Alert[] = [];
-  const wasFull = before.some(({ id }) => id === TMP_ID);
-  if (tmp && tmp.used_percent >= (wasFull ? TMP_FREE : TMP_FULL)) {
+  const lastTmp = before.find(({ id }) => id === TMP_ID)?.signature;
+  const level = tmp && tmpLevel(tmp.used_percent, isTmpLevel(lastTmp) ? lastTmp : undefined);
+  if (tmp && level) {
     alerts.push({
       id: TMP_ID,
       source: "host",
-      severity: "critical",
-      title: "/tmp is almost full",
+      ...TMP_ALERTS[level],
       detail: `${Math.round(tmp.used_percent)}% used, ${formatGib(tmp.used_bytes, 1)} of ${formatGib(tmp.total_bytes, 0)}`,
-      signature: "full",
+      signature: level,
     });
   }
   if (postgres === "no-response" || postgres === "rejecting") {

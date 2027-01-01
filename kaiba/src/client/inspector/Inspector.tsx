@@ -17,18 +17,22 @@ import {
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { EpicEvent, EpicNode, Hazard, Json } from "../../shared/contracts.ts";
+import { shortName } from "../lib/nodes.ts";
 import { toggleSet } from "../lib/util.ts";
+import type { EpicData } from "../replay/epic-data.ts";
 import type { Timeline } from "../replay/timeline.ts";
 import { formatDuration } from "../sequence/model.ts";
 import { CI_LOOKS } from "../summary/looks.ts";
 import { Moment, PanelGroup } from "../ui.tsx";
 import { firstAfter, scrollToReveal } from "./events.ts";
 import { ExternalLink } from "./ExternalLink.tsx";
+import { onFocusRemoved } from "./focus.ts";
 import { Chip, Fact } from "./facts.tsx";
 import "./inspector.css";
 import { type Icon, SEVERITY_LOOKS, StatusBadge, TYPE_LOOKS } from "./looks.tsx";
 import { canHaveAgent } from "./session-model.ts";
 import { SessionPanel } from "./SessionPanel.tsx";
+import { WaitStrip } from "./WaitStrip.tsx";
 
 /**
  * Moves keyboard focus into the inspector on open, returns it on close, and handles Escape while
@@ -78,6 +82,10 @@ export interface InspectorProps {
   hazards: readonly Hazard[];
   /** The hazards now, whatever moment the page shows. */
   latestHazards: readonly Hazard[];
+  /** For the waits, which are also those of now. */
+  data: Pick<EpicData, "waits" | "waitMessages" | "refetch">;
+  /** The time of the server. */
+  now: number;
   onClose: () => void;
   onPickEvent: (event: EpicEvent) => void;
   ref?: (element: HTMLElement) => void;
@@ -147,6 +155,14 @@ export function Inspector(props: InspectorProps) {
     props.onPickEvent(event);
     clicked = undefined;
   };
+
+  const isReplay = () => props.seq < props.timeline.lastSeq;
+  let strip!: HTMLDivElement;
+  onMount(() =>
+    onFocusRemoved(strip, () =>
+      strip.closest<HTMLElement>(".inspector")?.focus({ preventScroll: true }),
+    ),
+  );
 
   const nodeId = () => shown().node;
   const node = createMemo(() => {
@@ -226,6 +242,23 @@ export function Inspector(props: InspectorProps) {
         </IconButton>
       </header>
 
+      {/* Outlives what it holds, to notice that a button with the focus went away. */}
+      <div ref={strip} class="wait-strip pelen-scrollbar">
+        <Show when={isReplay() ? undefined : nodeId()} keyed>
+          {(id) => (
+            <WaitStrip
+              epicId={props.epicId}
+              nodeId={id}
+              wait={props.data.waits().find(({ node }) => node === id)}
+              message={props.data.waitMessages().find(({ node }) => node === id)}
+              now={props.now}
+              nameOf={(node) => shortName(props.timeline.nodes, node)}
+              onReload={props.data.refetch}
+            />
+          )}
+        </Show>
+      </div>
+
       <div ref={content} class="flex min-h-0 flex-1 flex-col">
         <Show
           when={nodeId() !== undefined}
@@ -254,7 +287,7 @@ export function Inspector(props: InspectorProps) {
                 <TabsTrigger value="events" class="sm:text-xs">Events ({events().length})</TabsTrigger>
               </TabsList>
             </div>
-            <div class="relative min-h-0 flex-1">
+            <div class="inspector-tabs relative min-h-0 flex-1">
               <TabsContent
                 value="overview"
                 forceMount
@@ -345,7 +378,7 @@ export function Inspector(props: InspectorProps) {
                       timeline={props.timeline}
                       hazards={props.latestHazards}
                       isActive={isSessionActive()}
-                      isReplay={props.seq < props.timeline.lastSeq}
+                      isReplay={isReplay()}
                     />
                   )}
                 </Show>

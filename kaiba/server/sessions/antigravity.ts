@@ -2,14 +2,16 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_TAIL_ENTRIES, type SessionEntry } from "../../src/shared/sessions.ts";
 import {
+  canMention,
   changedEntries,
+  LAST_ROWS,
   parseRecord,
   type SessionAdapter,
   type SessionRecord,
   toEntry,
   toolText,
 } from "./adapter.ts";
-import { isoTime, readDatabase } from "./database.ts";
+import { isoTime, type OnUnreadable, readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
 import { isFileLocked, runCli } from "./processes.ts";
 import { type AdapterOptions, checkResume, resume } from "./resume.ts";
@@ -32,7 +34,7 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
   const { env, procDir, run = runCli } = options;
   const prompts = new Map<string, string>();
 
-  const readSteps = (id: string, order: "ASC" | "DESC", limit: number) =>
+  const readSteps = (id: string, order: "ASC" | "DESC", limit: number, onUnreadable?: OnUnreadable) =>
     CONVERSATION_ID.test(id)
       ? readDatabase(join(dataDir, "conversations", `${id}.db`), dataDir, (db) =>
           db
@@ -41,6 +43,7 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
                WHERE length(step_payload) <= ? ORDER BY idx ${order} LIMIT ?`,
             )
             .all(MAX_STEP_BYTES, limit),
+          onUnreadable,
         )
       : Promise.resolve(null);
 
@@ -57,10 +60,10 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
     return found?.folder;
   };
 
-  const readPrompt = async (id: string): Promise<string> => {
+  const readPrompt = async (id: string, onUnreadable?: OnUnreadable): Promise<string> => {
     const known = prompts.get(id);
     if (known !== undefined) return known;
-    const steps = (await readSteps(id, "ASC", 3)) ?? [];
+    const steps = (await readSteps(id, "ASC", 3, onUnreadable)) ?? [];
     const first = steps.find(({ step_type }) => step_type === USER_STEP);
     const prompt = (first && stepEntry(first)?.text)?.slice(0, MAX_PROMPT_CHARS) ?? "";
     if (prompt) prompts.set(id, prompt);
@@ -83,6 +86,7 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
              FROM conversation_summaries WHERE parent_conversation_id = ''`,
           )
           .all(),
+        node.onUnreadable,
       );
       const sessions: SessionRecord[] = [];
       for (const row of rows ?? []) {
@@ -93,14 +97,14 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
           cwd: firstFolder(row.workspace_uris),
           branch: null,
           title: row.title || null,
-          prompt: await readPrompt(row.conversation_id),
+          prompt: canMention(updatedMs, node) ? await readPrompt(row.conversation_id, node.onUnreadable) : "",
           updatedMs,
         });
       }
       return matchSessions("antigravity", sessions, node);
     },
-    async tail(sessionId, cursor) {
-      const steps = await readSteps(sessionId, "DESC", MAX_TAIL_ENTRIES);
+    async tail(sessionId, cursor, onlyLast) {
+      const steps = await readSteps(sessionId, "DESC", onlyLast ? LAST_ROWS : MAX_TAIL_ENTRIES);
       if (!steps) return null;
       return changedEntries(
         steps.reverse().map(stepEntry).filter((entry) => entry !== null),

@@ -1,16 +1,14 @@
 import { cn } from "@pelen/kit/ui";
 import { createMemo, For, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { STATUS_LOOKS, StatusBadge, TYPE_LOOKS } from "../inspector/looks.tsx";
-import { formatDuration } from "../sequence/model.ts";
+import { STATUS_LOOKS, StatusBadge, TYPE_LOOKS, WAIT_LOOKS } from "../inspector/looks.tsx";
+import { issueNumber } from "../lib/nodes.ts";
+import { agentsAtWork, elapsedSince, type NameOf, waitedOn } from "../lib/waits.ts";
 import { Moment, Quiet } from "../ui.tsx";
 import type { Job } from "./jobs.ts";
-import { issueNumber } from "./NodeCard.tsx";
 import { SidePanel } from "./SidePanel.tsx";
 
-const MINUTE = 60_000;
-
-/** Which agents work right now, on what, and since when. */
+/** Which agents work or wait right now, on what, and since when. */
 export function JobsPanel(props: {
   open: boolean;
   jobs: readonly Job[];
@@ -18,6 +16,7 @@ export function JobsPanel(props: {
   replaying: boolean;
   /** The time that the page shows, on the clock of the server. */
   now: number;
+  nameOf: NameOf;
   onPick: (id: string, byKeyboard: boolean) => void;
   onClose: () => void;
   ref: (element: HTMLElement) => void;
@@ -58,6 +57,7 @@ export function JobsPanel(props: {
                     <JobRow
                       job={job()}
                       now={props.now}
+                      nameOf={props.nameOf}
                       onPick={(byKeyboard) => props.onPick(id, byKeyboard)}
                     />
                   )}
@@ -71,14 +71,19 @@ export function JobsPanel(props: {
   );
 }
 
-function JobRow(props: { job: Job; now: number; onPick: (byKeyboard: boolean) => void }) {
+function JobRow(props: {
+  job: Job;
+  now: number;
+  nameOf: NameOf;
+  onPick: (byKeyboard: boolean) => void;
+}) {
   const node = () => props.job.node;
   const status = () => STATUS_LOOKS[node().status];
   const running = () => {
-    const ms = props.now - Date.parse(props.job.since ?? "");
-    if (Number.isNaN(ms)) return undefined;
-    return ms < MINUTE ? "< 1 min" : formatDuration(ms - (ms % MINUTE));
+    const { since } = props.job;
+    return since === undefined ? undefined : elapsedSince(since, props.now);
   };
+  const wait = () => props.job.wait;
   return (
     <button
       type="button"
@@ -99,11 +104,19 @@ function JobRow(props: { job: Job; now: number; onPick: (byKeyboard: boolean) =>
             </Show>
             {node().label}
           </span>
-          <Show when={running()}>
+          <Show when={!wait() && running()}>
             {(time) => (
               <span class="shrink-0 leading-5 font-medium tabular-nums" title={`Since ${props.job.since}`}>
                 <span class="sr-only">Working for </span>
                 {time()}
+              </span>
+            )}
+          </Show>
+          <Show when={wait()}>
+            {(wait) => (
+              <span class="shrink-0 leading-5 font-medium tabular-nums" title={`Since ${wait().since}`}>
+                <span class="sr-only">Waiting for </span>
+                {elapsedSince(wait().since, props.now)}
               </span>
             )}
           </Show>
@@ -119,6 +132,24 @@ function JobRow(props: { job: Job; now: number; onPick: (byKeyboard: boolean) =>
             )}
           </Show>
         </span>
+        <Show when={wait()}>
+          {(wait) => (
+            <span class={cn("mt-1 flex items-start gap-1.5", WAIT_LOOKS[wait().level].text)} data-wait={wait().level}>
+              <Dynamic
+                component={WAIT_LOOKS[wait().level].icon}
+                class="mt-px size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span class="min-w-0 [overflow-wrap:anywhere]">
+                <Show when={wait().level !== "waiting"}>
+                  <span class="font-semibold">{WAIT_LOOKS[wait().level].label}: </span>
+                </Show>
+                Waits for {waitedOn(wait(), props.nameOf)}
+                <Show when={agentsAtWork(wait().agents)}>{(text) => <> · {text()}</>}</Show>
+              </span>
+            </span>
+          )}
+        </Show>
         <span class="mt-1 flex items-start gap-2">
           <Show when={props.job.event}>
             {(event) => (
@@ -129,7 +160,8 @@ function JobRow(props: { job: Job; now: number; onPick: (byKeyboard: boolean) =>
               </span>
             )}
           </Show>
-          <Show when={node().status !== "running"}>
+          {/* The line of the wait has said it already. */}
+          <Show when={node().status !== "running" && !(wait() && node().status === "waiting")}>
             <StatusBadge status={node().status} class="-my-0.5" />
           </Show>
         </span>

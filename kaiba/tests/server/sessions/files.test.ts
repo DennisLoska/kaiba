@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { appendFile, mkdir, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseClaudeHead, parseClaudeLine } from "../../../server/sessions/claude.ts";
 import { TranscriptIndex } from "../../../server/sessions/files.ts";
@@ -77,6 +77,39 @@ describe("TranscriptIndex", () => {
     const { index, path } = await makeIndex();
     await writeLines(path(1), [{ type: "x", text: "y".repeat(200_000) }, claudeUser("far", { cwd: "/r" })]);
     expect(await index.recent(0)).toMatchObject([{ prompt: "far" }]);
+  });
+
+  test("says what it cannot read, and still finds the rest", async () => {
+    const { root, index, path, clock } = await makeIndex();
+    await writeLines(path(1), [claudeUser("one", { cwd: "/repo" })]);
+    await writeLines(path(2), [claudeUser("two", { cwd: "/repo" })]);
+    await writeLines(path(3, "other"), [claudeUser("three", { cwd: "/repo" })]);
+    const recent = async () => {
+      const problems: unknown[] = [];
+      clock.now += 10_000;
+      const files = await index.recent(0, (error) => problems.push(error));
+      return { ids: ids(files), problems: problems.length };
+    };
+    await chmod(path(2), 0);
+    await chmod(join(root, "other"), 0);
+    expect(await recent()).toEqual({ ids: [uuid(1)], problems: 2 });
+    await chmod(path(2), 0o600);
+    await chmod(join(root, "other"), 0o700);
+    // Also although no folder has changed.
+    expect(await recent()).toEqual({ ids: [uuid(1), uuid(2), uuid(3)], problems: 0 });
+  });
+
+  test("a missing root is no problem", async () => {
+    const { base } = await makeIndex();
+    const problems: unknown[] = [];
+    const index = new TranscriptIndex({
+      root: join(base, "missing"),
+      levels: [/^[^.]/],
+      file: /^(.*)\.jsonl$/,
+      parseHead: parseClaudeHead,
+    });
+    expect(await index.recent(0, (error) => problems.push(error))).toEqual([]);
+    expect(problems).toEqual([]);
   });
 
   test("follows no symlink, neither to a file nor to a folder", async () => {

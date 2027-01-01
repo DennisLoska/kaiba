@@ -16,6 +16,9 @@ export const PROVIDER_LABELS: Record<SessionProvider, string> = {
   t3code: "T3 Code",
 };
 
+export const sessionName = ({ provider, title }: Pick<AgentSession, "provider" | "title">) =>
+  title ? `${PROVIDER_LABELS[provider]} · ${title}` : PROVIDER_LABELS[provider];
+
 export const MATCH_LABELS: Record<MatchType, string> = {
   thread: "This node's agent",
   worktree: "Same worktree",

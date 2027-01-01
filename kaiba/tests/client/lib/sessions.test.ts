@@ -13,6 +13,7 @@ import type {
   SessionState,
   SessionStreamEvents,
 } from "../../../src/shared/sessions.ts";
+import { message } from "../waits.ts";
 
 const encoder = new TextEncoder();
 const SID = "0123456789abcdef0123456789abcdef";
@@ -153,6 +154,20 @@ test("send and interrupt POST JSON, and a 409 rejects with its message and statu
   const error = await conflict.interrupt(SID, "d1").catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(ApiError);
   expect(error).toMatchObject({ status: 409, message: "This turn has already ended" });
+});
+
+test("a nudge names the wait and the session, and answers with the message", async () => {
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  const api = createSessionApi((url, init) => {
+    calls.push({ url, init });
+    return Promise.resolve(Response.json({ message: message() }, { status: 202 }));
+  });
+  const request = { waitId: "event:36", sessionId: SID };
+  expect(await api.nudge("example/42", "issue:45", request)).toEqual(message());
+  expect(calls[0]?.url).toBe("/api/epics/example%2F42/nodes/issue%3A45/nudge");
+  expect(calls[0]?.init?.method).toBe("POST");
+  expect(new Headers(calls[0]?.init?.headers).get("Content-Type")).toBe("application/json");
+  expect(JSON.parse(String(calls[0]?.init?.body))).toEqual(request);
 });
 
 test("a 200 without an event is not live, and the first entries make it live once", async () => {

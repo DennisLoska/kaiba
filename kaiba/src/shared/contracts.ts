@@ -4,6 +4,7 @@
  */
 
 import type { EpicEvent, EpicState, Handoff, Hazard, WorldSnapshot } from "./schemas.ts";
+import type { NodeWait, WaitCounts, WaitMessage } from "./waits.ts";
 
 export type {
   CouncilSeat,
@@ -200,6 +201,7 @@ export interface EpicListItem {
   prs: Record<PrState, number>;
   open_hazards: number;
   has_summary: boolean;
+  waits: WaitCounts;
 }
 
 export interface EpicListResponse {
@@ -212,6 +214,15 @@ export interface EpicDetail {
   hazards: Hazard[];
   handoffs: Handoff[];
   has_summary: boolean;
+  /** In the order of their nodes. */
+  waits: NodeWait[];
+  /** The latest one of each node. */
+  wait_messages: WaitMessage[];
+  /**
+   * False from the start of the server until it has read all about every node that can wait, or has tried
+   * that for some minutes. Until then, `level` can be too low, and a wait can be missing.
+   */
+  waits_ready: boolean;
 }
 
 export interface EventPage {
@@ -233,5 +244,7 @@ export const STREAM_HEARTBEAT_MS = 15_000;
 export interface StreamEvents {
   "epic.event": EpicEvent;
   "epic.changed": { epic_id: string; last_seq: number };
+  /** Time alone can change a wait, so this comes without an event of the epic. */
+  "waits.changed": { epic_id: string };
   world: WorldSnapshot;
 }

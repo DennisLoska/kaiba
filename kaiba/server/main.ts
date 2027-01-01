@@ -11,6 +11,8 @@ import { createSessionService, type SessionService } from "./sessions/service.ts
 import { createSessionStreams } from "./sessions/stream.ts";
 import { createStreamHub, type StreamHub } from "./stream.ts";
 import { createKaibaSystemService, type KaibaSystemService } from "./system.ts";
+import { trackWaits } from "./waits/host.ts";
+import type { WaitTracker } from "./waits/tracker.ts";
 import { readWorldSnapshot } from "./world.ts";
 
 export interface RunningKaibaServer {
@@ -19,6 +21,7 @@ export interface RunningKaibaServer {
   readonly db: KaibaDb;
   readonly ingestor: LiveIngestor;
   readonly streamHub: StreamHub;
+  readonly waits: WaitTracker;
   stop(): Promise<void>;
 }
 
@@ -66,8 +69,14 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     assetsDir: config.assetsDir,
     pollMs: config.pollMs,
     callbacks: {
-      onEpicEvents: (rows) => streamHub.publishEvents(rows),
-      onEpicChanged: (epicId, lastSeq) => streamHub.publishEpicChanged(epicId, lastSeq),
+      onEpicEvents: (rows) => {
+        streamHub.publishEvents(rows);
+        for (const epicId of new Set(rows.map(({ event }) => event.epic_id))) waits.check(epicId);
+      },
+      onEpicChanged: (epicId, lastSeq) => {
+        streamHub.publishEpicChanged(epicId, lastSeq);
+        waits.check(epicId);
+      },
       onWorldTick: async () => {
         if (streamHub.clientCount() > 0) {
           streamHub.publishWorld(await getWorld());
@@ -78,7 +87,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
 
   const sessions = (options.createSessions ?? createSessionService)(config, db);
   const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
-  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, getWorld, system });
+  const waits = trackWaits(config, db, sessions, streamHub);
+  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, getWorld, system });
 
   const app = createApp({
     address: config,
@@ -91,6 +101,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     sessions,
     sessionStreams,
     ai,
+    waits,
     operators: config.operators,
     heartbeatMs,
     replayBatchSize,
@@ -106,7 +117,11 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     fetch: (request, srv) => app.fetch(request, { server: srv }),
   });
 
-  if (startIngestor) ingestor.start();
+  if (startIngestor) {
+    ingestor.start();
+    // Before the first ingest, there is no epic to look at.
+    void ingestor.pollOnce().finally(() => waits.start());
+  }
 
   const port = server.port ?? config.port;
   const hostDisplay = config.hostname.includes(":") ? `[${config.hostname}]` : config.hostname;
@@ -117,8 +132,10 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     db,
     ingestor,
     streamHub,
+    waits,
     async stop() {
       await ingestor.stop();
+      await waits.stop();
       streamHub.closeAll();
       sessionStreams.closeAll();
       await sessions.stop();

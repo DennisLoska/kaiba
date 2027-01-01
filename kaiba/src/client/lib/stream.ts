@@ -56,6 +56,7 @@ export function watchLoss(onChange: (lost: boolean) => void): {
 const MESSAGE_TYPES: Record<keyof StreamEvents, true> = {
   "epic.event": true,
   "epic.changed": true,
+  "waits.changed": true,
   world: true,
 };
 

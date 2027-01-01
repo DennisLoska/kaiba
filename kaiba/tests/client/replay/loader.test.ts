@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { createHistoryLoader } from "../../../src/client/replay/loader.ts";
 import type { EpicDetail, EpicEvent, EpicState } from "../../../src/shared/contracts.ts";
 import { fold } from "../../../src/shared/fold.ts";
+import type { NodeWait, WaitMessage } from "../../../src/shared/waits.ts";
+import { message, wait } from "../waits.ts";
 import { syntheticEpic } from "./synthetic.ts";
 
 const HISTORY = syntheticEpic(5, 40);
@@ -13,11 +15,22 @@ function server(initial: EpicEvent[]) {
   const it = {
     history: initial,
     asked,
+    waits: [] as NodeWait[],
+    messages: [] as WaitMessage[],
+    ready: false,
     /** Runs once, between the request and the answer. */
     meanwhile: undefined as (() => void) | undefined,
     async epic(): Promise<EpicDetail> {
       const state = fold(it.history) as EpicState;
-      return { state, hazards: [], handoffs: [], has_summary: false };
+      return {
+        state,
+        hazards: [],
+        handoffs: [],
+        has_summary: false,
+        waits: it.waits,
+        wait_messages: it.messages,
+        waits_ready: it.ready,
+      };
     },
     async allEvents(_: string, after = 0): Promise<EpicEvent[]> {
       asked.push(after);
@@ -71,4 +84,18 @@ test("a shorter history replaces the longer one, although nobody said so", async
   await loader.load();
   source.history = rewritten.slice(0, 12);
   expect((await loader.load()).timeline.events).toEqual(rewritten.slice(0, 12));
+});
+
+test("hands on the waits and their messages, without loading the history again", async () => {
+  const source = server(HISTORY);
+  const loader = createHistoryLoader("example-large-1", source);
+  const first = await loader.load();
+  expect(first).toMatchObject({ waits: [], messages: [], waitsReady: false });
+  source.waits = [wait()];
+  source.messages = [message()];
+  source.ready = true;
+  const second = await loader.load();
+  expect(second).toMatchObject({ waits: [wait()], messages: [message()], waitsReady: true });
+  expect(second.timeline).toBe(first.timeline);
+  expect(source.asked).toEqual([0, HISTORY.length]);
 });

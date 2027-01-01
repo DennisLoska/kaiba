@@ -13,6 +13,8 @@ import type {
   SummaryAsset,
 } from "../src/shared/contracts.ts";
 import { toListItem } from "../src/shared/epic-list.ts";
+import type { DeliveryStatus } from "../src/shared/sessions.ts";
+import type { WaitCounts, WaitMessage } from "../src/shared/waits.ts";
 import { ensurePrivateDir, rejectSymlink } from "./fs-util.ts";
 
 export interface IngestCursor {
@@ -108,6 +110,30 @@ CREATE TABLE IF NOT EXISTS ingest_cursors (
   inode INTEGER NOT NULL,
   offset INTEGER NOT NULL,
   mtime_ms INTEGER NOT NULL
+);
+
+-- Without a reference to epics: a new ingest deletes the epic, and no message may be sent again.
+CREATE TABLE IF NOT EXISTS wait_messages (
+  epic_id TEXT NOT NULL,
+  node TEXT NOT NULL,
+  wait_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  text TEXT NOT NULL,
+  sent_at TEXT NOT NULL,
+  automatic INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  PRIMARY KEY (epic_id, node, wait_id)
+);
+
+-- Which names are one wait. The claim on a graphics card that shows it is gone when it ends.
+CREATE TABLE IF NOT EXISTS wait_names (
+  epic_id TEXT NOT NULL,
+  node TEXT NOT NULL,
+  name TEXT NOT NULL,
+  wait_id TEXT NOT NULL,
+  PRIMARY KEY (epic_id, node, name)
 );
 
 CREATE INDEX IF NOT EXISTS idx_epics_updated_at ON epics (updated_at DESC);
@@ -263,7 +289,8 @@ export class KaibaDb {
     });
   }
 
-  listEpics(): EpicListItem[] {
+  /** `countWaits` is not stored here, as waits depend on the time. */
+  listEpics(countWaits?: (state: EpicState) => WaitCounts): EpicListItem[] {
     // Grouped by the column, because a hazard keeps the epic that first opened it.
     const hazards = Map.groupBy(
       this.db
@@ -278,11 +305,12 @@ export class KaibaDb {
         epic.state,
         (hazards.get(epic.epicId) ?? []).map((row) => JSON.parse(row.hazard_json) as Hazard),
         epic.hasSummary,
+        countWaits?.(epic.state),
       ),
     );
   }
 
-  getEpicDetail(epicId: string): EpicDetail | null {
+  getEpicDetail(epicId: string): Omit<EpicDetail, "waits" | "wait_messages" | "waits_ready"> | null {
     const [epic] = this.epicRows("WHERE e.epic_id = ?", epicId);
     if (!epic) return null;
     return {
@@ -320,6 +348,95 @@ export class KaibaDb {
       last_seq: epicRow.last_seq,
       has_more: events.length > limit,
     };
+  }
+
+  /** The stored events of an epic from `fromSeq` on, with the IDs of their rows. */
+  getEpicEventRows(epicId: string, fromSeq: number): StoredEventRow[] {
+    return this.db
+      .query<{ id: number; event_json: string }, [string, number]>(
+        "SELECT id, event_json FROM epic_events WHERE epic_id = ? AND seq >= ? ORDER BY seq ASC",
+      )
+      .all(epicId, fromSeq)
+      .map((row) => ({ id: row.id, event: JSON.parse(row.event_json) as EpicEvent }));
+  }
+
+  /** The epics that are neither closed nor failed. */
+  openEpicIds(): string[] {
+    return this.db
+      .query<{ epic_id: string }, []>(
+        "SELECT epic_id FROM epics WHERE status NOT IN ('closed', 'failed') ORDER BY epic_id ASC",
+      )
+      .all()
+      .map(({ epic_id }) => epic_id);
+  }
+
+  /**
+   * Stores a message before it is sent. False when its wait already had one, whoever sent it and whatever
+   * became of it, or when the node got one after `quietSince`. Nothing may be sent then.
+   */
+  claimWaitMessage(epicId: string, message: WaitMessage, quietSince?: string): boolean {
+    const { node, wait_id, session_id, provider, text, sent_at, automatic, status, error } = message;
+    return this.write(() => {
+      const recent =
+        quietSince !== undefined &&
+        this.db
+          .query("SELECT 1 FROM wait_messages WHERE epic_id = ? AND node = ? AND sent_at > ?")
+          .get(epicId, node, quietSince) !== null;
+      if (recent) return false;
+      const { changes } = this.db
+        .query(
+          `INSERT INTO wait_messages (
+             epic_id, node, wait_id, session_id, provider, text, sent_at, automatic, status, error
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(epic_id, node, wait_id) DO NOTHING`,
+        )
+        .run(epicId, node, wait_id, session_id, provider, text, sent_at, automatic ? 1 : 0, status, error);
+      return changes === 1;
+    });
+  }
+
+  setWaitMessageStatus(
+    epicId: string,
+    { node, wait_id }: Pick<WaitMessage, "node" | "wait_id">,
+    status: DeliveryStatus,
+    error: string | null,
+  ): void {
+    this.db
+      .query("UPDATE wait_messages SET status = ?, error = ? WHERE epic_id = ? AND node = ? AND wait_id = ?")
+      .run(status, error, epicId, node, wait_id);
+  }
+
+  /** The queue of messages is in memory, so nobody sends the open ones of an earlier run. */
+  failOpenWaitMessages(error: string): void {
+    this.db
+      .query("UPDATE wait_messages SET status = 'failed', error = ? WHERE status IN ('queued', 'sending')")
+      .run(error);
+  }
+
+  /** Stores that `name` is the wait `waitId`. */
+  nameWait(epicId: string, node: string, name: string, waitId: string): void {
+    this.db
+      .query("INSERT OR REPLACE INTO wait_names (epic_id, node, name, wait_id) VALUES (?, ?, ?, ?)")
+      .run(epicId, node, name, waitId);
+  }
+
+  waitNames(epicId: string): { node: string; name: string; wait_id: string }[] {
+    return this.db
+      .query<{ node: string; name: string; wait_id: string }, [string]>(
+        "SELECT node, name, wait_id FROM wait_names WHERE epic_id = ?",
+      )
+      .all(epicId);
+  }
+
+  /** Every message to the agents of an epic, oldest first. */
+  waitMessages(epicId: string): WaitMessage[] {
+    return this.db
+      .query<Omit<WaitMessage, "automatic"> & { automatic: number }, [string]>(
+        `SELECT wait_id, node, session_id, provider, text, sent_at, automatic, status, error
+         FROM wait_messages WHERE epic_id = ? ORDER BY sent_at ASC, rowid ASC`,
+      )
+      .all(epicId)
+      .map((row) => ({ ...row, automatic: row.automatic === 1 }));
   }
 
   getSummary(epicId: string): ExecutiveSummary | null {

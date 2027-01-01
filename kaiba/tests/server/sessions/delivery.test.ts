@@ -366,3 +366,119 @@ describe("DeliveryQueue", () => {
     await queue.stop();
   });
 });
+
+describe("a message that can stop being wanted", () => {
+  test("is withdrawn while the session is held, also behind another message", async () => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue({ retryMs: 5 });
+    state.held = true;
+    let wanted = true;
+    const seen: string[] = [];
+    queue.add("a", adapter, "s", "from the user");
+    queue.add("a", adapter, "s", "from Kaiba", {
+      isWanted: () => wanted,
+      onChange: ({ status }) => seen.push(status),
+    });
+    await Bun.sleep(30);
+    expect(statuses(queue)).toEqual(["queued", "queued"]);
+    wanted = false;
+    await until(() => statuses(queue)[1] === "stopped", "the withdrawal");
+    expect(statuses(queue)).toEqual(["queued", "stopped"]);
+    state.held = false;
+    await until(() => statuses(queue)[0] === "delivered", "the other delivery");
+    expect(state.sent).toEqual(["from the user"]);
+    expect(seen).toEqual(["stopped"]);
+    await queue.stop();
+  });
+
+  test.each(["sendMode", "isHeld", "refresh"] as const)("is asked for after the last %s", async (step) => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue({ retryMs: 5 });
+    let wanted = true;
+    const end = () => {
+      wanted = false;
+    };
+    const ending: SessionAdapter = {
+      ...adapter,
+      sendMode: async (id) => {
+        if (step === "sendMode") end();
+        return adapter.sendMode(id);
+      },
+      isHeld: async (id) => {
+        if (step === "isHeld") end();
+        return adapter.isHeld(id);
+      },
+    };
+    queue.add("a", ending, "s", "one", {
+      isWanted: () => wanted,
+      refresh: async () => {
+        if (step === "refresh") end();
+        return true;
+      },
+    });
+    await until(() => statuses(queue)[0] === "stopped", "the withdrawal");
+    expect(state.sent).toEqual([]);
+    await queue.stop();
+  });
+
+  test("looks again whether the session is free after the refresh", async () => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue({ retryMs: 5 });
+    let refreshed = 0;
+    queue.add("a", adapter, "s", "one", {
+      refresh: async () => {
+        refreshed += 1;
+        if (refreshed === 1) state.held = true;
+        return true;
+      },
+    });
+    await until(() => refreshed === 1, "the refresh");
+    await Bun.sleep(30);
+    // While the session is held, the host is not read again.
+    expect({ refreshed, sent: state.sent }).toEqual({ refreshed: 1, sent: [] });
+    state.held = false;
+    await until(() => state.sent.length === 1, "the message");
+    expect(refreshed).toBe(2);
+    await queue.stop();
+  });
+
+  test("waits while the refresh cannot tell", async () => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue({ retryMs: 5 });
+    let knows = false;
+    queue.add("a", adapter, "s", "one", { refresh: async () => knows });
+    await Bun.sleep(30);
+    expect({ sent: state.sent, statuses: statuses(queue) }).toEqual({ sent: [], statuses: ["queued"] });
+    knows = true;
+    await until(() => state.sent.length === 1, "the message");
+    await queue.stop();
+  });
+
+  test("reports each status", async () => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue({ retryMs: 5 });
+    const seen: string[] = [];
+    let failures = 1;
+    state.send = async () => {
+      if (failures-- > 0) throw new NotReadyError("Busy");
+    };
+    queue.add("a", adapter, "s", "one", { onChange: ({ status }) => seen.push(status) });
+    await until(() => seen.at(-1) === "delivered", "the delivery");
+    expect(seen).toEqual(["sending", "queued", "sending", "delivered"]);
+    await queue.stop();
+  });
+
+  test("says whether a session takes one more message", async () => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue();
+    state.held = true;
+    for (let count = 0; count < MAX_QUEUED; count += 1) {
+      expect(queue.hasRoom("a")).toBe(true);
+      queue.add("a", adapter, "s", "one");
+    }
+    expect(queue.hasRoom("a")).toBe(false);
+    expect(queue.hasRoom("b")).toBe(true);
+    await queue.stop();
+    expect(queue.hasRoom("b")).toBe(false);
+  });
+});

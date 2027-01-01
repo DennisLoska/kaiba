@@ -34,6 +34,7 @@ export interface Config extends TailnetAddress {
   readonly operators: readonly string[];
   readonly sessionRoots: SessionRoots;
   readonly ai: AiConfig;
+  readonly waits: WaitConfig;
 }
 
 /**
@@ -56,6 +57,15 @@ export interface AiConfig {
   readonly openCodeAuthPath?: string;
   /** A local model. It needs no key. */
   readonly lmstudioModel?: string;
+}
+
+export interface WaitConfig {
+  readonly warnMs: number;
+  readonly stuckMs: number;
+  /** Between two readings of the host. */
+  readonly pollMs: number;
+  /** Whether Kaiba sends messages to stuck agents by itself. */
+  readonly autoMessage: boolean;
 }
 
 /** The data folder of each provider. Kaiba reads sessions from nowhere else. */
@@ -166,6 +176,16 @@ export function loadConfig(env: Env = process.env): Config {
     }
   }
 
+  const waits: WaitConfig = {
+    warnMs: readInt("KAIBA_WAIT_WARN_MINUTES", 20, 1, 10_000) * 60_000,
+    stuckMs: readInt("KAIBA_WAIT_STUCK_MINUTES", 60, 1, 10_000) * 60_000,
+    pollMs: readInt("KAIBA_WAIT_POLL_MS", 30_000, 50, 600_000),
+    autoMessage: readInt("KAIBA_WAIT_AUTO_MESSAGE", 0, 0, 1) === 1,
+  };
+  if (waits.warnMs >= waits.stuckMs) {
+    throw new Error("KAIBA_WAIT_WARN_MINUTES must be less than KAIBA_WAIT_STUCK_MINUTES");
+  }
+
   const readSwitch = (name: string): boolean => {
     const value = read(name) ?? "0";
     if (value !== "0" && value !== "1") throw new Error(`${name} must be 0 or 1`);
@@ -204,6 +224,7 @@ export function loadConfig(env: Env = process.env): Config {
     operators,
     sessionRoots,
     ai,
+    waits,
     hostname,
     port,
     tailnetHost,

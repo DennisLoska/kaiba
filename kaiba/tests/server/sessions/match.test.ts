@@ -28,6 +28,14 @@ describe("matchType", () => {
     expect(match({ prompt: "Something else" }, node)).toBeNull();
   });
 
+  test("a mention can need a recent change, and nothing else does", () => {
+    const node = { threadIds: new Set([thread]), mentionsSinceMs: 1_000 };
+    const prompt = `Do issue #43 of epic #42 for ${thread}`;
+    expect(match({ prompt, updatedMs: 999 }, node)).toBeNull();
+    expect(match({ prompt, updatedMs: 1_000 }, node)).toBe("mention");
+    expect(match({ nativeId: thread, updatedMs: 1 }, node)).toBe("thread");
+  });
+
   test("matches a thread by its own ID or through a link of the same provider", () => {
     expect(match({ nativeId: uuid(7) }, { threadIds: new Set([uuid(7)]) })).toBe("thread");
     const threadSessions = new Set([`codex:${uuid(7)}`]);

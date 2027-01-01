@@ -3,7 +3,9 @@ import { MAX_TAIL_ENTRIES, type SessionEntry } from "../../src/shared/sessions.t
 import {
   asRecord,
   asString,
+  canMention,
   changedEntries,
+  LAST_ROWS,
   parseRecord,
   type SessionAdapter,
   type SessionRecord,
@@ -75,15 +77,18 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
            WHERE session_id = ? AND type = 'user' ORDER BY seq LIMIT 1`,
         );
         return rows.map((row): SessionRecord => {
-          const prompt = prompts.get(row.id) ?? firstMessage.get(MAX_PROMPT_CHARS, row.id)?.text ?? "";
+          const isWanted = canMention(row.time_updated, node);
+          const known = prompts.get(row.id);
+          const prompt =
+            known ?? (isWanted ? firstMessage.get(MAX_PROMPT_CHARS, row.id)?.text : null) ?? "";
           if (prompt) prompts.set(row.id, prompt);
           const { id: nativeId, directory: cwd, title, time_updated: updatedMs } = row;
           return { nativeId, cwd, branch: null, title, prompt, updatedMs };
         });
-      });
+      }, node.onUnreadable);
       return matchSessions("opencode", sessions ?? [], node);
     },
-    async tail(sessionId, cursor) {
+    async tail(sessionId, cursor, onlyLast) {
       const entries = await readDatabase(path, dataDir, (db) => {
         if (!db.query("SELECT 1 FROM session_v2 WHERE id = ?").get(sessionId)) return null;
         const messages = db
@@ -91,7 +96,7 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
             `SELECT id, type, time_created, data FROM session_message
              WHERE session_id = ? AND type IN ('user', 'assistant') ORDER BY seq DESC LIMIT ?`,
           )
-          .all(sessionId, MAX_TAIL_ENTRIES)
+          .all(sessionId, onlyLast ? LAST_ROWS : MAX_TAIL_ENTRIES)
           .reverse();
         const parts = db.query<PartRow, [string, string]>(
           `SELECT message_id, ordinal, type, time_created, data FROM session_part

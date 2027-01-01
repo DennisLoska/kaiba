@@ -9,7 +9,7 @@ import type { Hazard } from "../shared/contracts.ts";
 import { timeAgo } from "./dashboard/time.ts";
 import { formatClock, formatDateTime, shortSha } from "./inspector/format.ts";
 import type { EpicView } from "./lib/route.ts";
-import { createEpicData } from "./replay/epic-data.ts";
+import { createEpicData, type EpicData } from "./replay/epic-data.ts";
 import type { Timeline } from "./replay/timeline.ts";
 
 export const EPIC_VIEW_TABS: readonly { view: EpicView; label: string; icon: typeof Workflow }[] = [
@@ -37,12 +37,16 @@ export const LoadAlert = (props: { title: string; error: unknown; onRetry?: () =
 export function EpicLoader(props: {
   epicId: string;
   loading: JSX.Element;
-  children: (timeline: Accessor<Timeline>, hazards: Accessor<Hazard[]>) => JSX.Element;
+  children: (
+    timeline: Accessor<Timeline>,
+    hazards: Accessor<Hazard[]>,
+    data: EpicData,
+  ) => JSX.Element;
 }) {
   const data = createEpicData(props.epicId);
   return (
     <Switch fallback={props.loading}>
-      <Match when={data.timeline()}>{(timeline) => props.children(timeline, data.hazards)}</Match>
+      <Match when={data.timeline()}>{(timeline) => props.children(timeline, data.hazards, data)}</Match>
       <Match when={data.error()}>
         <div class="mx-auto w-full max-w-2xl px-4 py-10">
           <LoadAlert title="This epic could not be loaded" error={data.error()} />

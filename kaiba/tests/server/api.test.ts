@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { SystemSnapshot } from "@pelen/kit/system";
 import type { WorldSnapshot } from "../../src/shared/contracts.ts";
 import { createApp } from "../../server/app.ts";
+import { loadConfig } from "../../server/config.ts";
 import { KaibaDb } from "../../server/db.ts";
 import { createLiveIngestor } from "../../server/ingestor.ts";
 import { ASSET_CSP, PAGE_CSP } from "../../server/security.ts";
@@ -12,6 +13,7 @@ import { SessionService } from "../../server/sessions/service.ts";
 import { createSessionStreams } from "../../server/sessions/stream.ts";
 import { createStreamHub } from "../../server/stream.ts";
 import { createKaibaSystemService } from "../../server/system.ts";
+import { createWaitTracker } from "../../server/waits/tracker.ts";
 import { FIXTURES, GOLDEN, readJson } from "../fixtures.ts";
 
 const tempDirs: string[] = [];
@@ -92,6 +94,14 @@ async function createTestHarness() {
     system,
     sessions,
     sessionStreams: createSessionStreams(sessions),
+    waits: createWaitTracker({
+      db,
+      sessions,
+      readLeases: async () => [],
+      readClaims: async () => [],
+      publish: () => {},
+      settings: loadConfig({}).waits,
+    }),
     version: "0.1.0-test",
   });
 

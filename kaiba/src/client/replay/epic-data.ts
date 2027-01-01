@@ -1,5 +1,6 @@
 import { type Accessor, createEffect, createMemo, on } from "solid-js";
 import type { Hazard } from "../../shared/contracts.ts";
+import type { NodeWait, WaitMessage } from "../../shared/waits.ts";
 import { api } from "../lib/api.ts";
 import { aboutEpic, createLiveQuery, useLive } from "../lib/live.tsx";
 import { createHistoryLoader } from "./loader.ts";
@@ -9,7 +10,13 @@ export interface EpicData {
   /** `undefined` until the first answer. */
   timeline: Accessor<Timeline | undefined>;
   hazards: Accessor<Hazard[]>;
+  /** As they are now, also during a replay. */
+  waits: Accessor<NodeWait[]>;
+  waitMessages: Accessor<WaitMessage[]>;
+  /** False while nobody knows all of them. */
+  waitsReady: Accessor<boolean>;
   error: Accessor<unknown>;
+  refetch: () => void;
 }
 
 /** The whole history of an epic, kept fresh. New events are added to the ones already here. */
@@ -22,12 +29,17 @@ export function createEpicData(epicId: string): EpicData {
   createEffect(on(useLive().status, () => loader.distrust(), { defer: true }));
   const query = createLiveQuery(loader.load, (message) => {
     if (!isAbout(message)) return false;
+    // A change of the waits comes by time alone, and says nothing about the events.
     if (message.type === "epic.changed") loader.distrust();
     return true;
   });
   return {
     timeline: createMemo(() => query.data()?.timeline),
     hazards: () => query.data()?.hazards ?? [],
+    waits: () => query.data()?.waits ?? [],
+    waitMessages: () => query.data()?.messages ?? [],
+    waitsReady: () => query.data()?.waitsReady ?? false,
     error: query.error,
+    refetch: query.refetch,
   };
 }

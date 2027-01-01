@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Alert } from "../../../src/client/alerts/alerts.ts";
+import { type Alert, waitAlerts } from "../../../src/client/alerts/alerts.ts";
+import { hear, NOTHING_HEARD } from "../../../src/client/alerts/announce.ts";
 import {
   type Dismissals,
   isDismissed,
@@ -10,6 +11,7 @@ import {
   saveDismissals,
 } from "../../../src/client/alerts/dismissals.ts";
 import type { WorldSnapshot } from "../../../src/shared/contracts.ts";
+import { later, wait } from "../waits.ts";
 
 const KEY = "kaiba:alerts:dismissed";
 const EPIC_ID = "ad74758d-e9c2-5431-b3dd-28daa9d7a79d";
@@ -182,42 +184,72 @@ describe("pruneDismissals", () => {
 
 describe("knownIds", () => {
   test("knows the hazards of this epic while live only", () => {
-    const live = knownIds({ epicId: "example-app-42", live: true, world: undefined });
-    const replay = knownIds({ epicId: "example-app-42", live: false, world: undefined });
+    const live = knownIds({ epicId: "example-app-42", live: true, world: undefined, waitsReady: true });
+    const replay = knownIds({ epicId: "example-app-42", live: false, world: undefined, waitsReady: true });
     expect(live(`epic:example-app-42:${EPIC_ID}`)).toBe(true);
     expect(replay(`epic:example-app-42:${EPIC_ID}`)).toBe(false);
   });
 
   test("never knows the hazards of another epic, also when the id is a prefix", () => {
-    const known = knownIds({ epicId: "example-app-42", live: true, world: undefined });
+    const known = knownIds({ epicId: "example-app-42", live: true, world: undefined, waitsReady: true });
     expect(known(`epic:example-app-4:${EPIC_ID}`)).toBe(false);
-    const short = knownIds({ epicId: "app-4", live: true, world: undefined });
+    const short = knownIds({ epicId: "app-4", live: true, world: undefined, waitsReady: true });
     expect(short(`epic:app-42:${EPIC_ID}`)).toBe(false);
     expect(short(`epic:app-4:${EPIC_ID}`)).toBe(true);
   });
 
+  describe("while the server has not read every session yet", () => {
+    const WAIT = "epic:example-app-42:wait:issue:45";
+    const options = { epicId: "example-app-42", live: true, world: undefined };
+    const unready = knownIds({ ...options, waitsReady: false });
+    const ready = knownIds({ ...options, waitsReady: true });
+    const stuck = waitAlerts("example-app-42", [wait({ level: "stuck" })], () => "#45", later(90));
+
+    test("no wait alert is known, and every hazard is", () => {
+      expect(unready(WAIT)).toBe(false);
+      expect(ready(WAIT)).toBe(true);
+      expect(knownIds({ ...options, live: false, waitsReady: true })(WAIT)).toBe(false);
+      expect(unready(`epic:example-app-42:${EPIC_ID}`)).toBe(true);
+    });
+
+    test("a dismissed wait alert stays dismissed over a restart", () => {
+      const all: Dismissals = { [WAIT]: stuck[0]?.signature ?? "" };
+      const during = pruneDismissals(all, [], unready);
+      expect(during).toBe(all);
+      expect(pruneDismissals(during, stuck, ready)).toBe(all);
+      expect(pruneDismissals(during, [], ready)).toEqual({});
+    });
+
+    test("a wait alert is not announced again after a restart", () => {
+      const before = hear(NOTHING_HEARD, stuck, ["epic"], ready).heard;
+      const during = hear(before, [], ["epic"], unready);
+      expect(during.isAnyGone).toBe(false);
+      expect(hear(during.heard, stuck, ["epic"], ready).fresh).toEqual([]);
+    });
+  });
+
   test("knows no host alert without a world", () => {
-    const known = knownIds({ epicId: "example-app-42", live: true, world: undefined });
+    const known = knownIds({ epicId: "example-app-42", live: true, world: undefined, waitsReady: true });
     expect(known("host:tmp")).toBe(false);
     expect(known("host:quota:example-large")).toBe(false);
   });
 
   test("knows temp space only when it is not null", () => {
-    const withTmp = knownIds({ epicId: "e", live: true, world: world() });
-    const noTmp = knownIds({ epicId: "e", live: true, world: world({ tmp: null }) });
+    const withTmp = knownIds({ epicId: "e", live: true, world: world(), waitsReady: true });
+    const noTmp = knownIds({ epicId: "e", live: true, world: world({ tmp: null }), waitsReady: true });
     expect(withTmp("host:tmp")).toBe(true);
     expect(noTmp("host:tmp")).toBe(false);
   });
 
   test("knows postgres only when it is not unknown", () => {
-    const known = knownIds({ epicId: "e", live: true, world: world({ postgres: "accepting" }) });
-    const unknown = knownIds({ epicId: "e", live: true, world: world({ postgres: "unknown" }) });
+    const known = knownIds({ epicId: "e", live: true, world: world({ postgres: "accepting" }), waitsReady: true });
+    const unknown = knownIds({ epicId: "e", live: true, world: world({ postgres: "unknown" }), waitsReady: true });
     expect(known("host:postgres")).toBe(true);
     expect(unknown("host:postgres")).toBe(false);
   });
 
   test("knows every quota pool once a world arrived", () => {
-    const known = knownIds({ epicId: "e", live: true, world: world() });
+    const known = knownIds({ epicId: "e", live: true, world: world(), waitsReady: true });
     expect(known("host:quota:example-large")).toBe(true);
     expect(known("host:quota:example-other")).toBe(true);
   });

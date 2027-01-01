@@ -9,6 +9,8 @@ export interface NodeCheckouts {
   readonly worktrees: readonly string[];
   readonly branches: readonly string[];
   readonly checkouts: readonly string[];
+  /** Why Git gave no answer. Then, some can be missing. */
+  readonly error?: unknown;
 }
 
 const NONE: NodeCheckouts = { worktrees: [], branches: [], checkouts: [] };
@@ -31,10 +33,16 @@ export async function findCheckouts(
   headSha: string | null,
   defaultBranch: string | null,
   env: Env,
+  timeoutMs = GIT_TIMEOUT_MS,
 ): Promise<NodeCheckouts> {
   const gitDir = gitDirOf(epicDir);
   if (!gitDir) return NONE;
-  const git = (...args: string[]) => runGit([`--git-dir=${gitDir}`, ...args], env);
+  let error: unknown;
+  const git = (...args: string[]) =>
+    runGit([`--git-dir=${gitDir}`, ...args], env, timeoutMs).catch((reason) => {
+      error = reason;
+      return "";
+    });
   const isOwn = (branch: string) => isOwnBranch(branch, defaultBranch);
 
   const [worktreeList, refs] = await Promise.all([
@@ -62,17 +70,25 @@ export async function findCheckouts(
       .split("\n")
       .map((ref) => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, ""))
       .filter((branch) => branch !== "" && isOwn(branch)),
+    ...(error === undefined ? {} : { error }),
   };
 }
 
-/** Empty when Git is missing or does not know the commit. */
-function runGit(args: readonly string[], env: Env): Promise<string> {
-  return new Promise((resolve) => {
+/** Its exit code for wrong arguments, which a commit that it does not know is, too. */
+const GIT_USAGE_ERROR = 129;
+
+/** Empty when Git does not know the commit. Rejects without an answer of Git. */
+function runGit(args: readonly string[], env: Env, timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
     execFile(
       "git",
       [...args],
-      { shell: false, timeout: GIT_TIMEOUT_MS, maxBuffer: 1024 * 1024, env: { PATH: env.PATH } },
-      (error, stdout) => resolve(error ? "" : stdout),
+      { shell: false, timeout: timeoutMs, maxBuffer: 1024 * 1024, env: { PATH: env.PATH } },
+      (error, stdout) => {
+        if (!error) resolve(stdout);
+        else if (error.code === GIT_USAGE_ERROR) resolve("");
+        else reject(error);
+      },
     );
   });
 }

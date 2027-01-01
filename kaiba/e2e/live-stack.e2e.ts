@@ -1,13 +1,14 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
-import type { ExecutiveSummary } from "../src/shared/contracts.ts";
+import type { EpicDetail, ExecutiveSummary } from "../src/shared/contracts.ts";
 import { FIXTURES, GOLDEN } from "../tests/fixtures.ts";
+import { EPIC as OLD_EPIC, history } from "../tests/server/waits/helpers.ts";
 import { expectNoOverflow } from "./pages.ts";
 import { expect, test as base } from "./problems.ts";
 
@@ -28,9 +29,17 @@ interface Stack {
   work: string;
 }
 
-const GPU_HOST = join(FIXTURES, "gpu-host");
+/** An epic from long ago, in which the agent of `issue:43` still waits. */
+interface StuckStack {
+  url: string;
+  /** What the only session of that agent has got from its CLI, which is a fake. */
+  received: () => Promise<string>;
+}
 
-const test = base.extend<{ stack: Stack }>({
+const GPU_HOST = join(FIXTURES, "gpu-host");
+const SESSION = "00000000-0000-4000-8000-000000000001";
+
+const test = base.extend<{ stack: Stack; stuck: StuckStack }>({
   stack: async ({ page }, use) => {
     const root = await mkdtemp(join(tmpdir(), "live-"));
     const [home, repo, work] = ["home", "repo", "work"].map((name) => join(root, name)) as [
@@ -52,19 +61,11 @@ const test = base.extend<{ stack: Stack }>({
         AGENT_WORLD_NVIDIA_SMI: join(GPU_HOST, "nvidia-smi"),
       };
       await run("git", ["init", "--quiet", "--initial-branch=main", repo], { env });
-      server = spawn("bun", ["run", "server/main.ts"], {
-        cwd: KAIBA,
-        env: {
-          ...env,
-          KAIBA_PORT: "0",
-          KAIBA_POLL_MS: "100",
-          KAIBA_DIST_DIR: join(KAIBA, ".verify/dist-e2e"),
-          KAIBA_DRM_DIR: join(GPU_HOST, "drm"),
-          KAIBA_PROC_DIR: join(GPU_HOST, "proc"),
-          KAIBA_NVIDIA_SMI: join(GPU_HOST, "nvidia-smi"),
-          KAIBA_QUOTA_LEDGERS: "",
-        },
-        stdio: ["ignore", "pipe", "inherit"],
+      server = startServer({
+        ...env,
+        KAIBA_POLL_MS: "100",
+        KAIBA_PROC_DIR: join(GPU_HOST, "proc"),
+        KAIBA_NVIDIA_SMI: join(GPU_HOST, "nvidia-smi"),
       });
       const url = await listening(server);
       await use({
@@ -87,7 +88,73 @@ const test = base.extend<{ stack: Stack }>({
       }
     }
   },
+  stuck: async ({ page }, use) => {
+    const root = await mkdtemp(join(tmpdir(), "live-"));
+    const [home, repo, bin, proc, epic, world] = ["home", "repo", "bin", "proc", "epic", "world"].map(
+      (name) => join(root, name),
+    ) as [string, string, string, string, string, string];
+    const sessions = join(home, ".claude", "projects", "-repo");
+    let server: ChildProcess | undefined;
+    try {
+      for (const directory of [repo, bin, proc, epic, sessions, join(home, ".claude", "sessions"), join(world, "registry")]) {
+        await mkdir(directory, { recursive: true });
+      }
+      // No process of this machine, and no CLI but fakes. Only the one of the session keeps what it gets.
+      await writeFile(join(proc, "locks"), "");
+      for (const name of ["claude", "codex", "opencode", "agy", "t3"]) {
+        const script = name === "claude" ? '/bin/cat >> "$0.stdin"' : "exit 1";
+        await writeFile(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      }
+      const session = join(sessions, `${SESSION}.jsonl`);
+      const time = new Date("2026-01-05T10:02:00.000Z");
+      const prompt = { role: "user", content: "Add the store" };
+      await writeFile(session, lines({ type: "user", message: prompt, timestamp: time, cwd: repo }));
+      await utimes(session, time, time);
+      const thread = { url: `t3-thread://v2/x/${SESSION}`, status: "completed" };
+      const waits = { min: 1, patch: { nodes: { "issue:43": { status: "waiting", thread } } } };
+      await writeFile(join(epic, "events.jsonl"), lines(...history(waits)));
+      await writeFile(
+        join(world, "registry", `${OLD_EPIC}.json`),
+        lines({ v: 1, epic_id: OLD_EPIC, dir: epic, repo: "example/app", registered_at: time }),
+      );
+      server = startServer({
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: home,
+        TMPDIR: root,
+        KAIBA_AGENT_WORLD_DIR: world,
+        KAIBA_POLL_MS: "50",
+        KAIBA_PROC_DIR: proc,
+        KAIBA_WAIT_WARN_MINUTES: "20",
+        KAIBA_WAIT_STUCK_MINUTES: "60",
+        KAIBA_WAIT_POLL_MS: "50",
+      });
+      const url = await listening(server);
+      await use({ url, received: () => readFile(join(bin, "claude.stdin"), "utf8") });
+      await page.goto("about:blank");
+    } finally {
+      try {
+        if (server) await stop(server);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  },
 });
+
+const lines = (...all: unknown[]) => all.map((line) => `${JSON.stringify(line)}\n`).join("");
+
+const startServer = (env: NodeJS.ProcessEnv) =>
+  spawn("bun", ["run", "server/main.ts"], {
+    cwd: KAIBA,
+    env: {
+      KAIBA_PORT: "0",
+      KAIBA_DIST_DIR: join(KAIBA, ".verify/dist-e2e"),
+      KAIBA_DRM_DIR: join(GPU_HOST, "drm"),
+      KAIBA_QUOTA_LEDGERS: "",
+      ...env,
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
 
 async function stop(server: ChildProcess): Promise<void> {
   const isRunning = () =>
@@ -352,4 +419,38 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await expect(live(page)).toBeVisible();
     await expectNoOverflow(page);
   });
+});
+
+test("a stuck agent gets exactly the message that the page shows, and only once", async ({
+  page,
+  stuck,
+}) => {
+  test.setTimeout(60_000);
+  const { url, received } = stuck;
+  await page.goto(`${url}/epics/${OLD_EPIC}/canvas?node=issue:43`);
+  const strip = page.locator(".inspector[data-open]").getByTestId("wait");
+  await expect(strip).toHaveAttribute("data-level", "stuck", { timeout: 15_000 });
+  await expect(page.locator('[data-node="issue:43"]')).toHaveAttribute("data-wait", "stuck");
+
+  const detail = (await (await page.request.get(`${url}/api/epics/${OLD_EPIC}`)).json()) as EpicDetail;
+  const wait = detail.waits.find(({ node }) => node === "issue:43");
+  const data = { waitId: wait?.id, sessionId: wait?.offer?.targets[0]?.sessionId };
+  await strip.getByRole("button", { name: "Message to get it going" }).click();
+  await expect(strip.getByTestId("wait-target")).toContainText("Claude Code");
+  const text = await strip.getByTestId("wait-text").textContent();
+  expect(text).toContain("The agent of issue:43 in the epic");
+  await strip.getByRole("button", { name: "Send message" }).click();
+  const message = strip.getByTestId("wait-message");
+  await expect(message).toHaveAttribute("data-status", "delivered");
+  await expect(message).toContainText("Sent by you to Claude Code");
+  await expect(strip.getByRole("button", { name: "Send message" })).toHaveCount(0);
+  expect(await received()).toBe(text);
+
+  const again = await page.request.post(`${url}/api/epics/${OLD_EPIC}/nodes/issue%3A43/nudge`, {
+    headers: { Origin: url },
+    data,
+  });
+  expect(again.status()).toBe(409);
+  expect(await again.json()).toEqual({ error: "A message was already sent for this wait" });
+  expect(await received()).toBe(text);
 });

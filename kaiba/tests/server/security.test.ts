@@ -13,6 +13,7 @@ const HOST = "127.0.0.1:3030";
 const TAILNET_HOST = "flux.example.ts.net";
 const MESSAGES = `/api/sessions/${"a1".repeat(16)}/messages`;
 const INTERRUPT = `/api/sessions/${"a1".repeat(16)}/interrupt`;
+const NUDGE = "/api/epics/example-app-42/nodes/issue%3A43/nudge";
 const OPERATOR = "alice@example.com";
 
 function makeApp(operators: readonly string[] = [OPERATOR]) {
@@ -70,6 +71,7 @@ describe("writeGuard", () => {
   describe.each([
     ["/messages", MESSAGES],
     ["/interrupt", INTERRUPT],
+    ["/nudge", NUDGE],
   ])("on %s", (_name, path) => {
     const write: typeof post = (headers, options) => post(headers, { path, ...options });
 
@@ -86,9 +88,9 @@ describe("writeGuard", () => {
         ["POST", `${path}/more`],
         ["POST", `${path}s`],
         ["POST", `/x${path}`],
-        ["POST", path.replace("a1a1", "A1A1")],
-        ["POST", path.replace("a1a1", "%611a1")],
-        ["POST", path.replace("a1a1", "")],
+        ["POST", path.replace(/a1a1|example/, (id) => id.toUpperCase())],
+        ["POST", path.replace(/a1a1|example/, "%61$&")],
+        ["POST", path.replace(/a1a1|issue/, "")],
         ["POST", path.replace(/[a-z]+$/, "stream")],
         ["POST", path.replace("/api/", "//api/")],
       ];
@@ -188,6 +190,14 @@ describe("writeGuard", () => {
     ];
     for (const [method, path] of others) {
       expect((await post({}, { method, path })).status, `${method} ${path}`).toBe(405);
+    }
+  });
+
+  test("a message to a stuck agent names one node", async () => {
+    expect((await post({}, { path: NUDGE.replace("%3A", ":") })).status).toBe(200);
+    for (const node of ["issue", "issue%2F43", "issue:43/x", "issue%3A..%2F43", "issue%3A"]) {
+      const path = NUDGE.replace("issue%3A43", node);
+      expect((await post({}, { path })).status, node).toBe(405);
     }
   });
 
@@ -337,5 +347,32 @@ describe("loadConfig", () => {
       "/home/me/.t3/userdata",
     );
     expect(() => loadConfig({ KAIBA_T3_SESSIONS: "yes" })).toThrow("KAIBA_T3_SESSIONS");
+  });
+
+  test("reads when a wait counts as long, and sends nothing by itself", () => {
+    expect(loadConfig({}).waits).toEqual({
+      warnMs: 20 * 60_000,
+      stuckMs: 60 * 60_000,
+      pollMs: 30_000,
+      autoMessage: false,
+    });
+    const env = {
+      KAIBA_WAIT_WARN_MINUTES: "1",
+      KAIBA_WAIT_STUCK_MINUTES: "2",
+      KAIBA_WAIT_POLL_MS: "100",
+      KAIBA_WAIT_AUTO_MESSAGE: "1",
+    };
+    expect(loadConfig(env).waits).toEqual({
+      warnMs: 60_000,
+      stuckMs: 120_000,
+      pollMs: 100,
+      autoMessage: true,
+    });
+    for (const KAIBA_WAIT_WARN_MINUTES of ["60", "61", "0", "x"]) {
+      expect(() => loadConfig({ KAIBA_WAIT_WARN_MINUTES })).toThrow("KAIBA_WAIT_WARN_MINUTES");
+    }
+    for (const KAIBA_WAIT_AUTO_MESSAGE of ["2", "yes", "true"]) {
+      expect(() => loadConfig({ KAIBA_WAIT_AUTO_MESSAGE })).toThrow("KAIBA_WAIT_AUTO_MESSAGE");
+    }
   });
 });

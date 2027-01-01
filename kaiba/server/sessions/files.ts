@@ -1,7 +1,8 @@
 import { constants, type Stats } from "node:fs";
 import { type FileHandle, lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { regularDirStat, regularFileStat, verifyRegularFileInside } from "../fs-util.ts";
+import { isMissing, regularDirStat, regularFileStat, verifyRegularFileInside } from "../fs-util.ts";
+import type { OnUnreadable } from "./database.ts";
 
 const HEAD_CHUNK_BYTES = 64 * 1024;
 const MAX_HEAD_BYTES = 768 * 1024;
@@ -10,10 +11,17 @@ const STAT_TTL_MS = 60_000;
 const PARALLEL_HEADS = 16;
 
 /** Opens a regular file below `root`, or null. It follows no symlink that leads out of `root`. */
-export async function openInside(path: string, root: string): Promise<FileHandle | null> {
+export async function openInside(
+  path: string,
+  root: string,
+  onUnreadable?: OnUnreadable,
+): Promise<FileHandle | null> {
   const verified = await verifyRegularFileInside(path, root);
   if (!verified) return null;
-  return open(verified, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
+  return open(verified, constants.O_RDONLY | constants.O_NOFOLLOW).catch((error) => {
+    if (!isMissing(error)) onUnreadable?.(error);
+    return null;
+  });
 }
 
 export async function readBytes(file: FileHandle, start: number, length: number): Promise<Buffer> {
@@ -70,6 +78,8 @@ export class TranscriptIndex {
   #listedAt = Number.NEGATIVE_INFINITY;
   #statAt = Number.NEGATIVE_INFINITY;
   #refresh: Promise<void> | null = null;
+  /** What the last listing could not read. */
+  #unreadable: unknown[] = [];
 
   constructor(options: TranscriptIndexOptions) {
     this.root = options.root;
@@ -78,8 +88,12 @@ export class TranscriptIndex {
   }
 
   /** The transcripts that changed since `sinceMs` with their heads. A limit here would hide old epics. */
-  async recent(sinceMs: number): Promise<(TranscriptFile & TranscriptHead)[]> {
+  async recent(
+    sinceMs: number,
+    onUnreadable?: OnUnreadable,
+  ): Promise<(TranscriptFile & TranscriptHead)[]> {
     await this.#update();
+    for (const error of this.#unreadable) onUnreadable?.(error);
     const files = [...this.#dirs.values()]
       .flatMap(({ files }) => [...files.values()])
       .filter(({ stat }) => stat.mtimeMs >= sinceMs);
@@ -87,7 +101,7 @@ export class TranscriptIndex {
     for (let start = 0; start < files.length; start += PARALLEL_HEADS) {
       const heads = await Promise.all(
         files.slice(start, start + PARALLEL_HEADS).map(async (file) => {
-          const head = await this.#head(file);
+          const head = await this.#head(file, onUnreadable);
           return head
             ? { ...head, id: file.id, path: file.path, updatedMs: file.stat.mtimeMs }
             : null;
@@ -131,11 +145,12 @@ export class TranscriptIndex {
 
   async #list(): Promise<void> {
     const restat = this.#now() - this.#statAt >= STAT_TTL_MS;
+    this.#unreadable = [];
     let dirs = [this.root];
     for (const level of this.#options.levels) {
       const below = await Promise.all(
         dirs.map(async (dir) => {
-          const names = await readdir(dir).catch(() => []);
+          const names = (await this.#names(dir)) ?? [];
           return names.filter((name) => level.test(name)).map((name) => join(dir, name));
         }),
       );
@@ -148,6 +163,15 @@ export class TranscriptIndex {
     if (restat) this.#statAt = this.#listedAt;
   }
 
+  /** Null when the folder cannot be read. A missing one is empty. */
+  #names(dir: string): Promise<string[] | null> {
+    return readdir(dir).catch((error) => {
+      if (isMissing(error)) return [];
+      this.#unreadable.push(error);
+      return null;
+    });
+  }
+
   async #listDir(dir: string, restat: boolean): Promise<void> {
     // A symlink is no directory here, so a link inside the root cannot add another folder.
     const stat = await regularDirStat(dir);
@@ -157,9 +181,12 @@ export class TranscriptIndex {
     }
     const known = this.#dirs.get(dir);
     if (known?.mtimeMs === stat.mtimeMs && !restat) return;
+    const names = await this.#names(dir);
+    // What was found before is still the best answer, and the next listing tries again.
+    if (!names) return;
     const files = new Map<string, IndexedFile>();
     await Promise.all(
-      (await readdir(dir).catch(() => [])).map(async (name) => {
+      names.map(async (name) => {
         const id = this.#options.file.exec(name)?.[1];
         if (!id) return;
         const earlier = known?.files.get(id);
@@ -168,7 +195,10 @@ export class TranscriptIndex {
           files.set(id, earlier);
           return;
         }
-        const fileStat = await lstat(path).catch(() => null);
+        const fileStat = await lstat(path).catch((error) => {
+          if (!isMissing(error)) this.#unreadable.push(error);
+          return null;
+        });
         if (!fileStat?.isFile()) return;
         const { mtimeMs, ino, size } = fileStat;
         files.set(id, { id, path, stat: { mtimeMs, ino, size }, head: earlier?.head ?? null });
@@ -177,20 +207,20 @@ export class TranscriptIndex {
     this.#dirs.set(dir, { mtimeMs: stat.mtimeMs, files });
   }
 
-  async #head(file: IndexedFile): Promise<TranscriptHead | null> {
+  async #head(file: IndexedFile, onUnreadable?: OnUnreadable): Promise<TranscriptHead | null> {
     const { head: cached, stat } = file;
     if (cached?.stat.ino === stat.ino) {
       // Two writes can share an mtime, so the size counts, too.
       const isSame = cached.stat.mtimeMs === stat.mtimeMs && cached.stat.size === stat.size;
       if (cached.value.done || isSame) return cached.value;
     }
-    const value = await this.#readHead(file.path);
+    const value = await this.#readHead(file.path, onUnreadable);
     file.head = value ? { value, stat } : null;
     return value;
   }
 
-  async #readHead(path: string): Promise<TranscriptHead | null> {
-    const handle = await openInside(path, this.root);
+  async #readHead(path: string, onUnreadable?: OnUnreadable): Promise<TranscriptHead | null> {
+    const handle = await openInside(path, this.root, onUnreadable);
     if (!handle) return null;
     this.headReads += 1;
     try {
@@ -206,7 +236,8 @@ export class TranscriptIndex {
           return { ...head, done: head.done || isLast };
         }
       }
-    } catch {
+    } catch (error) {
+      onUnreadable?.(error);
       return null;
     } finally {
       await handle.close();

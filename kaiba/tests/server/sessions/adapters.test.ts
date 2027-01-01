@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { NotReadyError, type SessionAdapter } from "../../../server/sessions/adapter.ts";
+import { type NodeQuery, NotReadyError, type SessionAdapter } from "../../../server/sessions/adapter.ts";
 import { createAntigravityAdapter, readField } from "../../../server/sessions/antigravity.ts";
 import { createClaudeAdapter } from "../../../server/sessions/claude.ts";
 import { createCodexAdapter } from "../../../server/sessions/codex.ts";
@@ -13,9 +13,11 @@ import {
   claudeAssistant,
   claudeUser,
   codexItem,
+  lockDatabase,
   makeHost,
   makeTempDir,
   nodeQuery,
+  OPENCODE_SCHEMA,
   type ProtobufField,
   protobuf,
   until,
@@ -37,6 +39,13 @@ async function setUp() {
 
 const roleAndText = async (adapter: SessionAdapter, id: string) =>
   (await adapter.tail(id, null))?.entries.map(({ role, text }) => `${role}: ${text}`);
+
+/** What `list` could not read. */
+async function problemsOf(adapter: SessionAdapter, query: Partial<NodeQuery> = {}): Promise<unknown[]> {
+  const problems: unknown[] = [];
+  await adapter.list(nodeQuery({ ...query, onUnreadable: (error) => problems.push(error) }));
+  return problems;
+}
 
 describe("Claude Code", () => {
   async function setUpClaude() {
@@ -68,6 +77,21 @@ describe("Claude Code", () => {
       "assistant: On it",
       "tool: Read: /repo/a.ts",
     ]);
+  });
+
+  test("the last entry needs only the end of a long transcript", async () => {
+    const { adapter, dir, repo } = await setUpClaude();
+    const line = (n: number) => claudeAssistant({ type: "text", text: `${n} ${"x".repeat(1_000)}` });
+    await writeLines(join(dir, "projects", "-repo", `${uuid(2)}.jsonl`), [
+      claudeUser(PROMPT, { cwd: repo }),
+      ...Array.from({ length: 150 }, (_, n) => line(n)),
+      claudeAssistant({ type: "tool_use", name: "AskUserQuestion", input: { questions: [] } }),
+    ]);
+    const all = (await adapter.tail(uuid(2), null))?.entries ?? [];
+    const few = (await adapter.tail(uuid(2), null, true))?.entries ?? [];
+    expect(few.at(-1)).toEqual(all.at(-1));
+    expect(few.at(-1)?.text).toBe("AskUserQuestion");
+    expect(few.length).toBeLessThan(70);
   });
 
   test("is held only by a running process with the recorded start time", async () => {
@@ -204,12 +228,6 @@ describe("Codex", () => {
 });
 
 describe("OpenCode", () => {
-  const SCHEMA = `
-    CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER,
-      time_busy INTEGER, time_idle INTEGER);
-    CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
-    CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
-      time_created INTEGER, data TEXT);`;
   const session = "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?)";
   const message = "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)";
   const part = "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?)";
@@ -218,7 +236,7 @@ describe("OpenCode", () => {
     const { root, repo, host } = await setUp();
     const dir = join(root, "opencode");
     await mkdir(dir);
-    writeDatabase(join(dir, "opencode.db"), SCHEMA, [
+    writeDatabase(join(dir, "opencode.db"), OPENCODE_SCHEMA, [
       [session, "ses_a", null, repo, "Store", 5_000, 10, 20],
       [session, "ses_busy", null, repo, "Busy", 5_000, 30, 20],
       [session, "ses_child", "ses_a", repo, "Child", 5_000, null, null],
@@ -244,6 +262,11 @@ describe("OpenCode", () => {
     ]);
   });
 
+  test("finds the last entry without the whole session", async () => {
+    const { adapter } = await setUpOpenCode();
+    expect((await adapter.tail("ses_a", null, true))?.entries.at(-1)).toMatchObject({ id: "m2.2", text: "Done" });
+  });
+
   test("sends only changed entries after the first tail", async () => {
     const { adapter, dir } = await setUpOpenCode();
     const first = await adapter.tail("ses_a", null);
@@ -256,6 +279,16 @@ describe("OpenCode", () => {
       reset: false,
       entries: [{ id: "m2.2", text: "Done, really" }],
     });
+  });
+
+  test("says when the database cannot be read, and not when there is none", async () => {
+    const { adapter, dir, host } = await setUpOpenCode();
+    expect(await problemsOf(adapter)).toEqual([]);
+    const unlock = lockDatabase(join(dir, "opencode.db"));
+    expect(await problemsOf(adapter)).toHaveLength(1);
+    unlock();
+    expect(await problemsOf(adapter)).toEqual([]);
+    expect(await problemsOf(createOpenCodeAdapter(join(dir, "missing"), host.options))).toEqual([]);
   });
 
   test("notices that a session was deleted", async () => {
@@ -358,6 +391,21 @@ describe("Antigravity", () => {
     expect(await adapter.tail("../../secret", null)).toBeNull();
   });
 
+  test("says when a database cannot be read, and not when there is none", async () => {
+    const { adapter, dir, host } = await setUpAntigravity();
+    const [prompt] = await readdir(join(dir, "conversations"));
+    const unlockPrompt = lockDatabase(join(dir, "conversations", prompt ?? ""));
+    expect(await problemsOf(adapter)).toHaveLength(1);
+    // Without mentions, nobody needs the prompt.
+    expect(await problemsOf(adapter, { mentionsSinceMs: Number.POSITIVE_INFINITY })).toEqual([]);
+    unlockPrompt();
+    expect(await problemsOf(adapter)).toEqual([]);
+    const unlock = lockDatabase(join(dir, "conversation_summaries.db"));
+    expect(await problemsOf(adapter)).toHaveLength(1);
+    unlock();
+    expect(await problemsOf(createAntigravityAdapter(join(dir, "missing"), host.options))).toEqual([]);
+  });
+
   test("is held while the presence lock is taken, and passes the text as one argument", async () => {
     const { adapter, dir, repo, host } = await setUpAntigravity();
     expect(await adapter.isHeld(uuid(1))).toBe(false);
@@ -417,6 +465,20 @@ describe("T3 Code", () => {
     );
     return { dir, repo, host, adapter: createT3CodeAdapter(dir, host.options) };
   }
+
+  test("says when the database cannot be read, and not when there is none", async () => {
+    const { adapter, dir, host } = await setUpT3();
+    const problems: unknown[] = [];
+    const resolve = () => adapter.resolveThreads(new Set([THREAD]), (error) => problems.push(error));
+    await resolve();
+    expect([problems, await problemsOf(adapter)]).toEqual([[], []]);
+    const unlock = lockDatabase(join(dir, "statev2.sqlite"));
+    expect((await resolve()).sessions).toEqual([]);
+    expect(problems).toHaveLength(1);
+    expect(await problemsOf(adapter)).toHaveLength(1);
+    unlock();
+    expect(await problemsOf(createT3CodeAdapter(join(dir, "missing"), host.options))).toEqual([]);
+  });
 
   test("links a thread to its native session, worktree and branch", async () => {
     const { adapter, repo } = await setUpT3();

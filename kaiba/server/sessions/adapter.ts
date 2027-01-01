@@ -4,6 +4,7 @@ import type {
   SessionEntry,
   SessionProvider,
 } from "../../src/shared/sessions.ts";
+import type { OnUnreadable } from "./database.ts";
 import { redactSecrets } from "./redact.ts";
 
 /** What Kaiba knows of a node to find its sessions. */
@@ -25,6 +26,13 @@ export interface NodeQuery {
   readonly checkouts: readonly string[];
   /** Sessions without a change since then are too old for the epic. */
   readonly sinceMs: number;
+  /**
+   * A session without a change since then only matches by thread, worktree or branch, as a mention needs a
+   * search through its prompt. All of them can match by a mention without it.
+   */
+  readonly mentionsSinceMs?: number;
+  /** Called by `list` for each thing that it could not read, as sessions can be missing then. */
+  readonly onUnreadable?: OnUnreadable;
 }
 
 /** A session as its provider stores it. It never leaves the server in this form. */
@@ -42,6 +50,15 @@ export interface MatchedSession extends SessionRecord {
   readonly matchType: MatchType;
 }
 
+/** When a session of a node last changed. One that only mentions the node is in here, too. */
+export interface SessionActivity {
+  /** The opaque ID. */
+  readonly id: string;
+  readonly provider: SessionProvider;
+  readonly matchType: MatchType;
+  readonly updatedMs: number;
+}
+
 export interface SessionTail {
   readonly entries: SessionEntry[];
   /** The entries replace all earlier ones. */
@@ -56,8 +73,11 @@ export interface SessionAdapter {
   /** Why ending the process of `send` does not end the turn. Without it, Kaiba can stop the turn. */
   readonly noInterrupt?: string;
   list(node: NodeQuery): Promise<MatchedSession[]>;
-  /** The latest entries, or those since `cursor`. Null when the session is gone. */
-  tail(sessionId: string, cursor: unknown): Promise<SessionTail | null>;
+  /**
+   * The latest entries, or those since `cursor`. Null when the session is gone. With `onlyLast`, only the
+   * last one matters, so a few are enough.
+   */
+  tail(sessionId: string, cursor: unknown, onlyLast?: boolean): Promise<SessionTail | null>;
   sendMode(sessionId: string): Promise<SendSupport>;
   /** Whether a process holds the session, or null when that is unknown. */
   isHeld(sessionId: string): Promise<boolean | null>;
@@ -75,6 +95,8 @@ export class NotReadyError extends SendError {
   override name = "NotReadyError";
 }
 
+/** So many rows of a database have an entry among them, even when some are empty. */
+export const LAST_ROWS = 20;
 const MAX_ENTRY_CHARS = 8_000;
 const MAX_TOOL_CHARS = 300;
 /** Longer text is cut before the search for secrets, far behind the last character that is sent. */
@@ -118,6 +140,10 @@ export function toolText(name: string, input: unknown): string {
   const shown = redactSecrets(detail.slice(0, MAX_REDACT_CHARS));
   return `${name}: ${shown.trim().replace(/\s+/g, " ")}`;
 }
+
+/** Whether the prompt of a session matters to find the sessions of the node. */
+export const canMention = (updatedMs: number, { mentionsSinceMs = 0 }: NodeQuery): boolean =>
+  updatedMs >= mentionsSinceMs;
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)

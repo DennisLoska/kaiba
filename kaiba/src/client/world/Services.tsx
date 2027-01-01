@@ -2,10 +2,11 @@ import { formatGib } from "@pelen/kit/system";
 import Database from "lucide-solid/icons/database";
 import HardDrive from "lucide-solid/icons/hard-drive";
 import Server from "lucide-solid/icons/server";
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import type { WorldSnapshot } from "../../shared/contracts.ts";
 import { reservedLabel, usedShare } from "../dashboard/gpu.ts";
 import { POSTGRES_LOOKS } from "../dashboard/looks.ts";
+import { type TmpLevel, tmpLevel } from "../dashboard/tmp.ts";
 import { Pill } from "../inspector/looks.tsx";
 import { Card } from "./Card.tsx";
 
@@ -45,14 +46,15 @@ export const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
 );
 
 /** The used part of the bar, and the reserved part in a lighter shade of it. */
-function tmpColors(usedPercent: number): { used: string; reserved: string } {
-  if (usedPercent >= 90) return { used: "bg-destructive", reserved: "bg-destructive/40" };
-  if (usedPercent >= 75) return { used: "bg-warning", reserved: "bg-warning/40" };
-  return { used: "bg-primary", reserved: "bg-primary/40" };
-}
+const TMP_COLORS: Record<TmpLevel | "fine", { used: string; reserved: string }> = {
+  critical: { used: "bg-destructive", reserved: "bg-destructive/40" },
+  warning: { used: "bg-warning", reserved: "bg-warning/40" },
+  fine: { used: "bg-primary", reserved: "bg-primary/40" },
+};
 
 function TmpSpace(props: { tmp: NonNullable<WorldSnapshot["tmp"]> }) {
-  const colors = () => tmpColors(props.tmp.used_percent);
+  const level = createMemo<TmpLevel | undefined>((before) => tmpLevel(props.tmp.used_percent, before));
+  const colors = () => TMP_COLORS[level() ?? "fine"];
   const used = () => Math.min(100, props.tmp.used_percent);
   const reserved = () =>
     Math.min(

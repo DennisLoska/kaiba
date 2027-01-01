@@ -1,10 +1,17 @@
 import type { Hazard } from "../../shared/contracts.ts";
+import type { NodeWait, WaitMessage } from "../../shared/waits.ts";
 import type { Api } from "../lib/api.ts";
 import { Timeline } from "./timeline.ts";
 
 export interface History {
   timeline: Timeline;
   hazards: Hazard[];
+  /** As they are now. Nobody knows those of the past. */
+  waits: NodeWait[];
+  /** The latest one of each node. */
+  messages: WaitMessage[];
+  /** False while the server does not know all of them yet. */
+  waitsReady: boolean;
 }
 
 /** Loads the history of an epic. Later calls only ask for what is new, while that can be trusted. */
@@ -36,7 +43,8 @@ export function createHistoryLoader(epicId: string, source: Pick<Api, "epic" | "
       if (continues) timeline = base.extend(added);
       else timeline = new Timeline(base ? await source.allEvents(epicId) : added);
       trusted = { timeline, doubts: known };
-      return { timeline, hazards: detail.hazards };
+      const { hazards, waits, wait_messages: messages, waits_ready: waitsReady } = detail;
+      return { timeline, hazards, waits, messages, waitsReady };
     },
   };
 }

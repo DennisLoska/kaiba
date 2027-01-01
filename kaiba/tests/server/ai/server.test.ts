@@ -52,9 +52,9 @@ test("only audio can be larger than 64 KiB, also without a length", async () => 
   const { post, provider, server } = await start([]);
   const large = "x".repeat(64 * 1024 + 1);
   expect((await post("/api/chat", "application/json", large)).status).toBe(413);
-  for (const route of ["messages", "interrupt"]) {
-    const path = `/api/sessions/${"a1".repeat(16)}/${route}`;
-    expect((await post(path, "application/json", large)).status, route).toBe(413);
+  const session = `/api/sessions/${"a1".repeat(16)}`;
+  for (const path of [`${session}/messages`, `${session}/interrupt`, "/api/epics/example-app-42/nodes/issue:43/nudge"]) {
+    expect((await post(path, "application/json", large)).status, path).toBe(413);
   }
   const withBody = await fetch(`${server.url}/api/ai/settings`, {
     method: "DELETE",

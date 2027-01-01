@@ -20,6 +20,7 @@ import {
   MAX_EVENT_PAGE,
   STREAM_HEARTBEAT_MS,
   type StreamEvents,
+  type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import { currentHazards, toListItem } from "../src/shared/epic-list.ts";
 import {
@@ -40,6 +41,7 @@ import type {
   SessionEntry,
   SessionStreamEvents,
 } from "../src/shared/sessions.ts";
+import { NO_WAITS } from "../src/shared/waits.ts";
 import { createAiRouter, createKaibaAi, type KaibaAi } from "../server/ai/index.ts";
 import type { RunRequest } from "../server/ai/runs.ts";
 import { KaibaDb } from "../server/db.ts";
@@ -83,7 +85,12 @@ const nodeSessions = (await readJson(
   join(import.meta.dirname, "fixtures/sessions/sessions.json"),
 )) as Record<string, FixtureSession[]>;
 const allSessions = Object.values(nodeSessions).flat();
-const world = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+const golden = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+// Half full, as the 75 percent of the fixture are an alert, which only some tests want.
+const world: WorldSnapshot = {
+  ...golden,
+  tmp: golden.tmp && { ...golden.tmp, used_bytes: golden.tmp.total_bytes / 2, used_percent: 50 },
+};
 
 // What a deployed Kaiba should send, so a view that breaks the policy fails here first.
 const PAGE_CSP = [
@@ -178,7 +185,15 @@ for (const path of ["/api/epics/:id", "/api/epics/:id/*"]) {
   );
 }
 app.get("/api/epics/:id", (c) =>
-  c.json({ state, hazards, handoffs, has_summary: true } satisfies EpicDetail),
+  c.json({
+    state,
+    hazards,
+    handoffs,
+    has_summary: true,
+    waits: [],
+    wait_messages: [],
+    waits_ready: true,
+  } satisfies EpicDetail),
 );
 app.get("/api/epics/:id/events", (c) => {
   const after = integer(c.req.query("after"), 0, 0, Number.MAX_SAFE_INTEGER);
@@ -366,6 +381,11 @@ const chatOf = (c: Context): FixtureChat => {
       config: { ai: { keys: {} }, env, dbPath: ":memory:", operators: [], procDir: "/proc" },
       db,
       sessions: new SessionService({ db, adapters: [] }),
+      // As in the details above: nothing waits.
+      waits: {
+        counts: () => NO_WAITS,
+        view: () => ({ waits: [], wait_messages: [], waits_ready: true }),
+      },
       getWorld: () => Promise.resolve(world),
       system: { sampler },
       router: name.startsWith("setup") ? createAiRouter({ keys: {} }) : createTestRouter({ providers }).router,

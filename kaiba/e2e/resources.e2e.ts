@@ -107,14 +107,14 @@ test("shows every card of the world, and all of the host", async ({ page }, test
   await expect(integrated.locator('[data-workload="example-music"] [data-changed="gone"]')).toContainText("Changed: gone");
 
   await expect(page.locator('[data-gpu="0000:03:00.0"]')).toContainText("GPU 0000:03:00.0");
-  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("75% used, 48.0 GiB of 64 GiB");
+  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("50% used, 32.0 GiB of 64 GiB");
   // It can be another directory than /tmp, and the snapshot does not say which.
   await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("Temp space");
   await expect(card(page, "Shared services").getByTestId("tmp")).not.toContainText("/tmp");
   await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("2.0 GiB reserved");
   await expect(card(page, "Shared services").getByRole("progressbar", { name: "Used temp space" })).toHaveAttribute(
     "aria-valuetext",
-    "75% used, 2.0 GiB reserved",
+    "50% used, 2.0 GiB reserved",
   );
   await expect(card(page, "Shared services").getByTestId("postgres")).toContainText("Accepting");
   await expect(page.locator('[data-quota="example-large"]')).toContainText(/Exhausted.*Back in 4h/s);

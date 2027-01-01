@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, realpath } from "node:fs/promises";
+import { chmod, mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findCheckouts } from "../../../server/sessions/checkouts.ts";
 import { makeTempDir } from "./helpers.ts";
@@ -45,4 +45,29 @@ test("finds the worktree and the branch of the head of a PR", async () => {
     branches: [],
     checkouts: [],
   });
+});
+
+test("tells an answer of Git from no answer", async () => {
+  const root = await realpath(await makeTempDir());
+  const epicDir = join(root, ".git", "info", "epics", "example-app-42");
+  const bin = join(root, "bin");
+  await mkdir(bin);
+  const find = async (script: string | null) => {
+    if (script !== null) {
+      await writeFile(join(bin, "git"), `#!/bin/sh\n${script}\n`);
+      await chmod(join(bin, "git"), 0o755);
+    }
+    return findCheckouts(epicDir, "a".repeat(40), "trunk", { PATH: bin }, 200);
+  };
+  // No Git at all.
+  expect((await find(null)).error).toBeDefined();
+  // A commit that Git does not know belongs to no branch here.
+  const list = `case "$*" in *worktree*) echo "worktree /repo";; *) exit 129;; esac`;
+  expect(await find(list)).toEqual({ worktrees: [], branches: [], checkouts: ["/repo"] });
+  // What the other command found stays.
+  const broken = `case "$*" in *worktree*) echo "worktree /repo";; *) exit 128;; esac`;
+  expect(await find(broken)).toMatchObject({ checkouts: ["/repo"], error: expect.anything() });
+  expect((await find("exit 1")).error).toBeDefined();
+  expect((await find("kill -9 $$")).error).toBeDefined();
+  expect((await find("exec /bin/sleep 30")).error).toBeDefined();
 });

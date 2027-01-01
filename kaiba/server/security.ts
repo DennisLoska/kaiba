@@ -117,6 +117,10 @@ const json = (method: string, path: RegExp): AllowedWrite => ({
 /** Every write that Kaiba accepts. Anything else is answered with 405. */
 export const ALLOWED_WRITES: readonly AllowedWrite[] = [
   json("POST", /^\/api\/sessions\/[0-9a-f]{32}\/(?:messages|interrupt)$/),
+  json(
+    "POST",
+    /^\/api\/epics\/[a-z0-9][a-z0-9._-]{0,63}\/nodes\/[a-z]+(?::|%3[aA])[a-z0-9][a-z0-9._-]{0,63}\/nudge$/,
+  ),
   json("POST", /^\/api\/chat$/),
   { method: "POST", path: /^\/api\/chat\/transcribe$/, body: "audio", maxBytes: MAX_AUDIO_BYTES },
   json("PUT", /^\/api\/ai\/settings(?:\/(?:ladder|voice|models))?$/),

@@ -11,6 +11,7 @@ import {
   TERMINAL_NODE_STATUSES,
 } from "../../shared/contracts.ts";
 import { countBy } from "../../shared/epic-list.ts";
+import type { NodeWait } from "../../shared/waits.ts";
 import { AlertDrawer } from "../alerts/AlertDrawer.tsx";
 import { AlertIndicator } from "../alerts/AlertIndicator.tsx";
 import { createAlerts } from "../alerts/use-alerts.ts";
@@ -20,8 +21,10 @@ import { ProvenanceBadge } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
 import { useLive } from "../lib/live.tsx";
 import { currentPath, currentSearch, navigate, withParam } from "../lib/navigation.ts";
+import { issueNumber, shortName } from "../lib/nodes.ts";
 import { parseRoute } from "../lib/route.ts";
 import { toggleSet } from "../lib/util.ts";
+import type { EpicData } from "../replay/epic-data.ts";
 import { ReplayChip, ReplayControls } from "../replay/ReplayControls.tsx";
 import { createReplay } from "../replay/replay.ts";
 import { hazardsAt, type Timeline } from "../replay/timeline.ts";
@@ -46,7 +49,7 @@ import { JobsPanel } from "./JobsPanel.tsx";
 import { liveJobs } from "./jobs.ts";
 import { type Arrow, arrowOfPress, isBehindModal, takesKeys } from "./keys.ts";
 import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
-import { issueNumber, NodeCard } from "./NodeCard.tsx";
+import { NodeCard } from "./NodeCard.tsx";
 import { SettingsPanel, type WaveFilter, ZoomButtons } from "./SettingsPanel.tsx";
 import {
   browserStore,
@@ -79,14 +82,19 @@ export default function CanvasView(props: { epicId: string }) {
         </div>
       }
     >
-      {(timeline, hazards) => (
-        <Canvas epicId={props.epicId} timeline={timeline()} hazards={hazards()} />
+      {(timeline, hazards, data) => (
+        <Canvas epicId={props.epicId} timeline={timeline()} hazards={hazards()} data={data} />
       )}
     </EpicLoader>
   );
 }
 
-function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly Hazard[] }) {
+function Canvas(props: {
+  epicId: string;
+  timeline: Timeline;
+  hazards: readonly Hazard[];
+  data: EpicData;
+}) {
   const store = browserStore();
   const reduced = createReducedMotion();
   const isPhone = createMediaQuery("(width < 48rem)");
@@ -111,6 +119,10 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     }
     return counts;
   });
+  /** Those of now, so a replay shows none. */
+  const waits = createMemo<readonly NodeWait[]>(() => (replay.live() ? props.data.waits() : []));
+  const waitOf = createMemo(() => new Map(waits().map((wait) => [wait.node, wait])));
+  const shortNameOf = (id: string) => shortName(props.timeline.nodes, id);
   const epic = () => (replay.state() ?? props.timeline.latest)?.epic;
 
   // The layout, of everything that ever existed, so a replay does not move anything
@@ -180,7 +192,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
 
   const world = createWorld();
   const jobs = createMemo(() =>
-    liveJobs(nodes(), layout().order, props.timeline.events, replay.seq()),
+    liveJobs(nodes(), layout().order, props.timeline.events, replay.seq(), waits()),
   );
   /** The time that the page shows: that of the server, or of the event in a replay. */
   const shownTime = () => {
@@ -194,6 +206,9 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
     epicId: props.epicId,
     store,
     hazards,
+    waits,
+    waitsReady: props.data.waitsReady,
+    nameOf: shortNameOf,
     live: replay.live,
     world: () => world.latest()?.snapshot,
     now: world.now,
@@ -751,6 +766,9 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
                     faded={isFaded(id)}
                     held={gestures.held() === id}
                     openHazards={openHazards().get(id) ?? 0}
+                    wait={waitOf().get(id)}
+                    now={world.now()}
+                    nameOf={shortNameOf}
                   />
                 )}
               </Show>
@@ -884,6 +902,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         jobs={jobs()}
         replaying={!replay.live()}
         now={shownTime()}
+        nameOf={shortNameOf}
         onPick={select}
         onClose={() => chooseJobs(false)}
       />
@@ -915,6 +934,8 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         seq={replay.seq()}
         hazards={hazards()}
         latestHazards={props.hazards}
+        data={props.data}
+        now={world.now()}
         onClose={deselect}
         onPickEvent={pickEvent}
       />
