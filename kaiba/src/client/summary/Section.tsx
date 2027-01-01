@@ -7,7 +7,7 @@ export function Section(
   return (
     <section aria-label={props.title} class={`min-w-0 ${props.class ?? ""}`}>
       <div class="mb-3 flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <h2 class="text-lg font-semibold tracking-tight">{props.title}</h2>
+        <h2 class="text-base font-semibold tracking-tight">{props.title}</h2>
         {props.aside}
       </div>
       <Show

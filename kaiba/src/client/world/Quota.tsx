@@ -9,7 +9,7 @@ import { usageLines } from "../dashboard/world.ts";
 import { formatDateTime } from "../inspector/format.ts";
 import { Pill } from "../inspector/looks.tsx";
 import { Quiet } from "../ui.tsx";
-import { Card } from "./Card.tsx";
+import { Card, TILE } from "./Card.tsx";
 import { providerName, type QuotaPool, quotaPools } from "./order.ts";
 
 /** Every pool of the ledger, also one that nobody reports the usage of. */
@@ -28,7 +28,7 @@ export function Quota(props: { quota: readonly WorldQuota[]; now: number }) {
           : `${pools().length} usable`)
       }
     >
-      <Show when={pools().length > 0} fallback={<Quiet>No pool is known.</Quiet>}>
+      <Show when={pools().length > 0} fallback={<Quiet>No pool is known. One appears once an agent has reported its limit.</Quiet>}>
         <ul class="space-y-2">
           <Index each={pools()}>{(entry) => <Pool entry={entry()} now={props.now} />}</Index>
         </ul>
@@ -43,7 +43,7 @@ function Pool(props: { entry: QuotaPool; now: number }) {
   return (
     <li
       data-quota={pool().pool}
-      class="rounded-lg border border-border bg-background/60 px-3 py-2.5"
+      class={`px-3 py-2.5 ${TILE}`}
     >
       <div class="flex items-start justify-between gap-2">
         <p class="min-w-0 text-sm leading-5 font-medium [overflow-wrap:anywhere]">

@@ -200,6 +200,24 @@ html {
   }
 }
 
+/* Where a link has led to, until the focus moves on. */
+.world-part[data-arrived] {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+/*
+ * Text in the color of a status often stands on a tint of the same color, and that takes some of its contrast.
+ * A little of the text color gives it back, in every palette.
+ */
+@layer utilities {
+  :is(.text-warning, .text-status-waiting) { color: color-mix(in oklab, var(--warning) 78%, var(--foreground)); }
+  :is(.text-success, .text-status-passed) { color: color-mix(in oklab, var(--success) 88%, var(--foreground)); }
+  :is(.text-destructive, .text-status-failed, .text-status-blocked) {
+    color: color-mix(in oklab, var(--destructive) 88%, var(--foreground));
+  }
+}
+
 @layer utilities {
   /* The rows of ThemeSwitcher in @pelen/kit are 36px high, too low for a thumb. */
   @media (width < 48rem) {
@@ -219,19 +237,28 @@ html {
     }
   }
 
-  /* Gives way under the finger. */
+  /*
+   * Gives way under the finger. The colors are here, too, as this replaces the transition of any utility. What
+   * is pressed is the innermost one, so a button on a card does not move the card.
+   */
   .press {
-    transition: scale 260ms var(--ease-spring);
-    &:active {
+    transition:
+      scale 260ms var(--ease-spring), box-shadow 200ms,
+      color 120ms, background-color 120ms, border-color 120ms, opacity 120ms;
+    &:active:not(:has(.press:active)) {
       scale: 0.97;
       transition-duration: 60ms;
     }
+    /* A large one moves as far as a small one, not as much of its size. */
+    &.lift:active:not(:has(.press:active)) { scale: 0.99; }
   }
 
   /* Rises toward the pointer. */
   @media (hover: hover) {
     .lift {
-      transition: translate 260ms var(--ease-spring), border-color 160ms, box-shadow 260ms;
+      transition:
+        translate 260ms var(--ease-spring), scale 260ms var(--ease-spring),
+        border-color 120ms, box-shadow 200ms;
       &:hover {
         translate: 0 -2px;
         border-color: color-mix(in oklab, var(--primary) 55%, var(--border));

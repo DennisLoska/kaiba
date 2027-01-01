@@ -3,7 +3,7 @@ import type { Locator } from "@playwright/test";
 /**
  * The texts in `root` whose contrast is below WCAG AA: 4.5, or 3 for large text. It paints every color on
  * a canvas, as the theme uses `oklab` and `color-mix`. Text over a picture or a gradient is measured
- * against the color below that.
+ * against the color below that. The name of Kaiba in its header is a logo, which has no minimum.
  */
 export function lowContrast(root: Locator): Promise<string[]> {
   return root.evaluate((element) => {
@@ -38,7 +38,7 @@ export function lowContrast(root: Locator): Promise<string[]> {
       const parent = texts.currentNode.parentElement;
       const text = texts.currentNode.textContent?.trim();
       if (!parent || !text || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-      if (parent.closest("svg, .sr-only, [aria-disabled=true], :disabled")) continue;
+      if (parent.closest("svg, .sr-only, .kaiba-brand-ai, [aria-disabled=true], :disabled")) continue;
       const style = getComputedStyle(parent);
       const ground = groundOf(parent);
       const [a, b] = [luminance(paint(style.color, ground)), luminance(ground)];

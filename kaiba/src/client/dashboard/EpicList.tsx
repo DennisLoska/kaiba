@@ -66,7 +66,7 @@ export function EpicList() {
           chips={EPIC_FILTERS.map((value) => ({
             value,
             ...FILTER_LOOKS[value],
-            count: query.data() ? counts()[value] : undefined,
+            count: query.data() ? counts()[value] : null,
           }))}
         />
         <SearchField
@@ -95,7 +95,7 @@ export function EpicList() {
               aria-busy="true"
               aria-label="Loading the epics"
             >
-              <For each={[0, 1, 2, 3]}>{() => <Skeleton class="h-44 w-full rounded-xl" />}</For>
+              <For each={[0, 1, 2, 3]}>{() => <CardPlaceholder />}</For>
             </div>
           </Show>
         </Match>
@@ -104,7 +104,7 @@ export function EpicList() {
             class="rise"
             icon={<CircleDashed class="size-6" />}
             title="No epics yet"
-            description="An epic appears here by itself when it starts."
+            description="Ask an agent to “use Kaiba” for a goal that needs several pull requests. Its epic appears here by itself."
           />
         </Match>
         <Match when={shown().length === 0}>
@@ -137,3 +137,15 @@ export function EpicList() {
     </section>
   );
 }
+
+/** As large as a card, with its lines in the same places. */
+const CardPlaceholder = () => (
+  <div class="flex h-[12.125rem] flex-col rounded-xl border border-border bg-card p-4 shadow-sm max-md:h-[14.625rem]">
+    <Skeleton class="h-5.5 w-24 rounded-full" />
+    <Skeleton class="mt-3 h-5 w-3/5" />
+    <Skeleton class="mt-2 h-3 w-4/5" />
+    <Skeleton class="mt-4 h-2 w-full rounded-full" />
+    <Skeleton class="mt-3 h-3 w-2/5" />
+    <Skeleton class="mt-auto h-4 w-1/3" />
+  </div>
+);

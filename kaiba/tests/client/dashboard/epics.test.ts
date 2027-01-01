@@ -10,15 +10,18 @@ import {
 } from "../../../src/client/dashboard/epics.ts";
 import type { EpicListItem, EpicState } from "../../../src/shared/contracts.ts";
 import { toListItem } from "../../../src/shared/epic-list.ts";
+import type { BlockerKind, EpicHealthState } from "../../../src/shared/health.ts";
 import { NO_WAITS, type WaitCounts } from "../../../src/shared/waits.ts";
 import { GOLDEN, readJson } from "../../fixtures.ts";
 
 const golden = toListItem((await readJson(`${GOLDEN}/state.json`)) as EpicState, [], true);
-const epic = (change: Partial<EpicListItem>): EpicListItem => ({
-  ...golden,
-  waits: NO_WAITS,
-  ...change,
-});
+/** The health that the event log alone gives an epic with this status. */
+const epic = (change: Partial<EpicListItem>): EpicListItem => {
+  const { status = golden.status } = change;
+  const state = HEALTH[status];
+  return { ...golden, waits: NO_WAITS, health: { ...golden.health, state }, ...change };
+};
+const HEALTH = { planned: "planned", active: "running", blocked: "blocked", closed: "done", failed: "failed" } as const;
 
 describe("filters", () => {
   test("a planned, active or blocked epic is active, a failed one is closed", () => {
@@ -78,6 +81,47 @@ describe("progress", () => {
 
 describe("attention", () => {
   const NOW = Date.parse("2026-01-05T12:00:00.000Z");
+
+  const since = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+  const withHealth = (state: EpicHealthState, ...blockers: [BlockerKind, number][]) =>
+    epic({
+      status: "active",
+      health: {
+        ...golden.health,
+        state,
+        blockers: blockers.map(([kind, minutes]) => ({
+          id: `${kind}-${minutes}`,
+          node: "issue:43",
+          kind,
+          since: since(minutes),
+          summary: `About ${kind}`,
+        })),
+      },
+    });
+
+  test("names what the agents wait for, with the time of the first", () => {
+    expect(epicAttention(withHealth("needs_you", ["question", 90], ["question", 5]), NOW)).toEqual({
+      level: "error",
+      reasons: ["2 open questions for 1h 30m"],
+    });
+    expect(epicAttention(withHealth("running", ["released", 20], ["limit", 5]), NOW)).toEqual({
+      level: "warning",
+      reasons: ["1 usage limit for 5m", "1 node free to go on for 20m"],
+    });
+  });
+
+  test("says what only the user can solve, also when it is no question", () => {
+    expect(epicAttention(withHealth("needs_you", ["blocked", 5]), NOW).reasons[0]).toBe("About blocked");
+    expect(epicAttention(withHealth("needs_you"), NOW)).toEqual({ level: "error", reasons: ["Waits for you"] });
+  });
+
+  test("an epic that is done on GitHub is over, whatever its log says", () => {
+    const done = { ...withHealth("done"), nodes: { ...golden.nodes, failed: 1 } };
+    expect(epicAttention(done, NOW).level).toBe("none");
+    expect(matchesFilter(done, "closed")).toBe(true);
+    expect(matchesFilter(done, "active")).toBe(false);
+  });
+
   const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
   const nothing = Object.fromEntries(
     Object.keys(golden.nodes).map((status) => [status, 0]),

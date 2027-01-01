@@ -15,6 +15,7 @@ import {
   usedShare,
   workloadSize,
 } from "../dashboard/gpu.ts";
+import { TILE } from "./Card.tsx";
 import { WaitingCount } from "./WaitingCount.tsx";
 import { waitsForWorkload } from "./waiting.ts";
 
@@ -45,7 +46,7 @@ function Gpu(props: { gpu: WorldGpu; waits: readonly WorldWait[] }) {
   return (
     <li
       data-gpu={props.gpu.id}
-      class="break-inside-avoid rounded-lg border border-border bg-background/60 px-3 py-2.5"
+      class={`break-inside-avoid px-3 py-2.5 ${TILE}`}
     >
       <p class="text-sm leading-5 font-medium [overflow-wrap:anywhere]" title={props.gpu.id}>
         {props.gpu.name}

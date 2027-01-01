@@ -5,6 +5,9 @@ import type { Icon } from "../inspector/looks.tsx";
 import { PART } from "./arrival.ts";
 import { partId, type WorldPart } from "./parts.ts";
 
+/** A thing in a card. It stands on a ground of its own, so there is no border within a border. */
+export const TILE = "rounded-lg border border-transparent bg-foreground/5";
+
 /** One part of the world. All of them have the same header, padding and distances. */
 export function Card(
   props: ParentProps<{

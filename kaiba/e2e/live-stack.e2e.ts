@@ -241,7 +241,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
       ...["--summary", "Epic opened", "--patch", JSON.stringify(START)],
     );
     await expect(card).toContainText(TITLE);
-    await expect(card).toContainText("Active");
+    await expect(card).toContainText("In progress");
     await expect(card).toContainText("1 / 3 nodes done");
     // News must not take the focus away.
     const filter = page.getByRole("button", { name: /^Active/ });

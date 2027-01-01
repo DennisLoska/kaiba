@@ -38,16 +38,53 @@ export default function SequenceView(props: { epicId: string }) {
     <EpicLoader
       epicId={props.epicId}
       loading={
-        <div class="space-y-3 p-4" aria-busy="true">
-          <Skeleton class="h-10 w-full" />
-          <Skeleton class="h-96 w-full" />
-        </div>
+        <Loading />
       }
     >
       {(timeline, hazards, data) => (
         <Sequence epicId={props.epicId} timeline={timeline()} hazards={hazards()} data={data} />
       )}
     </EpicLoader>
+  );
+}
+
+/** The same bar, lanes and rows, so nothing moves when the events are there. */
+function Loading() {
+  return (
+    <div
+      class="sequence"
+      style={{ "--lanes": 1, "--row": `${ROW}px`, "--band": `${BAND}px` }}
+      aria-busy="true"
+      aria-label="Loading the events"
+    >
+      <div class="sequence-bar border-b border-border px-4 py-3 md:px-6">
+        <div class="min-w-0 flex-1 basis-64 space-y-1">
+          <Skeleton class="h-5 w-64 max-w-full" />
+          <Skeleton class="h-4 w-32" />
+        </div>
+        <div class="sequence-filters">
+          <Skeleton class="sequence-search h-9 max-md:h-11" />
+          <Skeleton class="h-9 max-md:h-11" />
+          <Skeleton class="h-9 max-md:h-11" />
+        </div>
+      </div>
+      <div class="sequence-lanes" />
+      <div class="phase-band">
+        <div class="phase-title">
+          <Skeleton class="h-4 w-56" />
+        </div>
+      </div>
+      <For each={[40, 24, 56, 32, 48, 28]}>
+        {(at) => (
+          <div class="step">
+            <div class="step-time">
+              <Skeleton class="h-3 w-12" />
+            </div>
+            <Skeleton class="mt-2 h-11 w-60 max-w-[60%] rounded-lg" style={{ "margin-left": `${at - 20}%` }} />
+          </div>
+        )}
+      </For>
+    </div>
   );
 }
 
@@ -246,6 +283,11 @@ function Sequence(props: {
             <div class="sticky left-0 w-screen max-w-full p-8">
               <EmptyState
                 title={isFiltered() ? "No event matches" : "No events yet"}
+                description={
+                  isFiltered()
+                    ? "Another filter or fewer words may find it."
+                    : "The first one appears here by itself, as soon as an agent reports it."
+                }
                 action={
                   <Show when={isFiltered()}>
                     <Button variant="outline" onClick={() => setFilter(NO_FILTER)}>
@@ -404,7 +446,7 @@ function EventRow(props: {
     >
       <div class="step-time">
         <Moment ts={props.event.ts} clockOnly />
-        <span class="text-[10px] opacity-80">#{props.event.seq}</span>
+        <span class="text-[11px]">#{props.event.seq}</span>
       </div>
 
       <span class="step-gap" style={{ "--at": Math.min(props.from, to()) }} />

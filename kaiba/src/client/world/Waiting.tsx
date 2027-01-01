@@ -10,7 +10,7 @@ import { formatCountdown } from "../dashboard/time.ts";
 import { Pill, TINTS, WAIT_LOOKS } from "../inspector/looks.tsx";
 import { createReconciledList } from "../lib/live.tsx";
 import { AgentName } from "./AgentName.tsx";
-import { Card } from "./Card.tsx";
+import { Card, TILE } from "./Card.tsx";
 import {
   type Circle,
   circles,
@@ -78,7 +78,7 @@ function Row(props: Shared & { row: WaitingRow }) {
     <li
       data-wait={props.row.id}
       data-long={isLong() ? "" : undefined}
-      class={`rise rounded-lg border px-3 py-2.5 ${isLong() ? "border-warning/50 bg-warning/10" : "border-border bg-background/60"}`}
+      class={`rise px-3 py-2.5 ${isLong() ? "rounded-lg border border-warning/50 bg-warning/10" : TILE}`}
     >
       <div
         role="group"
@@ -158,7 +158,7 @@ const Part = (props: ParentProps<{ word: string }>) => (
 
 const Box = (props: { class?: string; children: JSX.Element }) => (
   <span
-    class={`block min-w-0 rounded-md border px-2 py-1 text-xs leading-4 ${props.class ?? "border-border bg-card"}`}
+    class={`block min-w-0 rounded-md border px-2 py-1 text-xs leading-4 ${props.class ?? "border-transparent bg-card"}`}
   >
     {props.children}
   </span>
@@ -237,7 +237,7 @@ function Loop(props: Shared & { loop: Circle }) {
                   </li>
                 </Show>
                 <li
-                  class={`min-w-0 flex-1 rounded-lg border bg-card px-3 py-2 ${index() === 0 ? "border-destructive/60" : "border-border"}`}
+                  class={`min-w-0 flex-1 rounded-lg border bg-card px-3 py-2 ${index() === 0 ? "border-destructive/60" : "border-transparent"}`}
                 >
                   <div class="flex items-start justify-between gap-2">
                     <AgentName agent={step.agent} epicIds={props.epicIds} />

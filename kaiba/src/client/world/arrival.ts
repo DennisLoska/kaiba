@@ -19,6 +19,14 @@ export function createArrival(isReady: (part: WorldPart) => boolean): void {
       element.tabIndex = -1;
       element.focus({ preventScroll: true });
       element.dataset.arrived = "";
+      element.addEventListener(
+        "blur",
+        () => {
+          delete element.dataset.arrived;
+          element.removeAttribute("tabindex");
+        },
+        { once: true },
+      );
     });
   });
   onCleanup(() => cancelAnimationFrame(frame));

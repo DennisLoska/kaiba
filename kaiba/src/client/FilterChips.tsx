@@ -7,7 +7,8 @@ export interface FilterChip<T extends string> {
   value: T;
   label: string;
   icon?: Icon;
-  count?: number;
+  /** Null until it is known. It has its room from the start. */
+  count?: number | null;
 }
 
 /** One of several filters, always exactly one. The chips keep their place, so only text changes. */
@@ -33,7 +34,7 @@ export function FilterChips<T extends string>(props: {
             </Show>
             {chip().label}
             <Show when={chip().count !== undefined}>
-              <span class="text-muted-foreground tabular-nums">{chip().count}</span>
+              <span class="text-muted-foreground tabular-nums">{chip().count ?? "\u2007"}</span>
             </Show>
           </button>
         )}

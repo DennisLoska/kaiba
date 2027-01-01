@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { EpicListItem, EpicListResponse } from "../src/shared/contracts.ts";
-import { expectNoOverflow, isMobile, patchJson, shot } from "./pages.ts";
+import { expectNoOverflow, healthOf, isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 const card = (page: Page, id: string) => page.locator(`[data-epic="${id}"]`);
@@ -11,7 +11,7 @@ const filter = (page: Page, name: RegExp) =>
 test("shows the epic over the full width", async ({ page }, testInfo) => {
   await page.goto("/");
   const epic = card(page, "example-app-42");
-  await expect(epic).toContainText("Closed");
+  await expect(epic).toContainText("Done");
   await expect(epic).toContainText("13 / 13 nodes done");
   await expect(epic).toContainText("1 skipped");
   await expect(epic).toContainText("4 / 4 PRs merged");
@@ -68,6 +68,7 @@ async function severalEpics(page: Page): Promise<void> {
         epic(60, {
           title: "Share notes with a link",
           status: "active",
+          health: healthOf("running"),
           phase: "execution",
           updated_at: new Date(Date.now() - 5 * 60_000).toISOString(),
           open_hazards: 2,
@@ -77,6 +78,7 @@ async function severalEpics(page: Page): Promise<void> {
         epic(61, {
           title: "Move the search index",
           status: "blocked",
+          health: healthOf("blocked"),
           phase: "blueprint",
           open_hazards: 1,
           nodes: { ...NONE, passed: 2, blocked: 1, failed: 1, pending: 3 },
@@ -85,6 +87,7 @@ async function severalEpics(page: Page): Promise<void> {
         epic(62, {
           title: "An epic that has only begun",
           status: "planned",
+          health: healthOf("planned"),
           phase: "charter",
           nodes: NONE,
           prs: { open: 0, merged: 0, closed: 0 },
@@ -96,7 +99,7 @@ async function severalEpics(page: Page): Promise<void> {
           provenance: "imported-github",
           has_summary: true,
         }),
-        epic(13, { title: "A rewrite nobody needed", status: "failed" }),
+        epic(13, { title: "A rewrite nobody needed", status: "failed", health: healthOf("failed") }),
       ],
     };
   });
@@ -109,7 +112,7 @@ test("filters and the search narrow the list, and it stays so after a visit", as
   await page.goto("/");
   await expect(cards(page)).toHaveCount(6);
   const live = card(page, "example-app-60");
-  for (const text of ["Active", "2 open hazards", "5 / 14 nodes done", "2 running", "1 / 3 PRs"]) {
+  for (const text of ["In progress", "2 open hazards", "5 / 14 nodes done", "2 running", "1 / 3 PRs"]) {
     await expect(live).toContainText(text);
   }
   await expect(live).toContainText("Updated 5 minutes ago");
@@ -151,6 +154,7 @@ async function troubledEpics(page: Page): Promise<void> {
       epic_id: `example-app-${id}`,
       title,
       status: "active",
+      health: healthOf("running"),
       phase: "execution",
       has_summary: false,
       closed_at: null,
@@ -171,7 +175,7 @@ async function troubledEpics(page: Page): Promise<void> {
           nodes: { ...NONE, passed: 3, failed: 2, blocked: 1 },
         }),
         { ...(golden as EpicListItem), open_hazards: 1 },
-        epic(74, "Waits for a decision", { status: "blocked" }),
+        epic(74, "Waits for a decision", { status: "blocked", health: healthOf("blocked") }),
       ],
     };
   });
@@ -217,6 +221,43 @@ test("epics with a problem come first, and say why", async ({ page }, testInfo) 
   expect(await order(page)).toEqual([73, 74, 71, 72].map(id));
 });
 
+test("the health has the same words on the card and in the switcher", async ({ page }, testInfo) => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const blocker = { id: "1", node: "issue:43", since: minutesAgo(18), summary: "Which port should it use?" };
+  const states = [
+    ["needs_you", "Needs you", healthOf("needs_you", { blockers: [{ ...blocker, kind: "question" }] })],
+    ["running", "In progress", healthOf("running", { blockers: [{ ...blocker, kind: "limit" }] })],
+    ["blocked", "Blocked", healthOf("blocked", { blockers: [{ ...blocker, kind: "released" }] })],
+    ["planned", "Planned", healthOf("planned")],
+    ["done", "Done", healthOf("done")],
+  ] as const;
+  await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
+    // The log still says "active", also of the one whose issue was closed on GitHub.
+    epics: states.map(([id, , health]) => ({
+      ...golden,
+      epic_id: id.replace("_", "-"),
+      title: `Epic ${id}`,
+      status: "active",
+      health,
+    })),
+  }));
+  await page.goto("/");
+  for (const [id, word] of states) {
+    await expect(card(page, id.replace("_", "-")).getByText(word, { exact: true })).toBeVisible();
+  }
+  const problem = (id: string) => card(page, id).locator("[data-attention]");
+  await expect(problem("needs-you")).toHaveText(/^Needs attention.*1 open question for 1[89]m$/);
+  await expect(problem("running")).toHaveText(/^Warning.*1 usage limit for 1[89]m$/);
+  await expect(problem("blocked")).toHaveText(/^Warning.*1 node free to go on for 1[89]m$/);
+  await expect(problem("done")).toHaveCount(0);
+  await expect(filter(page, /^Closed 1$/)).toBeVisible();
+  await shot(page, testInfo, "dashboard-health");
+  await page.getByRole("banner").getByRole("button", { name: /^Epic: / }).click();
+  for (const [id, word] of states) {
+    await expect(page.getByRole("menuitemradio").filter({ hasText: `Epic ${id}` })).toContainText(word);
+  }
+});
+
 test("a card that moves up keeps its element and the focus", async ({ page }) => {
   let failed = 0;
   let send = () => {};
@@ -237,6 +278,7 @@ test("a card that moves up keeps its element and the focus", async ({ page }) =>
       epic_id: `example-app-${id}`,
       title: `Epic ${id}`,
       status: "active",
+      health: healthOf("running"),
       nodes: { ...NONE, passed: 1, failed: id === 81 ? failed : 0 },
     })),
   }));
@@ -288,7 +330,8 @@ test.describe("the epic switcher", () => {
     ]);
     await expect(choices(page).nth(0)).toContainText("2 nodes failed");
     await expect(choices(page).nth(2)).toContainText("3 long waits, quiet for up to 2h 0");
-    await expect(choices(page).nth(4)).toContainText("Active");
+    await expect(choices(page).nth(4)).toContainText("In progress");
+    await expect(choices(page).nth(5)).toContainText("Done");
     await expect(choices(page).nth(5)).toContainText("example-app-42");
     await expect(page.getByRole("menuitemradio", { checked: true })).toHaveCount(1);
     await expect(choices(page).nth(0)).toBeChecked();
@@ -344,6 +387,7 @@ test.describe("the epic switcher", () => {
         epic_id: `example-app-${id}`,
         title: `Epic ${id}`,
         status: "active",
+        health: healthOf("running"),
         nodes: { ...NONE, passed: 1, failed: id === 81 ? failed : 0 },
       })),
     }));
@@ -439,6 +483,7 @@ test("without an epic the list says what will happen", async ({ page }) => {
   await page.route("**/api/epics", (route) => route.fulfill({ json: { epics: [] } }));
   await page.goto("/");
   await expect(page.getByText("No epics yet")).toBeVisible();
+  await expect(page.getByText(/^Ask an agent to/)).toBeVisible();
 });
 
 test("placeholders stand in until the first answer", async ({ page }) => {

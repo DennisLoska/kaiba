@@ -31,11 +31,11 @@ export const SUMMARY_STATUS_LOOKS: Record<ExecutiveSummary["status"], PillLook> 
 };
 
 /** `neutral` says nothing about the number, so it has no badge. */
-export const TONE_LOOKS: Record<SummaryKpi["tone"], (PillLook & { edge: string }) | undefined> = {
+export const TONE_LOOKS: Record<SummaryKpi["tone"], PillLook | undefined> = {
   neutral: undefined,
-  good: { label: "Good", icon: ThumbsUp, tint: TINTS.good, edge: "border-t-success" },
-  warn: { label: "Watch", icon: IconAlert, tint: TINTS.warn, edge: "border-t-warning" },
-  bad: { label: "Bad", icon: ThumbsDown, tint: TINTS.bad, edge: "border-t-destructive" },
+  good: { label: "Good", icon: ThumbsUp, tint: TINTS.good },
+  warn: { label: "Watch", icon: IconAlert, tint: TINTS.warn },
+  bad: { label: "Bad", icon: ThumbsDown, tint: TINTS.bad },
 };
 
 export const OUTCOME_LOOKS: Record<Outcome, PillLook & { bar: string }> = {

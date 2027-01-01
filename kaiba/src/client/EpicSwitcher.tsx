@@ -6,7 +6,7 @@ import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { EpicListItem } from "../shared/contracts.ts";
 import { epicAttention } from "./dashboard/epics.ts";
-import { ATTENTION_LOOKS, EPIC_STATUS_LOOKS } from "./dashboard/looks.ts";
+import { ATTENTION_LOOKS, EPIC_HEALTH_LOOKS } from "./dashboard/looks.ts";
 import { useEpics } from "./lib/epics.tsx";
 import { currentPath, navigate } from "./lib/navigation.ts";
 import { CHAT_PATH, epicPath, parseRoute } from "./lib/route.ts";
@@ -93,7 +93,7 @@ function problemOf(epic: EpicListItem, now: number) {
 
 function Choice(props: { epic: EpicListItem; now: number; onSelect: () => void }) {
   const problem = createMemo(() => problemOf(props.epic, props.now));
-  const status = () => EPIC_STATUS_LOOKS[props.epic.status];
+  const health = () => EPIC_HEALTH_LOOKS[props.epic.health.state];
   return (
     <Menu.RadioItem
       value={props.epic.epic_id}
@@ -103,7 +103,7 @@ function Choice(props: { epic: EpicListItem; now: number; onSelect: () => void }
       class="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
     >
       <Dynamic
-        component={problem()?.look.icon ?? status().icon}
+        component={problem()?.look.icon ?? health().icon}
         class={`mt-0.5 size-4 shrink-0 ${problem()?.look.text ?? "text-muted-foreground"}`}
         aria-hidden="true"
       />
@@ -125,7 +125,7 @@ function Choice(props: { epic: EpicListItem; now: number; onSelect: () => void }
               <span class={`block font-medium ${trouble().look.text}`}>{trouble().reasons}</span>
             )}
           </Show>
-          {status().label} <span aria-hidden="true">·</span>{" "}
+          {health().label} <span aria-hidden="true">·</span>{" "}
           <span class="font-mono break-all">{props.epic.epic_id}</span>
         </Menu.ItemDescription>
       </span>

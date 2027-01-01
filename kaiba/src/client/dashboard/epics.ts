@@ -1,10 +1,13 @@
 import { type EpicListItem, NODE_STATUSES, type NodeStatus } from "../../shared/contracts.ts";
+import type { BlockerKind } from "../../shared/health.ts";
 import { formatElapsed } from "./time.ts";
 
 export const EPIC_FILTERS = ["all", "active", "closed", "imported"] as const;
 export type EpicFilter = (typeof EPIC_FILTERS)[number];
 
-const isOver = ({ status }: EpicListItem) => status === "closed" || status === "failed";
+/** Also when only GitHub knows that it is done. */
+const isOver = ({ status, health }: EpicListItem) =>
+  status === "closed" || status === "failed" || health.state === "done";
 
 /** An imported epic is also active or closed, so it can match two filters. */
 export function matchesFilter(epic: EpicListItem, filter: EpicFilter): boolean {
@@ -82,6 +85,13 @@ export interface Attention {
 const counted = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
+/** How many blockers of a kind there are, and for how long the first of them. */
+function blockersOf({ health }: EpicListItem, now: number, kind: BlockerKind) {
+  const found = health.blockers.filter((blocker) => blocker.kind === kind);
+  const [first] = found;
+  return first && { count: found.length, age: ` for ${formatElapsed(now - Date.parse(first.since))}` };
+}
+
 /**
  * Why somebody should look at an epic. `now` is the time of this browser. Only the words depend on it,
  * as the server decides when a wait is too long.
@@ -96,6 +106,10 @@ export function epicAttention(epic: EpicListItem, now: number): Attention {
       ? ""
       : `, quiet for ${long + stuck > 1 ? "up to " : ""}${formatElapsed(now - Date.parse(since))}`;
   const errors: string[] = [];
+  const questions = blockersOf(epic, now, "question");
+  if (questions) errors.push(`${counted(questions.count, "open question")}${questions.age}`);
+  // Something else that only the user can solve.
+  else if (epic.health.state === "needs_you") errors.push(epic.health.blockers[0]?.summary ?? "Waits for you");
   if (failed > 0) errors.push(`${counted(failed, "node")} failed`);
   if (blocked > 0) errors.push(`${counted(blocked, "node")} blocked`);
   if (epic.status === "blocked") errors.push("Epic blocked");
@@ -104,6 +118,10 @@ export function epicAttention(epic: EpicListItem, now: number): Attention {
   const warnings: string[] = [];
   if (epic.open_hazards > 0) warnings.push(counted(epic.open_hazards, "open hazard"));
   if (long > 0) warnings.push(`${counted(long, "long wait")}${quiet}`);
+  const limits = blockersOf(epic, now, "limit");
+  if (limits) warnings.push(`${counted(limits.count, "usage limit")}${limits.age}`);
+  const released = blockersOf(epic, now, "released");
+  if (released) warnings.push(`${counted(released.count, "node")} free to go on${released.age}`);
   const level = errors.length > 0 ? "error" : warnings.length > 0 ? "warning" : "none";
   return { level, reasons: [...errors, ...warnings] };
 }

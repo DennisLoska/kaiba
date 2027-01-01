@@ -19,7 +19,7 @@ import type {
 import { toListItem } from "../../shared/epic-list.ts";
 import { ProgressLine } from "../dashboard/EpicCard.tsx";
 import { epicProgress } from "../dashboard/epics.ts";
-import { EPIC_STATUS_LOOKS } from "../dashboard/looks.ts";
+import { EPIC_HEALTH_LOOKS } from "../dashboard/looks.ts";
 import { ExternalLink } from "../inspector/ExternalLink.tsx";
 import { type Icon, Pill, ProvenanceBadge } from "../inspector/looks.tsx";
 import { ApiError, api } from "../lib/api.ts";
@@ -89,12 +89,18 @@ export default function SummaryView(props: { epicId: string }) {
 
 function Loading() {
   return (
-    <div class="space-y-6" aria-busy="true" aria-label="Loading the summary">
-      <Skeleton class="h-56 w-full rounded-2xl" />
-      <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <For each={[0, 1, 2, 3]}>{() => <Skeleton class="h-24 rounded-xl" />}</For>
-      </div>
-      <Skeleton class="h-64 w-full rounded-xl" />
+    <div class="space-y-8" aria-busy="true" aria-label="Loading the summary">
+      <Skeleton class="h-60 w-full rounded-xl max-lg:h-80 max-sm:h-110" />
+      <Section title="Key figures">
+        <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <For each={[0, 1, 2, 3]}>{() => <Skeleton class="h-24 rounded-xl" />}</For>
+        </div>
+      </Section>
+      <Section title="Before and after">
+        <div class="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          <For each={[0, 1, 2]}>{() => <Skeleton class="h-36 rounded-xl" />}</For>
+        </div>
+      </Section>
     </div>
   );
 }
@@ -106,10 +112,10 @@ function Unpublished(props: { detail: EpicDetail }) {
   return (
     <section
       aria-labelledby="unpublished-title"
-      class="rise mx-auto mt-6 max-w-2xl rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-sm md:p-8"
+      class="rise mx-auto mt-6 max-w-2xl rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm md:p-6"
     >
       <div class="flex flex-wrap items-center gap-1.5">
-        <Pill look={EPIC_STATUS_LOOKS[epic().status]} />
+        <Pill look={EPIC_HEALTH_LOOKS[props.detail.health.state]} />
         <ProvenanceBadge provenance={epic().provenance} />
       </div>
       <h1 class="mt-3 text-2xl font-semibold tracking-tight text-balance">{epic().title}</h1>
@@ -117,7 +123,7 @@ function Unpublished(props: { detail: EpicDetail }) {
         {epic().repo} · Phase {epic().phase}
       </p>
       <ProgressLine progress={progress()} class="mt-5" />
-      <div class="mt-6 flex gap-3 rounded-xl border border-dashed border-border bg-background/60 p-4">
+      <div class="mt-5 flex gap-3 rounded-lg bg-foreground/5 px-3 py-2.5">
         <FileClock class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <div class="space-y-1 text-sm">
           <h2 id="unpublished-title" class="font-semibold">
@@ -208,16 +214,16 @@ function Hero(props: { summary: ExecutiveSummary; epic: EpicState["epic"] }) {
   return (
     <header
       data-status={props.summary.status}
-      class="summary-hero rise overflow-hidden rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-sm md:p-8"
+      class="summary-hero rise overflow-hidden rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm md:p-6"
     >
       <div class="flex flex-wrap items-center gap-1.5">
         <Pill look={SUMMARY_STATUS_LOOKS[props.summary.status]} />
         <ProvenanceBadge provenance={props.summary.provenance} />
       </div>
-      <h1 class="mt-3 text-3xl font-semibold tracking-tight text-balance md:text-4xl">
+      <h1 class="mt-3 text-2xl font-semibold tracking-tight text-balance md:text-3xl">
         {props.summary.title}
       </h1>
-      <p class="mt-3 max-w-3xl text-base text-pretty whitespace-pre-line text-muted-foreground md:text-lg">
+      <p class="mt-3 max-w-3xl text-base text-pretty whitespace-pre-line text-muted-foreground">
         {props.summary.pitch}
       </p>
       <dl class="mt-6 grid gap-x-8 gap-y-4 border-t border-border/70 pt-5 text-sm sm:grid-cols-2 lg:grid-cols-4">
@@ -228,12 +234,12 @@ function Hero(props: { summary: ExecutiveSummary; epic: EpicState["epic"] }) {
         </Fact>
         <Fact icon={Tag} label="Safety tag">
           <Show when={safetyTag()} fallback="Not recorded">
-            {(tag) => <code class="font-mono text-[13px]">{tag()}</code>}
+            {(tag) => <code class="font-mono text-xs">{tag()}</code>}
           </Show>
         </Fact>
         <Fact icon={GitCommitHorizontal} label="Final commit">
           <Show when={finalSha()} fallback="Not recorded">
-            {(sha) => <Sha sha={sha()} class="text-[13px]" />}
+            {(sha) => <Sha sha={sha()} />}
           </Show>
         </Fact>
         <Fact icon={CalendarCheck} label="Closed">
@@ -264,13 +270,13 @@ function Kpi(props: { kpi: SummaryKpi; index: number }) {
     <li
       data-tone={props.kpi.tone}
       style={{ "--i": props.index }}
-      class={`rise flex flex-col justify-between gap-2 rounded-xl border border-t-2 border-border bg-card p-4 text-card-foreground shadow-sm ${look()?.edge ?? ""}`}
+      class="rise flex flex-col justify-between gap-2 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm"
     >
       <div class="flex flex-wrap items-start justify-between gap-1.5">
         <span class="text-sm text-muted-foreground">{props.kpi.label}</span>
         <Show when={look()}>{(tone) => <Pill look={tone()} />}</Show>
       </div>
-      <p class="text-2xl font-semibold tracking-tight break-words">
+      <p class="text-2xl font-semibold tracking-tight break-words tabular-nums">
         {props.kpi.value}
         <Show when={props.kpi.unit}>
           {(unit) => <span class="ml-1 text-sm font-medium text-muted-foreground">{unit()}</span>}
