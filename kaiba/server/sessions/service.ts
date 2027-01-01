@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   type AgentSession,
   MATCH_TYPES,
+  type MatchType,
   type SessionDelivery,
   type SessionEntry,
   type SessionProvider,
@@ -34,6 +35,8 @@ import { createT3CodeAdapter, type T3CodeAdapter } from "./t3code.ts";
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** For an epic that does not say when it started. */
 const DEFAULT_AGE_MS = 30 * DAY_MS;
+/** One of these is a session of the node, and not only one that talks about it. */
+const STRONG_TYPES = MATCH_TYPES.filter((type) => type !== "mention");
 const MAX_SESSIONS = 50;
 const MAX_TITLE_CHARS = 200;
 /** Git runs at most this often for the activity of a node. */
@@ -82,22 +85,24 @@ export class SessionService {
   /** As `list`, without the sessions that only mention the node. */
   async strongMatches(epicId: string, nodeId: string): Promise<AgentSession[] | null> {
     const node = await this.#query(epicId, nodeId);
-    return node && this.#describe({ ...node, strongOnly: true });
+    return node && this.#describe({ ...node, mentionsSinceMs: Number.POSITIVE_INFINITY }, STRONG_TYPES);
   }
 
   /**
-   * When each strong match last changed, and the providers that could not be read. It looks at no process,
-   * so it can run all the time. Null without such a node.
+   * When each session last changed, and the providers that could not be read. One that only mentions the
+   * node has to have changed since `mentionsSinceMs`. It looks at no process, so it can run all the time.
+   * Null without such a node.
    */
   async activity(
     epicId: string,
     nodeId: string,
+    mentionsSinceMs: number,
   ): Promise<{ sessions: SessionActivity[]; failed: SessionProvider[] } | null> {
     const node = await this.#query(epicId, nodeId, CHECKOUTS_TTL_MS);
     if (!node) return null;
     const { adapters } = this.#options;
     const lists = await Promise.allSettled(
-      adapters.map(async (adapter) => adapter.list({ ...node, strongOnly: true })),
+      adapters.map(async (adapter) => adapter.list({ ...node, mentionsSinceMs })),
     );
     const sessions: SessionActivity[] = [];
     const failed: SessionProvider[] = [];
@@ -108,7 +113,7 @@ export class SessionService {
       else {
         for (const session of result.value) {
           const { matchType, updatedMs } = session;
-          if (matchType === "mention" || !Number.isFinite(updatedMs)) continue;
+          if (!Number.isFinite(updatedMs)) continue;
           sessions.push({ id: this.#remember({ adapter, session }), provider, matchType, updatedMs });
         }
       }
@@ -116,11 +121,13 @@ export class SessionService {
     return { sessions, failed };
   }
 
-  /** The last entry of a known session, or null when there is none. */
+  /** The last entry of a known session, or null when there is none. Throws when it cannot be read. */
   async lastEntry(id: string): Promise<SessionEntry | null> {
     const session = this.#known.get(id);
-    const tail = await session?.adapter.tail(session.nativeId, null, true);
-    return tail?.entries.at(-1) ?? null;
+    if (!session) return null;
+    const tail = await session.adapter.tail(session.nativeId, null, true);
+    if (!tail) throw new Error(`A session of ${session.adapter.provider} cannot be read`);
+    return tail.entries.at(-1) ?? null;
   }
 
   #remember({ adapter, session: { nativeId } }: FoundSession): string {
@@ -129,7 +136,7 @@ export class SessionService {
     return id;
   }
 
-  async #describe(node: NodeQuery): Promise<AgentSession[]> {
+  async #describe(node: NodeQuery, types: readonly MatchType[] = MATCH_TYPES): Promise<AgentSession[]> {
     const lists = await Promise.all(
       this.#options.adapters.map(async (adapter) =>
         (await adapter.list(node)).map((session): FoundSession => ({ adapter, session })),
@@ -137,7 +144,7 @@ export class SessionService {
     );
     const matches = lists
       .flat()
-      .filter(({ session }) => !node.strongOnly || session.matchType !== "mention")
+      .filter(({ session }) => types.includes(session.matchType))
       .sort(
         ({ session: a }, { session: b }) =>
           MATCH_TYPES.indexOf(a.matchType) - MATCH_TYPES.indexOf(b.matchType) ||

@@ -47,6 +47,7 @@ async function setup({
     held: false as boolean | null,
     sent: [] as { id: string; text: string }[],
     lastText: "Working",
+    noTail: false,
     /** What the trackers asked for, by name. */
     calls: [] as string[],
     broken: false,
@@ -69,6 +70,7 @@ async function setup({
     },
     async tail(id) {
       host.calls.push("tail");
+      if (host.noTail) return null;
       const { length } = id;
       return {
         entries: [{ id: `${length}`, role: "tool", text: host.lastText, truncated: false, ts: iso(2) }],
@@ -284,6 +286,28 @@ describe("automatic messages", () => {
     expect(host.sent).toHaveLength(1);
   });
 
+  test("do not go out while nobody knows whether the agent asks the user", async () => {
+    const { host, passTo, wait } = await setup({ autoMessage: true });
+    host.noTail = true;
+    await passTo(70);
+    expect(wait()).toMatchObject({ level: "stuck", offer: { targets: [{ title: "Session 1" }] } });
+    expect(host.sent).toEqual([]);
+    host.noTail = false;
+    await passTo(71);
+    await until(() => host.sent.length === 1, "the message");
+  });
+
+  test("count no session that only mentions the node", async () => {
+    const mention = { node: "issue:43", matchType: "mention", min: 1 } as const;
+    const { host, passTo } = await setup({
+      autoMessage: true,
+      sessions: { 1: { node: "issue:43", matchType: "thread", min: 2 }, 2: mention },
+    });
+    await passTo(63);
+    await until(() => host.sent.length === 1, "the message");
+    expect(host.sent[0]?.id).toBe(uuid(1));
+  });
+
   test("do not go out when the activity of one provider is unknown", async () => {
     const { host, service, track, passTo, wait } = await setup({ autoMessage: true });
     const { tracker } = track({
@@ -479,6 +503,45 @@ describe("reading the host", () => {
     expect(probes()).toBe(1);
     await passTo(66);
     expect(probes()).toBe(1);
+  });
+
+  test("a session that mentions the node is activity, but it gets no message and asks nobody", async () => {
+    const { host, passTo, wait } = await setup({
+      sessions: {
+        1: { node: "issue:43", matchType: "mention", min: 9 },
+        2: { node: "issue:43", matchType: "branch", min: 2 },
+      },
+    });
+    host.lastText = "AskUserQuestion";
+    await passTo(11);
+    // The question is that of the other session.
+    expect(wait()).toMatchObject({ on: "user", agents: 1 });
+    expect(host.calls.filter((call) => call === "tail")).toHaveLength(1);
+
+    delete host.sessions[2];
+    await passTo(40);
+    expect(wait()).toMatchObject({ on: "unknown", last_activity_at: iso(9), level: "warning", agents: 0 });
+    (host.sessions[1] as FakeSession).min = 40;
+    await passTo(41);
+    expect(wait()).toMatchObject({ last_activity_at: iso(40), level: "waiting", agents: 1 });
+    expect(host.calls.filter((call) => call === "tail")).toHaveLength(1);
+    await passTo(101);
+    expect(wait()).toMatchObject({ last_activity_at: iso(40), level: "stuck", offer: { targets: [] } });
+  });
+
+  test("a last entry that cannot be read keeps the question, and is read again", async () => {
+    const { host, passTo, wait } = await setup();
+    host.lastText = "AskUserQuestion";
+    await passTo(11);
+    expect(wait()?.on).toBe("user");
+    host.noTail = true;
+    host.lastText = "Working";
+    (host.sessions[1] as FakeSession).min = 12;
+    await passTo(13);
+    expect(wait()?.on).toBe("user");
+    host.noTail = false;
+    await passTo(14);
+    expect(wait()?.on).toBe("unknown");
   });
 
   test("looks at the last entry only when a session has changed", async () => {

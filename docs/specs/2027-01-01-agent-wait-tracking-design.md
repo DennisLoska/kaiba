@@ -70,8 +70,10 @@ An event is about a node when `node` or `patch.nodes` names it, or its actor is 
 The latest of `since` and:
 
 - **every kind but `user` and `coordinator`:** the last event about the node, except `child.stalled` and
-  `hazard.*`, and the last change of any session that fits by thread, worktree or branch. A session that
-  only mentions the node does not count.
+  `hazard.*`, and the last change of any session that fits by thread, worktree or branch, or that mentions
+  the node. Before its PR, a working agent usually fits only by its mention. Such a session counts only if it
+  changed within the last stuck threshold, as an older one cannot change the level. The time is checked
+  before its prompt is searched.
 - **`child` with a target node:** also the last activity of that node, one level deep.
 - **`ci`:** the check counts as running for 2 hours from its start, as no event reports its progress. Without an
   event for it, that is the last time that the agent said so.
@@ -94,7 +96,8 @@ else `waiting`. The server refuses to start unless warn < stuck. A wait for the 
   would read them as instructions. It asks the agent to go on if what it waits for is over, or else to
   say what blocks it, and to do nothing else because of this message. It says that Kaiba wrote it.
 - **Never for `user`:** it could pass for the answer. Never for `coordinator`: the agent is done.
-- **Targets:** sessions that fit by thread, worktree or branch and can take a message. The user picks
+- **Targets:** sessions that fit by thread, worktree or branch and can take a message. One that only mentions
+  the node is never a target, is not searched for a question, and does not count below. The user picks
   one. An automatic message needs exactly one candidate of the strongest kind of match.
 - **Automatic:** `KAIBA_WAIT_AUTO_MESSAGE=1`, epic status `active`, became stuck after this server
   started, and no message to this node within the last stuck threshold.

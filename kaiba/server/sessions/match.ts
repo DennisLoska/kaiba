@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { sep } from "node:path";
 import type { MatchType, SessionProvider } from "../../src/shared/sessions.ts";
-import type { MatchedSession, NodeQuery, SessionRecord } from "./adapter.ts";
+import { canMention, type MatchedSession, type NodeQuery, type SessionRecord } from "./adapter.ts";
 
 /** A shorter thread ID, such as `43`, could be in any prompt. */
 const MIN_THREAD_ID_LENGTH = 16;
@@ -16,7 +16,7 @@ export function matchType(
   const { cwd, branch } = session;
   if (cwd !== null && isInsideAny(cwd, node.worktrees)) return "worktree";
   if (branch !== null && node.branches.has(branch) && isOfRepo(cwd, node)) return "branch";
-  if (node.strongOnly) return null;
+  if (!canMention(session.updatedMs, node)) return null;
   return quotesThread(session.prompt, node) || mentionsNode(session.prompt, node) ? "mention" : null;
 }
 

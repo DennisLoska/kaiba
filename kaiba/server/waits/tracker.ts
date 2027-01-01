@@ -51,7 +51,7 @@ interface Targets {
 
 interface NodeMemory {
   reading: NodeReading;
-  /** Whether every provider could be read. */
+  /** Whether every provider and the last entry could be read. Without it, nothing is sent by itself. */
   isComplete: boolean;
   /** The version of the session whose last entry is in `reading`. */
   looked: string | null;
@@ -247,7 +247,9 @@ export class WaitTracker {
     const { nodes } = this.#memory(epicId);
     const before = nodes.get(nodeId);
     try {
-      const found = await this.#options.sessions.activity(epicId, nodeId);
+      const { sessions: source, settings } = this.#options;
+      // An older mention cannot change the level.
+      const found = await source.activity(epicId, nodeId, this.#now() - settings.stuckMs);
       if (!found) {
         nodes.delete(nodeId);
         return;
@@ -261,7 +263,15 @@ export class WaitTracker {
         looked: before?.looked ?? null,
         targets: before?.targets ?? null,
       };
-      await this.#readQuestion(memory);
+      const entryOf = `the last entry of ${nodeId} in ${epicId}`;
+      await this.#readQuestion(memory).then(
+        () => this.#report(entryOf, null),
+        (error) => {
+          // The last question stays, and the next reading tries again.
+          memory.isComplete = false;
+          this.#report(entryOf, error);
+        },
+      );
       nodes.set(nodeId, memory);
       this.#report("the sessions of some providers", found.failed.join(", ") || null);
     } catch (error) {
@@ -276,7 +286,7 @@ export class WaitTracker {
   async #readQuestion(memory: NodeMemory): Promise<void> {
     const { sessions } = memory.reading;
     // T3 Code only shows the texts of a session that another provider has, too.
-    const session = latestOfBest(sessions.filter(({ provider }) => provider !== "t3code"));
+    const session = latestOfBest(ownOf(sessions).filter(({ provider }) => provider !== "t3code"));
     const version = session && `${session.id} ${session.updatedMs}`;
     if (version === memory.looked) return;
     const entry = session && (await this.#options.sessions.lastEntry(session.id));
@@ -303,7 +313,7 @@ export class WaitTracker {
   /** Null when the sessions cannot be read. */
   async #readTargets(epicId: string, nodeId: string, waitId: string, maxAgeMs: number): Promise<Targets | null> {
     const memory = this.#epics.get(epicId)?.nodes.get(nodeId);
-    const key = JSON.stringify(memory?.reading.sessions ?? []);
+    const key = JSON.stringify(ownOf(memory?.reading.sessions ?? []));
     const known = memory?.targets;
     const now = this.#now();
     if (known?.waitId === waitId && known.key === key && now - known.at < maxAgeMs) return known;
@@ -463,6 +473,10 @@ const candidatesOf = ({ nodes }: EpicState): string[] =>
   Object.entries(nodes).flatMap(([id, node]) => (canWait(node) ? [id] : []));
 
 const toTarget = ({ id, provider, title }: AgentSession): WaitTarget => ({ sessionId: id, provider, title });
+
+/** The sessions of the node itself. One that mentions it can be that of another agent. */
+const ownOf = (sessions: readonly SessionActivity[]) =>
+  sessions.filter(({ matchType }) => matchType !== "mention");
 
 /** The latest of the sessions with the strongest kind of match. */
 function latestOfBest(sessions: readonly SessionActivity[]): SessionActivity | null {

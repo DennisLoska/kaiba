@@ -25,8 +25,11 @@ export interface NodeQuery {
   readonly checkouts: readonly string[];
   /** Sessions without a change since then are too old for the epic. */
   readonly sinceMs: number;
-  /** Leaves out mentions, which need a search through every prompt. */
-  readonly strongOnly?: boolean;
+  /**
+   * A session without a change since then only matches by thread, worktree or branch, as a mention needs a
+   * search through its prompt. All of them can match by a mention without it.
+   */
+  readonly mentionsSinceMs?: number;
 }
 
 /** A session as its provider stores it. It never leaves the server in this form. */
@@ -44,7 +47,7 @@ export interface MatchedSession extends SessionRecord {
   readonly matchType: MatchType;
 }
 
-/** A session that belongs to a node. One that only mentions it is never in here. */
+/** When a session of a node last changed. One that only mentions the node is in here, too. */
 export interface SessionActivity {
   /** The opaque ID. */
   readonly id: string;
@@ -134,6 +137,10 @@ export function toolText(name: string, input: unknown): string {
   const shown = redactSecrets(detail.slice(0, MAX_REDACT_CHARS));
   return `${name}: ${shown.trim().replace(/\s+/g, " ")}`;
 }
+
+/** Whether the prompt of a session matters to find the sessions of the node. */
+export const canMention = (updatedMs: number, { mentionsSinceMs = 0 }: NodeQuery): boolean =>
+  updatedMs >= mentionsSinceMs;
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)

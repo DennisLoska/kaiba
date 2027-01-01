@@ -3,6 +3,7 @@ import { MAX_TAIL_ENTRIES, type SessionEntry } from "../../src/shared/sessions.t
 import {
   asRecord,
   asString,
+  canMention,
   changedEntries,
   LAST_ROWS,
   parseRecord,
@@ -76,7 +77,10 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
            WHERE session_id = ? AND type = 'user' ORDER BY seq LIMIT 1`,
         );
         return rows.map((row): SessionRecord => {
-          const prompt = prompts.get(row.id) ?? firstMessage.get(MAX_PROMPT_CHARS, row.id)?.text ?? "";
+          const isWanted = canMention(row.time_updated, node);
+          const known = prompts.get(row.id);
+          const prompt =
+            known ?? (isWanted ? firstMessage.get(MAX_PROMPT_CHARS, row.id)?.text : null) ?? "";
           if (prompt) prompts.set(row.id, prompt);
           const { id: nativeId, directory: cwd, title, time_updated: updatedMs } = row;
           return { nativeId, cwd, branch: null, title, prompt, updatedMs };

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { KaibaDb } from "../../../server/db.ts";
-import type { MatchedSession, NodeQuery, SessionAdapter } from "../../../server/sessions/adapter.ts";
+import type { MatchedSession, NodeQuery, SessionAdapter, SessionTail } from "../../../server/sessions/adapter.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
 import { createT3CodeAdapter, type T3CodeAdapter } from "../../../server/sessions/t3code.ts";
 import type { EpicState } from "../../../src/shared/contracts.ts";
@@ -83,7 +83,7 @@ describe("what the waits need", () => {
     return { service, probes };
   }
 
-  test("activity reads no process and leaves out mentions", async () => {
+  test("activity reads no process, and asks only for recent mentions", async () => {
     const queries: NodeQuery[] = [];
     const { service, probes } = await setup([
       {
@@ -93,12 +93,15 @@ describe("what the waits need", () => {
         },
       },
     ]);
-    const found = await service.activity("example-app-42", "issue:43");
-    expect(found?.sessions.map(({ matchType, updatedMs }) => [matchType, updatedMs])).toEqual([["branch", 5]]);
+    const found = await service.activity("example-app-42", "issue:43", 7);
+    expect(found?.sessions.map(({ matchType, updatedMs }) => [matchType, updatedMs])).toEqual([
+      ["branch", 5],
+      ["mention", 9],
+    ]);
     expect(found?.failed).toEqual([]);
     expect(probes).toEqual([]);
-    expect(queries[0]?.strongOnly).toBe(true);
-    expect(await service.activity("example-app-42", "issue:99")).toBeNull();
+    expect(queries[0]?.mentionsSinceMs).toBe(7);
+    expect(await service.activity("example-app-42", "issue:99", 7)).toBeNull();
   });
 
   test("one provider that fails does not hide the others", async () => {
@@ -106,7 +109,7 @@ describe("what the waits need", () => {
       { list: async () => Promise.reject(new Error("broken")) },
       { provider: "opencode", list: async () => [record(1, "thread", 5)] },
     ]);
-    const found = await service.activity("example-app-42", "issue:43");
+    const found = await service.activity("example-app-42", "issue:43", 0);
     expect(found).toMatchObject({ failed: ["codex"], sessions: [{ provider: "opencode" }] });
   });
 
@@ -131,9 +134,18 @@ describe("what the waits need", () => {
         },
       },
     ]);
-    const found = await service.activity("example-app-42", "issue:43");
+    const found = await service.activity("example-app-42", "issue:43", 0);
     expect(await service.lastEntry(found?.sessions[0]?.id ?? "")).toEqual(entry);
     expect(asked).toEqual([[uuid(1), null, true]]);
-    expect(await service.lastEntry("unknown")).toBeNull();
+  });
+
+  test("a transcript that cannot be read is no empty one", async () => {
+    const answer: { tail: SessionTail | null } = { tail: { entries: [], reset: true, cursor: null } };
+    const { service } = await setup([{ list: async () => [record(1, "thread", 5)], tail: async () => answer.tail }]);
+    const found = await service.activity("example-app-42", "issue:43", 0);
+    const id = found?.sessions[0]?.id ?? "";
+    expect(await service.lastEntry(id)).toBeNull();
+    answer.tail = null;
+    expect(service.lastEntry(id)).rejects.toThrow("cannot be read");
   });
 });

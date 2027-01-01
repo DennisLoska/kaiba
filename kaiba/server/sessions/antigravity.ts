@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_TAIL_ENTRIES, type SessionEntry } from "../../src/shared/sessions.ts";
 import {
+  canMention,
   changedEntries,
   LAST_ROWS,
   parseRecord,
@@ -94,7 +95,7 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
           cwd: firstFolder(row.workspace_uris),
           branch: null,
           title: row.title || null,
-          prompt: await readPrompt(row.conversation_id),
+          prompt: canMention(updatedMs, node) ? await readPrompt(row.conversation_id) : "",
           updatedMs,
         });
       }
