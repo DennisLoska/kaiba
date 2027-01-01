@@ -273,7 +273,11 @@ test("only Kaiba itself may use the microphone", async () => {
   app.get("*", (c) => c.text("page"));
   const { headers } = await app.request("/");
   expect(headers.get("Permissions-Policy")).toBe("camera=(), microphone=(self), geolocation=()");
-  expect(headers.get("Content-Security-Policy")).not.toMatch(/blob:|data:|https?:/);
+  const csp = headers.get("Content-Security-Policy") ?? "";
+  expect(csp).not.toMatch(/blob:|data:|http:/);
+  // Only the speech models come from elsewhere, and only as data: no script, style, image or frame.
+  const elsewhere = csp.split("; ").filter((rule) => rule.includes("https:"));
+  expect(elsewhere.map((rule) => rule.split(" ")[0])).toEqual(["connect-src"]);
 });
 
 describe("loadConfig", () => {

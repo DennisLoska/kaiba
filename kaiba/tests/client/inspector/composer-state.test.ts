@@ -10,6 +10,8 @@ import {
   edit,
   EMPTY,
   insertSteering,
+  insertWords,
+  outbox,
   putBack,
   refuse,
   sendFailure,
@@ -28,9 +30,10 @@ const delivery = (
 const drafted = (draft: string): ComposerState => ({ ...EMPTY, draft });
 
 describe("the transitions of a send", () => {
-  test("begin then accept clears the draft and keeps the text under its delivery ID", () => {
+  test("begin empties the field at once, and accept keeps the text under its delivery ID", () => {
     const posting = begin(drafted("Hello"));
     expect(posting.posting).toBe("Hello");
+    expect(posting.draft).toBe("");
 
     const accepted = accept(posting, delivery("d1"));
     expect(accepted.draft).toBe("");
@@ -38,7 +41,14 @@ describe("the transitions of a send", () => {
     expect(accepted.sent).toEqual({ d1: "Hello" });
   });
 
-  test("begin then refuse keeps the draft and shows the error", () => {
+  test("what is written while a send runs stays after the answer", () => {
+    const next = edit(begin(drafted("Hello")), "And this");
+    expect(accept(next, delivery("d1"))).toMatchObject({ draft: "And this", sent: { d1: "Hello" } });
+    // The text that was not sent comes back in front of it.
+    expect(refuse(next, "x")).toMatchObject({ draft: "Hello\n\nAnd this", posting: null, error: "x" });
+  });
+
+  test("begin then refuse brings the draft back and shows the error", () => {
     const refused = refuse(begin(drafted("Hello")), "x");
     expect(refused.draft).toBe("Hello");
     expect(refused.error).toBe("x");
@@ -140,14 +150,65 @@ describe("what the user does with the text", () => {
     expect(discard(offered, "zz")).toBe(offered);
   });
 
-  test("while a send runs the draft stays, because accept would clear what is added", () => {
+  test("while a send runs nothing is put back, because its own text can still come back", () => {
     const posting = begin(offered);
-    expect(edit(posting, "Other")).toBe(posting);
     expect(putBack(posting, "d1")).toBe(posting);
   });
 });
 
+describe("the messages that are on their way", () => {
+  const sent: ComposerState = { ...EMPTY, sent: { d1: "Rebase, please." } };
+  const entry = (text: string, ts: string | null = "2027-01-01T10:00:01.000Z", role: "user" | "assistant" = "user") => ({
+    role,
+    text,
+    ts,
+    truncated: false,
+  });
+
+  test("a message shows from the first moment, without an answer of the server", () => {
+    expect(outbox(begin(drafted("Hello")), [], [])).toEqual([
+      { id: "posting", status: "posting", error: null, text: "Hello", offered: false },
+    ]);
+  });
+
+  test("it goes as soon as the log has it, so nobody sees it twice", () => {
+    for (const status of ["queued", "sending", "delivered"] as const) {
+      const list = [delivery("d1", status)];
+      expect(outbox(sent, list, [])).toMatchObject([{ id: "d1", status, text: "Rebase, please." }]);
+      expect(outbox(sent, list, [entry("Rebase, please.\n")])).toEqual([]);
+    }
+  });
+
+  test("the same words from before, of the agent or without a time are not the message", () => {
+    const list = [delivery("d1", "sending")];
+    for (const other of [
+      entry("Rebase, please.", "2027-01-01T09:00:00.000Z"),
+      entry("Rebase, please.", null),
+      entry("Rebase, please.", undefined, "assistant"),
+      entry("Something else"),
+    ]) {
+      expect(outbox(sent, list, [other])).toHaveLength(1);
+    }
+  });
+
+  test("a failed or stopped one stays, whatever the log has", () => {
+    for (const status of ["failed", "stopped"] as const) {
+      expect(outbox(sent, [delivery("d1", status, "Offline")], [entry("Rebase, please.")])).toMatchObject([{ status }]);
+    }
+  });
+
+  test("one that somebody else sent is gone when it has arrived", () => {
+    expect(outbox(EMPTY, [delivery("d1", "queued")], [])).toMatchObject([{ text: undefined }]);
+    expect(outbox(EMPTY, [delivery("d1", "delivered")], [])).toEqual([]);
+  });
+});
+
 describe("the text that is sent", () => {
+  test("spoken words go on where the draft ends", () => {
+    expect(insertWords("  ", "use SQLite")).toBe("use SQLite");
+    expect(insertWords("Please ", "use SQLite")).toBe("Please use SQLite");
+  });
+
   test("steering text goes after an existing draft, but only once", () => {
     expect(insertSteering("", "A")).toBe("A");
     expect(insertSteering("B", "A")).toBe("B\n\nA");
