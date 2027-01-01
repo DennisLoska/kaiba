@@ -9,7 +9,7 @@ import { readDatabase } from "../sessions/database.ts";
 import { type Env, findCommand, type RunCli } from "../sessions/processes.ts";
 import { resume } from "../sessions/resume.ts";
 import type { SessionService } from "../sessions/service.ts";
-import { T3Reader } from "../sessions/t3-reader.ts";
+import { readThreads } from "../sessions/t3-read-process.ts";
 import { toThread } from "../truth/status.ts";
 
 export type Capability = "send" | "answer" | "resume" | "switchModel";
@@ -54,8 +54,6 @@ export const stateKey = ({ state, since, question }: NodeThread): string => JSON
 const THREAD_ID = /^[A-Za-z0-9][\w:.@/+=-]{0,199}$/;
 export const isThreadId = (id: string | null): id is string => id !== null && THREAD_ID.test(id);
 
-const READ_TIMEOUT_MS = 60_000;
-
 export interface T3HostOptions {
   readonly userdataDir: string;
   readonly env: Env;
@@ -64,9 +62,8 @@ export interface T3HostOptions {
 }
 
 /** T3 Code, through its CLI. Each message goes to stdin. */
-export function createT3Host({ userdataDir, env, run, now }: T3HostOptions): HostAdapter & { close(): void } {
-  // Not the one of the others: they share a reading for some seconds, and a question can be new by then.
-  const reader = new T3Reader(userdataDir, { ttlMs: 0, timeoutMs: READ_TIMEOUT_MS });
+export function createT3Host({ userdataDir, env, run, now }: T3HostOptions): HostAdapter {
+  const path = join(userdataDir, T3_DATABASE);
   const call = (args: readonly string[], signal: AbortSignal, input?: string) =>
     resume(run, { command: "t3", args, cwd: userdataDir, env, input, signal });
   const base = ["--base-dir", dirname(userdataDir)];
@@ -79,10 +76,22 @@ export function createT3Host({ userdataDir, env, run, now }: T3HostOptions): Hos
     capabilities: new Set(["send", "answer", "resume", "switchModel"]),
     async check(agents) {
       if (!findCommand("t3", env)) return "`t3` is not on the PATH of Kaiba";
-      // Nothing changes after now, so it reads only these.
-      const reading = await reader.read(now(), agents.map(({ id }) => id));
+      // Not through the reader of the others: they share a reading for some seconds, its process takes
+      // seconds to start on a busy host, and a question can be new by then. Nothing changes after now, so
+      // this reads only these threads, which takes some milliseconds.
+      let problem: unknown = new Error("There is no database");
+      const ids = agents.map(({ id }) => id);
+      const threads = await readDatabase(
+        path,
+        userdataDir,
+        (db) => [...readThreads(db, new Date(now()).toISOString(), ids)],
+        (error) => {
+          problem = error;
+        },
+      );
+      if (!threads) throw problem;
       for (const { id, thread, isHelper } of agents) {
-        const found = reading?.byId.get(id);
+        const found = threads.find((candidate) => candidate.id === id);
         if (!found) return "The thread no longer exists";
         const { shown } = toThread(found, "", "event");
         if (isHelper ? shown.state === "asking" || shown.state === "limited" : !thread || stateKey(shown) !== stateKey(thread)) {
@@ -100,7 +109,7 @@ export function createT3Host({ userdataDir, env, run, now }: T3HostOptions): Hos
       await call(["thread", "configure", ...base, "--provider", provider, "--model", model, id], signal);
     },
     async modelOf(id) {
-      const json = await readDatabase(join(userdataDir, T3_DATABASE), userdataDir, (db: Database) =>
+      const json = await readDatabase(path, userdataDir, (db: Database) =>
         db
           .query<{ model: string | null }, [string]>(
             `SELECT json_extract(payload_json, '$.modelSelection') AS model
@@ -112,7 +121,6 @@ export function createT3Host({ userdataDir, env, run, now }: T3HostOptions): Hos
       const [provider, model] = [asString(selection?.instanceId), asString(selection?.model)];
       return provider && model ? { provider, model } : null;
     },
-    close: () => reader.close(),
   };
 }
 

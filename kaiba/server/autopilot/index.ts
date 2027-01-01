@@ -116,7 +116,7 @@ class LiveAutopilot implements Autopilot {
   readonly #now: () => number;
   readonly #store: ActionStore;
   readonly #memory: ReturnType<typeof createMemory>;
-  readonly #t3: (HostAdapter & { close?: () => void }) | null;
+  readonly #t3: HostAdapter | null;
   readonly #session: (provider: HostAdapter["id"]) => HostAdapter;
   readonly #decide: Decide;
   readonly #stop = new AbortController();
@@ -187,7 +187,6 @@ class LiveAutopilot implements Autopilot {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     await this.#running;
-    this.#t3?.close?.();
   }
 
   /** There is no timer while it is off. */

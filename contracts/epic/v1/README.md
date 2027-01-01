@@ -678,7 +678,7 @@ one. Anything else returns 405.
 
 | Write | Body | Response |
 | --- | --- | --- |
-| `PUT /api/autopilot/settings` | All of `AutopilotSettings` | `AutopilotView`, or 400. For now, the autopilot cannot be turned on, and the settings stay the defaults |
+| `PUT /api/autopilot/settings` | All of `AutopilotSettings` | `AutopilotView`, or 400. `enabled: true` also ends a pause of its own |
 | `POST /api/ai/messages/:id/confirm`, `/dismiss` | `{}` | Allowed, but not there yet: 404 |
 
 The other writes are in `kaiba/src/shared/`: the chat and its runs in `ai.ts`, messages to sessions in
@@ -757,11 +757,12 @@ interface AutopilotView {
     fallbacks: { provider: string; model: string }[];
     paused_epics: string[];
   };
-  paused_reason: string | null;
+  paused_reason: string | null;    // it has stopped itself, and `enabled` is false
   actions: {                       // the latest first
     id: string; epic_id: string; node: string | null; blocker_id: string; step: number;
     kind: "message" | "answer" | "resume" | "switch_model" | "alert";
-    target: string; text: string; reason: string;
+    target: string;                // the URL of a thread, `<provider>:<session>` or `user`
+    text: string; reason: string;
     status: "claimed" | "sent" | "failed" | "dry_run";
     error: string | null; created_at: string;
   }[];

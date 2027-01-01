@@ -6,6 +6,7 @@
  *   messages: 401 without a login, and 403 for a login that is not listed.
  * - `PUT /api/autopilot/settings` takes all of `AutopilotSettings` and answers with an `AutopilotView`.
  *   Settings that are not valid get 400.
+ * - A `waits.changed` of `/api/stream` also says that there is a new action for that epic, or a new status.
  */
 
 export const MIN_LIMIT_MINUTES = 10;
@@ -57,7 +58,7 @@ export interface AutopilotAction {
   /** From 1, as each blocker has up to three. */
   step: number;
   kind: AutopilotKind;
-  /** Who got it: the URL of a thread, or `user`. */
+  /** Who got it: the URL of a thread, `<provider>:<session>` without one, or `user`. */
   target: string;
   /** Exactly what was sent. */
   text: string;
@@ -69,7 +70,7 @@ export interface AutopilotAction {
 
 export interface AutopilotView {
   settings: AutopilotSettings;
-  /** Why it paused itself, or null. */
+  /** Why it stopped itself, or null. `enabled` is false then, and a user has to turn it on again. */
   paused_reason: string | null;
   /** The latest first. */
   actions: AutopilotAction[];

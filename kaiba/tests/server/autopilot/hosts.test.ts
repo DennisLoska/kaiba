@@ -62,7 +62,8 @@ describe("T3 Code", () => {
     t3Db.thread("boss");
     expect(await host.check([{ id: "boss", thread: null, isHelper: true }])).toBeNull();
     expect(await host.check([{ id: "gone", thread: null, isHelper: true }])).toBe("The thread no longer exists");
-    host.close();
+    t3Db.db.exec("UPDATE orchestration_v2_projection_metadata SET schema_version = 3");
+    await expect(host.check(blocked)).rejects.toThrow("unknown version 3");
   }, 60_000);
 
   test("says which model a thread has", async () => {
