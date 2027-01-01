@@ -242,6 +242,8 @@ test("the page follows epic-gate from the first event to the summary, without a 
     );
     await expect(card).toContainText(TITLE);
     await expect(card).toContainText("In progress");
+    await expect(card).toContainText("33%");
+    await card.getByRole("button", { name: TITLE }).click();
     await expect(card).toContainText("1 / 3 nodes done");
     // News must not take the focus away.
     const filter = page.getByRole("button", { name: /^Active/ });
@@ -333,7 +335,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {
     await navLink(page, "Epics").click();
     await shot("dashboard");
-    await card.getByRole("link", { name: TITLE }).click();
+    await card.getByRole("link", { name: `Graph of ${EPIC}` }).click();
     await expect(page).toHaveURL(`${url}/epics/${EPIC}/canvas`);
     const issue = page.locator('[data-node="issue:78"]');
     await expect(issue).toHaveAttribute("data-status", "running");

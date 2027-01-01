@@ -19,8 +19,6 @@ interface AttentionLook {
   label: string;
   icon: Icon;
   text: string;
-  /** The line at the top of the card that says why. */
-  strip: string;
   /** The border of the card. */
   card: string;
 }
@@ -41,14 +39,12 @@ export const ATTENTION_LOOKS: Record<Exclude<AttentionLevel, "none">, AttentionL
     label: "Needs attention",
     icon: OctagonAlert,
     text: "text-destructive",
-    strip: "border-destructive/30 bg-destructive/10",
     card: "border-destructive/60",
   },
   warning: {
     label: "Warning",
     icon: IconAlert,
     text: "text-warning",
-    strip: "border-warning/30 bg-warning/10",
     card: "border-warning/60",
   },
 };

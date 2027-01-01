@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { EpicListItem, EpicListResponse } from "../src/shared/contracts.ts";
+import { lowContrast } from "./contrast.ts";
 import { expectNoOverflow, healthOf, isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -8,38 +9,143 @@ const cards = (page: Page) => page.locator("[data-epic]");
 const filter = (page: Page, name: RegExp) =>
   page.getByRole("group", { name: "Filter epics" }).getByRole("button", { name });
 
-test("shows the epic over the full width", async ({ page }, testInfo) => {
+const title = (page: Page, id: string) => card(page, id).locator("h3").getByRole("button");
+const done = (page: Page) => page.getByRole("button", { name: /^Done \d+$/ });
+const percent = (page: Page, id: string) => card(page, id).getByRole("progressbar");
+
+test("is one centered column, and a row opens to everything about its epic", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/epics");
   const epic = card(page, "example-app-42");
-  await expect(epic).toContainText("Done");
-  await expect(epic).toContainText("13 / 13 nodes done");
-  await expect(epic).toContainText("1 skipped");
-  await expect(epic).toContainText("4 / 4 PRs merged");
+  await expect(title(page, "example-app-42")).toHaveText("Offline mode for the example app");
+  await expect(title(page, "example-app-42")).toHaveAttribute("aria-expanded", "false");
+  await expect(epic.getByText("Done", { exact: true })).toBeVisible();
+  await expect(epic).toContainText("example/app");
+  await expect(epic).toContainText("100%");
+  await expect(epic).not.toContainText("nodes done");
+  await expect(epic.locator("time")).toHaveCount(0);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "dashboard-closed");
+
+  // The whole row is the button, also far from its text.
+  await epic.click({ position: { x: 14, y: 8 } });
+  await expect(title(page, "example-app-42")).toHaveAttribute("aria-expanded", "true");
+  for (const text of ["13 / 13 nodes done", "4 merged", "9 passed", "1 skipped", "4 / 4 PRs merged", "Phase closeout", "example-app-42"]) {
+    await expect(epic).toContainText(text);
+  }
   await expect(epic.locator("time")).toHaveAttribute("datetime", "2026-01-05T13:23:00.960Z");
   await expect(epic).not.toContainText("hazard");
-
-  // Nothing stands beside the list any more.
-  const [list, heading] = await Promise.all([
-    page.getByRole("region", { name: "Epics" }).boundingBox(),
-    page.getByRole("main").locator("header, div").first().boundingBox(),
-  ]);
-  const padding = isMobile(testInfo) ? 32 : 48;
-  expect(list?.width).toBe((heading?.width ?? 0) - padding);
-  await expect(page.locator("[data-lease], [data-quota], [data-gpu]")).toHaveCount(0);
   await expectNoOverflow(page);
+  expect(await lowContrast(page.getByRole("main"))).toEqual([]);
+
+  const { width = 0 } = page.viewportSize() ?? {};
+  const list = await page.getByRole("region", { name: "Epics" }).boundingBox();
+  if (!list) throw new Error("There is no list");
+  expect(list.width).toBe(isMobile(testInfo) ? width - 32 : 56 * 16 - 48);
+  expect(Math.abs(list.x - (width - list.x - list.width))).toBeLessThanOrEqual(1);
   await shot(page, testInfo, "dashboard-full");
 });
 
-test("the links of a card lead to the epic", async ({ page }) => {
+test("what is open stays open after a visit and after a reload", async ({ page }) => {
+  await severalEpics(page);
   await page.goto("/epics");
-  for (const view of ["Graph", "Sequence", "Summary"]) {
-    await page.getByRole("link", { name: `${view} of example-app-42` }).click();
-    await expect(page).toHaveURL(`/epics/example-app-42/${view === "Graph" ? "canvas" : view.toLowerCase()}`);
+  // Done epics are out of the way for as long as there is something else.
+  await expect(cards(page)).toHaveCount(3);
+  await expect(done(page)).toHaveAttribute("aria-expanded", "false");
+  await done(page).click();
+  await expect(cards(page)).toHaveCount(6);
+  await title(page, "example-app-60").press("Enter");
+  await expect(card(page, "example-app-60")).toContainText("5 / 14 nodes done");
+  for (const back of [() => page.reload(), () => page.getByRole("navigation").getByRole("link", { name: "Epics" }).click()]) {
+    await back();
+    await expect(cards(page)).toHaveCount(6);
+    await expect(page.locator('[data-epic] [aria-expanded="true"]')).toHaveCount(1);
+    await expect(title(page, "example-app-60")).toHaveAttribute("aria-expanded", "true");
+    await page.getByRole("navigation").getByRole("link", { name: "World" }).click();
+  }
+  await page.goBack();
+  await title(page, "example-app-60").click();
+  await done(page).click();
+  await page.reload();
+  await expect(cards(page)).toHaveCount(3);
+  await expect(page.locator('[data-epic] [aria-expanded="true"]')).toHaveCount(0);
+});
+
+test("the links of an open row lead to the epic", async ({ page }) => {
+  await page.goto("/epics");
+  await title(page, "example-app-42").click();
+  for (const [name, view] of [["Graph", "canvas"], ["Chat", "chat"], ["Sequence", "sequence"], ["Summary", "summary"]]) {
+    await page.getByRole("link", { name: `${name} of example-app-42` }).click();
+    await expect(page).toHaveURL(`/epics/example-app-42/${view}`);
     await page.goBack();
   }
-  // The card is one big link to the canvas.
-  await card(page, "example-app-42").click({ position: { x: 12, y: 60 } });
-  await expect(page).toHaveURL("/epics/example-app-42/canvas");
+});
+
+test("the percentage is 100 only when nothing is left", async ({ page }) => {
+  await severalEpics(page);
+  await page.goto("/epics");
+  await done(page).click();
+  // 5 of 14, 2 of 7, no node at all, done, done, and failed with one node left.
+  for (const [id, value] of [[60, 35], [61, 28], [62, 0], [42, 100], [12, 100], [14, 66]]) {
+    const bar = percent(page, `example-app-${id}`);
+    await expect(bar).toHaveAttribute("aria-valuenow", String(value));
+    await expect(card(page, `example-app-${id}`)).toContainText(`${value}%`);
+  }
+});
+
+test("the orchestrator is one click away, in Kaiba and in T3 Code", async ({ page }, testInfo) => {
+  await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
+    epics: [
+      golden,
+      { ...golden, epic_id: "example-app-50", orchestrator_url: null },
+      { ...golden, epic_id: "example-app-51", orchestrator_url: "javascript:alert(1)" },
+    ],
+  }));
+  await page.goto("/epics");
+  const first = card(page, "example-app-42");
+  await expect(first.getByRole("link", { name: "Open the orchestrator of example-app-42 in T3 Code" })).toHaveAttribute(
+    "href",
+    "t3-thread://v2/example/42",
+  );
+  for (const id of ["example-app-50", "example-app-51"]) {
+    const none = card(page, id).getByRole("button", { name: "Orchestrator" });
+    await expect(none).toHaveAttribute("aria-disabled", "true");
+    await expect(none).toHaveAccessibleDescription("No agent is known to run this epic");
+    await expect(card(page, id).getByRole("link")).toHaveCount(0);
+    // It is no part of the row, so it does not open it.
+    await none.click({ force: true });
+    await expect(title(page, id)).toHaveAttribute("aria-expanded", "false");
+  }
+  await title(page, "example-app-50").click();
+  await expect(card(page, "example-app-50").getByText("No agent is known to run this epic.", { exact: true })).toBeVisible();
+  await shot(page, testInfo, "dashboard-orchestrator");
+  await first.getByRole("link", { name: "Orchestrator of example-app-42", exact: true }).click();
+  await expect(page).toHaveURL("/epics/example-app-42/chat/orchestrator");
+});
+
+test.describe("the logo of the repo", () => {
+  test.use({ allowedProblems: [/status of 404/] });
+
+  test("is its first letter when there is none, or when it does not load", async ({ page }) => {
+    await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
+      epics: [
+        golden,
+        { ...golden, epic_id: "example-app-50", repo: "example/.notes", icon_url: null },
+        { ...golden, epic_id: "example-app-51", repo: "example/web", icon_url: "/api/epics/gone/icon" },
+      ],
+    }));
+    // What fades in is pale for a moment.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/epics");
+    const logo = (id: number) => card(page, `example-app-${id}`).locator("[data-logo]");
+    await expect.poll(() => logo(42).locator("img").evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await expect(logo(50)).toHaveText("N");
+    await expect(logo(51)).toHaveText("W");
+    await expect(logo(51).locator("img")).toHaveCount(0);
+    const color = (id: number) => logo(id).locator("span").evaluate((element) => getComputedStyle(element).color);
+    expect(await color(50)).not.toBe(await color(51));
+    expect(await lowContrast(page.getByRole("main"))).toEqual([]);
+  });
 });
 
 const NONE = {
@@ -99,7 +205,12 @@ async function severalEpics(page: Page): Promise<void> {
           provenance: "imported-github",
           has_summary: true,
         }),
-        epic(13, { title: "A rewrite nobody needed", status: "failed", health: healthOf("failed") }),
+        epic(14, {
+          title: "A rewrite nobody needed",
+          status: "failed",
+          health: healthOf("failed"),
+          nodes: { ...NONE, passed: 2, failed: 1, skipped: 4 },
+        }),
       ],
     };
   });
@@ -110,7 +221,10 @@ test("filters and the search narrow the list, and it stays so after a visit", as
 }, testInfo) => {
   await severalEpics(page);
   await page.goto("/epics");
+  await expect(cards(page)).toHaveCount(3);
+  await done(page).click();
   await expect(cards(page)).toHaveCount(6);
+  for (const id of [60, 61, 62, 12]) await title(page, `example-app-${id}`).click();
   const live = card(page, "example-app-60");
   for (const text of ["In progress", "2 open hazards", "5 / 14 nodes done", "2 running", "1 / 3 PRs"]) {
     await expect(live).toContainText(text);
@@ -131,9 +245,14 @@ test("filters and the search narrow the list, and it stays so after a visit", as
   await filter(page, /^Closed 3$/).click();
   await expect(cards(page)).toHaveCount(3);
 
+  // A search looks into the group of done epics, too, also when that is closed.
+  await filter(page, /^All/).click();
+  await done(page).click();
+  await expect(cards(page)).toHaveCount(3);
   const search = page.getByRole("searchbox", { name: "Search epics" });
   await search.fill("OFFLINE app");
   await expect(cards(page)).toHaveCount(1);
+  await title(page, "example-app-42").click();
   await page.getByRole("link", { name: "Sequence of example-app-42" }).click();
   await page.goBack();
   await expect(search).toHaveValue("OFFLINE app");
@@ -142,7 +261,7 @@ test("filters and the search narrow the list, and it stays so after a visit", as
   await search.fill("nothing like this");
   await expect(page.getByText("No epic matches")).toBeVisible();
   await page.getByRole("button", { name: "Show all epics" }).click();
-  await expect(cards(page)).toHaveCount(6);
+  await expect(cards(page)).toHaveCount(3);
 });
 
 /** One epic in trouble for every reason there is, below healthy ones that are newer. */
@@ -187,6 +306,8 @@ const order = (page: Page) =>
 test("epics with a problem come first, and say why", async ({ page }, testInfo) => {
   await troubledEpics(page);
   await page.goto("/epics");
+  await expect(cards(page)).toHaveCount(5);
+  await done(page).click();
   await expect(cards(page)).toHaveCount(6);
   const id = (number: number) => `example-app-${number}`;
   expect(await order(page)).toEqual([73, 74, 71, 72, 70, 42].map(id));
@@ -202,6 +323,7 @@ test("epics with a problem come first, and say why", async ({ page }, testInfo) 
   await expect(problem(71)).toHaveText(/^Warning.*3 long waits, quiet for up to 2h 0[56]m$/);
   await expect(problem(72)).toHaveText(/^Warning.*2 open hazards$/);
   await expect(problem(70)).toHaveCount(0);
+  for (const number of [72, 42]) await title(page, id(number)).click();
   // The reason has said it already. An epic that is over has no reason, so there the badge stays.
   await expect(card(page, id(72)).getByText("2 open hazards")).toHaveCount(1);
   await expect(problem(42)).toHaveCount(0);
@@ -242,6 +364,7 @@ test("the health has the same words on the card and in the switcher", async ({ p
     })),
   }));
   await page.goto("/epics");
+  await done(page).click();
   for (const [id, word] of states) {
     await expect(card(page, id.replace("_", "-")).getByText(word, { exact: true })).toBeVisible();
   }
@@ -254,34 +377,39 @@ test("the health has the same words on the card and in the switcher", async ({ p
   await shot(page, testInfo, "dashboard-health");
 });
 
-test("a card that moves up keeps its element and the focus", async ({ page }) => {
-  let failed = 0;
-  let send = () => {};
-  const news = new Promise<void>((resolve) => {
-    send = resolve;
-  });
+/** Serves a list that changes when `send` tells the page about news, which works once. */
+async function changingEpics(page: Page, list: () => Partial<EpicListItem>[]): Promise<() => void> {
+  const news = Promise.withResolvers<void>();
   let connections = 0;
   await page.route("**/api/stream", async (route) => {
     connections += 1;
     if (connections > 1) return;
-    await news;
+    await news.promise;
     const changed = 'event: epic.changed\ndata: {"epic_id":"example-app-81","last_seq":81}\n\n';
     await route.fulfill({ contentType: "text/event-stream", body: changed });
   });
   await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
-    epics: [80, 81].map((id) => ({
-      ...golden,
-      epic_id: `example-app-${id}`,
-      title: `Epic ${id}`,
-      status: "active",
-      health: healthOf("running"),
-      nodes: { ...NONE, passed: 1, failed: id === 81 ? failed : 0 },
-    })),
+    epics: list().map((epic) => ({ ...golden, title: `Epic ${epic.epic_id}`, ...epic })),
   }));
+  return news.resolve;
+}
+const active = (id: number, nodes: Partial<EpicListItem["nodes"]> = {}): Partial<EpicListItem> => ({
+  epic_id: `example-app-${id}`,
+  status: "active",
+  health: healthOf("running"),
+  closed_at: null,
+  nodes: { ...NONE, passed: 1, pending: 1, ...nodes },
+});
+const over = (id: number): Partial<EpicListItem> => ({ epic_id: `example-app-${id}` });
+
+test("a card that moves up keeps its element and the focus", async ({ page }) => {
+  let failed = 0;
+  const send = await changingEpics(page, () => [active(80), active(81, { failed })]);
   await page.goto("/epics");
   await expect(cards(page)).toHaveCount(2);
   expect(await order(page)).toEqual(["example-app-80", "example-app-81"]);
   const moving = card(page, "example-app-81");
+  await title(page, "example-app-81").click();
   const link = moving.getByRole("link", { name: "Sequence of example-app-81" });
   await link.focus();
   await moving.evaluate((element) => element.setAttribute("data-same", ""));
@@ -291,6 +419,40 @@ test("a card that moves up keeps its element and the focus", async ({ page }) =>
   expect(await order(page)).toEqual(["example-app-81", "example-app-80"]);
   await expect(moving).toHaveAttribute("data-same", "");
   await expect(link).toBeFocused();
+});
+
+for (const isOpen of [true, false]) {
+  test(`an epic that ends keeps the focus, with the done ones ${isOpen ? "open" : "closed"}`, async ({ page }) => {
+    let hasEnded = false;
+    const send = await changingEpics(page, () => [active(80), hasEnded ? over(81) : active(81), over(79)]);
+    await page.goto("/epics");
+    await expect(cards(page)).toHaveCount(2);
+    if (isOpen) await done(page).click();
+    await title(page, "example-app-81").click();
+    const link = page.getByRole("link", { name: "Sequence of example-app-81" });
+    await link.focus();
+    hasEnded = true;
+    send();
+    await expect(page.getByRole("button", { name: "Done 2" })).toBeVisible();
+    await expect(isOpen ? link : done(page)).toBeFocused();
+  });
+}
+
+test("a new epic does not close what somebody reads", async ({ page }) => {
+  let isNew = false;
+  const send = await changingEpics(page, () => [...(isNew ? [active(80)] : []), over(78), over(79)]);
+  await page.goto("/epics");
+  // Nothing else is there to see, so they are open.
+  await expect(cards(page)).toHaveCount(2);
+  await title(page, "example-app-79").click();
+  isNew = true;
+  send();
+  await expect(card(page, "example-app-80")).toBeVisible();
+  await expect(card(page, "example-app-79")).toContainText("nodes done");
+  await expect(title(page, "example-app-79")).toBeFocused();
+  // The next visit begins with what is in progress.
+  await page.reload();
+  await expect(done(page)).toHaveAttribute("aria-expanded", "false");
 });
 
 test("without an epic the list says what will happen", async ({ page }) => {
@@ -318,7 +480,8 @@ test("reduced motion stops every animation of the page", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await severalEpics(page);
   await page.goto("/epics");
-  await expect(cards(page)).toHaveCount(6);
+  await expect(cards(page)).toHaveCount(3);
+  await title(page, "example-app-60").click();
   const moving = await page
     .getByRole("main")
     .evaluate((main) =>
@@ -331,7 +494,8 @@ test("on a phone everything to tap is large enough", async ({ page }, testInfo) 
   test.skip(!isMobile(testInfo));
   await page.goto("/epics");
   await expect(cards(page)).toHaveCount(1);
-  const targets = page.getByRole("main").locator("button, input, article a:not(.epic-title)");
+  await title(page, "example-app-42").click();
+  const targets = page.getByRole("main").locator("button:not(.epic-title), input, article a");
   for (const target of await targets.all()) {
     const box = await target.boundingBox();
     expect(
@@ -361,6 +525,7 @@ test.describe("without the server", () => {
     // Another view tells the same time, however long the visitor waited.
     const since = await banner.textContent();
     await page.waitForTimeout(1_100);
+    await title(page, "example-app-42").click();
     await page.getByRole("link", { name: "Summary of example-app-42" }).click();
     await expect(page.locator(".summary-hero")).toBeVisible();
     await expect(banner).toHaveText(since ?? "");
