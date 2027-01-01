@@ -11,6 +11,7 @@ import Unplug from "lucide-solid/icons/unplug";
 import type { EpicStatus, WorldQuota, WorldSnapshot } from "../../shared/contracts.ts";
 import { type Icon, type PillLook, TINTS } from "../inspector/looks.tsx";
 import type { AttentionLevel } from "./epics.ts";
+import { POSTGRES_LABELS } from "./world.ts";
 
 interface AttentionLook {
   label: string;
@@ -49,10 +50,10 @@ export const ATTENTION_LOOKS: Record<Exclude<AttentionLevel, "none">, AttentionL
 };
 
 export const POSTGRES_LOOKS: Record<WorldSnapshot["postgres"], PillLook> = {
-  accepting: { label: "Accepting", icon: CircleCheck, tint: TINTS.good },
-  rejecting: { label: "Rejecting", icon: Ban, tint: TINTS.warn },
-  "no-response": { label: "No response", icon: Unplug, tint: TINTS.bad },
-  unknown: { label: "Unknown", icon: CircleQuestionMark, tint: TINTS.quiet },
+  accepting: { label: POSTGRES_LABELS.accepting, icon: CircleCheck, tint: TINTS.good },
+  rejecting: { label: POSTGRES_LABELS.rejecting, icon: Ban, tint: TINTS.warn },
+  "no-response": { label: POSTGRES_LABELS["no-response"], icon: Unplug, tint: TINTS.bad },
+  unknown: { label: POSTGRES_LABELS.unknown, icon: CircleQuestionMark, tint: TINTS.quiet },
 };
 
 export const QUOTA_LOOKS: Record<WorldQuota["state"], PillLook> = {

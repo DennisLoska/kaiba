@@ -2,11 +2,15 @@ import { cn } from "@pelen/kit/ui";
 import { createUniqueId, type JSX, type ParentProps, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Icon } from "../inspector/looks.tsx";
+import { PART } from "./arrival.ts";
+import { partId, type WorldPart } from "./parts.ts";
 
 /** One part of the world. All of them have the same header, padding and distances. */
 export function Card(
   props: ParentProps<{
     title: string;
+    /** Makes it a place that an address can lead to. */
+    part?: WorldPart;
     icon: Icon;
     aside?: JSX.Element;
     class?: string;
@@ -17,9 +21,11 @@ export function Card(
   const id = createUniqueId();
   return (
     <section
+      id={props.part && partId(props.part)}
       aria-labelledby={id}
       class={cn(
         "min-w-0 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm",
+        props.part && PART,
         props.slim && "py-2.5",
         props.class,
       )}

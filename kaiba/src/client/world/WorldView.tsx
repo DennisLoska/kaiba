@@ -10,13 +10,18 @@ import { api } from "../lib/api.ts";
 import { useEpics } from "../lib/epics.tsx";
 import { createLiveQuery, useLive } from "../lib/live.tsx";
 import { HostMonitors } from "../resources/HostMonitors.tsx";
+import { useHost } from "../resources/host.tsx";
 import { LoadAlert } from "../ui.tsx";
 import { Agents } from "./Agents.tsx";
+import { createArrival } from "./arrival.ts";
 import { Capacity } from "./Capacity.tsx";
 import { Leases } from "./Leases.tsx";
+import type { WorldPart } from "./parts.ts";
 import { Quota } from "./Quota.tsx";
 import { Services } from "./Services.tsx";
 import { Waiting } from "./Waiting.tsx";
+
+const HOST_PARTS: readonly WorldPart[] = ["cpu", "ram", "disk", "gpu"];
 
 /** Three columns from 2xl on: capacity, leases with the services, and agents with the quota. */
 const COLUMNS =
@@ -40,6 +45,14 @@ export default function WorldView() {
     const latest = received();
     return latest ? serverTime(latest, now()) : now();
   };
+
+  const { telemetry, status } = useHost();
+  createArrival((part) => {
+    const isWorldKnown = world() !== undefined || loaded.error() !== undefined;
+    // The host is at the bottom, below what the world needs.
+    if (!HOST_PARTS.includes(part)) return isWorldKnown;
+    return isWorldKnown && (telemetry.snapshot() !== undefined || status() === "lost");
+  });
 
   return (
     <div class="mx-auto w-full max-w-[96rem] space-y-5 px-4 py-6 md:px-6">

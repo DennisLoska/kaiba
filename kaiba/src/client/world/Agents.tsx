@@ -10,6 +10,7 @@ export function Agents(props: { agents: readonly WorldAgents[] }) {
   return (
     <Card
       title="Running agents"
+      part="agents"
       icon={Bot}
       aside={
         <Show when={total().running !== null} fallback="Unknown">

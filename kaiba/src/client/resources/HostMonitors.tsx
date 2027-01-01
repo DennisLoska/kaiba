@@ -1,8 +1,16 @@
 import { CpuCard, DiskCard, EmptyState, GpuCard, RamCard } from "@pelen/kit/ui";
 import Unplug from "lucide-solid/icons/unplug";
-import { Show } from "solid-js";
+import { type ParentProps, Show } from "solid-js";
 import { Pill, TINTS } from "../inspector/looks.tsx";
+import { PART } from "../world/arrival.ts";
+import { partId, type WorldPart } from "../world/parts.ts";
 import { useHost } from "./host.tsx";
+
+const Part = (props: ParentProps<{ part: WorldPart }>) => (
+  <div id={partId(props.part)} class={`min-w-0 rounded-xl ${PART}`}>
+    {props.children}
+  </div>
+);
 
 export function HostMonitors() {
   const { telemetry, status, lastReading } = useHost();
@@ -32,12 +40,20 @@ export function HostMonitors() {
           classList={{ "opacity-60": lost() }}
         >
           <div class="grid grid-cols-1 gap-3">
-            <CpuCard telemetry={telemetry} />
-            <RamCard telemetry={telemetry} />
+            <Part part="cpu">
+              <CpuCard telemetry={telemetry} />
+            </Part>
+            <Part part="ram">
+              <RamCard telemetry={telemetry} />
+            </Part>
           </div>
           <div class="grid grid-cols-1 gap-3">
-            <GpuCard telemetry={telemetry} />
-            <DiskCard telemetry={telemetry} />
+            <Part part="gpu">
+              <GpuCard telemetry={telemetry} />
+            </Part>
+            <Part part="disk">
+              <DiskCard telemetry={telemetry} />
+            </Part>
           </div>
         </div>
       </Show>

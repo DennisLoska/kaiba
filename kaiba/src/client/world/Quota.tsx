@@ -2,6 +2,7 @@ import { ProgressBar, type ProgressTone } from "@pelen/kit/ui";
 import Coins from "lucide-solid/icons/coins";
 import { createMemo, Index, Show } from "solid-js";
 import type { WorldQuota } from "../../shared/contracts.ts";
+import { type LoadLevel, loadLevel } from "../dashboard/load.ts";
 import { QUOTA_LOOKS } from "../dashboard/looks.ts";
 import { formatCountdown } from "../dashboard/time.ts";
 import { usageLines } from "../dashboard/world.ts";
@@ -18,6 +19,7 @@ export function Quota(props: { quota: readonly WorldQuota[]; now: number }) {
   return (
     <Card
       title="Model quota"
+      part="quota"
       icon={Coins}
       aside={
         pools().length > 0 &&
@@ -90,5 +92,8 @@ function Pool(props: { entry: QuotaPool; now: number }) {
   );
 }
 
-const usageTone = (percent: number): ProgressTone =>
-  percent >= 90 ? "destructive" : percent >= 75 ? "warning" : "primary";
+const USAGE_TONES: Record<LoadLevel, ProgressTone> = { critical: "destructive", warning: "warning" };
+const usageTone = (percent: number): ProgressTone => {
+  const level = loadLevel(percent);
+  return level ? USAGE_TONES[level] : "primary";
+};

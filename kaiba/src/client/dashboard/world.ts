@@ -28,6 +28,14 @@ export const AGENT_LABELS: Record<AgentProvider, string> = {
   opencode: "OpenCode",
 };
 
+/** The same words on the World page and in its panel. */
+export const POSTGRES_LABELS: Record<WorldSnapshot["postgres"], string> = {
+  accepting: "Accepting",
+  rejecting: "Rejecting",
+  "no-response": "No response",
+  unknown: "Unknown",
+};
+
 /** One lease for as long as it is held. Renewing it changes only its times. */
 export const leaseKey = (lease: WorldLease) =>
   [lease.source, lease.class, lease.scope ?? "", lease.slot, lease.owner, lease.epic_id ?? ""].join(

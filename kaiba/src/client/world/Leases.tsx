@@ -30,6 +30,7 @@ export function Leases(props: {
   return (
     <Card
       title="Leases"
+      part="leases"
       icon={KeyRound}
       aside={
         props.leases.length > 0 && (
