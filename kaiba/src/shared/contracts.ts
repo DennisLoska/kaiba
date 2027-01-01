@@ -39,6 +39,8 @@ export type {
   WorldLease,
   WorldObserved,
   WorldObservedDevice,
+  WorldProcess,
+  WorldProcesses,
   WorldQuota,
   WorldSnapshot,
   WorldUsageWindow,

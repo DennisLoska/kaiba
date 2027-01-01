@@ -21,6 +21,7 @@ import math
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -1364,7 +1365,8 @@ def emit_gate_event(
 
 def run_cmd(argv: list[str], binary: bool = False) -> subprocess.CompletedProcess[Any]:
     try:
-        return subprocess.run(argv, capture_output=True, text=not binary, check=False)
+        # Not the stdin of this command, which can be meant for what `run` and `start` become.
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=not binary, check=False)
     except FileNotFoundError as exc:
         raise GateError(
             f"required executable not found: {argv[0]}", EXIT_EXT_UNAVAILABLE
@@ -4760,7 +4762,10 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
     epic_tmp = os.path.join(troot, args.epic)
     removed: list[str] = []
     kept: list[dict[str, str]] = []
-    outcome = {"removed": removed, "kept": kept}
+    # First what still runs there, as it would keep the directories in use.
+    ended, still_running = end_node_trees(args.epic, args.issue, args.dry_run)
+    outcome = {"removed": removed, "kept": kept, "ended": ended, "still_running": still_running}
+    busy = {view["owner"]: f"{view['name']} ({view['id']}) still runs: {view['problem']}" for view in still_running}
 
     if not os.path.lexists(troot):
         emit_pass(args, "tmp_cleanup", "tmp root absent", outcome)
@@ -4782,7 +4787,7 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
         issue_keys = [args.issue] if os.path.lexists(os.path.join(epic_tmp, args.issue)) else []
     for issue_key in issue_keys:
         target = os.path.join(epic_tmp, issue_key)
-        reason = tmp_keep_reason(target, real_epic, args.epic, issue_key)
+        reason = tmp_keep_reason(target, real_epic, args.epic, issue_key) or busy.get(f"child:{issue_key}")
         if reason is None and not args.dry_run:
             try:
                 remove_tree_no_follow(target)
@@ -4801,7 +4806,7 @@ def cmd_tmp_cleanup(args: argparse.Namespace) -> NoReturn:
 
     ok = not kept
     log = CheckLog()
-    detail = f"removed={len(removed)}, kept={len(kept)}"
+    detail = f"removed={len(removed)}, kept={len(kept)}, ended={len(ended)}"
     (log.pass_ if ok else log.fail)("tmp_cleanup", detail)
     errors = [f"{k['path']}: {k['reason']}" for k in kept]
     emit_json(ok, args.cmd_name, log.checks, errors, outcome, EXIT_OK if ok else EXIT_FAIL)
@@ -5496,7 +5501,14 @@ CGROUP_ROOT = "/sys/fs/cgroup"
 T3_SLICE = "app-t3code-agents"  # T3 Code runs every agent session below this slice
 JOB_SLICES = {True: f"{T3_SLICE}-kaibajobs.slice", False: "kaiba-jobs.slice"}
 
-CPU_SETTINGS_RULE = rec({"v": V1, "threads": nullable(POS_INT), "reserve": nullable(NONNEG_INT)})
+CPU_SETTINGS_RULE = rec({
+    "v": V1,
+    "threads": nullable(POS_INT),
+    "reserve": nullable(NONNEG_INT),
+    "browser_workers": opt(nullable(POS_INT)),
+})
+# The process of the agent that started something. Without it, nobody is left who wants the result.
+SESSION_RULE = rec({"pid": POS_INT, "pid_start": NONNEG_INT, "pid_ns": TEXT})
 JOB_RULE = rec({
     "v": V1,
     "id": pat(JOB_ID_RE, "12 hex digits"),
@@ -5518,6 +5530,7 @@ JOB_RULE = rec({
     "pid": POS_INT,
     "pid_start": nullable(NONNEG_INT),
     "boot_id": NULL_TEXT,
+    "session": opt(nullable(SESSION_RULE)),  # a job of an older version has none
     "since": TIME,
     "started_at": nullable(TIME),
     "left_at": nullable(TIME),
@@ -5529,6 +5542,7 @@ class CpuLimits(NamedTuple):
     reserve: int  # what the queue never gives out
     capacity: int
     services: int  # the part of it that emulators can have together
+    browsers: Optional[int] = None  # the part that browser tests can have together, when somebody set one
 
 
 class CpuQueue(NamedTuple):
@@ -5553,6 +5567,10 @@ class CpuQueue(NamedTuple):
     @property
     def services(self) -> int:
         return sum(job["threads"] for job in self.running if is_service(job))
+
+    @property
+    def browsers(self) -> int:
+        return sum(job["threads"] for job in self.running if job["class"] == "e2e")
 
     @property
     def set_aside(self) -> int:
@@ -5592,22 +5610,29 @@ def cpu_limits(settings: dict[str, Any]) -> CpuLimits:
     threads = settings["threads"] or os.cpu_count() or 1
     reserve = threads // 4 if settings["reserve"] is None else settings["reserve"]
     capacity = max(1, threads - reserve)
-    return CpuLimits(threads, threads - capacity, capacity, max(1, capacity // 2))
+    workers = settings.get("browser_workers")
+    browsers = None if workers is None else min(capacity, workers * CPU_CLASSES["e2e"].per_worker)
+    return CpuLimits(threads, threads - capacity, capacity, max(1, capacity // 2), browsers)
 
 
 def first_line(path: str) -> str:
     return (read_text_or_none(path) or "").partition("\n")[0]
 
 
+def process_fields(pid: int) -> list[str]:
+    """The fields of /proc/<pid>/stat behind the name: state, parent, group, session, and so on."""
+    return first_line(f"/proc/{pid}/stat").rpartition(")")[2].split()
+
+
 def process_start(pid: int) -> Optional[int]:
     """Start time in clock ticks since boot. With the boot ID it tells a process from a later one."""
-    fields = first_line(f"/proc/{pid}/stat").rpartition(")")[2].split()
+    fields = process_fields(pid)
     return int(fields[19]) if len(fields) > 19 else None
 
 
 def is_suspended(pid: int) -> bool:
     """Whether somebody stopped the process, as Ctrl-Z does. It cannot take its turn then."""
-    return first_line(f"/proc/{pid}/stat").rpartition(")")[2].split()[:1] in (["T"], ["t"])
+    return process_fields(pid)[:1] in (["T"], ["t"])
 
 
 def own_cgroup() -> str:
@@ -5631,11 +5656,15 @@ def is_runner_gone(job_id: str) -> bool:
     return True
 
 
-def scope_dir(job: dict[str, Any]) -> Optional[str]:
-    """Directory of the cgroup of a job, only when its name says that it is that of this job."""
-    path = job["cgroup"] or ""
-    found = JOB_SCOPE_RE.search(path)
-    if found is None or found[1] != job["id"] or ".." in path or not path.endswith(".scope"):
+def scope_name(record: dict[str, Any]) -> str:
+    """The systemd scope of a job, or of a process of `start`. Nothing else ever gets this name."""
+    return f"kaiba-{record.get('kind', 'job')}-{record['id']}.scope"
+
+
+def scope_dir(record: dict[str, Any]) -> Optional[str]:
+    """Directory of the cgroup of a job or process, only when its name says that it is that of this one."""
+    path = record["cgroup"] or ""
+    if ".." in path or not path.endswith(f"/{scope_name(record)}"):
         return None
     return CGROUP_ROOT + path
 
@@ -5691,7 +5720,8 @@ def settle_dead_job(job: dict[str, Any], now_dt: dt.datetime) -> Optional[dict[s
     """What is left of a job whose runner is gone: its tree, its place in the line, or nothing."""
     if job["state"] == "running":
         # A watchdog in the scope kills the tree with the runner. This is for when that one is gone, too.
-        if is_populated(job):
+        # What nobody can signal here must not hold the threads for as long as it lives.
+        if kill_all(strays(job)) or is_populated(job):
             kill_scope(job)
             return job
         drop_empty_scope(job)
@@ -5745,9 +5775,9 @@ def admissions(queue: CpuQueue) -> dict[str, int]:
 
     Nobody overtakes the first one that does not fit, so a large job gets its turn. Only an emulator
     that waits for another emulator to stop lets others pass: that can take hours, and those others
-    are not what it waits for.
+    are not what it waits for. So does a browser test that waits for the limit of all browser tests.
     """
-    limits, services, aside = queue.limits, queue.services, queue.set_aside
+    limits, services, aside, browsers = queue.limits, queue.services, queue.set_aside, queue.browsers
     free = limits.capacity - queue.used - aside
     granted: dict[str, int] = {}
     for job in queue.waiting:
@@ -5755,9 +5785,12 @@ def admissions(queue: CpuQueue) -> dict[str, int]:
             continue  # it keeps its place, and holds nobody up meanwhile
         # What a job can have at most while the emulators stay. Who wants more gets that, and not never.
         room = limits.services if is_service(job) else max(1, limits.capacity - services - aside)
+        has_limit = job["class"] == "e2e" and limits.browsers is not None
+        if has_limit:
+            room = min(room, limits.browsers)
         want, least = min(job["want"], room), min(job["least"], room)
-        if is_service(job):
-            left = limits.services - services - aside
+        if is_service(job) or has_limit:
+            left = limits.browsers - browsers if has_limit else limits.services - services - aside
             if least > left:
                 continue
             want = min(want, left)
@@ -5767,6 +5800,7 @@ def admissions(queue: CpuQueue) -> dict[str, int]:
         granted[job["id"]] = threads
         free -= threads
         services += threads if is_service(job) else 0
+        browsers += threads if has_limit else 0
     return granted
 
 
@@ -5933,7 +5967,9 @@ def job_from_args(args: argparse.Namespace) -> dict[str, Any]:
         "cgroup": None,
         "pid": os.getpid(),
         "pid_start": process_start(os.getpid()),
-        "boot_id": first_line("/proc/sys/kernel/random/boot_id") or None,
+        "boot_id": boot_id(),
+        # With nohup, a job is meant to outlive whoever started it.
+        "session": None if signal.getsignal(signal.SIGHUP) == signal.SIG_IGN else find_session(),
         "since": now_iso(),
         "started_at": None,
         "left_at": None,
@@ -6008,6 +6044,8 @@ def describe_wait(job: dict[str, Any], queue: CpuQueue) -> str:
     if is_service(job):
         taken = queue.services + queue.set_aside
         text += f". Emulators have {taken} of the {limits.services} that they can have together"
+    if job["class"] == "e2e" and limits.browsers is not None:
+        text += f". Browser tests have {queue.browsers} of the {limits.browsers} that they can have together"
     return f"waits for {min(job['least'], limits.capacity)} threads. {text}. {ahead} job(s) are ahead"
 
 
@@ -6096,7 +6134,7 @@ def scope_command(job: dict[str, Any], own: str, command: list[str]) -> list[str
     ]
 
 
-def child_setup(cpus: list[int]) -> Callable[[], None]:
+def child_setup(cpus: list[int], job_id: str) -> Callable[[], None]:
     """What the child does before it becomes the job. It is made before the fork, and imports nothing."""
     runner = os.getpid()
     libc = None
@@ -6106,8 +6144,10 @@ def child_setup(cpus: list[int]) -> Callable[[], None]:
             import ctypes
 
             libc = ctypes.CDLL(None)
+    mark = mark_setter(job_id)
 
     def setup() -> None:
+        mark()
         if libc is not None:
             libc.prctl(1, int(signal.SIGKILL))  # PR_SET_PDEATHSIG: it ends with its runner
             if os.getppid() != runner:
@@ -6121,7 +6161,7 @@ def child_setup(cpus: list[int]) -> Callable[[], None]:
 
 def start_command(command: list[str], env: dict[str, str], cpus: list[int]) -> subprocess.Popen[bytes]:
     # Not close_fds: what the caller hands down, such as a job server of make, goes to the command.
-    return subprocess.Popen(command, env=env, close_fds=False, preexec_fn=child_setup(cpus))
+    return subprocess.Popen(command, env=env, close_fds=False, preexec_fn=child_setup(cpus, env[JOB_ENV]))
 
 
 def wait_for_child(child: subprocess.Popen[bytes], job: dict[str, Any]) -> tuple[int, bool]:
@@ -6152,24 +6192,37 @@ def wait_for_child(child: subprocess.Popen[bytes], job: dict[str, Any]) -> tuple
     return 128 - status if status < 0 else status, bool(told)
 
 
-def strays(job: dict[str, Any]) -> list[int]:
+def strays(job: dict[str, Any], processes: Optional[Dict[int, Process]] = None) -> dict[int, int]:
     """The processes of a job but for its watchdog, which has the lock file in its arguments."""
-    folder = scope_dir(job)
-    listed = (read_text_or_none(os.path.join(folder, "cgroup.procs")) or "") if folder else ""
     lock = job_path(job["id"], "lock")
-    return [pid for pid in map(int, listed.split())
-            if lock not in (read_text_or_none(f"/proc/{pid}/cmdline") or "").split("\0")]
+    return {pid: start for pid, start in members(job, processes).items()
+            if lock not in (read_text_or_none(f"/proc/{pid}/cmdline") or "").split("\0")}
 
 
-def ask_to_stop(pid: int, job: dict[str, Any]) -> None:
-    """SIGTERM for a process of this job. A handle makes sure that it is still the one that was looked at."""
+def send_signal(pid: int, signum: int, is_it: Callable[[int], bool]) -> bool:
+    """Signal a process only if it is the one that is meant. Returns whether it was.
+
+    The handle is taken before the look at it, so the PID cannot go to another process in between.
+    """
     with contextlib.suppress(OSError, AttributeError):  # Python 3.8 has no handles
         handle = os.pidfd_open(pid)
         try:
-            if f"/kaiba-job-{job['id']}.scope" in first_line(f"/proc/{pid}/cgroup"):
-                signal.pidfd_send_signal(handle, signal.SIGTERM)
+            if is_it(pid):
+                signal.pidfd_send_signal(handle, signum)
+                return True
         finally:
             os.close(handle)
+    return False
+
+
+def signal_all(pids: dict[int, int], signum: int) -> int:
+    """Signal the processes that `members` found, and count them. With the start time, each is still the same."""
+    return sum(send_signal(pid, signum, lambda found, start=start: process_start(found) == start)
+               for pid, start in pids.items())
+
+
+def kill_all(pids: dict[int, int]) -> int:
+    return signal_all(pids, signal.SIGKILL)
 
 
 def end_job(job: dict[str, Any]) -> None:
@@ -6178,9 +6231,9 @@ def end_job(job: dict[str, Any]) -> None:
     if left:
         names = sorted({first_line(f"/proc/{pid}/comm") or "unknown" for pid in left})
         tell(f"ends {len(left)} process(es) that the job left behind: {', '.join(names)}")
-        for pid in left:
-            ask_to_stop(pid, job)
-        wait_until(lambda: not strays(job), STRAY_STOP_S)
+        signal_all(left, signal.SIGTERM)
+        wait_until(lambda: not any_left(left) and not strays(job), STRAY_STOP_S)
+        kill_all(strays(job))
     kill_scope(job)
     if not read_text_or_none(job_path(job["id"], "cgroup")):
         drop_empty_scope(job)
@@ -6263,16 +6316,19 @@ def cmd_cpu_status(args: argparse.Namespace) -> NoReturn:
 
 
 def cmd_cpu_set(args: argparse.Namespace) -> NoReturn:
-    if args.threads is None and args.reserve is None:
-        raise GateError("nothing to set. Pass --threads, --reserve or both")
+    asked = (
+        ("threads", args.threads, 1), ("reserve", args.reserve, 0), ("browser-workers", args.browser_workers, 1),
+    )
+    if all(value is None for _, value, _ in asked):
+        raise GateError("nothing to set. Pass --threads, --reserve or --browser-workers")
     given = {}
-    for name, value, least in (("threads", args.threads, 1), ("reserve", args.reserve, 0)):
+    for name, value, least in asked:
         if value is None:
             continue
         number = None if value == "auto" else parse_digits(value)
         if value != "auto" and (number is None or number < least):
             raise GateError(f"--{name} must be an integer >= {least} or auto")
-        given[name] = number
+        given[name.replace("-", "_")] = number
     with CpuLock():
         settings = {**cpu_settings(), **given}
         limits = cpu_limits(settings)
@@ -6371,6 +6427,836 @@ def cmd_cpu_guard(args: argparse.Namespace) -> NoReturn:
 
 
 # ---------------------------------------------------------------------------
+# Command 13: start, procs list | stop | sweep (contract section 2.9)
+# ---------------------------------------------------------------------------
+
+PROC_ENV = "KAIBA_PROC"
+# The mark of a tree is the ID of its record as the soft limit of RLIMIT_LOCKS, which Linux does not use since
+# 2.4. The kernel copies it at each fork and exec, and shows it to others. So it proves where a process comes
+# from: one that clears its environment or overwrites it, as Chromium does, still has it, and one that only got
+# the environment from somebody, as a service or an editor that already ran, does not.
+RLIMIT_LOCKS = 10
+MARK_RE = re.compile(r"^Max file locks +([0-9]+) ", re.M)
+FIRST_PID_NS = "pid:[4026531836]"  # the number of that of the host is fixed in the kernel
+PROC_SCOPE_RE = re.compile(r"/kaiba-proc-([0-9a-f]{12})\.scope(?:/|\Z)")
+PROC_GRACE_S = 5.0  # from SIGTERM until what is left is killed
+PROC_KEEP_H = 24  # for how long an ended one is listed, and its log stays
+PROC_MAX_MIN = 7 * 24 * 60
+# Beside the sessions of T3 Code and not in a slice of jobs: with the guard, it is held to the reserve.
+PROC_SLICES = {True: f"{T3_SLICE}-kaibaprocs.slice", False: "kaiba-agents.slice"}
+# The programs of the agent hosts, as the kernel names them. Only finds the session, never what to end.
+AGENT_PROGRAMS = ("claude", "codex", "opencode", "opencode.exe", "agy")
+END_REASONS = ("session", "command", "time", "cleanup", "stopped")
+
+PROC_RULE = rec({
+    "v": V1,
+    "kind": one_of("proc", "job"),  # a job only has a record here once it was ended
+    "id": pat(JOB_ID_RE, "12 hex digits"),
+    "state": one_of("running", "ended"),
+    "name": TEXT,
+    "folder": TEXT,
+    "owner": nullable(OWNER),
+    "epic_id": nullable(EPIC_ID),
+    "pid": POS_INT,
+    "pid_start": NONNEG_INT,
+    "pid_ns": TEXT,
+    "boot_id": TEXT,
+    "session": nullable(SESSION_RULE),
+    "watcher": nullable(rec({"pid": POS_INT, "pid_start": NONNEG_INT})),
+    "cgroup": NULL_TEXT,
+    "started_at": TIME,
+    "expires_at": nullable(TIME),
+    "ended_at": nullable(TIME),
+    "reason": nullable(one_of(*END_REASONS)),
+    "processes": TEXTS,
+    "forced": pred("expected boolean", lambda v: isinstance(v, bool)),
+})
+
+
+class Verdict(NamedTuple):
+    action: str  # keep, end, drop or report
+    why: str = ""  # one of END_REASONS, or what is unclear
+
+
+class ProcsLock(FileLock):
+    """Host-wide flock around ending processes, so nobody ends the same tree twice."""
+
+    def __init__(self) -> None:
+        super().__init__(os.path.join(procs_root(), ".lock"))
+
+
+def procs_root() -> str:
+    return os.path.join(agent_world_root(), "procs")
+
+
+def proc_path(proc_id: str, suffix: str = "json") -> str:
+    return os.path.join(procs_root(), f"{proc_id}.{suffix}")
+
+
+def write_proc(record: dict[str, Any]) -> None:
+    write_json_atomic(proc_path(record["id"]), record, 0o600)
+
+
+def drop_record(record: dict[str, Any]) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(proc_path(record["id"]))
+
+
+def boot_id() -> Optional[str]:
+    return first_line("/proc/sys/kernel/random/boot_id") or None
+
+
+def pid_namespace() -> str:
+    """Two processes mean the same with a PID only when this is the same for both."""
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return ""
+
+
+def is_same_process(who: dict[str, Any]) -> bool:
+    """Whether the recorded process still runs. One that got its PID later has another start time."""
+    fields = process_fields(who["pid"])
+    return len(fields) > 19 and fields[0] not in "ZX" and int(fields[19]) == who["pid_start"]
+
+
+def is_gone(who: dict[str, Any]) -> bool:
+    """Whether the kernel says that the recorded process is over. What cannot be read is no proof of that."""
+    try:
+        with open(f"/proc/{who['pid']}/stat", encoding="utf-8", errors="replace") as fh:
+            fields = fh.read().rpartition(")")[2].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return os.path.exists("/proc/self/stat")
+    except OSError:
+        return False
+    return len(fields) > 19 and (fields[0] in "ZX" or int(fields[19]) != who["pid_start"])
+
+
+def sees_scopes() -> bool:
+    """Whether the cgroups of the host can be looked at, which a container or sandbox can prevent."""
+    return os.path.isdir(f"{CGROUP_ROOT}{user_manager_cgroup(own_cgroup())}")
+
+
+def own_pids() -> list[int]:
+    """Every process of this user that this process can see."""
+    found = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:  # macOS has none
+        return []
+    for name in names:
+        with contextlib.suppress(OSError):
+            if name.isdigit() and os.stat(f"/proc/{name}").st_uid == os.getuid():
+                found.append(int(name))
+    return found
+
+
+# Who started it
+
+
+def parents(pid: int) -> Iterator[int]:
+    """The ancestors of a process, the nearest one first, without the first one of the host."""
+    while True:
+        fields = process_fields(pid)
+        pid = int(fields[1]) if len(fields) > 1 else 0
+        if pid <= 1:
+            return
+        yield pid
+
+
+def as_session(pid: int) -> Optional[dict[str, Any]]:
+    start = process_start(pid)
+    return None if start is None else {"pid": pid, "pid_start": start, "pid_ns": pid_namespace()}
+
+
+def find_session() -> Optional[dict[str, Any]]:
+    """The process that lives as long as the agent session that this command is part of.
+
+    When in doubt, it is one that lives longer: then something is ended late, and never too early.
+    """
+    outer = outer_job() or outer_proc()
+    if outer is not None and outer["pid_start"] is not None and is_same_process(outer):
+        return as_session(outer["pid"])  # a tree in a tree ends with it
+    chain = list(parents(os.getpid()))
+    agents = [pid for pid in chain if first_line(f"/proc/{pid}/comm") in AGENT_PROGRAMS]
+    if agents:
+        return as_session(agents[-1])
+    # The first process of the scope, as the shell in between can be there for this one command only.
+    # It is also right for a command whose parents are gone.
+    own = own_cgroup()
+    if own.strip("/"):
+        listed = (read_text_or_none(f"{CGROUP_ROOT}{own}/cgroup.procs") or "").split()
+        starts = {pid: process_start(pid) for pid in map(int, listed) if pid not in (0, os.getpid())}
+        chain = sorted((pid for pid, start in starts.items() if start is not None), key=lambda pid: -starts[pid])
+    return as_session(chain[-1]) if chain else None
+
+
+def outer_proc() -> Optional[dict[str, Any]]:
+    """The process of `start` that this one comes from."""
+    found = PROC_SCOPE_RE.search(own_cgroup())
+    proc_id = (found[1] if found else read_mark(os.getpid())) or ""
+    record = read_json_or(proc_path(proc_id)) if JOB_ID_RE.match(proc_id) else None
+    return record if passes(PROC_RULE, record) and record["state"] == "running" else None
+
+
+# Which processes belong to it
+
+
+class Process(NamedTuple):
+    start: int
+    mark: Optional[str]  # the ID of the innermost command or job that it comes from
+    claim: Optional[str]  # the ID of the command that its environment names, which proves nothing
+
+
+def mark_setter(mark: Optional[str]) -> Callable[[], bool]:
+    """What gives this process a mark, or takes it away. It imports nothing, so a child can call it before its exec."""
+    if not sys.platform.startswith("linux"):
+        return lambda: False
+    import resource
+
+    def set_it() -> bool:
+        with contextlib.suppress(OSError, ValueError):
+            hard = resource.getrlimit(RLIMIT_LOCKS)[1]
+            resource.setrlimit(RLIMIT_LOCKS, (hard if mark is None else int(mark, 16), hard))
+            return True
+        return False  # somebody set a hard limit that is lower
+
+    return set_it
+
+
+def read_mark(pid: int) -> Optional[str]:
+    found = MARK_RE.search(read_text_or_none(f"/proc/{pid}/limits") or "")
+    return f"{int(found[1]):012x}" if found else None
+
+
+def read_claim(pid: int) -> Optional[str]:
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            words = fh.read().split(b"\0")
+    except OSError:
+        return None
+    start = f"{PROC_ENV}=".encode()
+    return next((word[len(start):].decode("utf-8", "replace") for word in words if word.startswith(start)), None)
+
+
+def scan() -> dict[int, Process]:
+    """Every living process of this user. Its start time is the same before and after the look at its mark."""
+    found = {}
+    for pid in own_pids():
+        fields = process_fields(pid)
+        if len(fields) > 19 and fields[0] not in "ZX":
+            one = Process(int(fields[19]), read_mark(pid), read_claim(pid))
+            if (one.mark is None and one.claim is None) or process_start(pid) == one.start:
+                found[pid] = one
+    return found
+
+
+def scope_pids(record: dict[str, Any]) -> list[int]:
+    """Every process in the scope, also in a cgroup that the command made below it."""
+    folder = scope_dir(record)
+    found: list[int] = []
+    for path, _, _ in os.walk(folder) if folder else ():
+        found += map(int, (read_text_or_none(os.path.join(path, "cgroup.procs")) or "").split())
+    return [pid for pid in found if pid > 0]
+
+
+def members(record: dict[str, Any], processes: Optional[Dict[int, Process]] = None) -> dict[int, int]:
+    """What certainly belongs to a command or job, each with its start time, without any watcher.
+
+    That is its scope and what has its mark. The scope alone is not enough: Chromium asks systemd to move it
+    into a scope of its own. What a command starts through `start` has the mark of its own record.
+    """
+    processes = scan() if processes is None else processes
+    found = {}
+    for pid in scope_pids(record):
+        start = processes[pid].start if pid in processes else process_start(pid)
+        if start is not None and process_fields(pid)[:1] not in (["Z"], ["X"], []):
+            found[pid] = start
+    for pid, one in processes.items():
+        is_command = record.get("kind") == "proc" and (pid, one.start) == (record["pid"], record["pid_start"])
+        if one.mark == record["id"] or is_command:
+            found[pid] = one.start
+    # The watcher of a command that this one started can be in its scope, too, and still has to end that one.
+    for one in (record, *(other for _, other in read_records(procs_root(), [PROC_RULE])[0])):
+        watcher = one.get("watcher")
+        if watcher is not None and found.get(watcher["pid"]) == watcher["pid_start"]:
+            del found[watcher["pid"]]
+    return found
+
+
+def tree_pids(record: dict[str, Any], processes: Optional[Dict[int, Process]] = None) -> dict[int, int]:
+    """All that has to end with a record. For a job, that is also its runner."""
+    if record["kind"] == "proc":
+        return members(record, processes)
+    runner = {record["pid"]: record["pid_start"]} if is_same_process(record) else {}
+    return {**runner, **strays(record, processes)}
+
+
+def any_left(pids: dict[int, int]) -> bool:
+    return any(is_same_process({"pid": pid, "pid_start": start}) for pid, start in pids.items())
+
+
+def unproven_pids(record: dict[str, Any], processes: dict[int, Process]) -> list[int]:
+    """What may belong to a command, and has no proof.
+
+    That is what has its ID in the environment and no mark, such as a service that got the environment of the
+    command. Without a scope, it is also what is in the terminal session of the command and has no mark: it may
+    have taken that away, or it is somebody else with a session of the same number.
+    """
+    found = [pid for pid, one in processes.items() if one.claim == record["id"] and one.mark is None]
+    if record["cgroup"] is None and process_start(record["pid"]) in (None, record["pid_start"]):
+        skipped = (record["pid"], record["watcher"]["pid"] if record["watcher"] else 0)
+        found += [pid for pid, one in processes.items() if one.mark is None
+                  and process_fields(pid)[3:4] == [str(record["pid"])] and pid not in (*skipped, *found)]
+    return found
+
+
+def names_of(pids: Iterable[int]) -> list[str]:
+    return sorted({clean_name(first_line(f"/proc/{pid}/comm")) or "unknown" for pid in pids})[:20]
+
+
+# What to do with it
+
+
+def judge(
+    record: dict[str, Any], now_dt: dt.datetime, processes: Optional[Dict[int, Process]] = None
+) -> Verdict:
+    """A tree stays while its command and the session that started it both live."""
+    boot = boot_id()
+    if boot is None:
+        return Verdict("report", "the processes of this host cannot be read")
+    if record["boot_id"] != boot:
+        return Verdict("drop")
+    if record["pid_ns"] != pid_namespace():
+        if record["cgroup"] is not None and sees_scopes() and not is_populated(record):
+            return Verdict("drop")
+        return Verdict("report", "it was started in another PID namespace, so nobody here can tell whether its "
+                                 "session still runs")
+    session, expires = record["session"], record["expires_at"]
+    if session is not None and is_gone(session):
+        why = "session"
+    elif is_gone(record):
+        why = "command"
+    elif expires is not None and now_dt >= parse_iso_strict(expires):
+        why = "time"
+    else:
+        return Verdict("keep")
+    if record["kind"] == "proc" and record["cgroup"] is not None and not sees_scopes():
+        return Verdict("report", "its scope cannot be seen from here")
+    processes = scan() if processes is None else processes
+    if tree_pids(record, processes):
+        if holds_this(record) and (record["watcher"] or {}).get("pid") != os.getpid():
+            return Verdict("report", "this command runs inside of it")
+        return Verdict("end", why)
+    unproven = unproven_pids(record, processes)
+    if unproven:
+        return Verdict("report", describe_unproven(unproven))
+    return Verdict("drop")
+
+
+def describe_unproven(pids: list[int]) -> str:
+    return (f"{', '.join(names_of(pids))} may be left of it, and nothing proves that "
+            f"(PID {', '.join(map(str, pids[:5]))})")
+
+
+def can_end(record: dict[str, Any]) -> bool:
+    """A scope is proof enough by itself. Without one, the PIDs have to mean the same here."""
+    if record["kind"] == "proc" and record["cgroup"] is not None:
+        return True
+    return record["boot_id"] == boot_id() and record["pid_ns"] == pid_namespace()
+
+
+def job_as_tree(job: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A job of the queue in the form of a process, or None for one that is tied to no session."""
+    session = job.get("session")
+    if job["state"] == "left" or session is None or job["pid_start"] is None or job["boot_id"] is None:
+        return None
+    same = ("v", "id", "name", "folder", "owner", "epic_id", "pid", "pid_start", "boot_id", "cgroup")
+    return {
+        **{key: job[key] for key in same},
+        "kind": "job", "state": "running", "pid_ns": session["pid_ns"], "session": session, "watcher": None,
+        "started_at": job["started_at"] or job["since"], "expires_at": None,
+        "ended_at": None, "reason": None, "processes": [], "forced": False,
+    }
+
+
+def read_trees() -> tuple[list[dict[str, Any]], list[str]]:
+    """Every process of `start` and every job that belongs to a session, and the unreadable files."""
+    procs, broken = read_records(procs_root(), [PROC_RULE])
+    found = [record for path, record in procs if os.path.basename(path) == f"{record['id']}.json"]
+    for _, job in read_records(os.path.join(cpu_root(), "jobs"), [JOB_RULE])[0]:
+        tree = job_as_tree(job)
+        # The queue itself settles a job whose runner is gone.
+        if tree is not None and is_same_process(tree):
+            found.append(tree)
+    return found, [path for path in broken if not os.path.basename(path).startswith(".")]
+
+
+def proc_view(record: dict[str, Any], **more: Any) -> dict[str, Any]:
+    keys = ("id", "kind", "name", "folder", "owner", "epic_id", "pid", "started_at", "ended_at", "reason",
+            "processes", "forced")
+    return {**{key: record[key] for key in keys}, "problem": None, **more}
+
+
+def broken_view(path: str) -> dict[str, Any]:
+    name = os.path.basename(path)[: -len(".json")]
+    return {
+        "id": name if JOB_ID_RE.match(name) else "0" * 12, "kind": "proc", "name": "unknown", "folder": "unknown",
+        "owner": None, "epic_id": None, "pid": None, "started_at": None, "ended_at": None, "reason": None,
+        "processes": [], "forced": False, "problem": "its record cannot be read",
+    }
+
+
+def force_end(record: dict[str, Any]) -> None:
+    pids = tree_pids(record)
+    # Those in the scope go with it, and last, as the watcher that may run this is in there itself.
+    inside = set(scope_pids(record))
+    kill_all({pid: start for pid, start in pids.items() if pid not in inside})
+    kill_scope(record)
+
+
+def end_trees(
+    trees: list[tuple[dict[str, Any], str]], grace: float
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """End these trees for the given reasons: ask, and force what is left. Call while holding ProcsLock.
+
+    Returns what was ended, and what still runs.
+    """
+    names: dict[str, set[str]] = {}
+    asked: dict[int, int] = {}
+    for record, _ in trees:
+        pids = tree_pids(record)
+        names[record["id"]] = set(names_of(pids))
+        # A runner passes it on to its job, and then ends what that leaves behind.
+        asked.update({record["pid"]: record["pid_start"]} if record["kind"] == "job" else pids)
+    signal_all(asked, signal.SIGTERM)
+    wait_until(lambda: not any_left(asked) and not any(tree_pids(record) for record, _ in trees), grace)
+    ended = []
+    for record, why in trees:
+        left = tree_pids(record)
+        names[record["id"]].update(names_of(left))
+        done = {
+            **record, "state": "ended", "ended_at": now_iso(), "reason": why, "forced": bool(left),
+            "processes": sorted(names[record["id"]])[:20],
+        }
+        write_proc(done)
+        force_end(record)
+        ended.append(done)
+
+    def is_over(record: dict[str, Any]) -> bool:
+        if not tree_pids(record):
+            return True
+        force_end(record)  # one of them can have started another one in the meantime
+        return False
+
+    wait_until(lambda: all([is_over(record) for record, _ in trees]), STRAY_STOP_S)
+    stuck = []
+    for record, _ in trees:
+        if tree_pids(record):
+            stuck.append(proc_view(record, problem="it did not end, also not when it was killed"))
+            # The next sweep tries again.
+            if record["kind"] == "proc":
+                write_proc(record)
+            else:
+                drop_record(record)
+    still = {view["id"] for view in stuck}
+    return [proc_view(done) for done in ended if done["id"] not in still], stuck
+
+
+def prune_procs(now_dt: dt.datetime) -> None:
+    """Forget what ended a day ago, and delete the logs that nobody has written to since then."""
+    limit = now_dt - dt.timedelta(hours=PROC_KEEP_H)
+    known = set()
+    for record in read_trees()[0]:
+        if record["state"] == "ended" and parse_iso_strict(record["ended_at"]) < limit:
+            drop_record(record)
+        else:
+            known.add(record["id"])
+    for path in glob.glob(os.path.join(glob.escape(procs_root()), "*.log")):
+        proc_id = os.path.basename(path)[: -len(".log")]
+        with contextlib.suppress(OSError):
+            if JOB_ID_RE.match(proc_id) and proc_id not in known and os.lstat(path).st_mtime < limit.timestamp():
+                os.unlink(path)
+
+
+def sweep(grace: float = PROC_GRACE_S, dry_run: bool = False, only: Optional[str] = None) -> dict[str, Any]:
+    """End every tree whose command or session is gone, and say what else there is."""
+    now_dt = utc_now()
+    if only is None and not dry_run:
+        with CpuLock():
+            read_cpu_jobs(now_dt)  # ends what a job left whose runner and watchdog are both gone
+    with ProcsLock():
+        trees, broken = read_trees()
+        processes = scan()
+        marked = {name for one in processes.values() for name in (one.mark, one.claim)}
+        running, reported, over = [], [], []
+        for record in trees:
+            if only not in (None, record["id"]):
+                continue
+            if record["state"] == "ended":
+                # Somebody wrote it down and was killed before the processes were.
+                is_there = record["id"] in marked or is_populated(record)
+                if record["kind"] == "job" or not is_there or not can_end(record):
+                    continue
+                if not tree_pids(record, processes):
+                    unproven = unproven_pids(record, processes)
+                    if unproven:
+                        reported.append(proc_view(record, problem=describe_unproven(unproven)))
+                    continue
+                record = {**record, "state": "running", "ended_at": None, "reason": None, "forced": False}
+            verdict = judge(record, now_dt, processes)
+            if verdict.action == "keep" and record["kind"] == "proc":
+                running.append(proc_view(record))
+            elif verdict.action == "report":
+                reported.append(proc_view(record, problem=verdict.why))
+            elif verdict.action == "end":
+                over.append((record, verdict.why))
+            elif verdict.action == "drop" and not dry_run:
+                drop_record(record)
+                kill_scope(record)  # only its watcher can still be in there
+        if dry_run:
+            ended = [proc_view(record, reason=why, processes=names_of(tree_pids(record))) for record, why in over]
+        else:
+            ended, stuck = end_trees(over, grace)
+            reported += stuck
+            if only is None:
+                prune_procs(now_dt)
+        reported += map(broken_view, broken)
+        recent = [record for record in read_trees()[0] if record["state"] == "ended"]
+    recent.sort(key=lambda record: record["ended_at"], reverse=True)
+    return {
+        "dry_run": dry_run, "running": running, "ended": ended, "reported": reported,
+        "recent": [proc_view(record) for record in recent[:50]],
+    }
+
+
+# How it starts
+
+
+def tracking_problem() -> Optional[str]:
+    """Why a process cannot be followed on this host, or None when it can."""
+    if not sys.platform.startswith("linux") or not boot_id() or not pid_namespace():
+        return "this needs the /proc of Linux"
+    return None
+
+
+def close_from(number: int) -> None:
+    os.closerange(number, max(4096, os.sysconf("SC_OPEN_MAX")))
+
+
+def join_scope(record: dict[str, Any], own: str) -> bool:
+    """Move this process into a scope of its own, as `systemd-run --scope` does, before the command starts."""
+    if shutil.which("busctl") is None or not own or pid_namespace() != FIRST_PID_NS:
+        return False  # in another namespace, systemd would take the PID for that of somebody else
+    if outer_job() is not None:
+        return False  # it would leave the limits of its job
+    os.environ.setdefault("XDG_RUNTIME_DIR", user_runtime_dir())
+    limits = [word.split("=", 1) for word in memory_limits(own) if word != "-p"]
+    properties = [
+        ["PIDs", "au", "1", str(os.getpid())],
+        ["Slice", "s", PROC_SLICES[f"/{T3_SLICE}.slice/" in own]],
+        ["Description", "s", f"Kaiba process {record['id']}"],
+        ["CollectMode", "s", "inactive-or-failed"],
+        *([name, "t", value] for name, value in limits),
+    ]
+    # A tree goes on when one process in it needs too much memory. systemd before 253 does not know that here.
+    for more in ([["OOMPolicy", "s", "continue"]], []):
+        given = properties + more
+        made = run_cmd([
+            "busctl", "--user", "--quiet", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", scope_name(record), "fail",
+            str(len(given)), *(word for words in given for word in words), "0",
+        ])
+        if made.returncode == 0:
+            return wait_until(lambda: own_cgroup().endswith(f"/{scope_name(record)}"), 5.0)
+    return False
+
+
+def watch(record: dict[str, Any]) -> None:
+    """Wait until the command or its session is gone, and then end what is left. It uses no CPU meanwhile."""
+    handles = select.poll()
+    for who in (record, record["session"]):
+        if who is not None:
+            with contextlib.suppress(ProcessLookupError):
+                handles.register(os.pidfd_open(who["pid"]), select.POLLIN)
+    # Looked at after the handles are there, as one of them can be that of a later process.
+    while judge(record, utc_now()).action == "keep":
+        left_ms = None
+        if record["expires_at"] is not None:
+            left = parse_iso_strict(record["expires_at"]) - utc_now()
+            left_ms = max(0, math.ceil(left.total_seconds() * 1000)) + 1
+        handles.poll(left_ms)
+    sweep(only=record["id"])
+
+
+def start_watcher(record: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Leave a process behind that ends the tree at once. The sweep is for when that one is gone, too."""
+    if not hasattr(os, "pidfd_open"):
+        return None
+    reading, writing = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            # Forked twice, as the command must not find a child that it did not start.
+            os.setsid()
+            if os.fork() == 0:
+                pid = os.getpid()
+                record["watcher"] = {"pid": pid, "pid_start": process_start(pid)}
+                os.write(writing, str(pid).encode())
+                nowhere = os.open(os.devnull, os.O_RDWR)
+                for number in range(3):
+                    os.dup2(nowhere, number)
+                close_from(3)
+                for signum in (signal.SIGINT, signal.SIGHUP):
+                    signal.signal(signum, signal.SIG_IGN)
+                watch(record)
+        finally:
+            os._exit(0)
+    os.close(writing)
+    text = os.read(reading, 20)
+    os.close(reading)
+    os.waitpid(child, 0)
+    start = process_start(int(text)) if text else None
+    return None if start is None else {"pid": int(text), "pid_start": start}
+
+
+def become(record: dict[str, Any], command: list[str]) -> NoReturn:
+    """Turn this process into the command, with a record that outlives it. Raises OSError when it cannot."""
+    own = own_cgroup()
+    record.update(pid=os.getpid(), pid_start=process_start(os.getpid()), started_at=now_iso())
+    write_proc(record)
+    record["cgroup"] = own_cgroup() if join_scope(record, own) else None
+    write_proc(record)
+    record["watcher"] = start_watcher(record)
+    has_mark = mark_setter(record["id"])() and read_mark(os.getpid()) == record["id"]
+    if record["cgroup"] is None:
+        tell("it has no scope of its own, so its processes are only known by a mark that they inherit" if has_mark
+             else "it has no scope of its own and cannot get a mark, so nobody can end what it leaves behind")
+    write_proc(record)
+    for name in ("SIGPIPE", "SIGXFSZ"):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)  # Python ignores them, and the command must not
+    os.execvpe(command[0], command, {**os.environ, PROC_ENV: record["id"]})
+
+
+def proc_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    """Validate the arguments of start, and return the record but for its process."""
+    if not args.command:
+        raise GateError("nothing to start. Use `epic-gate start -- <command>`")
+    if args.owner is not None:
+        require_owner(args.owner)
+    require_match(EPIC_ID_RE, args.epic, "--epic")
+    if args.session_pid is not None and args.no_session:
+        raise GateError("--session-pid and --no-session exclude each other")
+    if args.max_min is not None and not 1 <= args.max_min <= PROC_MAX_MIN:
+        raise GateError(f"--max-min must be from 1 to {PROC_MAX_MIN}")
+    problem = tracking_problem()
+    if problem is not None:
+        raise check_failure("start", f"cannot follow a process here: {problem}", code=EXIT_EXT_UNAVAILABLE)
+    session = None
+    if args.session_pid is not None:
+        session = as_session(args.session_pid) if args.session_pid > 0 else None
+        if session is None or not is_same_process(session):
+            raise GateError(f"--session-pid {args.session_pid}: there is no such process")
+    elif not args.no_session:
+        session = find_session()
+        if session is None:
+            raise check_failure("start", (
+                "cannot tell which session starts this. Pass the PID of its agent as --session-pid, or "
+                "--no-session for what only ends with its own command"
+            ))
+    owner, epic = (args.owner, args.epic) if args.owner or args.epic else owner_from_tmpdir()
+    expires = None if args.max_min is None else utc_now() + dt.timedelta(minutes=args.max_min)
+    return {
+        "v": 1, "kind": "proc", "id": secrets.token_hex(6), "state": "running",
+        "name": clean_name(args.label or "") or job_name(args.command),
+        "folder": job_folder(), "owner": owner, "epic_id": epic,
+        "pid": 1, "pid_start": 0, "pid_ns": pid_namespace(), "boot_id": boot_id(),
+        "session": session, "watcher": None, "cgroup": None,
+        "started_at": now_iso(), "expires_at": None if expires is None else format_iso(expires),
+        "ended_at": None, "reason": None, "processes": [], "forced": False,
+    }
+
+
+def start_in_background(record: dict[str, Any], command: list[str], log_path: str) -> int:
+    """Return the PID of the command once it runs."""
+    log = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+    # The start of the command closes it, so an empty answer means that the command runs.
+    reading, writing = os.pipe()
+    child = os.fork()
+    if child == 0:
+        try:
+            os.setsid()
+            for number, target in enumerate((os.open(os.devnull, os.O_RDONLY), log, log)):
+                os.dup2(target, number)
+            if writing != 3:
+                os.dup2(writing, 3, inheritable=False)
+                writing = 3
+            close_from(4)
+            become(record, command)
+        except BaseException as exc:
+            drop_record(record)
+            os.write(writing, f"{getattr(exc, 'strerror', None) or exc or 'unknown'}".encode()[:1000])
+        finally:
+            os._exit(127)
+    os.close(writing)
+    os.close(log)
+    with os.fdopen(reading, "rb") as fh:
+        problem = fh.read().decode("utf-8", "replace")
+    if problem:
+        os.waitpid(child, 0)
+        with contextlib.suppress(OSError):
+            os.unlink(log_path)
+        raise check_failure("start", f"cannot run {command[0]}: {problem}")
+    return child
+
+
+def cmd_start(args: argparse.Namespace) -> NoReturn:
+    record = proc_from_args(args)
+    command = args.command
+    if args.foreground:
+        try:
+            become(record, command)
+        except OSError as exc:
+            drop_record(record)
+            tell(f"cannot run {command[0]}: {exc.strerror}")
+            sys.exit(127 if isinstance(exc, FileNotFoundError) else 126)
+    os.makedirs(procs_root(), exist_ok=True)
+    log_path = proc_path(record["id"], "log")
+    pid = start_in_background(record, command, log_path)
+    session = record["session"]
+    now = read_json_or(proc_path(record["id"]))
+    emit_pass(args, "start", f"{record['name']} runs as {record['id']}", {
+        "id": record["id"],
+        "pid": pid,
+        "log": log_path,
+        "session_pid": session["pid"] if session else None,
+        "tracked_by": "cgroup" if isinstance(now, dict) and now.get("cgroup") else "mark",
+    })
+
+
+# What agents and Kaiba call
+
+
+def check_grace(args: argparse.Namespace) -> float:
+    if not 0 <= args.grace <= 60:
+        raise GateError("--grace must be a number of seconds from 0 to 60")
+    return args.grace
+
+
+def cmd_procs_list(args: argparse.Namespace) -> NoReturn:
+    data = sweep(dry_run=True)
+    detail = f"{len(data['running'])} running, {len(data['ended'])} to end, {len(data['reported'])} unclear"
+    emit_pass(args, "procs_list", detail, {
+        "running": data["running"], "orphans": data["ended"], "reported": data["reported"], "recent": data["recent"],
+    })
+
+
+def cmd_procs_sweep(args: argparse.Namespace) -> NoReturn:
+    data = sweep(check_grace(args), args.dry_run)
+    verb = "would end" if args.dry_run else "ended"
+    detail = f"{verb} {len(data['ended'])}, {len(data['running'])} running, {len(data['reported'])} unclear"
+    emit_pass(args, "procs_sweep", detail, data)
+
+
+def holds_this(record: dict[str, Any]) -> bool:
+    """Whether this command is itself a part of the tree, or of a job or command that was started in it."""
+    if f"/{scope_name(record)}" in own_cgroup():
+        return True
+    if any(read_mark(pid) == record["id"] for pid in (os.getpid(), *parents(os.getpid()))):
+        return True
+    return record["kind"] == "job" and (outer_job() or {}).get("id") == record["id"]
+
+
+def cmd_procs_stop(args: argparse.Namespace) -> NoReturn:
+    grace = check_grace(args)
+    require_match(JOB_ID_RE, args.process_id, "the ID of a process")
+    require_match(EPIC_ID_RE, args.epic, "--epic")
+    if (args.process_id is None) == (args.owner is None) or (args.process_id and args.epic):
+        raise GateError("pass the ID of one process, or --owner with the --epic that it was started with")
+    with ProcsLock():
+        found = [
+            record for record in read_trees()[0]
+            if record["state"] == "running" and (
+                record["id"] == args.process_id if args.process_id
+                else (record["owner"], record["epic_id"]) == (args.owner, args.epic)
+            )
+        ]
+        if args.process_id and not found:
+            raise check_failure("procs_stop", f"nothing with the ID {args.process_id} runs")
+        if any(map(holds_this, found)):
+            raise check_failure("procs_stop", "this command runs inside of what it would stop")
+        ended, stuck = end_trees([(record, "stopped") for record in found if can_end(record)], grace)
+        stuck += [proc_view(record, problem="nothing here proves which processes it has")
+                  for record in found if not can_end(record)]
+    data = {"ended": ended, "still_running": stuck}
+    if stuck:
+        raise check_failure("procs_stop", "; ".join(f"{view['id']}: {view['problem']}" for view in stuck), data)
+    emit_pass(args, "procs_stop", f"ended {len(ended)}", data)
+
+
+def finished_nodes(epic_id: str) -> tuple[bool, set[str]]:
+    """Whether the epic is over, and the owners whose node is."""
+    state = None
+    with contextlib.suppress(GateError, OSError):  # the workspace of an epic that is not registered any more
+        state = load_epic_state(epic_id)[1]
+    nodes = (state or {}).get("nodes", {})
+    owners = {f"child:{key[len('issue:'):]}" for key, node in nodes.items()
+              if key.startswith("issue:") and node.get("status") in TERMINAL_NODE_STATUSES}
+    return (state or {}).get("epic", {}).get("status") in ("closed", "failed"), owners
+
+
+def end_node_trees(
+    epic_id: str, issue_key: Optional[str], dry_run: bool
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """End what was started under a node, or under a whole epic. Returns that, and what it left alone.
+
+    The work of a session that is still at it stays, as somebody can clean up an epic while others work on it,
+    and a child with a finished node can be at its second PR. It ends when the epic is over, or when somebody
+    names the issue and is that session itself, or the node is finished.
+    """
+    def is_meant(record: dict[str, Any]) -> bool:
+        is_here = record["state"] == "running" and record["epic_id"] == epic_id
+        return is_here and (issue_key is None or record["owner"] == f"child:{issue_key}")
+
+    if not any(map(is_meant, read_trees()[0])):
+        return [], []
+    is_over, finished = finished_nodes(epic_id)
+    mine = find_session()
+    over, kept = [], []
+    with ProcsLock():
+        found = list(filter(is_meant, read_trees()[0]))
+        while found:
+            # What is started by something that ends now has that as its session, and ends with it.
+            sessions = [mine, *({key: one[key] for key in ("pid", "pid_start", "pid_ns")} for one, _ in over)]
+            later = []
+            for record in found:
+                verdict = judge(record, utc_now())
+                is_mine = record["session"] is not None and record["session"] in sessions
+                is_child = (record["owner"] or "").startswith("child:")
+                is_named = issue_key is not None
+                if verdict.action == "drop":
+                    continue
+                if holds_this(record):
+                    kept.append(proc_view(record, problem="this command runs inside of it"))
+                elif verdict.action == "report":
+                    kept.append(proc_view(record, problem=verdict.why))
+                elif verdict.action == "end":
+                    over.append((record, verdict.why))
+                elif is_over or (is_named and record["owner"] in finished) or (is_mine and (is_named or not is_child)):
+                    over.append((record, "cleanup"))
+                else:
+                    later.append(record)
+            if len(later) == len(found):
+                break
+            found = later
+        kept += [proc_view(record, problem="its session still runs") for record in found]
+        if dry_run:
+            return [proc_view(record, reason=why, processes=names_of(tree_pids(record))) for record, why in over], kept
+        ended, stuck = end_trees(over, PROC_GRACE_S)
+    return ended, kept + stuck
+
+
+# ---------------------------------------------------------------------------
 # CLI Argument Parser (JSON-only stdout even on usage errors)
 # ---------------------------------------------------------------------------
 
@@ -6392,6 +7278,7 @@ REQUIRED = {"required": True}
 FLAG = {"action": "store_true"}
 GPU_TARGET = {"--pool": REQUIRED, "--target": REQUIRED, "--owner": REQUIRED, "--epic": {}}
 GPU_TTL = {"type": int, "default": 10}
+PROC_GRACE = {"type": float, "default": PROC_GRACE_S}
 
 # (command words, handler, add_argument options by name in usage order)
 COMMANDS: tuple[tuple[str, Callable[..., NoReturn], dict[str, dict[str, Any]]], ...] = (
@@ -6482,8 +7369,25 @@ COMMANDS: tuple[tuple[str, Callable[..., NoReturn], dict[str, dict[str, Any]]], 
         "--label": {},
         "--max-wait": {"type": float},
     }),
+    ("start", cmd_start, {
+        "--foreground": FLAG,
+        "--owner": {},
+        "--epic": {},
+        "--label": {},
+        "--session-pid": {"type": int},
+        "--no-session": FLAG,
+        "--max-min": {"type": int},
+    }),
+    ("procs list", cmd_procs_list, {}),
+    ("procs stop", cmd_procs_stop, {
+        "process_id": {"nargs": "?"},
+        "--owner": {},
+        "--epic": {},
+        "--grace": PROC_GRACE,
+    }),
+    ("procs sweep", cmd_procs_sweep, {"--dry-run": FLAG, "--grace": PROC_GRACE}),
     ("cpu status", cmd_cpu_status, {}),
-    ("cpu set", cmd_cpu_set, {"--threads": {}, "--reserve": {}}),
+    ("cpu set", cmd_cpu_set, {"--threads": {}, "--reserve": {}, "--browser-workers": {}}),
     ("cpu guard", cmd_cpu_guard, {"mode": {"choices": ("on", "off")}, "--dry-run": FLAG}),
     ("summary publish", cmd_summary_publish, {
         "--epic": REQUIRED,
@@ -6527,8 +7431,8 @@ def main(argv: Optional[list[str]] = None) -> NoReturn:
             command = words[split + 1 :]
             args = parser.parse_args(words[:split])
             args.command = command
-            if command and getattr(args, "func", cmd_run) is not cmd_run:
-                raise GateError("only `epic-gate run` takes a command behind --")
+            if command and getattr(args, "func", cmd_run) not in (cmd_run, cmd_start):
+                raise GateError("only `epic-gate run` and `epic-gate start` take a command behind --")
             if not hasattr(args, "func"):
                 raise GateError("missing subcommand; run with --help for usage")
             cmd_name = args.cmd_name

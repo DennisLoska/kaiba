@@ -8,3 +8,6 @@
 !docs/adr/
 !docs/adr/*.md
 # Controller state stays local (kept under .git/info, never tracked).
+
+# Python writes these when a test or script imports bin/epic-gate.
+__pycache__/

@@ -51,6 +51,7 @@ Skip any step = lying, not verifying
 - Shared emulators: every path that starts one takes its lease first, whether you boot it by hand, through a script of the repo or a test runner, or with a device tool. Follow the rules for leases and claims below.
 - Shared temp databases, migrations and merges: take the lease first, by the same rules.
 - Tests, builds and emulators: start them with `epic-gate run`, by the rules for CPU threads below.
+- Dev servers, watchers, and scripts that open a browser: start them with `epic-gate start`, by the rules for processes below.
 - Shared GPU workloads: follow the same rules and those for GPU memory claims before running, loading, unloading, reconfiguring or restarting one.
 - Record sufficient identity to stop, release, and verify the resource (task handles, process identities, daemon instances, lease identifiers, device session identifiers, browser tab identifiers).
 - Persist `runtime_resource:` handle records outside the working tree under `$(git rev-parse --git-dir)/info/runtime-resources/` scoped per run as `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/<task-id>.log` (or a driver-supplied durable absolute path outside the working tree, which is **required** when dispatching isolated worktree children with `isolation: "worktree"` so handles stay in the driver's git dir; never inside the repository working tree and never committed or `git add -f`'d). Define `<run-id>` as the persisted `run_id:` from `oneshot-state.md` during a pipeline run, or a session-/worktree-scoped identifier (such as a session ID or timestamp-slug) during standalone `verify` runs. Include run/session/worktree identity, resource class, handle/identity, and the scoped teardown and status-check mechanism before/upon acquisition, record release/reconciliation status, remove reconciled per-run handle files on verified final cleanup while preserving any blocked or explicitly retained records, and on resume positively re-establish ownership and current identity before teardown (never trust a stale PID or release a reassigned resource).
@@ -94,10 +95,29 @@ epic-gate cpu status
 - **Worker counts:** `{workers}` and `{threads}` in the command become the granted numbers. Pass them to Playwright and to every tool with a fixed count of its own. Most others find the right number by themselves.
 - **Waiting is normal.** Run it in the background or with a long timeout, because the wait counts against the timeout of your shell tool. If that ends the wait, run the same command again within 10 minutes: your place is kept. `--max-wait <minutes>` ends it with exit 75.
 - **Leases and claims come first.** In a job, a lease or claim that is not free exits with 4. End the job, get it, and run the job again.
-- **What a job starts ends with it.** Start what others share, such as the adb server (`adb start-server`), before the job. A dev server that stays up does not belong in one. Build without a daemon: a daemon that runs elsewhere takes the build out of the job, and one from the job dies with it.
+- **What a job starts ends with it.** Start what others share, such as the adb server (`adb start-server`), before the job. A dev server that stays up does not belong in one: use `epic-gate start`. Build without a daemon: a daemon that runs elsewhere takes the build out of the job, and one from the job dies with it.
 - **An emulator** is a job for as long as it runs, so start it in the background. Take its lease, then every other lease and claim that you need, and only then start it. All emulators together get half of the threads, so a further one can wait for hours. Release the lease after it stopped.
 - **Never work around it:** no second runner, no raised worker count, no test run outside of it because the line is long. Such work is held to a small share of the host where the guard is on.
 - **Without `epic-gate`:** one heavy command at a time, with at most a quarter of the hardware threads as workers.
+
+### Processes
+
+Start whatever stays up, and is no job of the queue, with `epic-gate start`. It ends with your session or with its own command, whichever is over first, and takes everything along that it started. That also works when you are killed, so a `finally` or a trap is no replacement.
+
+```bash
+epic-gate start -- bun dev                 # in the background. Prints data.id, data.pid and data.log
+epic-gate start --foreground -- node record.mjs   # you wait for it, with its output and exit code
+epic-gate procs list
+epic-gate procs stop <id>
+epic-gate procs sweep                      # ends what is left of commands and sessions that are gone
+```
+
+- **Identity:** in an epic, `TMPDIR` from `tmp init` ties it to your node. Otherwise pass `--owner` and `--epic`.
+- **Keep the server in the foreground** of its command (`postgres`, not `pg_ctl start`): when the command returns, the rest ends.
+- **A limit:** `--max-min <minutes>` for what must not run longer.
+- **Exit 1, no session found:** pass the PID of your agent host with `--session-pid`. `--no-session` is only for what the user wants to keep without you.
+- **At the cleanup gates:** `epic-gate procs stop <id>` for each of yours, or `epic-gate tmp cleanup --epic <epic-id> --issue <key>` for all of your node. Then `epic-gate procs list` must not show any. Name what it shows as `reported` and leave it alone.
+- **Without `epic-gate`, or on exit 6:** keep the task handle or PID, and stop it yourself.
 
 ### GPU memory claims
 

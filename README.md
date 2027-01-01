@@ -181,14 +181,14 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 | --- | --- |
 | [`kaiba`](skills/kaiba/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
-| `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims, in turn, and refuses a request that would make agents wait for each other forever. Its queue starts tests, builds and emulators only when the host has CPU threads for them |
+| `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims, in turn, and refuses a request that would make agents wait for each other forever. Its queue starts tests, builds and emulators only when the host has CPU threads for them. Ends what a command leaves behind |
 | [Mission control](#kaiba-mission-control) | A web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, the executive summary, and a chat about all of it |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
 
 A GPU memory claim says that an agent is using what a program has loaded on a graphics card. Many agents can use it at once. Unloading or restarting it needs a claim of its own, which waits until nobody uses it any more. The memory is measured per program. Claims coordinate agents that cooperate and are not a security boundary: they do not stop a program that never asks.
 
-**CPU queue.** `epic-gate run --class <unit|e2e|build|emulator> -- <command>` waits until enough hardware threads are free, runs the command, and frees them however it ends. The queue gives out three quarters of the threads of the host, first in, first out. On Linux with systemd, the kernel also holds each job to what it got, without root. `epic-gate cpu status` and the World page show who runs and who waits, and `epic-gate cpu set --reserve <n>` changes the share.
+**CPU queue.** `epic-gate run --class <unit|e2e|build|emulator> -- <command>` waits until enough hardware threads are free, runs the command, and frees them however it ends. The queue gives out three quarters of the threads of the host, first in, first out. On Linux with systemd, the kernel also holds each job to what it got, without root. `epic-gate cpu status` and the World page show who runs and who waits, and `epic-gate cpu set --reserve <n>` changes the share. `epic-gate cpu set --browser-workers <n>` is an optional limit for all browser tests of the host together.
 
 Work that never asks the queue is held by the guard, which is off until you turn it on. It limits all agent sessions of T3 Code together to the threads that the queue does not give out:
 
@@ -198,6 +198,15 @@ epic-gate cpu guard on             # `epic-gate cpu guard off` removes them
 ```
 
 The guard also slows down an emulator or a test run that an agent starts on its own, and running sessions get it at once. [What it does not cover](docs/specs/2027-01-01-cpu-queue-design.md#work-that-skips-the-queue), such as an agent in a plain terminal, and why.
+
+**Process cleanup.** `epic-gate start -- <command>` runs a dev server, or a script that drives a browser, and ends it with everything that it started as soon as the command or the agent session is gone, however that happened. On Linux with systemd, each command gets a scope of its own, and a browser that leaves it is still known by a mark that it inherits. Only what provably belongs to a command is ever ended, never by name or age. Kaiba sweeps once a minute for what is left over, and the World page shows what was ended and what is only reported. With `KAIBA_SWEEP=dry-run`, these sweeps only report. The watcher next to each command still ends its own. [How it works](docs/specs/2027-01-01-process-cleanup-design.md).
+
+```bash
+epic-gate start -- bun dev          # prints its ID, PID and log
+epic-gate procs list                # what runs, and what is left over
+epic-gate procs stop <id>
+epic-gate procs sweep --dry-run     # without Kaiba, run it yourself. Without --dry-run, it ends what is left over
+```
 
 Copy a prompt for either one from [Get started](#3-paste-a-prompt). The files, commands and API are specified in the [epic contract](contracts/epic/v1/README.md).
 

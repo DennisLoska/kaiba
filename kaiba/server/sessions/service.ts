@@ -21,6 +21,7 @@ import { createAntigravityAdapter } from "./antigravity.ts";
 import { findCheckouts, isOwnBranch, type NodeCheckouts } from "./checkouts.ts";
 import { createClaudeAdapter } from "./claude.ts";
 import { createCodexAdapter } from "./codex.ts";
+import { createTrackedCli } from "./processes.ts";
 import type { OnUnreadable } from "./database.ts";
 import {
   DeliveryQueue,
@@ -305,7 +306,7 @@ export function createSessionService(
   more: Pick<AdapterOptions, "run"> & Pick<SessionServiceOptions, "delivery" | "linkedThread"> = {},
 ): SessionService {
   const { sessionRoots: roots, env, procDir } = config;
-  const options: AdapterOptions = { env, procDir, run: more.run };
+  const options: AdapterOptions = { env, procDir, run: more.run ?? createTrackedCli(config.epicGate) };
   const t3 = roots.t3code ? createT3CodeAdapter(roots.t3code, options) : null;
   const adapters: SessionAdapter[] = [
     createClaudeAdapter(roots.claudeAgent, options),

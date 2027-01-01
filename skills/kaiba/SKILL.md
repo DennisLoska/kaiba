@@ -67,6 +67,8 @@ Every command prints one JSON object. Act on the exit code:
 | Child workspace opens or closes | `epic-gate tmp init`, `epic-gate tmp cleanup` |
 | Shared resource used | `epic-gate lease acquire`, `epic-gate lease release` |
 | Test suite, browser test, build or emulator starts | `epic-gate run`, by the rules for CPU threads in `verify` |
+| Dev server, watcher or browser script starts or ends | `epic-gate start`, `epic-gate procs list`, `epic-gate procs stop`, by the rules for processes in `verify` |
+| Something may be left of an agent that is gone | `epic-gate procs sweep`. Kaiba does it every minute |
 | CPU of the host overloaded, or its share to be changed | `epic-gate cpu status`. `epic-gate cpu set` and `epic-gate cpu guard` change the host for everybody, so only with the go-ahead of the user |
 | GPU memory used or changed | `epic-gate gpu status`, `epic-gate gpu use`, `epic-gate gpu change`, `epic-gate gpu release`, by the rules in `verify` |
 | Child asks for council | `epic-gate pre-council` |
@@ -176,11 +178,11 @@ Each child, in its own worktree:
 
 1. Opens its workspace with `epic-gate tmp init` and exports the printed path as `TMPDIR`. A refusal stops it.
 2. Takes a lease before using a shared emulator or database, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`, `emulators` takes `--device emulator-<port>`, and `heavy-tmp-db` takes the total size of its databases with `--need`. Every path that starts an emulator takes its lease first. For these and for shared GPU workloads, follow the rules in `verify` with `--owner child:<key> --epic <epic-id>` everywhere.
-3. Verifies, with every test suite, build and emulator through `epic-gate run`, commits, and opens the PR with a `## Verification evidence` section and a `## Backlog` section. Emits `pr.opened` with the complete `pr` object, then gets CI green. Council comes after CI, because a CI fix moves HEAD and voids a review.
+3. Verifies, with every test suite, build and emulator through `epic-gate run` and every server through `epic-gate start`, commits, and opens the PR with a `## Verification evidence` section and a `## Backlog` section. Emits `pr.opened` with the complete `pr` object, then gets CI green. Council comes after CI, because a CI fix moves HEAD and voids a review.
 4. Runs `epic-gate pre-council` on the exact pushed SHA before any reviewer is dispatched.
 5. Emits `council.started` with `"verdict":null`, which clears the verdict of an earlier round, then `council.finished` with verdict and seats. Without that null, an old PASS would stand next to the new SHA.
 6. Stops its processes, releases its leases and GPU claims, and writes its handoff with `epic-gate handoff write`.
-7. Only then runs `epic-gate tmp cleanup` for its issue, because the handoff input may live there, and emits `child.finished`.
+7. Only then runs `epic-gate tmp cleanup` for its issue, because the handoff input may live there. That also ends what still runs under the node. Then it emits `child.finished`.
 
 **A rate-limited or exhausted council member NEVER blocks the council.** The child follows the progression in `council` at once and never waits for a quota reset to finish a review. It hands back the resulting verdict with its `council_member:` reasons, and the coordinator does not hold the wave for a missing seat. A review that ends `SKIPPED` is not a PASS and merges only through Exception 1 of Phase 4.
 
@@ -228,7 +230,7 @@ Only when the user explicitly authorized a release. Otherwise stop before the re
 **When PRs stay open** because merging was not authorized, none of the steps below apply. Finish through Coordinator Contract Step 5 instead: cancel the watchdog, release the epic's leases, run `epic-gate tmp cleanup --epic <epic-id>`, comment the open PRs and their merge order on the parent ticket, and leave the ticket open, the issue nodes `waiting` and the epic `active`. Closeout runs after the PRs have been merged.
 
 1. **Audit:** no unmerged child, no stray open PR in any touched repo, and a handoff for every issue that was not skipped.
-2. **Release everything:** the epic's leases, then `epic-gate lease reap` and `epic-gate tmp cleanup --epic <epic-id>`. Report whatever cleanup kept, and why.
+2. **Release everything:** the epic's leases, then `epic-gate lease reap`, `epic-gate tmp cleanup --epic <epic-id>` and `epic-gate procs sweep`. Report whatever cleanup kept, and why.
 3. **Settle the record:** resolve critical hazards with evidence and give every node, phase nodes included, a terminal status.
 4. **Showcase:** build the visual executive summary of [references/templates.md](references/templates.md) section 6, check it with `html_preview`, and save it as a light and a dark image for the summary's assets.
 5. **Publish** `executive-summary.json` (section 5) with `epic-gate summary publish`. Use only verified numbers. A section without data is an empty array.

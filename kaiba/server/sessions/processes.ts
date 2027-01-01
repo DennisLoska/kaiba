@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { listDir, regularDirStat, regularFileStat } from "../fs-util.ts";
 import { parseRecord, SendError } from "./adapter.ts";
 import { redactSecrets } from "./redact.ts";
@@ -155,6 +155,34 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal, ownGrou
     child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
   });
+
+/**
+ * The arguments that let `epic-gate` start a command in its own place, with the same PID, input and output.
+ * It writes down what belongs to the command, and ends what is left of it. `owner` is the process that it
+ * ends with, or null when it goes on without Kaiba.
+ */
+export function trackedStart(
+  epicGate: string,
+  owner: number | null,
+  label: string,
+  command: string,
+  args: readonly string[],
+): { command: string; args: string[] } {
+  const session = owner === null ? ["--no-session"] : ["--session-pid", `${owner}`];
+  return { command: epicGate, args: ["start", "--foreground", ...session, "--label", label, "--", command, ...args] };
+}
+
+/**
+ * `runCli`, but a turn also ends when Kaiba is killed, with everything that it started. Not for a CLI that
+ * can start a shared service.
+ */
+export const createTrackedCli = (epicGate: string | null): RunCli =>
+  epicGate === null
+    ? runCli
+    : (call) => {
+        if (!call.ownGroup) return runCli(call);
+        return runCli({ ...call, ...trackedStart(epicGate, process.pid, `${basename(call.command)} turn`, call.command, call.args) });
+      };
 
 /** A first line that is cut inside a secret no longer looks like one, so it is left out. */
 function lastLines(stderr: string, isCut: boolean): string {

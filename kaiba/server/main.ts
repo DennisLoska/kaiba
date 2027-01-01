@@ -8,6 +8,7 @@ import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
 import { createApp } from "./app.ts";
 import { createAutopilot } from "./autopilot/index.ts";
 import { MAX_AUDIO_BYTES } from "./security.ts";
+import { createSweeper, type Sweeper } from "./sweeper.ts";
 import { createSessionService, type SessionService } from "./sessions/service.ts";
 import { createSessionStreams } from "./sessions/stream.ts";
 import { createStreamHub, type StreamHub } from "./stream.ts";
@@ -24,6 +25,7 @@ export interface RunningKaibaServer {
   readonly ingestor: LiveIngestor;
   readonly streamHub: StreamHub;
   readonly waits: WaitTracker;
+  readonly sweeper: Sweeper;
   stop(): Promise<void>;
 }
 
@@ -49,10 +51,11 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
   const streamHub = createStreamHub();
   const system = options.system ?? createKaibaSystemService({ drmDir: config.drmDir });
 
+  const sweeper = createSweeper({ ...config.sweep, epicGate: config.epicGate, env: config.env });
   const getWorld =
     options.getWorld ??
-    (() =>
-      readWorldSnapshot({
+    (async () => {
+      const world = await readWorldSnapshot({
         leasesDir: config.leasesDir,
         gpuDir: config.gpuDir,
         waitsDir: config.waitsDir,
@@ -65,7 +68,9 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
         procDir: config.procDir,
         drmDir: config.drmDir,
         nvidiaSmi: config.nvidiaSmi,
-      }));
+      });
+      return { ...world, processes: sweeper.view() };
+    });
 
   const ingestor = createLiveIngestor({
     db,
@@ -144,6 +149,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
   });
 
   if (startIngestor) {
+    sweeper.start();
     ingestor.start();
     // Before the first ingest, there is no epic to look at.
     void ingestor.pollOnce().finally(() => {
@@ -163,7 +169,9 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     ingestor,
     streamHub,
     waits,
+    sweeper,
     async stop() {
+      sweeper.stop();
       await ingestor.stop();
       await autopilot.stop();
       // Both at once, because the waits can be at the same reading of T3 Code that the truth ends.

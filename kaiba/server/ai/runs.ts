@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { RunKind } from "../../src/shared/ai.ts";
-import { type Env, findCommand } from "../sessions/processes.ts";
+import { type Env, findCommand, trackedStart } from "../sessions/processes.ts";
 import { redactSecrets } from "../sessions/redact.ts";
 
 const TAIL_BYTES = 4 * 1024;
@@ -35,9 +35,9 @@ export type RunStarter = (run: RunRequest) => Promise<StartedRun>;
 /**
  * Starts Claude Code in a session of its own, so it outlives Kaiba. The goal goes to stdin, where it is
  * no option and no other user of the host can read it. Nobody can answer a permission prompt, so the
- * CLI denies whatever would ask for one.
+ * CLI denies whatever would ask for one. With `epicGate`, what it leaves behind ends with it.
  */
-export function createClaudeStarter(env: Env): RunStarter {
+export function createClaudeStarter(env: Env, epicGate: string | null = null): RunStarter {
   return async ({ kind, folder, goal, sessionId, outputPath }) => {
     const command = findCommand("claude", env);
     // A relative folder on the PATH would be one of the checkout.
@@ -45,7 +45,8 @@ export function createClaudeStarter(env: Env): RunStarter {
     const outputFile = outputPath === null ? null : openSync(outputPath, "wx", 0o600);
     try {
       const args = ["-p", "--permission-prompts", "none", "--session-id", sessionId];
-      const child = spawn(command, args, {
+      const start = epicGate ? trackedStart(epicGate, null, `${kind} run`, command, args) : { command, args };
+      const child = spawn(start.command, start.args, {
         cwd: folder,
         env: { ...env } as NodeJS.ProcessEnv,
         shell: false,

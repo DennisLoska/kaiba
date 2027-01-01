@@ -38,6 +38,7 @@ ${XDG_STATE_HOME:-~/.local/state}/agent-world/
   waits/<32 hex digits>.json         who waits for what, see section 2.7
   cpu/jobs/<12 hex digits>.{json,lock,cgroup}  the jobs of `run`, see section 2.8
   cpu/queue.json  cpu/settings.json  cpu/.lock
+  procs/<12 hex digits>.{json,log}  procs/.lock  what `start` follows, see section 2.9
   tmp/<epic-id>/<issue-key>/.owner.json
   kaiba/kaiba.sqlite  kaiba/assets/<sha256>.<ext>
 
@@ -508,10 +509,14 @@ Only `epic-gate` writes to `cpu/`, while it holds `cpu/.lock`, which it never ta
 | `ticket` | The place in the line |
 | `want`, `least`, `threads` | The most it takes, what has to be free for it to start, and what it got. `threads` is null while it waits |
 | `ceiling` | `cgroup`, `affinity` or `none`, see below. Null while it waits |
+| `session?` | The process of the agent session that started it, as in section 2.9, or null for a job with `nohup` |
 | `pid`, `pid_start`, `boot_id` | The process of `epic-gate run`. The start time is in clock ticks since boot, as in `/proc/<pid>/stat`, so a PID that was used again is never mistaken for it |
 
 **Capacity** is the number of hardware threads minus a reserve, a quarter of them by default. `cpu set` changes
 both for all agents. No environment variable does, as then two agents could count differently.
+
+**Browser tests** can have a limit of their own, which is off by default: with `cpu set --browser-workers N`, all
+`e2e` jobs of the host together get threads for at most N workers. One that waits for it lets other jobs pass.
 
 | Class | Most | Least | Threads per worker |
 | --- | --- | --- | --- |
@@ -542,7 +547,7 @@ both for all agents. No environment variable does, as then two agents could coun
 no longer in the scope of that one. This needs no root, and the job cannot undo it. `AllowedCPUs` is not used:
 systemd does not delegate `cpuset` to users. Instead, the job starts with the affinity of as many CPUs that no
 other job has, so that tools which ask for the number of CPUs find the right one. Without systemd, only the
-affinity is left, which a program can undo and which does not end detached processes of a killed runner.
+affinity is left, which a program can undo. Detached processes of a killed runner then end with the next sweep or job.
 Without that, as on macOS, there is only the queue. stderr says so in both cases.
 
 **The guard** is for work that never asks the queue. It is off until `cpu guard on` writes drop-ins for the
@@ -551,10 +556,58 @@ T3 Code runs every agent session of any provider, and `kaiba-agents.slice` to th
 beside them, so with the guard all work of agents together stays within the threads of the host. Every guarded
 slice has the whole reserve: with several T3 Code servers, or together with `kaiba-agents.slice`, it is more.
 
+### 2.9 Process
+
+`epic-gate start` runs a command that is no job of the queue, such as a dev server or a script that drives a
+browser, and writes down what belongs to it. Everything in it ends when its command or its session does.
+Only `epic-gate` writes to `procs/`, and it ends processes only while it holds `procs/.lock`.
+
+```jsonc
+// procs/<id>.json
+{"v":1,"kind":"proc","id":"0123456789ab","state":"running","name":"bun dev","folder":"example-app",
+ "owner":"child:43","epic_id":"example-app-42","pid":4711,"pid_start":123456,"pid_ns":"pid:[4026531836]","boot_id":"...",
+ "session":{"pid":4200,"pid_start":120000,"pid_ns":"pid:[4026531836]"},"watcher":{"pid":4712,"pid_start":123460},
+ "cgroup":"/user.slice/.../kaiba-proc-0123456789ab.scope","started_at":"...","expires_at":null,
+ "ended_at":null,"reason":null,"processes":[],"forced":false}
+```
+
+| Field | Value |
+| --- | --- |
+| `kind` | `proc`, or `job` for a job of section 2.8 that was ended because its session is gone |
+| `state` | `running`, or `ended` for one that had to be ended. That stays for 24 hours. A command that leaves nothing behind has no record any more |
+| `name`, `folder`, `owner`, `epic_id` | As in a job. Without `--owner` and `--epic`, they come from the `TMPDIR` of `tmp init` |
+| `pid`, `pid_start` | The command itself. `boot_id` and `pid_ns` say where the PIDs mean something |
+| `session` | The process that it ends with. Null with `--no-session`: then only the end of its own command counts |
+| `cgroup` | Its systemd scope, or null where systemd cannot be reached, in another PID namespace, and inside of a job, whose limits it must not leave |
+| `reason` | `session`, `command` or `time` for what was over, `cleanup` for its node, `stopped` for `procs stop` |
+| `processes`, `forced` | The names of what was ended, and whether it had to be killed |
+
+- **The session** is found by itself: the command or job of `epic-gate` that it is started in, else the topmost
+  `claude`, `codex`, `opencode` or `agy` above it, else the first process of the scope that it is started in.
+  When in doubt, it is one that lives longer. `--session-pid` names another one.
+- **A tree lives while its command and its session both live.** A command that puts itself in the background is
+  over at once, so start a server in the foreground mode of its own.
+- **What belongs to it** is its scope, which has its random ID in the name, and every process with its mark. The scope
+  is not enough alone: Chromium asks systemd to move it to a scope of its own.
+- **The mark** is the ID as a number in the soft limit of `RLIMIT_LOCKS` ("Max file locks" in `/proc/<pid>/limits`),
+  which Linux has not used since 2.4. The kernel copies it to each child. Nothing else gets it: a service or an
+  editor that only got the environment of the command does not belong to it. A job of the queue has its ID there, too.
+- `KAIBA_PROC=<id>` in the environment is a hint, and no proof.
+- **Only that is ever signalled.** The start time of a process is compared on a handle (`pidfd`) right before the
+  signal, so a PID that was used again is never hit. Names, command lines and ages decide nothing.
+- **Reported, and left alone,** is what nobody can prove: a process with its ID in the environment and no
+  mark, one in the terminal session of a command without a scope that has no mark, a record from another PID namespace, and a record that cannot be read.
+- **The end:** SIGTERM for all of it, and a kill of what is left after 5 seconds (`--grace`).
+- **Who does it:** a watcher next to each command, which sleeps until the command or the session is gone. When that
+  one was killed, too, `procs sweep` does it. Kaiba sweeps at its start and then every minute.
+- **Jobs of the queue** have a `session` as well. A sweep stops the runner of one whose session is gone.
+- **The log** has stdout and stderr of a command in the background. It is private to the user, and is deleted a day
+  after its last line.
+
 ## 3. `epic-gate`
 
-Every command prints exactly one JSON object on stdout, and nothing else there. Only `run` leaves stdout and
-the exit code to its job, and prints the object just when it refuses to take the job:
+Every command prints exactly one JSON object on stdout, and nothing else there. Only `run` and
+`start --foreground` leave stdout and the exit code to their command, and print the object just when they refuse it:
 
 ```jsonc
 {"ok":true,"command":"pre-merge","checks":[{"name":"...","status":"pass|fail|skip","detail":"..."}],
@@ -590,10 +643,14 @@ the exit code to its job, and prints the object just when it refuses to take the
 | `gpu release --pool P --target N --owner O [--epic E]` | Releases the use and change claims of this holder on the workload, and gives up its waits for it. Exits with 1 when there are none |
 | `run --class C [--threads N --min N --device D --owner O --epic E --label T --max-wait MINUTES] -- COMMAND` | Waits for threads, runs the command, and ends what it leaves behind. See section 2.8 |
 | `cpu status` | Who runs and who waits, the capacity, the ceiling and the guard |
-| `cpu set [--threads N --reserve N]` | The threads of the host and how many of them jobs never get. `auto` goes back to the default |
+| `cpu set [--threads N --reserve N --browser-workers N]` | The threads of the host, how many of them jobs never get, and the limit for browser tests. `auto` goes back to the default |
 | `cpu guard on`, `cpu guard off [--dry-run]` | The ceiling for work that skips the queue. Exits with 6 where systemd cannot hold it |
+| `start [--foreground --owner O --epic E --label T --session-pid N --no-session --max-min MINUTES] -- COMMAND` | Runs the command in the background, and ends it with its session. With `--foreground`, this process becomes the command. See section 2.9 |
+| `procs list` | What runs, what a sweep would end, what is unclear, and what was ended in the last day |
+| `procs stop ID`, `procs stop --owner O [--epic E] [--grace SECONDS]` | Ends one process or job, or all of this owner |
+| `procs sweep [--dry-run --grace SECONDS]` | Ends everything whose command or session is gone. With `--dry-run`, it only says so |
 | `summary publish --epic E --input F [--assets-dir D]` | Validates, rejects path traversal, computes hashes, copies assets |
-| `tmp init --epic E --issue N`, `tmp cleanup --epic E [--issue N] [--dry-run]` | Prints the path to export as `TMPDIR` |
+| `tmp init --epic E --issue N`, `tmp cleanup --epic E [--issue N] [--dry-run]` | Prints the path to export as `TMPDIR`. The cleanup first ends what still runs under the node, see below |
 | `import-github --repo R --issue N` | Idempotent with deterministic IDs. Builds in a temp directory, then renames, then registers. Exits with 2 when the epic ID is registered to a directory outside `imported/`, so it never replaces a live epic |
 
 | Command | `data` on success |
@@ -611,11 +668,15 @@ the exit code to its job, and prints the object just when it refuses to take the
 | `gpu use` | `{claim, renewed, change}`. `change` is the change claim that another holder is waiting with, or null |
 | `gpu change` | `{claim, renewed}`. `renewed` is false when a pending claim becomes held |
 | `gpu release` | `{released}`, the claims. Empty when only a wait was given up |
-| `cpu status` | `{threads, reserve, capacity, services, used, outside, ceiling, guard, jobs}`. `outside` has the leased `emulators` that run outside of the queue and their `threads`, `ceiling` its `kind` and `problem`, `guard` its `files` and the `slices` with the ceiling that the kernel has now |
-| `cpu set` | `{threads, reserve, capacity, services}` |
+| `start` | `{id, pid, log, session_pid, tracked_by}`. `tracked_by` is `cgroup` or `mark` |
+| `procs list` | `{running, orphans, reported, recent}`, see below |
+| `procs stop` | `{ended, still_running}` |
+| `procs sweep` | `{dry_run, running, ended, reported, recent}`. With `--dry-run`, `ended` is what it would end |
+| `cpu status` | `{threads, reserve, capacity, services, browsers, used, outside, ceiling, guard, jobs}`. `outside` has the leased `emulators` that run outside of the queue and their `threads`, `ceiling` its `kind` and `problem`, `guard` its `files` and the `slices` with the ceiling that the kernel has now |
+| `cpu set` | `{threads, reserve, capacity, services, browsers}`. `browsers` has the threads that browser tests can have together, or null |
 | `cpu guard` | `{changed, slices}`, with the text of each file, or null for one that is removed |
 | `tmp init` | `{path}`, see below |
-| `tmp cleanup` | `{removed, kept}`: paths, and `{path, reason}` for each one it left |
+| `tmp cleanup` | `{removed, kept, ended, still_running}`: paths, `{path, reason}` for each one it left, and what it ended and what not |
 | `import-github` | `{epic_id, dir, seq}` |
 
 - **`--thread-url`** is a URL with `://` and without spaces. It sets `thread.url`, and `thread.status` to
@@ -652,13 +713,20 @@ the exit code to its job, and prints the object just when it refuses to take the
   command become the granted numbers. The job has them as `KAIBA_THREADS` and `KAIBA_WORKERS`, and also gets
   `GOMAXPROCS`, `RAYON_NUM_THREADS`, `OMP_NUM_THREADS`, `CMAKE_BUILD_PARALLEL_LEVEL` and `VITEST_MAX_WORKERS`.
   Node, Java, Go, Rust and `nproc` see the right number by themselves. Playwright and Bun do not.
+- **`start`** exits with 1 when the command does not start, or when it cannot tell its session, and with 6 without
+  the `/proc` of Linux. With `--foreground`, it exits like the command, and 126 or 127 mean the same as for `run`.
+- **The lists of `procs`, `start` and `tmp cleanup`** have the fields of `WorldProcess` in section 5.
+- **`procs stop` and `tmp cleanup`** never end the tree that they are called from.
 - **One merge lock:** `repo-release` covers both merging and releasing.
 - **`tmp init`** refuses paths over 80 characters, because longer ones can break Unix sockets.
   Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Kaiba's
   Playwright config works around that with a short link. Use it so that a refusal stops the caller:
   `path="$(epic-gate tmp init --epic E --issue N | jq -er .data.path)" && export TMPDIR="$path"`.
 - **`tmp cleanup`** requires a real path under the tmp root, a matching `.owner.json`, no symlinked
-  parent, and no live process with its cwd or open files inside.
+  parent, and no live process with its cwd or open files inside. Before that, it ends the processes and jobs of
+  `child:<N>`, or with only `--epic` those of the whole epic. It leaves those of a session that still runs, and
+  keeps their directory, unless the epic is over. With `--issue`, it also ends those of a finished node, and the
+  session itself ends its own at any time. What they started through `epic-gate` ends with them.
 
 ### GPU claims
 
@@ -914,6 +982,14 @@ interface WorldSnapshot {
                   device: string | null; threads: number | null; want: number; least: number;
                   ceiling: "cgroup" | "affinity" | "none" | null;
                   since: string; started_at: string | null }[] };
+  processes?: { dry_run: boolean; running: WorldProcess[]; orphans: WorldProcess[];
+                ended: WorldProcess[]; reported: WorldProcess[] };
+}
+interface WorldProcess {
+  id: string; kind: "proc" | "job"; name: string; folder: string; owner: string | null; epic_id: string | null;
+  pid: number | null; started_at: string | null; ended_at: string | null;
+  reason: "session" | "command" | "time" | "cleanup" | "stopped" | null;
+  processes: string[]; forced: boolean; problem: string | null;
 }
 ```
 
@@ -981,6 +1057,13 @@ interface WorldSnapshot {
   from it. A job whose `epic-gate run` is gone is left out, by its PID and start time. `cpu` is left out
   while no job was ever started with this version.
 - Unavailable readings are `null` or `unknown`, never zero.
+- `processes` is what the last sweep of section 2.9 found. `ended` are those of the last 24 hours, whoever ended
+  them, the last one first. `reported` has the reason in `problem`. Kaiba sweeps every `KAIBA_SWEEP_SECONDS`
+  (60). With `KAIBA_SWEEP=dry-run` these sweeps end nothing, and `orphans` has what they would end. The
+  watchers still do their work. The turns and runs that
+  Kaiba starts are processes of section 2.9, too: a turn ends with Kaiba, and a run of the chat goes on without
+  it. `processes` is left out before the first sweep, where `epic-gate` cannot follow processes, and when Kaiba
+  has another `agent-world` than `epic-gate`.
 
 ### Stream
 
