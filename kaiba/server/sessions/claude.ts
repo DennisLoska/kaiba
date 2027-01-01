@@ -43,7 +43,7 @@ export function createClaudeAdapter(claudeDir: string, options: AdapterOptions):
       const cwd = (await index.find(sessionId))?.cwd;
       // Nobody can answer a permission prompt, so the CLI denies whatever would ask for one.
       const args = ["-p", "--permission-prompts", "none", "--resume", sessionId];
-      await resume(run, { command: "claude", args, cwd, env, input: text, signal });
+      await resume(run, { command: "claude", args, cwd, env, input: text, signal, ownGroup: true });
     },
   };
 }

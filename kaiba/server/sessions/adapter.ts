@@ -53,6 +53,8 @@ export interface SessionTail {
 /** One provider. Every session ID here is the native one. */
 export interface SessionAdapter {
   readonly provider: SessionProvider;
+  /** Why ending the process of `send` does not end the turn. Without it, Kaiba can stop the turn. */
+  readonly noInterrupt?: string;
   list(node: NodeQuery): Promise<MatchedSession[]>;
   /** The latest entries, or those since `cursor`. Null when the session is gone. */
   tail(sessionId: string, cursor: unknown): Promise<SessionTail | null>;

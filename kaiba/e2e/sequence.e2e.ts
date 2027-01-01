@@ -202,7 +202,7 @@ test("an event without a node has its own details", async ({ page }) => {
   // A node after it has its tabs again.
   await button(page, 12).focus();
   await page.keyboard.press("Enter");
-  await expect(inspector(page).getByRole("tab")).toHaveCount(2);
+  await expect(inspector(page).getByRole("tab")).toHaveCount(3);
 });
 
 test("the keyboard walks through the events", async ({ page }) => {

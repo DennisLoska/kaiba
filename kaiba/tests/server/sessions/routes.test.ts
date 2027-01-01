@@ -3,6 +3,8 @@ import { cp, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "../../../server/config.ts";
 import { startServer } from "../../../server/main.ts";
+import { SendError } from "../../../server/sessions/adapter.ts";
+import type { CliCall, RunCli } from "../../../server/sessions/processes.ts";
 import { createSessionService } from "../../../server/sessions/service.ts";
 import type {
   AgentSession,
@@ -34,7 +36,7 @@ afterEach(async () => {
 });
 
 /** The real server over a home folder with one Claude Code and one Codex session of issue 43. */
-async function start(env: Record<string, string> = {}) {
+async function start(env: Record<string, string> = {}, run?: RunCli) {
   const home = await makeTempDir();
   const host = await makeHost(home);
   const repo = join(home, "repo");
@@ -79,7 +81,7 @@ async function start(env: Record<string, string> = {}) {
     config,
     startIngestor: false,
     createSessions: (given, db) =>
-      createSessionService(given, db, { run: host.options.run, delivery: { retryMs: 20 } }),
+      createSessionService(given, db, { run: run ?? host.options.run, delivery: { retryMs: 20 } }),
   });
   cleanups.push(() => server.stop());
   await server.ingestor.pollOnce();
@@ -92,7 +94,30 @@ async function start(env: Record<string, string> = {}) {
       headers: { Origin: server.url, "Content-Type": "application/json", ...headers },
       body: typeof body === "string" ? body : JSON.stringify(body),
     });
-  return { home, host, repo, claude, server, url: server.url, list, post };
+  const interrupt = (id: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`${server.url}/api/sessions/${id}/interrupt`, {
+      method: "POST",
+      headers: { Origin: server.url, "Content-Type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  return { home, host, repo, claude, server, url: server.url, list, post, interrupt };
+}
+
+/** A turn that runs until it is stopped, and the next turn, which ends at once. */
+function stoppableTurns() {
+  const calls: CliCall[] = [];
+  const run: RunCli = (call) => {
+    calls.push(call);
+    if (calls.length > 1) return Promise.resolve();
+    return new Promise((_resolve, reject) => {
+      call.signal.addEventListener(
+        "abort",
+        () => reject(new SendError("Kaiba stopped before the turn ended")),
+        { once: true },
+      );
+    });
+  };
+  return { calls, run };
 }
 
 /** Collects the events of a stream in the background. */
@@ -266,5 +291,79 @@ describe("sending a message", () => {
     expect(host.calls).toEqual([]);
     expect((await post(id, { text: "hi" }, as("alice@example.com"))).status).toBe(202);
     await until(() => host.calls.length === 1, "the message of the operator");
+  });
+});
+
+describe("stopping a turn", () => {
+  const holdClaude = (home: string, host: { startProcess(pid: number, start: string): Promise<void> }) =>
+    writeFile(join(home, ".claude", "sessions", "77.json"), JSON.stringify({ sessionId: uuid(1), procStart: "500" })).then(
+      () => host.startProcess(77, "500"),
+    );
+
+  test("lists whether a process holds each session", async () => {
+    const { list, home, host } = await start();
+    const claudeSession = async () => (await list()).find(({ provider }) => provider === "claudeAgent");
+    expect((await claudeSession())?.held).toBe(false);
+    await holdClaude(home, host);
+    expect((await claudeSession())?.held).toBe(true);
+  });
+
+  test("a stop of a queued message answers 202, and of the same message again 409", async () => {
+    const { list, post, interrupt, home, host } = await start();
+    const id = (await list()).find(({ provider }) => provider === "claudeAgent")?.id ?? "";
+    await holdClaude(home, host);
+    const { delivery } = (await (await post(id, { text: "one" })).json()) as SendMessageResponse;
+    const response = await interrupt(id, { deliveryId: delivery.id });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ delivery: { id: delivery.id, status: "stopped" } });
+    const again = await interrupt(id, { deliveryId: delivery.id });
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: "This turn has already ended." });
+    expect(host.calls).toEqual([]);
+  });
+
+  test("a stop ends the turn that sends, and the next message runs", async () => {
+    const turns = stoppableTurns();
+    const { list, post, interrupt, url } = await start({}, turns.run);
+    const id = (await list()).find(({ provider }) => provider === "claudeAgent")?.id ?? "";
+    const stream = follow(`${url}/api/sessions/${id}/stream`);
+    const { delivery } = (await (await post(id, { text: "one" })).json()) as SendMessageResponse;
+    await until(() => stream.state()?.deliveries[0]?.status === "sending", "the turn");
+    expect(stream.state()?.interrupt).toEqual({ deliveryId: delivery.id, reason: null });
+    expect((await interrupt(id, { deliveryId: delivery.id })).status).toBe(202);
+    await until(() => stream.state()?.deliveries[0]?.status === "stopped", "the stop");
+    expect((await post(id, { text: "two" })).status).toBe(202);
+    await until(() => turns.calls.length === 2, "the next turn");
+    expect(turns.calls.map(({ input }) => input)).toEqual(["one", "two"]);
+  });
+
+  test("rejects a bad body, an unknown session and a request without an Origin", async () => {
+    const { list, interrupt, url } = await start();
+    const id = (await list()).find(({ provider }) => provider === "claudeAgent")?.id ?? "";
+    for (const body of ["", "{", "null", {}, { deliveryId: 1 }, { deliveryId: "" }]) {
+      expect((await interrupt(id, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await interrupt("0".repeat(32), { deliveryId: "x" })).status).toBe(404);
+    const noOrigin = await fetch(`${url}/api/sessions/${id}/interrupt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: '{"deliveryId":"x"}',
+    });
+    expect(noOrigin.status).toBe(403);
+  });
+
+  test("says why nothing can be stopped, and that another program runs the session", async () => {
+    const { list, home, host, url } = await start();
+    const id = (await list()).find(({ provider }) => provider === "claudeAgent")?.id ?? "";
+    const idle = follow(`${url}/api/sessions/${id}/stream`);
+    await until(() => idle.state() !== undefined, "the first state");
+    expect(idle.state()?.interrupt).toEqual({ deliveryId: null, reason: "No turn from Kaiba is running" });
+    await holdClaude(home, host);
+    const held = follow(`${url}/api/sessions/${id}/stream`);
+    await until(() => held.state()?.held === true, "the held state");
+    expect(held.state()?.interrupt).toEqual({
+      deliveryId: null,
+      reason: "Another program runs this session. Stop it there.",
+    });
   });
 });

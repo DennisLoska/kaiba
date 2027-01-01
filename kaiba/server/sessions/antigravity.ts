@@ -114,7 +114,7 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
       const cwd = await readFolder(sessionId);
       // It reads no plain text from stdin. As one argument with `=`, the text cannot be an option.
       const args = ["--conversation", sessionId, `--print=${text}`];
-      await resume(run, { command: "agy", args, cwd, env, signal });
+      await resume(run, { command: "agy", args, cwd, env, signal, ownGroup: true });
     },
   };
 }

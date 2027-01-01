@@ -103,6 +103,7 @@ interface AllowedWrite {
 /** Every write that Kaiba accepts. Anything else is answered with 405. */
 export const ALLOWED_WRITES: readonly AllowedWrite[] = [
   { method: "POST", path: /^\/api\/sessions\/[0-9a-f]{32}\/messages$/ },
+  { method: "POST", path: /^\/api\/sessions\/[0-9a-f]{32}\/interrupt$/ },
 ];
 
 /**

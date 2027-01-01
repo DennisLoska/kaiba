@@ -46,6 +46,28 @@ test("the fixture sessions follow the shared types and cover every send mode", a
   expect(await sessionsOf("issue:45")).toEqual({ sessions: [] });
 });
 
+test("every session says whether a process holds it, and the first state has an interrupt", async () => {
+  const sessions = (await Promise.all(["issue:43", "issue:44"].map(sessionsOf))).flatMap(
+    (answer) => answer.sessions,
+  );
+  for (const session of sessions) expect([true, false, null]).toContain(session.held);
+
+  const [session] = (await sessionsOf("issue:43")).sessions;
+  const abort = new AbortController();
+  const response = await fetch(`${url}/api/sessions/${session?.id}/stream`, { signal: abort.signal });
+  let text = "";
+  void (async () => {
+    for await (const chunk of response.body?.pipeThrough(new TextDecoderStream()) ?? []) text += chunk;
+  })().catch(() => {});
+  // Only complete frames, so a frame that is still arriving is not read.
+  const frames = () => text.split("\n\n").slice(0, -1);
+  await until(() => frames().some((frame) => frame.startsWith("event: session.state")), "the first state");
+  const frame = frames().find((item) => item.startsWith("event: session.state")) ?? "";
+  const state = JSON.parse(frame.split("\n")[1]?.replace(/^data: /, "") ?? "{}");
+  expect(state.interrupt).toEqual({ deliveryId: null, reason: "No turn from Kaiba is running" });
+  abort.abort();
+});
+
 test("a message reaches the open stream, and needs an Origin", async () => {
   const [session] = (await sessionsOf("issue:43")).sessions;
   const abort = new AbortController();
