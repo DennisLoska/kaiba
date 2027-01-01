@@ -50,21 +50,39 @@ export function EpicList() {
   const inProgress = createMemo(() => shown().filter((epic) => matchesFilter(epic, "active")));
   const done = createMemo(() => groupEpics(shown()).done);
   const isNarrowed = () => filter() !== "all" || search().trim() !== "";
-  /** Until somebody chooses, it is open only while there is nothing else to see. */
-  const hasDone = () => open().done ?? inProgress().length === 0;
+  /**
+   * Whether there was nothing else to see at some time since the page opened. It stays true, so a new epic
+   * does not close what somebody reads.
+   */
+  const wasAllDone = createMemo<boolean>(
+    (before) => before || (epics().length > 0 && countByFilter(epics()).active === 0),
+    false,
+  );
+  const hasDone = () => open().done ?? wasAllDone();
 
-  // A card that moves to another place loses the focus on the way, so it gets it back.
+  // A card that moves to another place loses the focus on the way, so it gets it back. In another group it is
+  // a new one, so there the same control gets it, or the button of the group while that is closed.
   let list: HTMLDivElement | undefined;
-  let focused: Element | null = null;
+  let doneButton: HTMLButtonElement | undefined;
+  let focused: HTMLElement | null = null;
+  let place: { epicId: string | undefined; control: number } | undefined;
+  const controlsOf = (card: Element) => [...card.querySelectorAll<HTMLElement>("a, button")];
   createComputed(
     on(shown, () => {
-      focused = document.activeElement;
+      focused = document.activeElement as HTMLElement | null;
+      const card = list?.contains(focused) ? focused?.closest<HTMLElement>("[data-epic]") : undefined;
+      place = card && focused ? { epicId: card.dataset.epic, control: controlsOf(card).indexOf(focused) } : undefined;
     }),
   );
   createEffect(
-    on(shown, () => {
-      if (focused === document.activeElement || !list?.contains(focused)) return;
-      (focused as HTMLElement).focus({ preventScroll: true });
+    on(shown, (shown) => {
+      if (focused === document.activeElement) return;
+      if (list?.contains(focused)) return focused?.focus({ preventScroll: true });
+      const epicId = place?.epicId;
+      if (!shown.some(({ epic_id }) => epic_id === epicId)) return;
+      const card = [...(list?.querySelectorAll<HTMLElement>("[data-epic]") ?? [])].find((each) => each.dataset.epic === epicId);
+      const controls = card && controlsOf(card);
+      (controls ? (controls[place?.control ?? 0] ?? controls[0]) : doneButton)?.focus({ preventScroll: true });
     }),
   );
 
@@ -179,6 +197,7 @@ export function EpicList() {
                 >
                   <h2>
                     <button
+                      ref={doneButton}
                       type="button"
                       aria-expanded={hasDone()}
                       onClick={() => change({ done: !hasDone() })}

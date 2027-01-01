@@ -377,30 +377,34 @@ test("the health has the same words on the card and in the switcher", async ({ p
   await shot(page, testInfo, "dashboard-health");
 });
 
-test("a card that moves up keeps its element and the focus", async ({ page }) => {
-  let failed = 0;
-  let send = () => {};
-  const news = new Promise<void>((resolve) => {
-    send = resolve;
-  });
+/** Serves a list that changes when `send` tells the page about news, which works once. */
+async function changingEpics(page: Page, list: () => Partial<EpicListItem>[]): Promise<() => void> {
+  const news = Promise.withResolvers<void>();
   let connections = 0;
   await page.route("**/api/stream", async (route) => {
     connections += 1;
     if (connections > 1) return;
-    await news;
+    await news.promise;
     const changed = 'event: epic.changed\ndata: {"epic_id":"example-app-81","last_seq":81}\n\n';
     await route.fulfill({ contentType: "text/event-stream", body: changed });
   });
   await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
-    epics: [80, 81].map((id) => ({
-      ...golden,
-      epic_id: `example-app-${id}`,
-      title: `Epic ${id}`,
-      status: "active",
-      health: healthOf("running"),
-      nodes: { ...NONE, passed: 1, failed: id === 81 ? failed : 0 },
-    })),
+    epics: list().map((epic) => ({ ...golden, title: `Epic ${epic.epic_id}`, ...epic })),
   }));
+  return news.resolve;
+}
+const active = (id: number, nodes: Partial<EpicListItem["nodes"]> = {}): Partial<EpicListItem> => ({
+  epic_id: `example-app-${id}`,
+  status: "active",
+  health: healthOf("running"),
+  closed_at: null,
+  nodes: { ...NONE, passed: 1, pending: 1, ...nodes },
+});
+const over = (id: number): Partial<EpicListItem> => ({ epic_id: `example-app-${id}` });
+
+test("a card that moves up keeps its element and the focus", async ({ page }) => {
+  let failed = 0;
+  const send = await changingEpics(page, () => [active(80), active(81, { failed })]);
   await page.goto("/epics");
   await expect(cards(page)).toHaveCount(2);
   expect(await order(page)).toEqual(["example-app-80", "example-app-81"]);
@@ -415,6 +419,40 @@ test("a card that moves up keeps its element and the focus", async ({ page }) =>
   expect(await order(page)).toEqual(["example-app-81", "example-app-80"]);
   await expect(moving).toHaveAttribute("data-same", "");
   await expect(link).toBeFocused();
+});
+
+for (const isOpen of [true, false]) {
+  test(`an epic that ends keeps the focus, with the done ones ${isOpen ? "open" : "closed"}`, async ({ page }) => {
+    let hasEnded = false;
+    const send = await changingEpics(page, () => [active(80), hasEnded ? over(81) : active(81), over(79)]);
+    await page.goto("/epics");
+    await expect(cards(page)).toHaveCount(2);
+    if (isOpen) await done(page).click();
+    await title(page, "example-app-81").click();
+    const link = page.getByRole("link", { name: "Sequence of example-app-81" });
+    await link.focus();
+    hasEnded = true;
+    send();
+    await expect(page.getByRole("button", { name: "Done 2" })).toBeVisible();
+    await expect(isOpen ? link : done(page)).toBeFocused();
+  });
+}
+
+test("a new epic does not close what somebody reads", async ({ page }) => {
+  let isNew = false;
+  const send = await changingEpics(page, () => [...(isNew ? [active(80)] : []), over(78), over(79)]);
+  await page.goto("/epics");
+  // Nothing else is there to see, so they are open.
+  await expect(cards(page)).toHaveCount(2);
+  await title(page, "example-app-79").click();
+  isNew = true;
+  send();
+  await expect(card(page, "example-app-80")).toBeVisible();
+  await expect(card(page, "example-app-79")).toContainText("nodes done");
+  await expect(title(page, "example-app-79")).toBeFocused();
+  // The next visit begins with what is in progress.
+  await page.reload();
+  await expect(done(page)).toHaveAttribute("aria-expanded", "false");
 });
 
 test("without an epic the list says what will happen", async ({ page }) => {
