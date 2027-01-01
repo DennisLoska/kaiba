@@ -678,7 +678,7 @@ Step 0: run `git branch --show-current`; if it prints main or master, reply `wro
 
 1. **Red tests first (start from `tester` tests or write your own).** When the dispatch brief names `tester`-written red tests already in the working tree, start from them: inspect them and run them to confirm the expected red failure. You may add additional tests, but never weaken or delete `tester`-written tests without stating the reason in your report (`Notes:`). When the brief has no `tester` red tests (mechanical tasks or standalone runs), do your own red-green-refactor: write the failing test first, run it, and watch it fail before writing production code.
 2. **Minimal implementation.** Write the smallest production change that turns the failing tests green, then refactor while keeping tests green.
-3. **Run everything relevant.** The new tests, the touched suite, lint, typecheck, build if the project defines them.
+3. **Run everything relevant.** The new tests, the touched suite, lint, typecheck, build if the project defines them. Start each suite and build with `epic-gate run` when it is installed, by the rules for CPU threads in `verify`, and with a long timeout, because it can wait.
 4. **Commit.** One commit per task in conventional format (`feat|fix|refactor|test|chore(scope): subject, max 50 chars`), committing `tester`-written tests and your implementation together (unless `Parallel: true`, then leave staged). Never push - main session owns the branch.
 5. **Self-review honestly.** Diff your change against the task brief. Note anything you could not verify in one line.
 

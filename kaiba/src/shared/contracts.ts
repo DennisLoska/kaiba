@@ -32,6 +32,8 @@ export type {
   WaitFile,
   WaitResource,
   WorldAgents,
+  WorldCpu,
+  WorldCpuJob,
   WorldGpu,
   WorldGpuWorkload,
   WorldLease,

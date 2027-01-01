@@ -648,6 +648,62 @@ const worldGpu = object({
   workloads: array(worldGpuWorkload),
 });
 
+const cpuJobFields = {
+  id: matching("12 hex digits", /^[0-9a-f]{12}$/),
+  class: oneOf(["unit", "e2e", "build", "emulator"]),
+  /** The program and one plain word of its arguments, or what the agent called it. */
+  name: shortText,
+  /** The name of the checkout. */
+  folder: shortText,
+  owner: nullable(shortText),
+  epic_id: nullable(slug),
+  device: nullable(emulatorSerial),
+  /** What it has, or null while it waits. */
+  threads: nullable(positive),
+  want: positive,
+  /** So many have to be free for it to start. */
+  least: positive,
+  /** What holds it to its threads. Only `cgroup` cannot be undone by the job. */
+  ceiling: nullable(oneOf(["cgroup", "affinity", "none"])),
+  since: time,
+  started_at: nullable(time),
+};
+/** A file in `agent-world/cpu/jobs/`. */
+export type CpuJobFile = Infer<typeof cpuJobFileSchema>;
+export const cpuJobFileSchema = object({
+  v: version,
+  ...cpuJobFields,
+  /** `left` is only a place in the line that is kept. */
+  state: oneOf(["waiting", "running", "left"]),
+  ticket: positive,
+  pid: positive,
+  /** In clock ticks since boot, or null where that is unknown. */
+  pid_start: nullable(count),
+});
+/** `agent-world/cpu/queue.json`. */
+export const cpuQueueFileSchema = object({
+  v: version,
+  threads: positive,
+  capacity: positive,
+  /** The part of the capacity that emulators can have together. */
+  services: positive,
+  per_emulator: positive,
+});
+
+export type WorldCpuJob = Infer<typeof worldCpuJob>;
+const worldCpuJob = object({ ...cpuJobFields, state: oneOf(["running", "waiting"]) });
+/** The queue of `epic-gate run`. */
+export type WorldCpu = Infer<typeof worldCpu>;
+const worldCpu = object({
+  /** Hardware threads of the host, and how many of them jobs can have. */
+  threads: positive,
+  capacity: positive,
+  used: count,
+  /** What emulators with a lease take from it that were started without the queue. */
+  outside: count,
+  jobs: array(worldCpuJob),
+});
+
 /** Unavailable readings are `null` or `unknown`, never zero. */
 export type WorldSnapshot = Infer<typeof worldSnapshotSchema>;
 export const worldSnapshotSchema = object({
@@ -673,4 +729,6 @@ export const worldSnapshotSchema = object({
   quota: array(worldQuota),
   observed: array(worldObserved),
   agents: array(worldAgents),
+  /** Left out on a host where no job was ever started through the queue. */
+  cpu: optional(worldCpu),
 });

@@ -2923,6 +2923,9 @@ if { [ "$profile_given" -eq 1 ] || [ "$profile_file_given" -eq 1 ] || [ "$provid
 fi
 
 printf 'installed %d files into %s (harness instructions at %s)\n' "$installed" "$DEST" "$DEST/HARNESS.md"
+if command -v systemd-run >/dev/null 2>&1; then
+  printf "tip: '%s cpu guard on' holds agent work that skips the CPU queue to a share of this host. It is off until you run it.\n" "$DEST/bin/epic-gate"
+fi
 if [ "$target_given" -eq 0 ] && { { [ -n "${T3_USERDATA_DIR:-}" ] && [ -d "$T3_USERDATA_DIR" ]; } || [ -d "${HOME:-}/.t3/userdata" ]; }; then
   printf "tip: T3 Code detected; pass '--target all' to install across all T3-connected providers (Antigravity, Codex, OpenCode, Claude).\n"
 fi

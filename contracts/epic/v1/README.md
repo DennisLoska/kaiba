@@ -36,6 +36,8 @@ ${XDG_STATE_HOME:-~/.local/state}/agent-world/
   leases/<class>[__<encoded scope>]__<slot>.lock/lease.json  .leases.lock
   gpu/<32 hex digits>.json  .gpu.lock
   waits/<32 hex digits>.json         who waits for what, see section 2.7
+  cpu/jobs/<12 hex digits>.{json,lock,cgroup}  the jobs of `run`, see section 2.8
+  cpu/queue.json  cpu/settings.json  cpu/.lock
   tmp/<epic-id>/<issue-key>/.owner.json
   kaiba/kaiba.sqlite  kaiba/assets/<sha256>.<ext>
 
@@ -140,7 +142,7 @@ def fold(events):
 | `lease.*` of a GPU claim | `type`, `pool`, `target`, `owner` |
 | `hazard.*` | `hazard_id` |
 | `handoff.written` | `status` |
-| Any, by `child:<issue-key>` | `waits_on`: what the agent waits for, until its next event. `{kind, node?, class?}`, where `kind` is one of `child ci lease gpu user coordinator unknown`, `node` another node of the epic, or a list of them, and `class` a lease class. A wait for several nodes ends when all of them are passed, merged or skipped |
+| Any, by `child:<issue-key>` | `waits_on`: what the agent waits for, until its next event. `{kind, node?, class?}`, where `kind` is one of `child ci lease gpu cpu user coordinator unknown`, `node` another node of the epic, or a list of them, and `class` a lease class. A wait for several nodes ends when all of them are passed, merged or skipped |
 
 ### 2.2 State
 
@@ -463,7 +465,8 @@ removed.
 
 Who gives back only what the error names can close the next circle with the same agents, again and again.
 So an agent also releases what comes later than the first thing that it still needs, and then takes all of
-it in this order: `emulators`, `heavy-tmp-db`, GPU workloads, `repo-migration`, `repo-release`.
+it in this order: `emulators`, `heavy-tmp-db`, GPU workloads, `repo-migration`, `repo-release`,
+and the threads of `epic-gate run` last.
 
 **Turns.** Who asked first is first, by `since`. A request that could be granted is refused with `turn` when it
 could not be any more after those before it were served. This is only for something new, never for a
@@ -481,9 +484,74 @@ renewal.
 60 minutes old, it can no longer renew what another live wait is for, and after 120 minutes nothing at all.
 That exits with 4. What it holds stays valid until it expires. Giving up the wait or releasing ends this.
 
+### 2.8 CPU job
+
+`epic-gate run` starts a command once the host has CPU threads for it. There is one queue per host and user.
+Only `epic-gate` writes to `cpu/`, while it holds `cpu/.lock`, which it never takes together with another lock.
+
+```jsonc
+// cpu/jobs/<id>.json
+{"v":1,"id":"0123456789ab","state":"running","class":"e2e","name":"bunx playwright","folder":"example-app",
+ "owner":"child:43","epic_id":"example-app-42","device":null,"key":"<sha256>","ticket":7,
+ "want":8,"least":4,"threads":6,"cpus":[0,1,2,3,4,5],"ceiling":"cgroup","cgroup":"/user.slice/.../kaiba-job-0123456789ab.scope",
+ "pid":4711,"pid_start":123456,"boot_id":"...","since":"...","started_at":"...","left_at":null}
+// cpu/queue.json, for readers
+{"v":1,"threads":32,"reserve":8,"capacity":24,"services":12,"per_emulator":4}
+```
+
+| Field | Value |
+| --- | --- |
+| `state` | `waiting`, `running`, or `left` for a place that is kept |
+| `name`, `folder` | What people see: the program and one plain word behind it or `--label`, and the name of the checkout. Never another argument |
+| `owner`, `epic_id` | As in a lease, both nullable. Without `--owner` and `--epic`, they come from a `TMPDIR` below `tmp/<epic-id>/<issue-key>` |
+| `key` | Says whether it is the same command of the same agent in the same directory |
+| `ticket` | The place in the line |
+| `want`, `least`, `threads` | The most it takes, what has to be free for it to start, and what it got. `threads` is null while it waits |
+| `ceiling` | `cgroup`, `affinity` or `none`, see below. Null while it waits |
+| `pid`, `pid_start`, `boot_id` | The process of `epic-gate run`. The start time is in clock ticks since boot, as in `/proc/<pid>/stat`, so a PID that was used again is never mistaken for it |
+
+**Capacity** is the number of hardware threads minus a reserve, a quarter of them by default. `cpu set` changes
+both for all agents. No environment variable does, as then two agents could count differently.
+
+| Class | Most | Least | Threads per worker |
+| --- | --- | --- | --- |
+| `unit` | 4 | 2 | 1 |
+| `e2e` | 8 | 4 | 2 |
+| `build` | 6 | 2 | 1 |
+| `emulator` | 4 | 4 | 1 |
+
+- **Order:** strictly first in, first out. The first job that does not fit holds back all others, so a large
+  one cannot starve. A job gets what is free between its least and its most.
+- **Too large:** a job that needs more than there can be gets all there can be, and stderr says so.
+- **Emulators** run until somebody stops them, so together they get at most half of the capacity. One that
+  waits for another one to stop lets other jobs pass. `--class emulator` needs the lease of its `--device`.
+  A leased emulator that runs outside of the queue takes 4 threads from it, within the same half.
+- **Alive** is a job whose `.lock` is held. The kernel lets go of it with the process, also after SIGKILL.
+- **The end:** when the command ends, what it left running ends too: SIGTERM, then a kill of its cgroup after
+  2 seconds. When the runner is killed, a watchdog in the scope does that at once. The threads are free
+  only when the scope is empty. Only the cgroup of the job with its own ID in its name is ever touched.
+- **A place is kept** for 10 minutes for a waiting job that was killed or gave up with `--max-wait`. The same
+  command in the same directory takes it again.
+- **A job in a job** takes nothing from the queue and uses the threads of the outer one.
+- **Leases and claims come first.** In a job, a `lease` or `gpu` command that would have to wait exits
+  with 4 and writes no wait, because a job that waits keeps threads from the one it waits for.
+
+**The ceiling.** On Linux with systemd, each job runs in a scope of its own with `CPUQuota` at its threads and
+`TasksMax` at 1024 per thread. This needs no root, and the job cannot undo it. `AllowedCPUs` is not used:
+systemd does not delegate `cpuset` to users. Instead, the job starts with the affinity of as many CPUs that no
+other job has, so that tools which ask for the number of CPUs find the right one. Without systemd, only the
+affinity is left, which a program can undo and which does not end detached processes of a killed runner.
+Without that, as on macOS, there is only the queue. stderr says so in both cases.
+
+**The guard** is for work that never asks the queue. It is off until `cpu guard on` writes drop-ins for the
+user's systemd, and `cpu guard off` removes them. They hold `app-t3code-agents-<server>.slice`, in which
+T3 Code runs every agent session of any provider, and `kaiba-agents.slice` to the reserve. Jobs are in a slice
+beside them, so with the guard all work of agents together stays within the threads of the host.
+
 ## 3. `epic-gate`
 
-Every command prints exactly one JSON object on stdout, and nothing else there:
+Every command prints exactly one JSON object on stdout, and nothing else there. Only `run` leaves stdout and
+the exit code to its job, and prints the object just when it refuses to take the job:
 
 ```jsonc
 {"ok":true,"command":"pre-merge","checks":[{"name":"...","status":"pass|fail|skip","detail":"..."}],
@@ -517,6 +585,10 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `gpu use --pool P --target N --owner O [--need SIZE --epic E --ttl-min 10]` | Claims a use of a workload, or renews that of the same holder |
 | `gpu change --pool P --target N --owner O --reason R --note T [--epic E --ttl-min 10]` | Claims a change of a workload, or asks again |
 | `gpu release --pool P --target N --owner O [--epic E]` | Releases the use and change claims of this holder on the workload, and gives up its waits for it. Exits with 1 when there are none |
+| `run --class C [--threads N --min N --device D --owner O --epic E --label T --max-wait MINUTES] -- COMMAND` | Waits for threads, runs the command, and ends what it leaves behind. See section 2.8 |
+| `cpu status` | Who runs and who waits, the capacity, the ceiling and the guard |
+| `cpu set [--threads N --reserve N]` | The threads of the host and how many of them jobs never get. `auto` goes back to the default |
+| `cpu guard on`, `cpu guard off [--dry-run]` | The ceiling for work that skips the queue. Exits with 6 where systemd cannot hold it |
 | `summary publish --epic E --input F [--assets-dir D]` | Validates, rejects path traversal, computes hashes, copies assets |
 | `tmp init --epic E --issue N`, `tmp cleanup --epic E [--issue N] [--dry-run]` | Prints the path to export as `TMPDIR` |
 | `import-github --repo R --issue N` | Idempotent with deterministic IDs. Builds in a temp directory, then renames, then registers. Exits with 2 when the epic ID is registered to a directory outside `imported/`, so it never replaces a live epic |
@@ -536,6 +608,9 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `gpu use` | `{claim, renewed, change}`. `change` is the change claim that another holder is waiting with, or null |
 | `gpu change` | `{claim, renewed}`. `renewed` is false when a pending claim becomes held |
 | `gpu release` | `{released}`, the claims. Empty when only a wait was given up |
+| `cpu status` | `{threads, reserve, capacity, services, used, outside, ceiling, guard, jobs}`. `outside` has the leased `emulators` that run outside of the queue and their `threads`, `ceiling` its `kind` and `problem`, `guard` its `files` and the `slices` with the ceiling that the kernel has now |
+| `cpu set` | `{threads, reserve, capacity, services}` |
+| `cpu guard` | `{changed, slices}`, with the text of each file, or null for one that is removed |
 | `tmp init` | `{path}`, see below |
 | `tmp cleanup` | `{removed, kept}`: paths, and `{path, reason}` for each one it left |
 | `import-github` | `{epic_id, dir, seq}` |
@@ -569,6 +644,11 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
   what is free with 3, and an unreadable file system with 6. The refusal has `need_bytes`, `used_bytes`,
   `reserved_bytes` and `limit_bytes` in `data`. A renewal keeps the size, and with a larger `--need` the
   difference has to fit, otherwise the lease stays as it was.
+- **`run`** exits with the code of the command, and with 128 plus the number of the signal that ended it. 75
+  means that `--max-wait` is over, and 126 or 127 that there is no such program. `{threads}` and `{workers}` in the
+  command become the granted numbers. The job has them as `KAIBA_THREADS` and `KAIBA_WORKERS`, and also gets
+  `GOMAXPROCS`, `RAYON_NUM_THREADS`, `OMP_NUM_THREADS`, `CMAKE_BUILD_PARALLEL_LEVEL` and `VITEST_MAX_WORKERS`.
+  Node, Java, Go, Rust and `nproc` see the right number by themselves. Playwright and Bun do not.
 - **One merge lock:** `repo-release` covers both merging and releasing.
 - **`tmp init`** refuses paths over 80 characters, because longer ones can break Unix sockets.
   Chromium already fails above 62, because it puts a socket 45 characters below `TMPDIR`. Kaiba's
@@ -825,6 +905,12 @@ interface WorldSnapshot {
   }[] | null }[];
   agents: { provider: "antigravity" | "claudeAgent" | "codex" | "opencode";
             running: number | null }[];
+  cpu?: { threads: number; capacity: number; used: number; outside: number;
+          jobs: { id: string; state: "running" | "waiting"; class: "unit" | "e2e" | "build" | "emulator";
+                  name: string; folder: string; owner: string | null; epic_id: string | null;
+                  device: string | null; threads: number | null; want: number; least: number;
+                  ceiling: "cgroup" | "affinity" | "none" | null;
+                  since: string; started_at: string | null }[] };
 }
 ```
 
@@ -887,6 +973,10 @@ interface WorldSnapshot {
   rollouts, read at most once per minute.
 - `agents` counts the agent processes on the host by process name, in that order. An agent and its direct
   child processes of the same name count once. `running` is `null` when the processes cannot be read.
+- `cpu` is the queue of section 2.8: the jobs that run, longest first, and then those that wait, in the order
+  of the line. `used` is what the jobs have, and `outside` what leased emulators outside of the queue take
+  from it. A job whose `epic-gate run` is gone is left out, by its PID and start time. `cpu` is left out
+  while no job was ever started with this version.
 - Unavailable readings are `null` or `unknown`, never zero.
 
 ### Stream

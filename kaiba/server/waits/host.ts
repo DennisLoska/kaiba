@@ -1,4 +1,5 @@
 import type { Config } from "../config.ts";
+import { readCpuJobs } from "../cpu-queue.ts";
 import type { KaibaDb } from "../db.ts";
 import { readGateWaits } from "../gate-waits.ts";
 import { readGpuClaims } from "../gpu.ts";
@@ -25,6 +26,7 @@ export function trackWaits(
     readLeases: (nowIso) => readLeases(config, nowIso),
     readClaims: () => readGpuClaims(config.gpuDir),
     readWaits: () => readGateWaits(config.waitsDir),
+    readJobs: () => readCpuJobs(config.cpuDir, config.procDir),
     publish: (epicId) => streamHub.publishWaitsChanged(epicId),
     settings: config.waits,
     ...autopilot,

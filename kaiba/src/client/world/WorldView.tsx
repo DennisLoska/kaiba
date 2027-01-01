@@ -22,6 +22,7 @@ import { Agents } from "./Agents.tsx";
 import { createArrival } from "./arrival.ts";
 import { Capacity } from "./Capacity.tsx";
 import { Card } from "./Card.tsx";
+import { CpuQueue } from "./CpuQueue.tsx";
 import { Leases } from "./Leases.tsx";
 import { HOST_PARTS } from "./parts.ts";
 import { Quota } from "./Quota.tsx";
@@ -78,6 +79,9 @@ export default function WorldView() {
           {(snapshot) => (
             <div class="space-y-4">
               <Waiting world={snapshot()} now={serverNow()} epicIds={epicIds()} />
+              <Show when={snapshot().cpu}>
+                {(cpu) => <CpuQueue cpu={cpu()} now={serverNow()} epicIds={epicIds()} />}
+              </Show>
               <Columns
                 services={() => <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />}
                 capacity={

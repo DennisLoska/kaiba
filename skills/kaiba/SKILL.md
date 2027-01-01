@@ -66,6 +66,8 @@ Every command prints one JSON object. Act on the exit code:
 | Risk appears or clears | `epic-gate hazard emit`, and again with `--resolve` |
 | Child workspace opens or closes | `epic-gate tmp init`, `epic-gate tmp cleanup` |
 | Shared resource used | `epic-gate lease acquire`, `epic-gate lease release` |
+| Test suite, browser test, build or emulator starts | `epic-gate run`, by the rules for CPU threads in `verify` |
+| CPU of the host overloaded, or its share to be changed | `epic-gate cpu status`. `epic-gate cpu set` and `epic-gate cpu guard` change the host for everybody, so only with the go-ahead of the user |
 | GPU memory used or changed | `epic-gate gpu status`, `epic-gate gpu use`, `epic-gate gpu change`, `epic-gate gpu release`, by the rules in `verify` |
 | Child asks for council | `epic-gate pre-council` |
 | Child hands back | `epic-gate handoff write` |
@@ -166,7 +168,7 @@ Then pass the approval gate of Coordinator Contract Step 2.
 
 ## Phase 3: Wave Execution
 
-1. **Gate on the host.** Apply `babysit`'s Green, Amber and Red tiers before every launch. Run `epic-gate lease list` to see what other epics hold.
+1. **Gate on the host.** Apply `babysit`'s Green, Amber and Red tiers before every launch. Run `epic-gate lease list` and `epic-gate cpu status` to see what other epics hold and run.
 2. **Emit `wave.started`,** launch each ready issue with the prompt contract of [references/templates.md](references/templates.md) section 4, and emit `child.launched` with `--thread-url`, the link of its thread. Without it, Kaiba cannot show what the agent of the node does.
 3. **End the turn.**
 
@@ -174,7 +176,7 @@ Each child, in its own worktree:
 
 1. Opens its workspace with `epic-gate tmp init` and exports the printed path as `TMPDIR`. A refusal stops it.
 2. Takes a lease before using a shared emulator or database, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`, `emulators` takes `--device emulator-<port>`, and `heavy-tmp-db` takes the total size of its databases with `--need`. Every path that starts an emulator takes its lease first. For these and for shared GPU workloads, follow the rules in `verify` with `--owner child:<key> --epic <epic-id>` everywhere.
-3. Verifies, commits, and opens the PR with a `## Verification evidence` section and a `## Backlog` section. Emits `pr.opened` with the complete `pr` object, then gets CI green. Council comes after CI, because a CI fix moves HEAD and voids a review.
+3. Verifies, with every test suite, build and emulator through `epic-gate run`, commits, and opens the PR with a `## Verification evidence` section and a `## Backlog` section. Emits `pr.opened` with the complete `pr` object, then gets CI green. Council comes after CI, because a CI fix moves HEAD and voids a review.
 4. Runs `epic-gate pre-council` on the exact pushed SHA before any reviewer is dispatched.
 5. Emits `council.started` with `"verdict":null`, which clears the verdict of an earlier round, then `council.finished` with verdict and seats. Without that null, an old PASS would stand next to the new SHA.
 6. Stops its processes, releases its leases and GPU claims, and writes its handoff with `epic-gate handoff write`.

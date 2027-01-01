@@ -9,6 +9,7 @@ import {
   type WorldLease,
   type WorldWait,
 } from "../../src/shared/contracts.ts";
+import type { CpuJobFile } from "../../src/shared/schemas.ts";
 import type { NodeWait, WaitKind, WaitLevel } from "../../src/shared/waits.ts";
 import type { NodeThread } from "../../src/shared/truth.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
@@ -48,6 +49,8 @@ export interface DeriveInput {
   readonly claims: readonly GpuClaim[];
   /** Those at the gate that are not over. */
   readonly waits: readonly WorldWait[];
+  /** Of the CPU queue, by their place in the line. */
+  readonly jobs?: readonly CpuJobFile[];
   /** From `gpuWaits`. */
   readonly gpu: ReadonlyMap<string, GpuWait>;
   /** The latest activity that was ever seen, by `waitKey`. */
@@ -167,6 +170,9 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
   const strong = causes.find(({ source }) => source === "named" || source === "council" || source === "ci");
   if (strong) return ofEvent(strong.wait);
   if (gpu?.program) return ofGpu(gpu);
+  const job = input.jobs?.find((job) => job.state === "waiting" && isOwn(job, id, input.state));
+  // The same command that asks again keeps its time, and gets another ID.
+  if (job) return { on: "cpu", id: `cpu:${job.since}`, since: job.since, detail: job.name, isAsking: true };
   const said = causes.find(({ wait }) => atGate(wait));
   if (said) return ofEvent(said.wait);
   const [lease] = leases;

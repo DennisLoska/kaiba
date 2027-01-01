@@ -11,7 +11,7 @@ interface Holder {
 export const isLive = (held: Holder, now: number) => Date.parse(held.expires_at) > now;
 
 /** Whether the agent of the node holds it. The coordinator works on the nodes without an issue. */
-export function isOwn(held: Holder, id: string, state: EpicState): boolean {
+export function isOwn(held: { owner: string | null; epic_id: string | null }, id: string, state: EpicState): boolean {
   const owner = id.startsWith("issue:") ? `child:${id.slice("issue:".length)}` : "coordinator";
   return held.owner === owner && held.epic_id === state.epic_id;
 }

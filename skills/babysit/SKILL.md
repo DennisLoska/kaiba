@@ -59,11 +59,12 @@ The worst reading decides the tier.
 | Tier | RAM available | 1-min load | `/tmp` and `TMPDIR` disk used | Action |
 | --- | --- | --- | --- | --- |
 | **Green** | `>= 20 GiB`, swap stable | `< 0.75 * nproc` | `< 75%` | Launch the full wave (typically 6-8 independent threads) and release queued threads |
-| **Amber** | `10-20 GiB` | `0.75-1.0 * nproc` | `75-79%` | Cap heavy threads (builds, full suites, browser E2E) at 3-4 and promote queued threads one for one |
+| **Amber** | `10-20 GiB` | `0.75-1.0 * nproc` | `75-79%` | Cap heavy threads (builds, full suites, browser E2E) at 3-4 and promote queued threads one for one. With `epic-gate run` in use, its queue does that: check `epic-gate cpu status` |
 | **Red** | `< 10 GiB`, or swap growing fast | `> 1.0 * nproc` | `>= 80%` | Pause launches, let heavy tasks finish, look for leaked browsers, build daemons and stale temp directories |
 
 - **Postgres (`pg_isready`):** `accepting` is healthy. `rejecting` or `no response` holds only work that needs the database, and is reported. Not installed or not probed is `unknown`: say so, and never count it as healthy or as down.
 - **GPU:** when GPU workloads share the host, check `epic-gate gpu status` and follow the GPU memory claim rules in `verify`.
+- **CPU:** tests, builds and emulators of all agents go through `epic-gate run`, by the rules for CPU threads in `verify`. A high load with a short line in `epic-gate cpu status` means that work skips the queue: find out whose it is before you launch more.
 - **Unavailable readings are unknown, never zero.**
 - **Disk pressure:** remove only what this run created. In an epic use `epic-gate tmp cleanup`, which refuses directories that are foreign or in use.
 

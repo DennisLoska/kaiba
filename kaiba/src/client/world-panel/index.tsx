@@ -12,6 +12,7 @@ import Gpu from "lucide-solid/icons/gpu";
 import HardDrive from "lucide-solid/icons/hard-drive";
 import KeyRound from "lucide-solid/icons/key-round";
 import ListChecks from "lucide-solid/icons/list-checks";
+import ListOrdered from "lucide-solid/icons/list-ordered";
 import MemoryStick from "lucide-solid/icons/memory-stick";
 import Microchip from "lucide-solid/icons/microchip";
 import OctagonAlert from "lucide-solid/icons/octagon-exclamation-point";
@@ -45,6 +46,7 @@ const ICONS: Record<RowKind, Icon> = {
   disk: HardDrive,
   gpu: Gpu,
   "gpu-memory": Microchip,
+  "cpu-queue": ListOrdered,
   emulators: Smartphone,
   tmp: FolderClock,
   agents: Bot,

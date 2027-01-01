@@ -392,7 +392,7 @@ Parallel mode: when subagents share the same working tree/worktree, pass `Parall
 **4. Review and integrate.** When agents return:
 - Read each summary
 - Verify fixes don't conflict
-- Run the full test suite (the verify skill checks)
+- Run the full test suite (the verify skill checks), through `epic-gate run` as `verify` says
 - Integrate all changes
 
 ### Agent Prompt Structure

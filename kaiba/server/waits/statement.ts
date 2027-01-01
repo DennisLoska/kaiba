@@ -42,6 +42,7 @@ const THINGS: readonly [WaitKind, RegExp][] = [
   ["ci", /\b(?:ci|checks|pipeline)\b/i],
   ["lease", /\b(?:leases?|emulators?)\b/i],
   ["gpu", /\b(?:gpus?|vram)\b/i],
+  ["cpu", /\bcpu (?:queue|threads?)\b/i],
 ];
 const LEASE_WORDS: readonly [LeaseClass, RegExp][] = [
   ["emulators", /\bemulators?\b/i],

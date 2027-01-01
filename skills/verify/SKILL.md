@@ -50,6 +50,7 @@ Skip any step = lying, not verifying
 - Before launching or acquiring a runtime resource, establish ownership by the current session, worktree, or run and identify a scoped teardown or release mechanism.
 - Shared emulators: every path that starts one takes its lease first, whether you boot it by hand, through a script of the repo or a test runner, or with a device tool. Follow the rules for leases and claims below.
 - Shared temp databases, migrations and merges: take the lease first, by the same rules.
+- Tests, builds and emulators: start them with `epic-gate run`, by the rules for CPU threads below.
 - Shared GPU workloads: follow the same rules and those for GPU memory claims before running, loading, unloading, reconfiguring or restarting one.
 - Record sufficient identity to stop, release, and verify the resource (task handles, process identities, daemon instances, lease identifiers, device session identifiers, browser tab identifiers).
 - Persist `runtime_resource:` handle records outside the working tree under `$(git rev-parse --git-dir)/info/runtime-resources/` scoped per run as `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/<task-id>.log` (or a driver-supplied durable absolute path outside the working tree, which is **required** when dispatching isolated worktree children with `isolation: "worktree"` so handles stay in the driver's git dir; never inside the repository working tree and never committed or `git add -f`'d). Define `<run-id>` as the persisted `run_id:` from `oneshot-state.md` during a pipeline run, or a session-/worktree-scoped identifier (such as a session ID or timestamp-slug) during standalone `verify` runs. Include run/session/worktree identity, resource class, handle/identity, and the scoped teardown and status-check mechanism before/upon acquisition, record release/reconciliation status, remove reconciled per-run handle files on verified final cleanup while preserving any blocked or explicitly retained records, and on resume positively re-establish ownership and current identity before teardown (never trust a stale PID or release a reassigned resource).
@@ -64,7 +65,7 @@ Skip any step = lying, not verifying
 Resolve `epic-gate` with `command -v epic-gate`, then `../../bin/epic-gate` relative to the skill directory.
 
 - **One identity** for every lease and claim: in an epic `child:<key>` or `coordinator` with `--epic <epic-id>`, else your thread ID without `--epic`. Who uses the same pair can change and release what is yours.
-- **Order:** take several resources in this order: `emulators`, `heavy-tmp-db`, GPU workloads by card and then name, `repo-migration`, `repo-release`.
+- **Order:** take several resources in this order: `emulators`, `heavy-tmp-db`, GPU workloads by card and then name, `repo-migration`, `repo-release`, and CPU threads last.
 - **Exit 3:** wait, and ask again at least every 5 minutes. That keeps your place in the line.
 - **Exit 4:** never wait, it would never end. Finish or release what the error names, and also all that comes later in the order than the first thing you still need. Then take it again in the order.
 - **Give up** what you no longer want, also when you only wait for it: `epic-gate lease release <class> --owner <owner> [--epic <epic-id>]` with the same `--scope` or `--device`, or `epic-gate gpu release` as below.
@@ -76,6 +77,27 @@ Resolve `epic-gate` with `command -v epic-gate`, then `../../bin/epic-gate` rela
 epic-gate lease acquire emulators --device emulator-<port> --owner <owner> [--epic <epic-id>]
 epic-gate lease release emulators --device emulator-<port> --owner <owner> [--epic <epic-id>]
 ```
+
+### CPU threads
+
+All agents of a host share its CPU. Start every test suite, browser test, build and emulator through the queue, also a targeted one that takes more than a few seconds. It waits for free threads, holds the job to them, and frees them however it ends.
+
+```bash
+epic-gate run --class unit -- bun test
+epic-gate run --class e2e -- bunx playwright test --workers={workers}
+epic-gate run --class build -- ./gradlew assembleDebug
+epic-gate run --class emulator --device emulator-<port> -- emulator -avd <name> -port <port>
+epic-gate cpu status
+```
+
+- **Classes:** `unit`, `e2e`, `build`, `emulator`. Another number of threads is `--threads <n>`, and with `--min <n>` it also starts with fewer. Lint and a typecheck of a few seconds need no job.
+- **Worker counts:** `{workers}` and `{threads}` in the command become the granted numbers. Pass them to Playwright and to every tool with a fixed count of its own. Most others find the right number by themselves.
+- **Waiting is normal.** Run it in the background or with a long timeout, because the wait counts against the timeout of your shell tool. If that ends the wait, run the same command again within 10 minutes: your place is kept. `--max-wait <minutes>` ends it with exit 75.
+- **Leases and claims come first.** In a job, a lease or claim that is not free exits with 4. End the job, get it, and run the job again.
+- **What a job starts ends with it.** Start what others share, such as the adb server (`adb start-server`), before the job. A dev server that stays up does not belong in one.
+- **An emulator** is a job for as long as it runs, so start it in the background. Its lease comes first and is released after it stopped.
+- **Never work around it:** no second runner, no raised worker count, no test run outside of it because the line is long. Such work is held to a small share of the host where the guard is on.
+- **Without `epic-gate`:** one heavy command at a time, with at most a quarter of the hardware threads as workers.
 
 ### GPU memory claims
 

@@ -726,7 +726,7 @@ When dispatched with a red-step brief (`dispatch/tester-prompt.md`) for a plan t
 
 When dispatched to run verification commands or inspect CI logs:
 
-1. **Run the requested suite or scripts.** Execute the test suite, linter, typechecker, build, project verification scripts, or `gh` CI log inspection commands named in the brief.
+1. **Run the requested suite or scripts.** Execute the test suite, linter, typechecker, build, project verification scripts, or `gh` CI log inspection commands named in the brief. Start each suite and build with `epic-gate run` when it is installed, by the rules for CPU threads in `verify`, and with a long timeout, because it can wait.
 2. **Do not edit repository working-tree files or commit (writing uncommitted runtime handle records under `$(git rev-parse --git-dir)/info/runtime-resources/` or a driver-supplied path outside the working tree is exempt).** Script-runner dispatches are diagnostic only.
 3. **Return a compressed pass/fail report.** Report each command, exit status, pass/fail counts, failing test or check names, and first-error excerpts only. Never dump full raw logs into the main session.
 

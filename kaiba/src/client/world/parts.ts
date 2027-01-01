@@ -5,6 +5,7 @@ export const WORLD_PARTS = [
   "disk",
   "gpu",
   "gpu-memory",
+  "cpu-queue",
   "emulators",
   "tmp",
   "agents",
