@@ -24,6 +24,10 @@ EnvironmentFile=-%h/.config/kaiba/kaiba.env
 ExecStart={{BUN_BIN}} --no-env-file server/main.ts
 Restart=on-failure
 RestartSec=3
+# A run that the chat started is a child of Kaiba and outlives a restart. Kaiba itself ends the rest.
+KillMode=process
+# A run that needs too much memory must not stop Kaiba.
+OOMPolicy=continue
 # No systemd sandbox options here: in a user unit they imply NoNewPrivileges, which prevents
 # nvidia-smi from creating missing device nodes through its setuid helper after reboot.
 

@@ -33,6 +33,29 @@ export interface Config extends TailnetAddress {
   /** Tailscale logins that can send messages to agents from another device. Nobody by default. */
   readonly operators: readonly string[];
   readonly sessionRoots: SessionRoots;
+  readonly ai: AiConfig;
+}
+
+/**
+ * The names of Kaiba for the keys of the chat. They differ from the usual ones, so a key for the chat
+ * never changes how an agent that Kaiba starts is billed.
+ */
+const AI_KEYS = {
+  anthropic: "KAIBA_ANTHROPIC_API_KEY",
+  openai: "KAIBA_OPENAI_API_KEY",
+  gemini: "KAIBA_GEMINI_API_KEY",
+  "opencode-go": "KAIBA_OPENCODE_GO_API_KEY",
+} as const;
+export type AiKeyProvider = keyof typeof AI_KEYS;
+export const AI_KEY_NAMES: readonly string[] = Object.values(AI_KEYS);
+
+export interface AiConfig {
+  /** Only the server uses them. They are not in `Config.env`, which programs inherit. */
+  readonly keys: Readonly<Partial<Record<AiKeyProvider, string>>>;
+  /** Set when OpenCode Go may use the login of OpenCode. */
+  readonly openCodeAuthPath?: string;
+  /** A local model. It needs no key. */
+  readonly lmstudioModel?: string;
 }
 
 /** The data folder of each provider. Kaiba reads sessions from nowhere else. */
@@ -64,6 +87,19 @@ const HOSTNAME_RE =
 
 export function leaseCapEnvName(leaseClass: LeaseClass): string {
   return `AGENT_WORLD_CAP_${leaseClass.toUpperCase().replaceAll("-", "_")}`;
+}
+
+const LAUNCH_ENV = Symbol.for("kaiba.launchEnv");
+
+/**
+ * The environment that Kaiba was started with. It takes the keys out of `process.env`, because some
+ * probes start a program with that. A hot reload of `bun --hot` still gets them from the first call.
+ */
+export function launchEnv(): Env {
+  const store = globalThis as Record<symbol, Env | undefined>;
+  const env = (store[LAUNCH_ENV] ??= { ...process.env });
+  for (const name of AI_KEY_NAMES) delete process.env[name];
+  return env;
 }
 
 /** Throws on malformed values so misconfiguration fails fast instead of silently widening access. */
@@ -130,8 +166,12 @@ export function loadConfig(env: Env = process.env): Config {
     }
   }
 
-  const useT3 = read("KAIBA_T3_SESSIONS") ?? "0";
-  if (useT3 !== "0" && useT3 !== "1") throw new Error("KAIBA_T3_SESSIONS must be 0 or 1");
+  const readSwitch = (name: string): boolean => {
+    const value = read(name) ?? "0";
+    if (value !== "0" && value !== "1") throw new Error(`${name} must be 0 or 1`);
+    return value === "1";
+  };
+  const useT3 = readSwitch("KAIBA_T3_SESSIONS");
   const xdgData = read("XDG_DATA_HOME");
   const dataBase = xdgData && isAbsolute(xdgData) ? xdgData : join(homeDir, ".local", "share");
   const sessionRoots: SessionRoots = {
@@ -140,12 +180,30 @@ export function loadConfig(env: Env = process.env): Config {
     opencode: join(dataBase, "opencode"),
     antigravity: join(homeDir, ".gemini", "antigravity-cli"),
     t3code:
-      useT3 === "1" ? resolvePath(read("T3_USERDATA_DIR"), join(homeDir, ".t3", "userdata")) : null,
+      useT3 ? resolvePath(read("T3_USERDATA_DIR"), join(homeDir, ".t3", "userdata")) : null,
+  };
+
+  const keys: Partial<Record<AiKeyProvider, string>> = {};
+  for (const [provider, name] of Object.entries(AI_KEYS) as [AiKeyProvider, string][]) {
+    const key = read(name);
+    if (!key) continue;
+    // It becomes a header, and an error about a malformed header could show it.
+    if (!/^[\x21-\x7e]+$/.test(key)) throw new Error(`${name} must be a key without spaces`);
+    keys[provider] = key;
+  }
+  const lmstudioModel = read("KAIBA_LMSTUDIO_MODEL");
+  const ai: AiConfig = {
+    keys,
+    ...(readSwitch("KAIBA_OPENCODE_AUTH")
+      ? { openCodeAuthPath: join(sessionRoots.opencode, "auth.json") }
+      : {}),
+    ...(lmstudioModel ? { lmstudioModel } : {}),
   };
 
   return {
     operators,
     sessionRoots,
+    ai,
     hostname,
     port,
     tailnetHost,
@@ -165,7 +223,7 @@ export function loadConfig(env: Env = process.env): Config {
     nvidiaSmi,
     quotaLedgerPaths,
     homeDir,
-    env,
+    env: Object.fromEntries(Object.entries(env).filter(([name]) => !AI_KEY_NAMES.includes(name))),
   };
 }
 

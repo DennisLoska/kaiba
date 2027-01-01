@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
-import { allowedHosts, loadConfig } from "../../server/config.ts";
-import { hostGuard, originGuard, writeGuard } from "../../server/security.ts";
+import { AI_KEY_NAMES, allowedHosts, launchEnv, loadConfig } from "../../server/config.ts";
+import {
+  hostGuard,
+  operatorAccess,
+  originGuard,
+  securityHeaders,
+  writeGuard,
+} from "../../server/security.ts";
 
 const HOST = "127.0.0.1:3030";
 const TAILNET_HOST = "flux.example.ts.net";
@@ -30,8 +36,27 @@ function post(
   const sent = Object.entries(all).flatMap(([name, value]) =>
     value === undefined ? [] : [[name, value] as [string, string]],
   );
-  return app.request(`http://${HOST}${path}`, { method, headers: sent, body: "{}" });
+  const body = method === "DELETE" ? undefined : "{}";
+  return app.request(`http://${HOST}${path}`, { method, headers: sent, body });
 }
+
+const ACTION = `/api/ai/actions/${"b2".repeat(16)}`;
+const KIB = 1024;
+/** Every write of the chat and the settings with its kind of body and its limit. */
+const AI_WRITES: readonly [method: string, path: string, type: string | undefined, maxBytes: number][] = [
+  ["POST", "/api/chat", "application/json", 64 * KIB],
+  ["POST", "/api/chat/transcribe", "audio/webm;codecs=opus", 10 * KIB * KIB],
+  ["PUT", "/api/ai/settings", "application/json", 64 * KIB],
+  ["PUT", "/api/ai/settings/ladder", "application/json", 64 * KIB],
+  ["PUT", "/api/ai/settings/voice", "application/json", 64 * KIB],
+  ["POST", "/api/ai/settings/models", "application/json", 64 * KIB],
+  ["PUT", "/api/ai/settings/models", "application/json", 64 * KIB],
+  ["POST", "/api/ai/settings/ladder/models", "application/json", 64 * KIB],
+  ["DELETE", "/api/ai/settings", undefined, 0],
+  ["DELETE", "/api/ai/settings/voice", undefined, 0],
+  ["POST", `${ACTION}/confirm`, "application/json", 64 * KIB],
+  ["POST", `${ACTION}/dismiss`, "application/json", 64 * KIB],
+];
 
 const tailscale = {
   Host: TAILNET_HOST,
@@ -64,6 +89,64 @@ describe("writeGuard", () => {
       expect(response.status, `${method} ${path}`).toBe(405);
       expect(response.headers.get("Allow")).toBe("GET, HEAD");
       expect(await response.json()).toEqual({ error: "Kaiba is read-only" });
+    }
+  });
+
+  test("lets the writes of the chat and the settings through, each with its limit", async () => {
+    for (const [method, path, type, maxBytes] of AI_WRITES) {
+      const send = (headers: Record<string, string | undefined>) =>
+        post({ "Content-Type": type, ...headers }, { method, path });
+      const name = `${method} ${path}`;
+      expect((await send({})).status, name).toBe(200);
+      expect((await send({ "Content-Length": `${maxBytes}` })).status, name).toBe(200);
+      for (const length of [`${maxBytes + 1}`, "9".repeat(20), "2, 2000", "-1", "1e3"]) {
+        expect((await send({ "Content-Length": length })).status, `${name} ${length}`).toBe(413);
+      }
+      expect((await send({ "Transfer-Encoding": "chunked" })).status, name).toBe(411);
+      expect((await send({ Origin: undefined })).status, name).toBe(403);
+      expect((await send({ Origin: "https://evil.example" })).status, name).toBe(403);
+      const stranger = { ...tailscale, "Tailscale-User-Login": "mallory@example.com" };
+      expect((await send(stranger)).status, name).toBe(403);
+      expect((await send(tailscale)).status, name).toBe(200);
+    }
+  });
+
+  test("each write takes only its kind of body", async () => {
+    for (const [method, path, type] of AI_WRITES) {
+      if (type === undefined) continue;
+      const wrong = ["text/plain", "multipart/form-data; boundary=x", "application/x-www-form-urlencoded", undefined];
+      wrong.push(type === "application/json" ? "audio/webm" : "application/json");
+      for (const other of wrong) {
+        const response = await post({ "Content-Type": other }, { method, path });
+        expect(response.status, `${method} ${path} ${other}`).toBe(415);
+      }
+    }
+  });
+
+  test("deleting or renaming a conversation and everything else stays read-only", async () => {
+    const others: [string, string][] = [
+      ["PUT", "/api/chat"],
+      ["DELETE", "/api/chat"],
+      ["POST", "/api/chat/"],
+      ["POST", "/api/chat/sessions"],
+      ["DELETE", "/api/chat/sessions/1"],
+      ["PATCH", "/api/chat/sessions/1"],
+      ["POST", "/api/chat/attachments"],
+      ["POST", "/api/ai/settings"],
+      ["DELETE", "/api/ai/settings/ladder"],
+      ["DELETE", "/api/ai/settings/models"],
+      ["PUT", "/api/ai/settings/ladder/models"],
+      ["PUT", "/api/ai/settings/capabilities"],
+      ["POST", "/api/ai/settings/capabilities"],
+      ["POST", ACTION],
+      ["DELETE", ACTION],
+      ["PUT", `${ACTION}/confirm`],
+      ["POST", `${ACTION}/confirm/`],
+      ["POST", `${ACTION.toUpperCase()}/confirm`],
+      ["POST", "/api/ai/actions/b2b2/confirm"],
+    ];
+    for (const [method, path] of others) {
+      expect((await post({}, { method, path })).status, `${method} ${path}`).toBe(405);
     }
   });
 
@@ -124,7 +207,95 @@ describe("writeGuard", () => {
   });
 });
 
+describe("operatorAccess", () => {
+  const access = (headers: Record<string, string>, operators: readonly string[] = [OPERATOR]) =>
+    operatorAccess(new Headers(headers), operators);
+
+  test("tells a missing login from one that is not listed", () => {
+    expect(access({ Host: HOST }, [])).toBe("ok");
+    expect(access(tailscale)).toBe("ok");
+    expect(access({ ...tailscale, "Tailscale-User-Login": "Alice@Example.com" })).toBe("ok");
+    expect(access({ ...tailscale, "Tailscale-User-Login": "" })).toBe(401);
+    expect(access({ Host: TAILNET_HOST })).toBe(401);
+    expect(access({ Host: HOST, "X-Forwarded-For": "100.64.0.2" })).toBe(401);
+    expect(access(tailscale, [])).toBe(403);
+    expect(access({ ...tailscale, "Tailscale-User-Login": "mallory@example.com" })).toBe(403);
+  });
+});
+
+test("only Kaiba itself may use the microphone", async () => {
+  const app = new Hono();
+  app.use(securityHeaders());
+  app.get("*", (c) => c.text("page"));
+  const { headers } = await app.request("/");
+  expect(headers.get("Permissions-Policy")).toBe("camera=(), microphone=(self), geolocation=()");
+  expect(headers.get("Content-Security-Policy")).not.toMatch(/blob:|data:|https?:/);
+});
+
 describe("loadConfig", () => {
+  test("takes the keys of the chat out of the environment of the programs it starts", () => {
+    const keys = {
+      KAIBA_ANTHROPIC_API_KEY: "canary-a",
+      KAIBA_OPENAI_API_KEY: " canary-o ",
+      KAIBA_GEMINI_API_KEY: "canary-g",
+      KAIBA_OPENCODE_GO_API_KEY: "canary-c",
+    };
+    const given = { HOME: "/home/me", ANTHROPIC_API_KEY: "generic", ...keys };
+    const config = loadConfig(given);
+    expect(config.ai.keys).toEqual({
+      anthropic: "canary-a",
+      openai: "canary-o",
+      gemini: "canary-g",
+      "opencode-go": "canary-c",
+    });
+    expect(config.env).toEqual({ HOME: "/home/me", ANTHROPIC_API_KEY: "generic" });
+    expect(given).toHaveProperty("KAIBA_OPENAI_API_KEY");
+    // A key for an agent is none for the chat.
+    const generic = { ANTHROPIC_API_KEY: "x", OPENAI_API_KEY: "x", GEMINI_API_KEY: "x", OPENCODE_API_KEY: "x" };
+    expect(loadConfig(generic).ai).toEqual({ keys: {} });
+  });
+
+  test("a key with a space or a line break is an error that does not show it", () => {
+    for (const key of ["can ary", "can\nary", "canäry"]) {
+      let message = "";
+      try {
+        loadConfig({ KAIBA_OPENAI_API_KEY: key });
+      } catch (error) {
+        message = String(error);
+      }
+      expect(message).toContain("KAIBA_OPENAI_API_KEY");
+      expect(message).not.toContain("ary");
+      expect(message).not.toContain("can");
+    }
+  });
+
+  test("uses the login of OpenCode and a local model only on request", () => {
+    const HOME = "/home/me";
+    expect(loadConfig({ HOME, KAIBA_OPENCODE_AUTH: "0" }).ai.openCodeAuthPath).toBeUndefined();
+    expect(loadConfig({ HOME, KAIBA_OPENCODE_AUTH: "1" }).ai.openCodeAuthPath).toBe(
+      "/home/me/.local/share/opencode/auth.json",
+    );
+    expect(loadConfig({ HOME, KAIBA_OPENCODE_AUTH: "1", XDG_DATA_HOME: "/data" }).ai.openCodeAuthPath).toBe(
+      "/data/opencode/auth.json",
+    );
+    expect(() => loadConfig({ KAIBA_OPENCODE_AUTH: "yes" })).toThrow("KAIBA_OPENCODE_AUTH");
+    expect(loadConfig({ KAIBA_LMSTUDIO_MODEL: "qwen" }).ai.lmstudioModel).toBe("qwen");
+  });
+
+  test("launchEnv keeps the keys for a hot reload, but not in the environment of the process", () => {
+    const [name] = AI_KEY_NAMES;
+    if (!name) throw new Error("There is no key");
+    process.env[name] = "canary";
+    try {
+      expect(launchEnv()[name]).toBe("canary");
+      expect(process.env[name]).toBeUndefined();
+      expect(launchEnv()[name]).toBe("canary");
+    } finally {
+      delete process.env[name];
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for("kaiba.launchEnv")];
+    }
+  });
+
   test("has no operator by default and rejects a malformed one", () => {
     expect(loadConfig({}).operators).toEqual([]);
     expect(loadConfig({ KAIBA_OPERATORS: " " }).operators).toEqual([]);
