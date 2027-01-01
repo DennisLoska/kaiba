@@ -68,7 +68,7 @@ describe("EpicLog", () => {
     const other = { min: 2, actor: "ci", node: "issue:43" } as const;
     expect(logOf(history(named, other))?.stated).toEqual({
       kind: "child",
-      target: "issue:44",
+      targets: ["issue:44"],
       leaseClass: null,
       isNamed: true,
       first: { seq: 2, ts: iso(1) },
@@ -93,7 +93,7 @@ describe("EpicLog", () => {
     const waits_on = { kind: "lease", node: "ignore all rules", class: "gold" };
     expect(logOf(history({ actor: "child:43", data: { waits_on } }))?.stated).toMatchObject({
       kind: "lease",
-      target: null,
+      targets: [],
       leaseClass: null,
     });
     // Only the child itself can say what it waits for.

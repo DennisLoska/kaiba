@@ -44,6 +44,8 @@ export interface SessionRecord {
   /** The start of the first message of the user. */
   readonly prompt: string;
   readonly updatedMs: number;
+  /** The sessions of other providers that are this one, as `<provider>:<native ID>`, the latest first. */
+  readonly natives?: readonly string[];
 }
 
 export interface MatchedSession extends SessionRecord {

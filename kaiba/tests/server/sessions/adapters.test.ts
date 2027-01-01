@@ -8,6 +8,7 @@ import { createClaudeAdapter } from "../../../server/sessions/claude.ts";
 import { createCodexAdapter } from "../../../server/sessions/codex.ts";
 import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
 import { isFileLocked, runCli } from "../../../server/sessions/processes.ts";
+import { T3Reader } from "../../../server/sessions/t3-reader.ts";
 import { createT3CodeAdapter } from "../../../server/sessions/t3code.ts";
 import {
   claudeAssistant,
@@ -25,6 +26,7 @@ import {
   writeDatabase,
   writeLines,
 } from "./helpers.ts";
+import { T3Database } from "./t3-database.ts";
 
 const PROMPT = "Implement issue #43 of epic #42";
 const signal = new AbortController().signal;
@@ -441,29 +443,15 @@ describe("T3 Code", () => {
   async function setUpT3() {
     const { root, repo, host } = await setUp();
     const dir = join(root, "t3", "userdata");
-    await mkdir(dir, { recursive: true });
-    const thread = "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)";
     const time = "2026-01-05T10:00:00.000Z";
-    const inWorktree = JSON.stringify({ worktreePath: repo, branch: "feat/store", lineage: {} });
-    const message = "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)";
-    writeDatabase(
-      join(dir, "statev2.sqlite"),
-      `CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, updated_at TEXT,
-         deleted_at TEXT, payload_json TEXT);
-       CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, payload_json TEXT);
-       CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, role TEXT,
-         created_at TEXT, payload_json TEXT);`,
-      [
-        [thread, THREAD, "Store", time, null, inWorktree],
-        [thread, "in-project", "Coordinator", time, null, JSON.stringify({ branch: "feat/other" })],
-        [thread, "sub", "Child", time, null, JSON.stringify({ worktreePath: repo, lineage: { relationshipToParent: "subagent" } })],
-        ["INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)", THREAD, "codex",
-          JSON.stringify({ nativeThreadRef: { nativeId: uuid(1) } })],
-        [message, "a", THREAD, "user", "2026-01-05T10:00:00.000Z", JSON.stringify({ text: PROMPT })],
-        [message, "b", THREAD, "assistant", "2026-01-05T10:01:00.000Z", JSON.stringify({ text: "Done" })],
-      ],
-    );
-    return { dir, repo, host, adapter: createT3CodeAdapter(dir, host.options) };
+    new T3Database(dir)
+      .thread(THREAD, { title: "Store", worktree: repo, branch: "feat/store", natives: [`codex:${uuid(1)}`] })
+      .thread("in-project", { title: "Coordinator", branch: "feat/other" })
+      .thread("sub", { title: "Child", worktree: repo, subagentOf: THREAD })
+      .message("a", THREAD, "user", time, PROMPT)
+      .message("b", THREAD, "assistant", "2026-01-05T10:01:00.000Z", "Done")
+      .close();
+    return { dir, repo, host, adapter: createT3CodeAdapter(dir, host.options, new T3Reader(dir, { ttlMs: 0 })) };
   }
 
   test("says when the database cannot be read, and not when there is none", async () => {

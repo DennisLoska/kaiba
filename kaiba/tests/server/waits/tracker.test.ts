@@ -286,7 +286,7 @@ describe("automatic messages", () => {
     const waits = (min: number): Draft => ({ min, actor: "child:43", summary: "Waiting for #44" });
     const { host, passTo, add, view, wait } = await setup({
       autoMessage: true,
-      drafts: [waits(1), { min: 2, patch: { nodes: { "issue:44": { status: "merged" } } } }],
+      drafts: [waits(1), { min: 2, patch: { nodes: { "issue:44": { status: "failed" } } } }],
     });
     await passTo(63);
     await until(() => host.sent.length === 1, "the message");
@@ -725,7 +725,7 @@ describe("reading the host", () => {
     expect(probes()).toBe(1);
   });
 
-  test("a session that mentions the node is activity, but it gets no message and asks nobody", async () => {
+  test("a session that only mentions the node is no activity, gets no message and asks nobody", async () => {
     const { host, passTo, wait } = await setup({
       sessions: {
         1: { node: "issue:43", matchType: "mention", min: 9 },
@@ -735,18 +735,14 @@ describe("reading the host", () => {
     host.lastText = "AskUserQuestion";
     await passTo(11);
     // The question is that of the other session.
-    expect(wait()).toMatchObject({ on: "user", agents: 1 });
+    expect(wait()).toMatchObject({ on: "user", agents: 0 });
     expect(host.calls.filter((call) => call === "tail")).toHaveLength(1);
 
     delete host.sessions[2];
-    await passTo(40);
-    expect(wait()).toMatchObject({ on: "unknown", last_activity_at: iso(9), level: "warning", agents: 0 });
-    (host.sessions[1] as FakeSession).min = 40;
-    await passTo(41);
-    expect(wait()).toMatchObject({ last_activity_at: iso(40), level: "waiting", agents: 1 });
+    (host.sessions[1] as FakeSession).min = 61;
+    await passTo(61);
+    expect(wait()).toMatchObject({ on: "unknown", last_activity_at: iso(1), level: "stuck", agents: 0, offer: { targets: [] } });
     expect(host.calls.filter((call) => call === "tail")).toHaveLength(1);
-    await passTo(101);
-    expect(wait()).toMatchObject({ last_activity_at: iso(40), level: "stuck", offer: { targets: [] } });
   });
 
   test("a last entry that cannot be read keeps the question, and is read again", async () => {

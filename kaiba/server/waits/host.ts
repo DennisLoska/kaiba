@@ -14,12 +14,13 @@ export function trackWaits(
   db: KaibaDb,
   sessions: SessionService,
   streamHub: StreamHub,
-  truth: Pick<Truth, "apply">,
+  truth: Pick<Truth, "apply" | "threads">,
 ): WaitTracker {
   return createWaitTracker({
     db,
     sessions,
     observe: (state) => truth.apply(state),
+    readThreads: (state) => truth.threads(state),
     readLeases: (nowIso) => readLeases(config, nowIso),
     readClaims: () => readGpuClaims(config.gpuDir),
     readWaits: () => readGateWaits(config.waitsDir),

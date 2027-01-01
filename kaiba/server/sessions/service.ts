@@ -32,6 +32,7 @@ import { createOpenCodeAdapter } from "./opencode.ts";
 import { redactSecrets } from "./redact.ts";
 import type { AdapterOptions } from "./resume.ts";
 import { createT3CodeAdapter, type T3CodeAdapter } from "./t3code.ts";
+import { joinThreads } from "./threads.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** For an epic that does not say when it started. */
@@ -43,7 +44,7 @@ const MAX_TITLE_CHARS = 200;
 /** Git runs at most this often for the activity of a node. */
 const CHECKOUTS_TTL_MS = 5 * 60 * 1000;
 
-interface FoundSession {
+export interface FoundSession {
   readonly adapter: SessionAdapter;
   readonly session: MatchedSession;
 }
@@ -62,6 +63,8 @@ export interface SessionServiceOptions {
   readonly delivery?: DeliveryQueueOptions;
   readonly now?: () => number;
   readonly gitTimeoutMs?: number;
+  /** The ID of the thread of a node in T3 Code, when something else than its events and handoff says it. */
+  readonly linkedThread?: (epicId: string, nodeId: string) => string | null;
 }
 
 /** Clients only see its IDs. It knows a session after it listed the node of that session. */
@@ -104,14 +107,13 @@ export class SessionService {
   }
 
   /**
-   * When each session last changed, and the providers that could not be read completely. One that only
-   * mentions the node has to have changed since `mentionsSinceMs`. It looks at no process, so it can run
-   * all the time. Null without such a node.
+   * When each session of a node last changed, and the providers that could not be read completely. One that
+   * only mentions the node is none of its sessions. It looks at no process, so it can run all the time. Null
+   * without such a node.
    */
   async activity(
     epicId: string,
     nodeId: string,
-    mentionsSinceMs: number,
   ): Promise<{ sessions: SessionActivity[]; failed: SessionProvider[] } | null> {
     const { adapters } = this.#options;
     const failed = new Set<SessionProvider>();
@@ -123,10 +125,11 @@ export class SessionService {
       },
     });
     if (!node) return null;
-    const found = await this.#find({ ...node, mentionsSinceMs }, ({ provider }) => failed.add(provider));
+    const query = { ...node, mentionsSinceMs: Number.POSITIVE_INFINITY };
+    const found = await this.#find(query, ({ provider }) => failed.add(provider));
     const sessions = found.flatMap(({ adapter, session }): SessionActivity[] => {
       const { matchType, updatedMs } = session;
-      if (!Number.isFinite(updatedMs)) return [];
+      if (!Number.isFinite(updatedMs) || matchType === "mention") return [];
       return [{ id: this.#remember({ adapter, session }), provider: adapter.provider, matchType, updatedMs }];
     });
     return { sessions, failed: [...failed] };
@@ -149,7 +152,7 @@ export class SessionService {
         }
       }),
     );
-    return lists.flat();
+    return joinThreads(lists.flat());
   }
 
   /** The last entry of a known session, or null when there is none. Throws when it cannot be read. */
@@ -248,8 +251,11 @@ export class SessionService {
     const issue = issueKey(nodeId);
     const handoffs = db.getEpicDetail(epicId)?.handoffs ?? [];
     const threadIds = new Set(
-      [node.thread?.url, ...handoffs.filter((handoff) => handoff.issue === issue).map(({ thread_url }) => thread_url)]
-        .flatMap((url) => (url ? threadIdsOf(url) : [])),
+      [
+        node.thread?.url,
+        encodeURIComponent(this.#options.linkedThread?.(epicId, nodeId) ?? ""),
+        ...handoffs.filter((handoff) => handoff.issue === issue).map(({ thread_url }) => thread_url),
+      ].flatMap((url) => (url ? threadIdsOf(url) : [])),
     );
     const defaultBranch = epic.default_branch ?? null;
     const [links, own] = await Promise.all([
@@ -296,10 +302,10 @@ export class SessionService {
 export function createSessionService(
   config: Config,
   db: KaibaDb,
-  overrides: Pick<AdapterOptions, "run"> & Pick<SessionServiceOptions, "delivery"> = {},
+  more: Pick<AdapterOptions, "run"> & Pick<SessionServiceOptions, "delivery" | "linkedThread"> = {},
 ): SessionService {
   const { sessionRoots: roots, env, procDir } = config;
-  const options: AdapterOptions = { env, procDir, run: overrides.run };
+  const options: AdapterOptions = { env, procDir, run: more.run };
   const t3 = roots.t3code ? createT3CodeAdapter(roots.t3code, options) : null;
   const adapters: SessionAdapter[] = [
     createClaudeAdapter(roots.claudeAgent, options),
@@ -308,7 +314,14 @@ export function createSessionService(
     createAntigravityAdapter(roots.antigravity, options),
   ];
   if (t3) adapters.push(t3);
-  return new SessionService({ db, adapters, t3, env, delivery: overrides.delivery });
+  return new SessionService({
+    db,
+    adapters,
+    t3,
+    env,
+    delivery: more.delivery,
+    linkedThread: (epicId, nodeId) => more.linkedThread?.(epicId, nodeId) ?? null,
+  });
 }
 
 function opaqueId(provider: string, nativeId: string): string {
