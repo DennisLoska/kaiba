@@ -44,7 +44,7 @@ export function ChatList(props: { onPick: () => void }) {
   };
 
   return (
-    <nav ref={root} aria-label="Chats" class="chat-list" onKeyDown={onKeyDown}>
+    <section ref={root} aria-label="Chats" class="chat-list" onKeyDown={onKeyDown}>
       <div class="shrink-0 px-3 pt-3 pb-2">
         <SearchField
           label="Search the agents"
@@ -92,7 +92,7 @@ export function ChatList(props: { onPick: () => void }) {
           </Show>
         </Show>
       </div>
-    </nav>
+    </section>
   );
 }
 

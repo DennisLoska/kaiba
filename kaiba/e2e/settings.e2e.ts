@@ -1,9 +1,6 @@
 import { expectNoOverflow, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
-// The page looks for a graphics processor for the speech models, and Chromium warns where there is none.
-test.use({ allowedProblems: [/No available adapters/] });
-
 /** Every test has settings of its own in the fixture server. */
 let chatName = "";
 test.beforeEach(async ({ page }, { testId, repeatEachIndex, retry }) => {
@@ -56,7 +53,7 @@ test("the choice for voice stays in this browser", async ({ page }) => {
 });
 
 test.describe("without access", () => {
-  test.use({ allowedProblems: [/status of 403|No available adapters/] });
+  test.use({ allowedProblems: [/status of 403/] });
 
   test("the page says which key is missing", async ({ page }, testInfo) => {
     await page.setExtraHTTPHeaders({ "x-kaiba-fixture": `setup-${chatName}` });

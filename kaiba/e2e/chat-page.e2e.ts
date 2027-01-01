@@ -14,7 +14,7 @@ const composer = (page: Page) => page.getByRole("textbox", { name: "Message", ex
 
 const message = (page: Page) => page.getByRole("textbox", { name: "Message to Claude Code" });
 const log = (page: Page) => page.getByRole("region", { name: "Session log" });
-const chats = (page: Page) => page.getByRole("navigation", { name: "Chats" });
+const chats = (page: Page) => page.getByRole("region", { name: "Chats" });
 /** On a phone the list is a sheet. */
 async function openList(page: Page): Promise<void> {
   const button = page.getByRole("button", { name: "All chats" });
@@ -183,7 +183,7 @@ test("older conversations with the assistant can be opened again", async ({ page
   await expect(composer(page)).toBeEnabled();
   await say(page, "the first chat");
   await expect(page.getByText('You said "the first chat" on /chat.')).toBeVisible();
-  await page.getByRole("button", { name: "Start a new chat" }).click();
+  await page.getByRole("button", { name: /^(Start a new|New) chat$/ }).click();
   await say(page, "the second chat");
   await expect(page.getByText('You said "the second chat" on /chat.')).toBeVisible();
   await openList(page);

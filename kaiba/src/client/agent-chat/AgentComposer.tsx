@@ -101,7 +101,7 @@ export function AgentComposer(props: {
     if (!isReady()) return;
     const text = composer.state().draft;
     props.onProblem(undefined);
-    composer.update(begin);
+    composer.update((s) => begin(s));
     try {
       const delivery = await sessionApi.send(id, text);
       props.onAccepted(delivery);

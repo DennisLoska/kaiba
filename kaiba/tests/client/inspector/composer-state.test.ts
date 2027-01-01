@@ -171,6 +171,12 @@ describe("the messages that are on their way", () => {
     ]);
   });
 
+  test("the log can have it before the server answers", () => {
+    const posting = begin(drafted("Hello"), Date.parse("2027-01-01T10:00:00.000Z"));
+    expect(outbox(posting, [], [entry("Hello")])).toEqual([]);
+    expect(outbox(posting, [], [entry("Hello", "2027-01-01T09:00:00.000Z")])).toHaveLength(1);
+  });
+
   test("it goes as soon as the log has it, so nobody sees it twice", () => {
     for (const status of ["queued", "sending", "delivered"] as const) {
       const list = [delivery("d1", status)];

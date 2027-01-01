@@ -1073,7 +1073,9 @@ test("the log has most of the room, and a thumb hits every button", async ({ pag
   const heightOf = async (part: Locator) => (await part.boundingBox())?.height ?? 0;
   const share = async () => (await heightOf(log(page))) / (await heightOf(panel(page)));
   expect(await share()).toBeGreaterThanOrEqual(phone ? 0.5 : 0.6);
-  if (phone) for (const part of parts) expect(await heightOf(part)).toBeGreaterThanOrEqual(40);
+  // Without the scale of a button that is blocked.
+  const size = (part: Locator) => part.evaluate((element: HTMLElement) => element.offsetHeight);
+  if (phone) for (const part of parts) expect(await size(part)).toBeGreaterThanOrEqual(44);
   // What waits is part of the log, so it takes no room from it.
   await setState(page, running("turn", delivery("one", "queued"), delivery("two", "queued")));
   await expect(deliveries(page)).toHaveCount(3);

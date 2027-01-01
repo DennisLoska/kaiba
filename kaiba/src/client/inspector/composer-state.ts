@@ -12,6 +12,8 @@ export interface ComposerState {
   draft: string;
   /** The text of the request that runs now. */
   posting: string | null;
+  /** When it began, in milliseconds since 1970. */
+  postingSince: number;
   /**
    * Delivery ID to text. Nothing is pruned when the server forgets a delivery: after a restart its list
    * is empty, and the text of a message that never arrived would be lost.
@@ -22,13 +24,13 @@ export interface ComposerState {
   error: string | null;
 }
 
-export const EMPTY: ComposerState = { draft: "", posting: null, sent: {}, offered: [], error: null };
+export const EMPTY: ComposerState = { draft: "", posting: null, postingSince: 0, sent: {}, offered: [], error: null };
 
 export const edit = (s: ComposerState, draft: string): ComposerState => ({ ...s, draft, error: null });
 
 /** The message leaves the field at once, so the user can go on with the next one. */
-export function begin(s: ComposerState): ComposerState {
-  return { ...s, draft: "", posting: s.draft, error: null };
+export function begin(s: ComposerState, now = Date.now()): ComposerState {
+  return { ...s, draft: "", posting: s.draft, postingSince: now, error: null };
 }
 
 export function accept(s: ComposerState, delivery: SessionDelivery): ComposerState {
@@ -140,6 +142,15 @@ export function outbox(
   entries: readonly Pick<SessionEntry, "role" | "text" | "ts" | "truncated">[],
 ): OutboxRow[] {
   const byId = new Map(all.map((delivery) => [delivery.id, delivery]));
+  /** Without a text, any message since then. */
+  const hasArrived = (since: number, text: string | undefined) =>
+    entries.some(
+      (entry) =>
+        entry.role === "user" &&
+        entry.ts !== null &&
+        Date.parse(entry.ts) >= since &&
+        (text === undefined || isSameText(entry, text)),
+    );
   const rows: OutboxRow[] = deliveryRows(s, all).filter((row) => {
     const delivery = byId.get(row.id);
     if (!delivery || row.status === "failed" || row.status === "stopped") return true;
@@ -148,15 +159,10 @@ export function outbox(
     // Without its text, a message that waits cannot be found in the log.
     if (row.status === "queued" && row.text === undefined) return true;
     const since = Date.parse(delivery.createdAt) - (row.text === undefined ? 0 : CLOCK_SLACK_MS);
-    return !entries.some(
-      (entry) =>
-        entry.role === "user" &&
-        entry.ts !== null &&
-        Date.parse(entry.ts) >= since &&
-        (row.status === "delivered" || row.text === undefined || isSameText(entry, row.text)),
-    );
+    return !hasArrived(since, row.status === "delivered" ? undefined : row.text);
   });
-  if (s.posting !== null) {
+  // The log can be faster than the answer to the request.
+  if (s.posting !== null && !hasArrived(s.postingSince - CLOCK_SLACK_MS, s.posting)) {
     rows.push({ id: "posting", status: "posting", error: null, text: s.posting, offered: false });
   }
   return rows;

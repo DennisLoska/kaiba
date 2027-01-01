@@ -54,7 +54,8 @@ export default function ChatPage(props: { node: { epicId: string; nodeId: string
                 start={listButton()}
                 end={
                   <>
-                    <Show when={isReady() && chat.messages().length > 0}>
+                    {/* Next to the list, which has one of its own, a second button would only confuse. */}
+                    <Show when={isPhone() && isReady() && chat.messages().length > 0}>
                       <IconButton label="Start a new chat" variant="ghost" class="rounded-lg" onClick={chat.reset}>
                         <Plus class="size-4.5" aria-hidden="true" />
                       </IconButton>

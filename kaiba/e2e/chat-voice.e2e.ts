@@ -129,8 +129,7 @@ test.describe("a microphone that does not work", () => {
 });
 
 test.describe("without a provider", () => {
-  // The dialog looks for a graphics processor, and Chromium warns where there is none.
-  test.use({ allowedProblems: [/No available adapters|net::ERR_FAILED/] });
+  test.use({ allowedProblems: [/net::ERR_FAILED/] });
   test.beforeEach(async ({ page }) => {
     await fakeMicrophone(page);
     await withoutProvider(page);
