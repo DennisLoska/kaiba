@@ -267,26 +267,48 @@ test("who may not write learns it before they type", async ({ page }, testInfo) 
 
 test("the world panel has a place, and a desktop remembers it", async ({ page }, testInfo) => {
   await page.goto("/chat");
-  await page.getByRole("button", { name: "Show the world panel" }).click();
+  const show = page.getByRole("button", { name: "Show the world panel" });
+  const panel = page.getByRole("region", { name: "World" });
+  const row = panel.getByRole("link", { name: /^CPU/ });
+  await show.click();
+  await expect(row).toBeVisible();
+  await shot(page, testInfo, "chat-world");
   if (isMobile(testInfo)) {
     const sheet = page.getByRole("dialog", { name: "World" });
-    await expect(sheet).toBeVisible();
+    // The list of rows is above the sheet, and only the list closes with it.
+    await sheet.getByRole("button", { name: "Choose rows" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "CPU" }).click();
+    await expect(row).toHaveCount(0);
+    await page.getByRole("menuitemcheckbox", { name: "CPU" }).click();
     await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(row).toBeVisible();
+    await sheet.getByRole("button", { name: "Close the world panel" }).click();
     await expect(sheet).toHaveCount(0);
-    await page.reload();
+    await expect(show).toBeFocused();
+    await show.click();
+    await expect(row).toBeVisible();
+    await page.touchscreen.tap(10, 400);
+    await expect(sheet).toHaveCount(0);
+    await show.click();
+    await row.click();
+    await expect(page).toHaveURL(/\/world#/);
+    await page.goBack();
     await expect(composer(page)).toBeEnabled();
     await expect(sheet).toHaveCount(0);
     return;
   }
-  const panel = page.getByRole("complementary", { name: "World" });
-  await expect(panel).toBeVisible();
   await page.reload();
-  await expect(panel).toBeVisible();
+  await expect(row).toBeVisible();
   await expectNoOverflow(page);
   await page.goto(NODE_CHAT);
-  await expect(panel).toBeVisible();
+  await expect(row).toBeVisible();
   await page.getByRole("button", { name: "Hide the world panel" }).click();
   await expect(panel).toHaveCount(0);
+  await show.click();
+  await panel.getByRole("button", { name: "Close the world panel" }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(show).toBeFocused();
   await page.reload();
   await expect(message(page)).toBeVisible();
   await expect(panel).toHaveCount(0);
