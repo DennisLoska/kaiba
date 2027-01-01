@@ -248,7 +248,7 @@ test("the health has the same words on the card and in the switcher", async ({ p
   const problem = (id: string) => card(page, id).locator("[data-attention]");
   await expect(problem("needs-you")).toHaveText(/^Needs attention.*1 open question for 1[89]m$/);
   await expect(problem("running")).toHaveText(/^Warning.*1 usage limit for 1[89]m$/);
-  await expect(problem("blocked")).toHaveText(/^Warning.*1 node free to go on for 1[89]m$/);
+  await expect(problem("blocked")).toHaveText(/^Needs attention.*Epic blocked, 1 node free to go on for 1[89]m$/);
   await expect(problem("done")).toHaveCount(0);
   await expect(filter(page, /^Closed 1$/)).toBeVisible();
   await shot(page, testInfo, "dashboard-health");

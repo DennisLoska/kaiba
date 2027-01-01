@@ -17,7 +17,7 @@ import Microchip from "lucide-solid/icons/microchip";
 import OctagonAlert from "lucide-solid/icons/octagon-exclamation-point";
 import Smartphone from "lucide-solid/icons/smartphone";
 import X from "lucide-solid/icons/x";
-import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { formatClock } from "../inspector/format.ts";
 import type { Icon } from "../inspector/looks.tsx";
@@ -80,10 +80,12 @@ export function WorldPanel(props: { open: boolean; onClose: () => void; class?: 
   const titleId = createUniqueId();
   let panel: HTMLElement | undefined;
 
-  createEffect(() => {
-    const host = telemetry.snapshot();
-    if (host) panelState.rememberGpus(host.gpus.map(({ name }) => name));
+  const gpuNames = createMemo(() => telemetry.snapshot()?.gpus.map(({ name }) => name), undefined, {
+    equals: (a, b) => a === b || (a !== undefined && b !== undefined && sameItems(a, b)),
   });
+  // Only when a reading brings other names. Two tabs can know different ones, and an answer to each change
+  // of the storage would never end.
+  createEffect(on(gpuNames, (names) => names && panelState.rememberGpus(names)));
   const world = () => live.world()?.snapshot;
   const tmp = createMemo<TmpLevel | undefined>((before) => {
     const used = world()?.tmp?.used_percent;
@@ -130,6 +132,10 @@ export function WorldPanel(props: { open: boolean; onClose: () => void; class?: 
   // The list of rows opens at its button, or where somebody asked for it.
   const [isChoosing, setChoosing] = createSignal(false);
   const [spot, setSpot] = createSignal<Spot>();
+  // Another tab can close the panel, too, and the list is not inside of it.
+  createEffect(() => {
+    if (!props.open) setChoosing(false);
+  });
   const isWide = createMediaQuery("(width >= 48rem)");
   /** What gets the focus back. */
   let origin: HTMLElement | undefined;

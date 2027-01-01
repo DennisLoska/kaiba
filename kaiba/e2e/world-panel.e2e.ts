@@ -280,9 +280,48 @@ test("two tabs show the same", async ({ page, context }) => {
   await button(page).click();
   await choice(page, "Postgres").click();
   await expect(row(other, "postgres")).toContainText("Accepting");
+  await expect(menu(page)).toBeVisible();
   await panel(other).getByRole("button", { name: "Close the world panel" }).click();
   await expect(panel(other)).toBeHidden();
   await expect(panel(page)).toBeHidden();
+  // Its list goes with it, and does not come back with it.
+  await expect(menu(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "World panel", exact: true }).click();
+  await expect(panel(page)).toBeVisible();
+  await expect(menu(page)).toHaveCount(0);
+  await other.close();
+});
+
+test("two tabs that know different GPUs leave each other alone", async ({ page, context, request }) => {
+  const host = (await (await request.get("/api/system")).json()) as SystemSnapshot;
+  // A hidden tab keeps its last reading, and that one can be without a GPU that was slow to answer.
+  const other = await context.newPage();
+  const body = `event: snapshot\ndata: ${JSON.stringify({ ...host, gpus: host.gpus.slice(0, 1) })}\n\n`;
+  let connections = 0;
+  await other.route("**/api/system/stream", async (route) => {
+    connections += 1;
+    if (connections === 1) await route.fulfill({ contentType: "text/event-stream", body });
+  });
+  await context.addInitScript(() => {
+    const write = Storage.prototype.setItem;
+    Object.assign(window, { writes: 0 });
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "kaiba:world-panel") (window as unknown as { writes: number }).writes += 1;
+      write.call(this, key, value);
+    };
+  });
+  await open(page);
+  await other.goto(PAGE);
+  await expect(row(other, "gpu:0")).toContainText("40%");
+  await button(page).click();
+  await choice(page, "Agents").click();
+  await expect(row(other, "agents")).toContainText("3 running");
+  // Neither answers the other, which would go on forever.
+  const writes = () => page.evaluate(() => (window as unknown as { writes: number }).writes);
+  await page.waitForTimeout(300);
+  const before = await writes();
+  await page.waitForTimeout(500);
+  expect(await writes()).toBe(before);
   await other.close();
 });
 
