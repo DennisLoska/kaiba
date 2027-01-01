@@ -2,7 +2,7 @@ import { cn, IconButton, Sheet, SheetContent, SheetTitle, Sidebar, Skeleton, use
 import ChevronRight from "lucide-solid/icons/chevron-right";
 import PanelLeftClose from "lucide-solid/icons/panel-left-close";
 import PanelLeftOpen from "lucide-solid/icons/panel-left-open";
-import { createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import { type Accessor, createMemo, createSignal, For, type JSX, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { EpicListItem } from "../../shared/contracts.ts";
 import { browserStore } from "../canvas/storage.ts";
@@ -92,9 +92,10 @@ function EpicNav(props: { aside?: JSX.Element; onPick?: () => void }) {
   };
   /** The epic of the page is in sight also while the others that are done are not. */
   const done = () => (hasDone() ? groups().done : groups().done.filter(({ epic_id }) => epic_id === selected()));
-  const rows = (list: readonly EpicListItem[], label: string) => (
+  /** The list is an accessor, so a change draws only what is new, and a row keeps the focus. */
+  const rows = (list: Accessor<readonly EpicListItem[]>, label: string) => (
     <ul aria-label={label} class="space-y-0.5">
-      <For each={list}>{(epic) => <EpicRow epic={epic} onPick={props.onPick} />}</For>
+      <For each={list()}>{(epic) => <EpicRow epic={epic} onPick={props.onPick} />}</For>
     </ul>
   );
   return (
@@ -123,7 +124,7 @@ function EpicNav(props: { aside?: JSX.Element; onPick?: () => void }) {
             when={groups().inProgress.length > 0}
             fallback={<p class="px-2 py-1.5 text-xs text-muted-foreground">Nothing in progress.</p>}
           >
-            {rows(groups().inProgress, "In progress")}
+            {rows(() => groups().inProgress, "In progress")}
           </Show>
           <Show when={groups().done.length > 0}>
             <button type="button" aria-expanded={hasDone()} onClick={toggleDone} class="epic-fold">
@@ -134,7 +135,7 @@ function EpicNav(props: { aside?: JSX.Element; onPick?: () => void }) {
               Done
               <span class="tabular-nums">{groups().done.length}</span>
             </button>
-            {rows(done(), "Done")}
+            {rows(done, "Done")}
           </Show>
         </Show>
       </div>

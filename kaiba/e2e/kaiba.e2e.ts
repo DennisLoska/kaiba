@@ -6,7 +6,7 @@ import { expect, test } from "./problems.ts";
 
 const GOLDEN = "example-app-42";
 const RUNNING = ["example-app-70", "example-app-71", "example-app-72"] as const;
-const day = (number: number) => `2026-02-0${number}T10:00:00.000Z`;
+const day = (number: number) => `2026-02-${String(number).padStart(2, "0")}T10:00:00.000Z`;
 
 /** Three epics in progress and two that are done. The server knows only the golden one, so it stands in for all. */
 async function serveEpics(page: Page): Promise<void> {
@@ -64,12 +64,29 @@ test.describe("the address", () => {
     await expect(page).toHaveURL("/world");
   });
 
+  test("stays the same when Kaiba is chosen again, and back leaves at once", async ({ page }) => {
+    await serveEpics(page);
+    await page.goto("/world");
+    const tab = page.getByRole("navigation").getByRole("link", { name: "Kaiba", exact: true });
+    await tab.click();
+    await expect(page.locator('[data-node="issue:43"]')).toBeVisible();
+    await expect(tab).toHaveAttribute("aria-current", "page");
+    const entries = await page.evaluate(() => history.length);
+    await tab.click();
+    await page.getByRole("banner").getByRole("link", { name: "Kaiba" }).first().click();
+    await expect(page).toHaveURL(`/epics/${RUNNING[0]}/canvas`);
+    expect(await page.evaluate(() => history.length)).toBe(entries);
+    await page.goBack();
+    await expect(page).toHaveURL("/world");
+  });
+
   test("of Kaiba leads to the epic of the last visit, also after a reload", async ({ page }) => {
     await serveEpics(page);
     await page.goto(`/epics/${RUNNING[2]}/summary`);
     await expect(page.locator(".summary-hero")).toBeVisible();
     await page.goto("/");
     await expect(page).toHaveURL(`/epics/${RUNNING[2]}/canvas`);
+    await expect(page.locator('[data-node="issue:43"]')).toBeVisible();
   });
 
   test("of a chat from before leads to its place now", async ({ page }) => {
@@ -120,6 +137,39 @@ test.describe("the list of epics", () => {
     await openEpics(page);
     await expect(rows(page, "Done")).toHaveCount(2);
     expect((await colors()).slice(0, 3)).toEqual(before);
+  });
+
+  test("keeps the focus on an epic while another one changes", async ({ page }) => {
+    await serveEpics(page);
+    let isLater = false;
+    await page.route("**/api/epics", async (route) => {
+      if (!isLater) return route.fallback();
+      const list = EPICS.map((epic) =>
+        epic.epic_id === RUNNING[2]
+          ? { ...epic, updated_at: day(10), health: healthOf("running", { done: 4, total: 8 }) }
+          : epic.epic_id === "example-app-80"
+            ? { ...epic, closed_at: day(9) }
+            : epic,
+      );
+      await route.fulfill({ json: { epics: list } });
+    });
+    const answer = page.waitForResponse("**/api/epics");
+    await page.goto("/");
+    const EPICS = ((await (await answer).json()) as EpicListResponse).epics;
+    await openEpics(page);
+    await sidebar(page).getByRole("button", { name: "Done 2" }).click();
+    for (const [title, change] of [["Healthy and old", true], ["Shipped last", false]] as const) {
+      const link = row(page, title);
+      await link.focus();
+      await link.evaluate((element) => element.setAttribute("data-same", ""));
+      isLater = change;
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(row(page, "Healthy and new")).toContainText(change ? "4/8" : "3/8");
+      await expect(link).toHaveAttribute("data-same", "");
+      await expect(link).toBeFocused();
+    }
+    // The page also loads its epic again, and the server does not know it.
+    await page.goto("about:blank");
   });
 
   test("shows a done epic while the page does", async ({ page }) => {

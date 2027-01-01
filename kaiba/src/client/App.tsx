@@ -50,8 +50,8 @@ const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
 const WorldView = lazy(() => import("./world/WorldView.tsx"));
 const SettingsView = lazy(() => import("./settings/SettingsView.tsx"));
 const ChatHost = lazy(() => import("./chat/ChatHost.tsx"));
-const NAV: NavItem[] = [
-  { href: KAIBA_PATH, label: "Kaiba", icon: Workflow },
+const navTo = (kaiba: string): NavItem[] => [
+  { href: kaiba, label: "Kaiba", icon: Workflow, match: "exact" },
   { href: EPICS_PATH, label: "Epics", icon: ListChecks, match: "exact" },
   { href: WORLD_PATH, label: "World", icon: Globe, match: "exact" },
 ];
@@ -97,6 +97,12 @@ function Shell() {
     if (epicId !== undefined && (name === "kaiba" || name === "chat")) navigate(sameView(route(), epicId), { replace: true });
   });
   const kaiba = createMemo(() => kaibaRoute(route()));
+  /** Where "/" leads to. Its links go there at once, so another click on them adds nothing to the history. */
+  const home = createMemo(() => {
+    const epicId = selected();
+    return epicId === undefined ? KAIBA_PATH : sameView({ name: "kaiba" }, epicId);
+  });
+  const nav = createMemo(() => navTo(home()));
 
   createEffect(() => {
     document.title = titleOf(route());
@@ -111,10 +117,10 @@ function Shell() {
       // Its parts scroll on their own. Every other page scrolls as a whole.
       fillViewport={kaiba() !== undefined}
       // All views of an epic are parts of one page.
-      currentPath={kaiba() ? KAIBA_PATH : currentPath()}
+      currentPath={kaiba() ? home() : currentPath()}
       link={AppLink}
-      nav={NAV}
-      brand={<Brand />}
+      nav={nav()}
+      brand={<Brand href={home()} />}
       statusStrip={
         <div class="@max-[78rem]/header:hidden">
           <HostStrip />
@@ -179,10 +185,10 @@ function SettingsLink() {
   );
 }
 
-function Brand() {
+function Brand(props: { href: string }) {
   return (
     <AppLink
-      href="/"
+      href={props.href}
       class="press inline-flex shrink-0 items-center gap-2 rounded-md tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <img src="/favicon.svg" alt="" width="24" height="24" class="size-6" />
