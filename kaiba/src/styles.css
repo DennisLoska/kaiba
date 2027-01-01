@@ -137,6 +137,7 @@ html {
     :root:has(.canvas-zoom) & {
       --right: 4rem;
       --bottom: calc(0.625rem + var(--nav));
+      --title-line: 7.125rem;
     }
     /* A small phone has no room next to the alerts, so it goes above the button that fits the view. */
     @media (width < 24rem) {
@@ -145,19 +146,36 @@ html {
         --bottom: calc(4rem + var(--nav));
       }
     }
-    /* Above the inspector, which comes from below here and has its height from inspector.css. */
-    :root:has(.inspector[data-open]) & {
-      --page: calc(100dvh - 3.5rem - var(--nav));
-      --inspector: 0px;
-      --right: 0.75rem;
-      --bottom: calc(
-        var(--nav) + 1rem + min(max(0.46 * var(--page), 16.5rem), var(--page) - 1rem)
-      );
-    }
     /* There is no room for both on the line of the buttons of the canvas. */
     :root:has(.canvas-zoom) &.is-listen {
       right: var(--right);
       bottom: calc(var(--bottom) + 3.5rem) !important;
+    }
+    /* The inspector comes from below and can take all but the line of the title, so both go there. */
+    :root:has(.inspector[data-open]) & {
+      --inspector: 0px;
+      --right: 0.75rem;
+      --bottom: calc(100dvh - var(--title-line, 6.75rem) - 1px);
+      &.is-listen {
+        right: calc(var(--right) + 3.5rem);
+        bottom: var(--bottom) !important;
+      }
+    }
+  }
+}
+
+/* The title leaves that room. */
+@media (width < 48rem) {
+  :root:has(.inspector[data-open]):has(.chat-button) {
+    --chat-buttons: 3.5rem;
+    &:has(.chat-button.is-listen) {
+      --chat-buttons: 7rem;
+    }
+    .canvas-title {
+      right: calc(0.75rem + var(--chat-buttons));
+    }
+    .sequence-bar > :first-child {
+      padding-right: var(--chat-buttons);
     }
   }
 }

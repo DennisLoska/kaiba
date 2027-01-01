@@ -7,7 +7,7 @@ const CANVAS = `${EPIC}/canvas`;
 
 const launcher = (page: Page) => page.getByRole("button", { name: "Open assistant" });
 const close = (page: Page) => page.getByRole("button", { name: "Close assistant" }).click();
-const composer = (page: Page) => page.getByRole("textbox", { name: "Message" });
+const composer = (page: Page) => page.getByRole("textbox", { name: "Message", exact: true });
 const card = (page: Page) => page.locator("[data-action]");
 const confirm = (page: Page) => page.getByRole("button", { name: "Start the run" });
 
@@ -469,9 +469,11 @@ test.describe("voice", () => {
 });
 
 test.describe("the button of the chat", () => {
-  /** The controls right below one of `buttons`. A node of the canvas can be moved away. */
-  const coveredBy = (buttons: Locator) =>
-    buttons.evaluateAll((own) => {
+  /** A node of the canvas can be moved away. */
+  const CONTROLS = "a[href], button:not(.node-card), input, [role=switch]";
+  /** What of `controls` is right below one of `buttons`. */
+  const coveredBy = (buttons: Locator, controls = CONTROLS) =>
+    buttons.evaluateAll((own, controls) => {
       const covered = new Set<string | null>();
       const steps = [0.02, 0.25, 0.5, 0.75, 0.98];
       for (const { left, top, width, height } of own.map((element) => element.getBoundingClientRect())) {
@@ -480,30 +482,57 @@ test.describe("the button of the chat", () => {
             const below = document
               .elementsFromPoint(left + x * width, top + y * height)
               .find((element) => !own.some((button) => button.contains(element)));
-            const control = below?.closest("a[href], button:not(.node-card), input, [role=switch]");
+            const control = below?.closest(controls);
             if (control) covered.add(control.ariaLabel ?? control.textContent);
           }
         }
       }
       return [...covered];
+    }, controls);
+
+  /** The events scroll below the buttons here, and none has to be at the end. */
+  const IN_SESSION = ".inspector, a[href], button:not(.node-card, .step-button), input";
+  const inspector = (page: Page) => page.locator(".inspector[data-open]");
+  /** The session of a node, which has more controls than the other tabs and is the tallest on a phone. */
+  async function openSession(page: Page, view: "canvas" | "sequence"): Promise<void> {
+    await page.goto(view === "canvas" ? `${CANVAS}?node=issue:43` : `${EPIC}/sequence`);
+    if (view === "sequence") await page.locator('[data-seq="26"] .step-button').click();
+    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await expect(inspector(page).getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
+  }
+  /** The controls of the inspector that something else is in front of, each one scrolled into view. */
+  const unreachable = (page: Page) =>
+    inspector(page).evaluate((panel) => {
+      const shown = [...panel.querySelectorAll<HTMLElement>("button, a[href], textarea")].filter((control) =>
+        control.checkVisibility({ visibilityProperty: true }),
+      );
+      return shown.flatMap((control) => {
+        control.scrollIntoView({ block: "nearest" });
+        const { left, top, width, height } = control.getBoundingClientRect();
+        const front = document.elementFromPoint(left + width / 2, top + height / 2);
+        return control.contains(front) ? [] : [control.ariaLabel ?? control.textContent];
+      });
     });
+  async function expectInspectorFree(page: Page): Promise<void> {
+    await expect(inspector(page).getByRole("button", { name: "Send", exact: true })).toBeVisible();
+    await expect.poll(() => unreachable(page)).toEqual([]);
+  }
 
   for (const isPhone of [false, true]) {
     const sizes = isPhone
       ? [{ width: 320, height: 568 }, { width: 390, height: 844 }]
-      : [{ width: 1280, height: 800 }, { width: 1600, height: 900 }];
+      : [{ width: 768, height: 1024 }, { width: 1280, height: 800 }, { width: 1600, height: 900 }];
     for (const viewport of sizes) {
       test(`covers nothing at ${viewport.width} px`, async ({ page }, testInfo) => {
         test.skip(isMobile(testInfo) !== isPhone, "a size of the other kind of device");
         await page.setViewportSize(viewport);
         await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
         const paths = ["/", "/world", "/settings", CANVAS, `${EPIC}/sequence`, `${EPIC}/summary`];
-        for (const path of [...paths, `${CANVAS}?node=issue:43`]) {
+        for (const path of paths) {
           await page.goto(path);
           await expect(page.getByRole("main")).not.toBeEmpty();
           const buttons = page.locator(".chat-button");
           await expect(buttons).toHaveCount(2);
-          if (path.includes("?")) await expect(page.locator(".inspector[data-open]")).toBeVisible();
           // The end of a page is what nobody can scroll away from the button.
           await page.evaluate(() => {
             for (const element of document.querySelectorAll("html, main, main *")) element.scrollTop = 1e6;
@@ -511,6 +540,31 @@ test.describe("the button of the chat", () => {
           await expect.poll(() => coveredBy(buttons), { message: path }).toEqual([]);
           await expect(launcher(page)).toBeInViewport({ ratio: 1 });
           await launcher(page).click({ trial: true });
+        }
+      });
+
+      test(`leaves a session free at ${viewport.width} px`, async ({ page }, testInfo) => {
+        test.skip(isMobile(testInfo) !== isPhone, "a size of the other kind of device");
+        await page.setViewportSize(viewport);
+        await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
+        for (const view of ["canvas", "sequence"] as const) {
+          await openSession(page, view);
+          const buttons = page.locator(".chat-button");
+          await expect(buttons).toHaveCount(2);
+          await expect.poll(() => coveredBy(buttons, IN_SESSION), { message: view }).toEqual([]);
+          await expectInspectorFree(page);
+          for (const button of await buttons.all()) {
+            await expect(button).toBeInViewport({ ratio: 1 });
+            await button.click({ trial: true });
+          }
+          await shot(page, testInfo, `chat-session-${view}-${viewport.width}`);
+          // On a narrower screen the chat covers the inspector until it is closed.
+          if (viewport.width < 1280) continue;
+          await openChat(page);
+          await expectInspectorFree(page);
+          await say(page, `about ${view}`);
+          await expect(page.getByText(`You said "about ${view}"`)).toBeVisible();
+          await expect(inspector(page)).toBeVisible();
         }
       });
     }
