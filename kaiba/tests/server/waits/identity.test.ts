@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { deriveWaits } from "../../../server/waits/derive.ts";
 import { type GpuNames, gpuWaits } from "../../../server/waits/gpu.ts";
 import { EpicLog } from "../../../server/waits/log.ts";
-import type { GpuClaim } from "../../../src/shared/contracts.ts";
+import type { GpuClaim, WorldWait } from "../../../src/shared/contracts.ts";
 import type { WaitMessage } from "../../../src/shared/waits.ts";
 import { at, type Draft, EPIC, history, iso, patch43, stateOf } from "./helpers.ts";
 
-/** One way to say what `issue:43` waits for: an event, or a claim that begins at that minute. */
-type Step = Draft | { claim: string };
+/** One way to say what `issue:43` waits for: an event, or a claim or a wait at the gate from that minute on. */
+type Step = Draft | { claim: string; minutes?: number } | { gate: string };
 
 const [A, B] = ["a".repeat(40), "b".repeat(40)];
 const names = (waits_on: unknown): Draft => ({ actor: "child:43", summary: "Going on", data: { waits_on } });
@@ -17,6 +17,7 @@ const checks = (ci: object): Draft => ({ actor: "ci", patch: patch43({ ci }) });
 const council = (round: number, verdict: string | null = null): Draft => ({ patch: patch43({ council: { round, verdict } }) });
 const status = (value: string): Draft => ({ patch: patch43({ status: value }) });
 const claims = (pool = "0000:01:00.0"): Step => ({ claim: pool });
+const asks = (pool = "0000:01:00.0"): Step => ({ gate: pool });
 const finishes: Draft = { kind: "child.finished", actor: "child:43", summary: "Done" };
 const FREE: Draft = says("Going on with the work");
 
@@ -54,6 +55,7 @@ const FAMILIES: Readonly<Record<string, Readonly<Record<string, Step>>>> = {
     activity: shows("Waiting for the GPU"),
     claim: claims(),
     "claim on another card": claims("0000:02:00.0"),
+    "wait at the gate": asks(),
   },
   coordinator: { named: names({ kind: "coordinator" }), finished: finishes },
   unknown: { named: names({ kind: "unknown" }), status: status("waiting") },
@@ -74,8 +76,21 @@ const makeClaim = (pool: string, from: number, until: number): GpuClaim => ({
   expires_at: iso(until),
 });
 
+const makeGateWait = (pool: string, from: number, until: number): WorldWait => ({
+  id: "a".repeat(32),
+  owner: "child:43",
+  epic_id: EPIC,
+  resource: { kind: "gpu", type: "use", pool, target: "example-render", need_bytes: null },
+  reason: "no-room",
+  blocked_by: [],
+  deadlock: null,
+  since: iso(from),
+  asked_at: iso(from),
+  expires_at: iso(until),
+});
+
 interface Options {
-  /** How many minutes a claim lasts. Each step takes ten. */
+  /** How many minutes a claim or a wait at the gate lasts. Each step takes ten. */
   claimMinutes?: number;
   /** Whether the wait gets a message after the first step. */
   isMessaged?: boolean;
@@ -88,11 +103,13 @@ function idsOf(steps: readonly Step[], { claimMinutes = 1000, isMessaged = false
   const messages: WaitMessage[] = [];
   const stored: GpuNames[number][] = [];
   const held: GpuClaim[] = [];
+  const asked: WorldWait[] = [];
   const drafts: Draft[] = [];
   const ids: (string | undefined)[] = [];
   for (const [index, step] of steps.entries()) {
     const min = (index + 1) * 10;
-    if ("claim" in step) held.push(makeClaim(step.claim, min, min + claimMinutes));
+    if ("claim" in step) held.push(makeClaim(step.claim, min, min + (step.minutes ?? claimMinutes)));
+    else if ("gate" in step) asked.push(makeGateWait(step.gate, min, min + claimMinutes));
     else drafts.push({ ...step, min });
     if (!isWatched && index > 0 && index < steps.length - 1) continue;
 
@@ -101,13 +118,14 @@ function idsOf(steps: readonly Step[], { claimMinutes = 1000, isMessaged = false
     const log = new EpicLog();
     for (const event of events) log.apply(event);
     const now = at(min + 2);
-    const gpu = gpuWaits({ state, log, claims: held, now, messages, names: stored });
+    const waits = asked.filter(({ expires_at }) => Date.parse(expires_at) > now);
+    const gpu = gpuWaits({ state, log, claims: held, waits, now, messages, names: stored });
     for (const [node, { id, parts }] of gpu) {
       for (const name of parts) if (name !== id) stored.push({ node, name, wait_id: id });
     }
-    const input = { state, log, gpu, claims: held, leases: [], readings: new Map(), floors: new Map() };
-    const waits = deriveWaits({ ...input, now, limits: { warnMs: 1, stuckMs: 2 } });
-    const id = waits.find(({ node, isWait }) => node === "issue:43" && isWait)?.id;
+    const input = { state, log, gpu, claims: held, waits, leases: [], readings: new Map(), floors: new Map() };
+    const found = deriveWaits({ ...input, now, limits: { warnMs: 1, stuckMs: 2 } });
+    const id = found.find(({ node, isWait }) => node === "issue:43" && isWait)?.id;
     ids.push(id);
     if (isMessaged && index === 0 && id) {
       messages.push({ node: "issue:43", wait_id: id, sent_at: iso(min + 3) } as WaitMessage);
@@ -160,6 +178,15 @@ describe("one wait has one ID, whatever says it,", () => {
     expect(ids[0]).toStartWith("gpu:");
   });
 
+  test("also when the gate takes the pending claim away to end a circle", () => {
+    // The claim of step 2 is over at step 3, and the agent still waits.
+    for (const steps of [[asks(), { claim: "0000:01:00.0", minutes: 5 }], [{ claim: "0000:01:00.0", minutes: 15 }, asks()]]) {
+      const ids = idsOf([...steps, FREE, FREE]);
+      expect(new Set(ids).size).toBe(1);
+      expect(ids[0]).toStartWith("gpu:");
+    }
+  });
+
   describe("and for a graphics card after its claim has expired", () => {
     const said = ["named", "text", "activity"] as const;
     const gpu = FAMILIES.gpu as Record<string, Step>;
@@ -168,7 +195,15 @@ describe("one wait has one ID, whatever says it,", () => {
     test("when a source says it while the claim is there", () => {
       for (const word of words) {
         // Claims of 15 minutes: the second step still sees the first one, and the third does not.
-        for (const steps of [[claims(), word, word], [word, claims(), word, word], [claims(), word, claims(), word]]) {
+        for (const steps of [
+          [claims(), word, word],
+          [word, claims(), word, word],
+          [claims(), word, claims(), word],
+          [asks(), word, word],
+          [word, asks(), word, word],
+          [asks(), claims(), word, word],
+          [claims(), asks(), word, word],
+        ]) {
           for (const isMessaged of [true, false]) {
             expect(new Set(idsOf(steps, { claimMinutes: 15, isMessaged })).size).toBe(1);
           }

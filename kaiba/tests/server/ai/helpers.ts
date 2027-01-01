@@ -126,6 +126,7 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
     sessions,
     readLeases: async () => [],
     readClaims: async () => [],
+    readWaits: async () => [],
     publish: () => {},
     settings: loadConfig({}).waits,
   });

@@ -53,6 +53,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
       readWorldSnapshot({
         leasesDir: config.leasesDir,
         gpuDir: config.gpuDir,
+        waitsDir: config.waitsDir,
         emuPoolDir: config.emuPoolDir,
         capacities: config.capacities,
         quotaLedgerPaths: config.quotaLedgerPaths,

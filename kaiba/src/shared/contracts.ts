@@ -27,6 +27,8 @@ export type {
   SummaryKpi,
   SummaryPr,
   SummaryShowcase,
+  WaitFile,
+  WaitResource,
   WorldAgents,
   WorldGpu,
   WorldGpuWorkload,
@@ -36,6 +38,7 @@ export type {
   WorldQuota,
   WorldSnapshot,
   WorldUsageWindow,
+  WorldWait,
 } from "./schemas.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };

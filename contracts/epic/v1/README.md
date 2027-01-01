@@ -704,9 +704,27 @@ interface WorldGpu {
   }[];
 }
 
+type WaitResource =
+  | { kind: "lease"; class: string; scope: string | null; device: string | null; need_bytes: number | null }
+  | { kind: "gpu"; type: "use" | "change"; pool: string; target: string; need_bytes: number | null };
+
+interface WorldWait {
+  id: string;                      // the file name without .json
+  owner: string; epic_id: string | null;
+  resource: WaitResource;
+  reason: "device" | "full" | "space" | "change" | "loading" | "no-room" | "in-use" | "turn";
+  blocked_by: { owner: string; epic_id: string | null }[];
+  deadlock: {
+    cycle: { owner: string; epic_id: string | null; resource: WaitResource }[];
+    release: WaitResource[];       // what the first agent of the cycle has to release
+  } | null;
+  since: string; asked_at: string; expires_at: string;
+}
+
 interface WorldSnapshot {
   ts: string;
   leases: WorldLease[];
+  waits: WorldWait[];
   capacity: { class: string; used: number; total: number }[]; // "repo-release:example/app" with a scope
   gpus: WorldGpu[] | null;
   tmp: { total_bytes: number; used_bytes: number; used_percent: number;
@@ -727,6 +745,21 @@ interface WorldSnapshot {
 
 - `leases` and `used` follow section 2.5. `capacity` holds every class without a scope, and each class
   with one for every scope that has a lease. GPUs and `heavy-tmp-db` have no capacity.
+- `waits` holds the valid files in `waits/` that have not expired, oldest `since` first. Kaiba reads them like
+  claims and never writes there. A file says who was in the way when the agent last asked, so Kaiba looks at
+  who still is:
+  - **`blocked_by` of a lease** is every holder of a live lease of that class and scope, also of `emu-pool`.
+    When the named `device` is leased, it is only the holder of that one, and with the reason `device` it is
+    nobody once that lease is over. With `space` the agent itself does not count, and an empty list in the
+    file stays empty.
+  - **`blocked_by` for a GPU** is who is in the file and still has a live claim: with `no-room` on the card,
+    with `change` a change claim on the program, and else any claim on the program, on any card.
+  - **With the reason `turn`** it is who is in the file and still waits for the same class and scope, or for
+    the same card or program.
+  - **`deadlock`** is that of the file while its `state` is `deadlock` and the circle is still closed: each
+    agent in `cycle` still waits for its `resource`, and the next one, or the first after the last, still
+    holds that. Otherwise it is null.
+  - A `pending` change claim counts as a wait in these two rules, also without a file, but is not in `waits`.
 - `gpus` follows section 2.6. It is null when neither the DRM directory nor `nvidia-smi` can be read, and
   `[]` when there is no card. Cards sort by ID, and `uses` by owner, then epic. `reserved_bytes` of a card
   is the sum over its workloads. A live claim on a card that is not listed adds the card with the name
@@ -738,6 +771,9 @@ interface WorldSnapshot {
   on NVIDIA by the larger of `sm`, `enc` and `dec` of `nvidia-smi pmon -c 1 -s u`, elsewhere by how much the
   `drm-engine-<name>` times in `fdinfo` grew since the last measurement. Loaded and idle without a claim is
   normal. Active without a claim is not, and Kaiba warns about it.
+- Work under a claim says nothing about work without one. So a workload without a use claim and without a
+  held change is `idle` when it had one while it last worked, until it works again without one. The work that
+  one measurement finds can be from before, so a claim at the measurement before it counts, too.
 - `observed` reports the emulators that run on the host, at most 20, sorted by name and serial. `devices` is
   `null` when the probe is unavailable and `[]` when nothing is running. `name` is the AVD, with 1 to 100
   characters. `serial` and `started_at` are null when unknown.
@@ -770,7 +806,7 @@ interface WorldSnapshot {
 | --- | --- | --- |
 | `epic.event` | `epic_events.id` | The event of section 2.1 |
 | `epic.changed` | none | `{epic_id, last_seq}`. Sent when a hazard, handoff or summary changed, or the epic was re-ingested |
-| `world` | none | `WorldSnapshot`. Sent on connect and whenever it changes |
+| `world` | none | `WorldSnapshot`. Sent on connect and whenever it changes, but not for `asked_at` and `expires_at` of a wait alone |
 
 - With `Last-Event-ID`, the server first sends every row after that ID. Without it, the stream starts
   at the current end.

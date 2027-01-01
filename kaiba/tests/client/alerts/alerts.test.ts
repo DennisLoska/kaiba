@@ -16,6 +16,7 @@ function world(overrides: Partial<WorldSnapshot> = {}): WorldSnapshot {
   return {
     ts: "2026-01-05T11:15:00.000Z",
     leases: [],
+    waits: [],
     capacity: [],
     gpus: null,
     tmp: tmp(50),

@@ -54,6 +54,115 @@
       "need_bytes": null
     }
   ],
+  "waits": [
+    {
+      "id": "e37042e9e7e0b0472e1c60d5743db86e",
+      "owner": "child:43",
+      "epic_id": "example-app-42",
+      "resource": {
+        "kind": "gpu",
+        "type": "use",
+        "pool": "0000:01:00.0",
+        "target": "example-upscale",
+        "need_bytes": 12884901888
+      },
+      "reason": "no-room",
+      "blocked_by": [
+        {
+          "owner": "child:45",
+          "epic_id": "example-app-42"
+        },
+        {
+          "owner": "example-batch",
+          "epic_id": null
+        }
+      ],
+      "deadlock": null,
+      "since": "2026-01-05T10:40:00.000Z",
+      "asked_at": "2026-01-05T11:14:00.000Z",
+      "expires_at": "2026-01-05T11:24:00.000Z"
+    },
+    {
+      "id": "ad507e3da72e561517eb6652f89ffaaf",
+      "owner": "coordinator",
+      "epic_id": "example-app-42",
+      "resource": {
+        "kind": "gpu",
+        "type": "change",
+        "pool": "0000:02:00.0",
+        "target": "Example-Chat-35B",
+        "need_bytes": null
+      },
+      "reason": "in-use",
+      "blocked_by": [
+        {
+          "owner": "child:44",
+          "epic_id": "example-app-42"
+        }
+      ],
+      "deadlock": null,
+      "since": "2026-01-05T11:12:00.000Z",
+      "asked_at": "2026-01-05T11:12:00.000Z",
+      "expires_at": "2026-01-05T11:22:00.000Z"
+    },
+    {
+      "id": "910ab13f1ba55a3c36e07c45d8508b37",
+      "owner": "child:44",
+      "epic_id": "example-app-42",
+      "resource": {
+        "kind": "lease",
+        "class": "repo-release",
+        "scope": "example/app",
+        "device": null,
+        "need_bytes": null
+      },
+      "reason": "full",
+      "blocked_by": [
+        {
+          "owner": "coordinator",
+          "epic_id": "example-app-42"
+        }
+      ],
+      "deadlock": {
+        "cycle": [
+          {
+            "owner": "child:44",
+            "epic_id": "example-app-42",
+            "resource": {
+              "kind": "lease",
+              "class": "repo-release",
+              "scope": "example/app",
+              "device": null,
+              "need_bytes": null
+            }
+          },
+          {
+            "owner": "coordinator",
+            "epic_id": "example-app-42",
+            "resource": {
+              "kind": "gpu",
+              "type": "change",
+              "pool": "0000:02:00.0",
+              "target": "Example-Chat-35B",
+              "need_bytes": null
+            }
+          }
+        ],
+        "release": [
+          {
+            "kind": "gpu",
+            "type": "use",
+            "pool": "0000:02:00.0",
+            "target": "Example-Chat-35B",
+            "need_bytes": null
+          }
+        ]
+      },
+      "since": "2026-01-05T11:13:00.000Z",
+      "asked_at": "2026-01-05T11:13:00.000Z",
+      "expires_at": "2026-01-05T11:23:00.000Z"
+    }
+  ],
   "capacity": [
     {
       "class": "emulators",

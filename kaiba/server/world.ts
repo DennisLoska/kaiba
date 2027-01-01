@@ -17,7 +17,8 @@ import { leaseFileSchema, parse, worldSnapshotSchema } from "../src/shared/schem
 import { readRunningAgents } from "./agents.ts";
 import { DEFAULT_LEASE_CAPACITIES } from "./config.ts";
 import { listDir, normalizeIsoTimestamp, regularDirStat, regularFileStat } from "./fs-util.ts";
-import { gpuSteps, readGpus } from "./gpu.ts";
+import { readGateWaits, worldWaits } from "./gate-waits.ts";
+import { gpuSteps, readGpuClaims, readGpus } from "./gpu.ts";
 import { type RunningEmulator, readEmulators } from "./observed.ts";
 import { discoverQuotaLedgerPaths, readQuota } from "./quota.ts";
 
@@ -41,6 +42,8 @@ export interface WorldReaderOptions {
   readonly leasesDir: string;
   /** `gpu/` next to `leasesDir` by default. */
   readonly gpuDir?: string;
+  /** `waits/` next to `leasesDir` by default. */
+  readonly waitsDir?: string;
   readonly emuPoolDir: string | null;
   readonly capacities?: Readonly<Record<LeaseClass, number>>;
   readonly quotaLedgerPaths?: readonly string[] | null;
@@ -116,11 +119,14 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
   const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
   const tmpPath = options.tmpPath ?? (options.env?.AGENT_WORLD_TMP_PATH?.trim() || "/tmp");
 
+  const gpuDir = options.gpuDir ?? join(options.leasesDir, "..", "gpu");
+  const waitsDir = options.waitsDir ?? join(options.leasesDir, "..", "waits");
+
   const ledgerPaths =
     options.quotaLedgerPaths ??
     (options.homeDir ? await discoverQuotaLedgerPaths(options.homeDir, options.env) : []);
 
-  const [agentWorldResult, emuLeases, tmpUsage, postgres, quota, emulators, gpus, agents] =
+  const [agentWorldResult, emuLeases, tmpUsage, postgres, quota, emulators, gpus, agents, claims, waits] =
     await Promise.all([
       readAgentWorldLeases(options.leasesDir, ts),
       options.emuPoolDir ? readEmuPoolLeases(options.emuPoolDir, ts, isPidAlive) : [],
@@ -137,7 +143,7 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
       options.readGpus
         ? options.readGpus()
         : readGpus({
-            gpuDir: options.gpuDir ?? join(options.leasesDir, "..", "gpu"),
+            gpuDir,
             procDir: options.procDir ?? "/proc",
             drmDir: options.drmDir ?? "/sys/class/drm",
             nvidiaSmi: options.nvidiaSmi ?? null,
@@ -145,6 +151,8 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
             now: options.now,
           }),
       readRunningAgents({ procDir: options.procDir, now: options.now }),
+      readGpuClaims(gpuDir),
+      readGateWaits(waitsDir),
     ]);
 
   const leases = [...agentWorldResult.leases, ...emuLeases].sort(compareLeases);
@@ -177,6 +185,7 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
   return parse(worldSnapshotSchema, {
     ts,
     leases,
+    waits: worldWaits(waits, leases, claims, ts),
     capacity,
     gpus,
     tmp: tmpUsage && {
@@ -399,12 +408,16 @@ function extractEmuOwner(worktree: unknown): string {
   return basename(worktree.trim().replace(/[\\/]+$/, "")).trim() || "emu-pool";
 }
 
-/** Two snapshots with the same key need no new message. Memory of a GPU moves all the time. */
+/**
+ * Two snapshots with the same key need no new message. Memory of a GPU moves all the time, and an agent
+ * that waits asks again and again.
+ */
 export function worldStateKey(snapshot: WorldSnapshot): string {
-  const { ts: _ts, gpus, ...rest } = snapshot;
+  const { ts: _ts, gpus, waits, ...rest } = snapshot;
+  const asked = waits.map(({ asked_at: _asked, expires_at: _expires, ...wait }) => wait);
   // Every number in `gpus` is in bytes.
   const rounded = JSON.stringify(gpus, (_, value) =>
     typeof value === "number" ? gpuSteps(value) : value,
   );
-  return `${JSON.stringify(rest)}${rounded}`;
+  return `${JSON.stringify(rest)}${JSON.stringify(asked)}${rounded}`;
 }

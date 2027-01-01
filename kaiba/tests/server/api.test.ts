@@ -99,6 +99,7 @@ async function createTestHarness() {
       sessions,
       readLeases: async () => [],
       readClaims: async () => [],
+      readWaits: async () => [],
       publish: () => {},
       settings: loadConfig({}).waits,
     }),

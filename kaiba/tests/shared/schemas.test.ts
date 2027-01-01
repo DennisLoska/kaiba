@@ -23,6 +23,8 @@ import {
   parse,
   worldSnapshotSchema,
 } from "../../src/shared/schemas.ts";
+import { readGateWaits, worldWaits } from "../../server/gate-waits.ts";
+import { readGpuClaims } from "../../server/gpu.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../fixtures.ts";
 
 const events = (await readJsonl(`${GOLDEN}/events.jsonl`)).map((line) =>
@@ -224,6 +226,47 @@ test("a lease with the wrong scope or owner is rejected", async () => {
     expect(() => parse(leaseFileSchema, { ...(file as object), ...change })).toThrow(`${field}: `);
     const leases = [{ ...world.leases[0], ...change }];
     expect(() => parse(worldSnapshotSchema, { ...world, leases })).toThrow(`leases[0].${field}: `);
+  }
+});
+
+test("world.json has the waits of the wait files at that time", async () => {
+  const world = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+  const files = await readGateWaits(`${FIXTURES}/agent-world/waits`);
+  const claims = await readGpuClaims(`${FIXTURES}/agent-world/gpu`);
+  expect(worldWaits(files, world.leases, claims, world.ts)).toEqual(world.waits);
+});
+
+test("worldSnapshotSchema requires valid waits", async () => {
+  const base = (await readJson(`${FIXTURES}/world.json`)) as Record<string, unknown>;
+  const holder = { owner: "child:44", epic_id: "example-app-42" };
+  const resource = { kind: "lease", class: "emulators", scope: null, device: null, need_bytes: null };
+  const wait = {
+    id: "a".repeat(32),
+    owner: "child:43",
+    epic_id: null,
+    resource,
+    reason: "full",
+    blocked_by: [holder],
+    deadlock: { cycle: [{ ...holder, resource }], release: [resource] },
+    since: "2026-01-05T11:00:00.000Z",
+    asked_at: "2026-01-05T11:10:00.000Z",
+    expires_at: "2026-01-05T11:20:00.000Z",
+  };
+  const withWait = (change: object) => parse(worldSnapshotSchema, { ...base, waits: [{ ...wait, ...change }] });
+  withWait({});
+  withWait({ deadlock: null, resource: { kind: "gpu", type: "use", pool: "0000:01:00.0", target: "app", need_bytes: 0 } });
+  expect(() => parse(worldSnapshotSchema, { ...base, waits: undefined })).toThrow("waits: ");
+  for (const [change, field] of [
+    [{ id: "../a" }, "id"],
+    [{ reason: "mood" }, "reason"],
+    [{ resource: { ...resource, kind: "printer" } }, "resource.kind"],
+    [{ resource: { ...resource, scope: "example/app" } }, "resource.scope"],
+    [{ resource: { ...resource, kind: "gpu" } }, "resource.type"],
+    [{ blocked_by: [{ owner: "child:44" }] }, "blocked_by[0].epic_id"],
+    [{ deadlock: { cycle: [holder], release: [] } }, "deadlock.cycle[0].resource"],
+    [{ deadlock: { cycle: [], release: [null] } }, "deadlock.release[0]"],
+  ] as const) {
+    expect(() => withWait(change)).toThrow(`waits[0].${field}: `);
   }
 });
 
