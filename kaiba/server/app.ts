@@ -20,6 +20,7 @@ import {
   SESSION_ID_PATTERN,
   type SendMessageResponse,
 } from "../src/shared/sessions.ts";
+import type { KaibaAi } from "./ai/index.ts";
 import { allowedHosts, type TailnetAddress } from "./config.ts";
 import type { KaibaDb } from "./db.ts";
 import { assetFilePath, parseBoundedInt, verifyRegularFileInside } from "./fs-util.ts";
@@ -43,6 +44,8 @@ export interface KaibaAppOptions {
   readonly system: KaibaSystemService;
   readonly sessions: SessionService;
   readonly sessionStreams: SessionStreams;
+  /** The chat and its settings. Without it, their routes are not there. */
+  readonly ai?: KaibaAi;
   /** Tailscale logins that can write from another device. Nobody by default. */
   readonly operators?: readonly string[];
   readonly heartbeatMs?: number;
@@ -75,6 +78,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     system,
     sessions,
     sessionStreams,
+    ai,
     operators = [],
     heartbeatMs = STREAM_HEARTBEAT_MS,
     replayBatchSize,
@@ -219,6 +223,17 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     response.headers.set("Cache-Control", "no-cache, no-transform");
     return response;
   });
+
+  if (ai) {
+    for (const path of ["/api/chat/*", "/api/ai/*"]) {
+      app.all(path, (c) => {
+        // A turn can be silent for longer than the idle timeout of Bun while the model thinks.
+        c.env?.server?.timeout(c.req.raw, 0);
+        // The request itself, because its signal ends the turn when the page goes away.
+        return ai.fetch(c.req.raw);
+      });
+    }
+  }
 
   app.all("/api/*", (c) => fail(c, 404, "Not found"));
 

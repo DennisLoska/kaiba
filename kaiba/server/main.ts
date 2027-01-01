@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { WorldSnapshot } from "../src/shared/contracts.ts";
-import { type Config, loadConfig } from "./config.ts";
+import { createKaibaAi, type KaibaAi, type KaibaAiOptions } from "./ai/index.ts";
+import { type Config, launchEnv, loadConfig } from "./config.ts";
 import { KaibaDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
 import { createApp } from "./app.ts";
+import { MAX_AUDIO_BYTES } from "./security.ts";
 import { createSessionService, type SessionService } from "./sessions/service.ts";
 import { createSessionStreams } from "./sessions/stream.ts";
 import { createStreamHub, type StreamHub } from "./stream.ts";
@@ -25,6 +27,7 @@ export interface StartKaibaOptions {
   readonly system?: KaibaSystemService;
   readonly getWorld?: () => Promise<WorldSnapshot>;
   readonly createSessions?: (config: Config, db: KaibaDb) => SessionService;
+  readonly createAi?: (options: KaibaAiOptions) => KaibaAi;
   readonly heartbeatMs?: number;
   readonly replayBatchSize?: number;
   readonly startIngestor?: boolean;
@@ -75,6 +78,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
 
   const sessions = (options.createSessions ?? createSessionService)(config, db);
   const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
+  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, getWorld, system });
 
   const app = createApp({
     address: config,
@@ -86,6 +90,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     system,
     sessions,
     sessionStreams,
+    ai,
     operators: config.operators,
     heartbeatMs,
     replayBatchSize,
@@ -96,8 +101,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     port: config.port,
     // Disable Bun's 10s default idle timeout so long-lived SSE streams never drop.
     idleTimeout: 0,
-    // A message of MAX_MESSAGE_CHARS characters can need six bytes for each of them in JSON.
-    maxRequestBodySize: 64 * 1024,
+    // The largest one of any write. `writeGuard` has a smaller limit for all the others.
+    maxRequestBodySize: MAX_AUDIO_BYTES,
     fetch: (request, srv) => app.fetch(request, { server: srv }),
   });
 
@@ -133,7 +138,7 @@ if (import.meta.main) {
     globalStore[HOT_STOP_KEY] = undefined;
   }
 
-  const config = loadConfig();
+  const config = loadConfig(launchEnv());
   if (!existsSync(join(config.distDir, "index.html"))) {
     console.warn(`kaiba: no client build at ${config.distDir} (API-only until \`bun run build\`)`);
   }

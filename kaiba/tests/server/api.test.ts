@@ -225,6 +225,21 @@ describe("security middleware: headers, Host 421, Origin 403, read-only 405", ()
   });
 });
 
+test("without the chat, its routes are not there", async () => {
+  const { request, db } = await createTestHarness();
+  try {
+    for (const path of ["/api/chat", "/api/chat/sessions", "/api/ai/settings"]) {
+      const res = await request(path);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not found" });
+    }
+    const headers = { Origin: "http://127.0.0.1:3030", "Content-Type": "application/json" };
+    expect((await request("/api/chat", { method: "POST", headers, body: "{}" })).status).toBe(404);
+  } finally {
+    db.close();
+  }
+});
+
 describe("REST endpoints, assets isolation, and SPA fallback", () => {
   test("serves health, epics, detail, paginated events, summary, world, and system", async () => {
     const { request, db } = await createTestHarness();
