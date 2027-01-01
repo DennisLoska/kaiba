@@ -6,9 +6,9 @@ import type { NodeThread, NodeTruth } from "../../../src/shared/truth.ts";
 import { later, SINCE, wait } from "../waits.ts";
 
 const node = (status: NodeStatus, extra: Partial<EpicNode> = {}): EpicNode => ({ type: "issue", label: "Issue", status, ...extra });
-const truth = (status: NodeStatus, state: NodeThread["state"], extra: Partial<NodeThread> = {}): NodeTruth => ({
+const truth = (status: NodeStatus, state: NodeThread["state"], extra: Partial<NodeThread> = {}, reason: NodeTruth["reason"] = "thread"): NodeTruth => ({
   status,
-  reason: "thread",
+  reason,
   pr: null,
   thread: {
     host: "t3code",
@@ -54,6 +54,8 @@ describe("the sentence about now", () => {
     ["what waits for many", { node: node("pending"), after: ["#1", "#2", "#3", "#4"] }, "Starts after #1, #2 and 2 more", undefined],
     ["what nobody has begun", { node: node("pending") }, "Has not started yet", undefined],
     ["the end, whatever its thread does", { node: node("merged"), event: event("PR #5 merged"), truth: truth("merged", "asking") }, "PR #5 merged", undefined],
+    ["a merge that the log does not know", { node: node("merged"), truth: truth("merged", "idle", {}, "pr") }, "Merged on GitHub", undefined],
+    ["a closed issue that the log does not know", { node: node("passed"), truth: truth("passed", "idle", {}, "issue") }, "Its issue is closed as completed", undefined],
     ["an end without an event", { node: node("passed"), event: undefined }, "Done", undefined],
   ])("%s", (_name, facts, text, level) => {
     expect(say(facts)).toEqual({ text, level } as ReturnType<typeof say>);

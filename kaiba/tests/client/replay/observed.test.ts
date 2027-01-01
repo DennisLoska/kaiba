@@ -65,6 +65,17 @@ describe("the observed node", () => {
     expect(observedNode(logged, truth({ pr: { ...pr, checks: "none" } })).ci).toBe(logged.ci);
   });
 
+  test("never goes back to what was true before the log had it as done", () => {
+    const sha = "7726b0e1e645f66dafdb24b1290915cff551945f";
+    const old = { number: 5, url: "https://x.test/5", state: "open", checks: "pending", synced_at: AT } as const;
+    const pr = { number: 5, url: "https://x.test/5", head_sha: sha, state: "merged" } as const;
+    const merged = node({ status: "merged", pr, ci: { state: "passed" }, thread: { url, status: "completed" } });
+    expect(observedNode(merged, truth({ pr: old, thread: thread("running") }))).toBe(merged);
+    // Merged by the coordinator, and the node goes on.
+    const goesOn = node({ status: "running", pr, ci: { state: "passed" } });
+    expect(observedNode(goesOn, truth({ reason: "event", pr: old }))).toBe(goesOn);
+  });
+
   test("leaves the log as it was", () => {
     const logged = node();
     observedNodes({ a: logged }, { nodes: { a: truth() }, coordinator: null, read_at: AT, unread: [] });

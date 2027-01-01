@@ -11,7 +11,7 @@ import { AppLink } from "../lib/navigation.ts";
 import { nodeChatPath } from "../lib/route.ts";
 import type { Timeline } from "../replay/timeline.ts";
 import { createMediaQuery } from "./motion.ts";
-import { WaitSuggestion } from "./WaitSuggestion.tsx";
+import { createSuggestion, WaitSuggestion } from "./WaitSuggestion.tsx";
 
 /** The chat with the agent of a node, in all of the panel. */
 export function NodeChat(props: {
@@ -35,6 +35,7 @@ export function NodeChat(props: {
   let root!: HTMLDivElement;
   let field: HTMLTextAreaElement | undefined;
   let isEscape = false;
+  const suggestion = createSuggestion();
   // The keyboard of a phone would hide the log.
   const isCoarse = createMediaQuery("(pointer: coarse)");
 
@@ -57,7 +58,8 @@ export function NodeChat(props: {
       () => props.isActive,
       (isActive) => {
         isStarting = isActive;
-        start();
+        // Who opens it moves the focus to the panel first.
+        queueMicrotask(start);
       },
       { defer: true },
     ),
@@ -69,8 +71,16 @@ export function NodeChat(props: {
       // Microtasks already run between two listeners of one event, so this waits for a task.
       setTimeout(() => (isEscape = false));
     };
+    // Who goes on elsewhere before the field is there does not want to write any more.
+    const moveOn = (event: FocusEvent) => {
+      if (!root.closest(".inspector")?.contains(event.target as Node)) isStarting = false;
+    };
     root.addEventListener("keydown", mark, { capture: true });
-    onCleanup(() => root.removeEventListener("keydown", mark, { capture: true }));
+    document.addEventListener("focusin", moveOn);
+    onCleanup(() => {
+      root.removeEventListener("keydown", mark, { capture: true });
+      document.removeEventListener("focusin", moveOn);
+    });
   });
 
   return (
@@ -111,12 +121,21 @@ export function NodeChat(props: {
             </IconButton>
           </>
         }
+        // Where the question is, or where the message of the wait can go.
+        prefer={
+          props.thread?.state === "asking"
+            ? ({ matchType }) => matchType === "thread"
+            : props.wait?.offer
+              ? ({ id }) => props.wait?.offer?.targets.some(({ sessionId }) => sessionId === id) ?? false
+              : undefined
+        }
         aboveField={(session) => (
           <WaitSuggestion
             epicId={props.epicId}
             nodeId={props.nodeId}
             wait={props.wait}
-            session={session}
+            session={session()}
+            state={suggestion}
             onReload={props.onReload}
             onEdit={() => field?.focus({ preventScroll: true })}
           />

@@ -804,6 +804,9 @@ test.describe("the button of the chat", () => {
         await expect(composer(page)).toBeFocused();
         if (isOnPage) await composer(page).blur();
         else await inspector(page).focus();
+        // First from the chat of the node back to its overview.
+        await page.keyboard.press("Escape");
+        await expect(inspector(page)).toHaveAttribute("data-view", "overview");
         await page.keyboard.press("Escape");
         await expect(inspector(page)).toHaveCount(0);
         await expect(composer(page)).toBeVisible();

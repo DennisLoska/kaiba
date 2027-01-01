@@ -37,6 +37,11 @@ export function nowInWords(facts: NowFacts): Now {
   const { node, event, truth, wait, blocker, after = [], now } = facts;
   const fine = (text: string): Now => ({ text, level: undefined });
   const thread = truth?.thread;
+  if (OVER.includes(node.status)) {
+    // The log does not know that it is over, so its last event is about what was before.
+    if (truth?.reason === "pr") return fine("Merged on GitHub");
+    if (truth?.reason === "issue") return fine("Its issue is closed as completed");
+  }
   if (OVER.includes(node.status)) return fine(event?.summary ?? OVER_WORDS[node.status] ?? "");
   if (thread?.state === "asking") {
     const asked = thread.question?.questions[0];

@@ -9,6 +9,14 @@ import { composerOf, edit, insertSteering } from "./composer-state.ts";
 import { BLOCKABLE } from "./session-looks.ts";
 import { begin, canNudge, NOT_SENT, nudgeFailure, offerOf, refusalOf, refuse, succeed } from "./wait-state.ts";
 
+/** What became of the suggestion of a node. It lasts longer than one session of its chat shows. */
+export function createSuggestion() {
+  const [nudge, setNudge] = createSignal(NOT_SENT);
+  /** The wait whose message the user has taken over. */
+  const [taken, setTaken] = createSignal<string>();
+  return { nudge, setNudge, taken, setTaken };
+}
+
 /** The message that can get a stuck agent going again, above the field of its chat. It goes out at most once. */
 export function WaitSuggestion(props: {
   epicId: string;
@@ -16,15 +24,14 @@ export function WaitSuggestion(props: {
   wait: NodeWait | undefined;
   /** The session of the chat. Only one that the server has named can take the message. */
   session: AgentSession;
+  state: ReturnType<typeof createSuggestion>;
   onReload: () => void;
   /** The text is in the field now. */
   onEdit: () => void;
 }) {
   const textId = createUniqueId();
-  const [nudge, setNudge] = createSignal(NOT_SENT);
+  const { nudge, setNudge, taken, setTaken } = props.state;
   const [isWhole, setWhole] = createSignal(false);
-  /** The wait whose message the user has taken over. */
-  const [taken, setTaken] = createSignal<string>();
   const offer = () => {
     const found = offerOf(nudge(), props.wait);
     const isForChat = found?.targets.some(({ sessionId }) => sessionId === props.session.id);

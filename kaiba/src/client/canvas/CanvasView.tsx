@@ -243,6 +243,10 @@ function Canvas(props: {
     hazards,
     waits,
     waitsReady: props.data.waitsReady,
+    threadsReady: () => {
+      const truth = props.data.truth();
+      return truth?.read_at != null && truth.unread.length === 0;
+    },
     blockers,
     coordinatorUrl: () => props.data.truth()?.coordinator?.url,
     nameOf: shortNameOf,
@@ -687,7 +691,7 @@ function Canvas(props: {
     inspector: () => inspector,
     onEscape: () => {
       if (isBehindModal(root)) return;
-      if (view() === "chat") setSelected(selected(), "overview");
+      if (view() === "chat" && chatOf(selected()!)) setSelected(selected(), "overview");
       else if (selected() !== undefined) deselect();
       else if (alertsOpen()) showAlerts(false);
       else if (isPhone() && jobsOpen()) chooseJobs(false);
@@ -1046,7 +1050,7 @@ function Canvas(props: {
           staleSince={staleSince()}
           nameOf={nameOf}
           onPick={select}
-          onAnswer={openChat}
+          onAnswer={(id) => (chatOf(id) ? openChat(id) : select(id, false))}
           onDismiss={alerts.dismiss}
           onClose={() => showAlerts(false)}
         />

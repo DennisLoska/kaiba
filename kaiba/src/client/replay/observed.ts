@@ -1,4 +1,4 @@
-import type { EpicEvent, EpicNode, EpicState } from "../../shared/contracts.ts";
+import type { EpicEvent, EpicNode, EpicState, NodeStatus } from "../../shared/contracts.ts";
 import { eventHealth } from "../../shared/epic-list.ts";
 import type { Blocker, EpicHealth } from "../../shared/health.ts";
 import type { EpicTruth, NodeTruth } from "../../shared/truth.ts";
@@ -11,7 +11,8 @@ type Nodes = Readonly<Record<string, EpicNode>>;
  * right. A status that only repeats the log is ignored, as the events can be newer than that answer.
  */
 export function observedNode(node: EpicNode, truth: NodeTruth | undefined): EpicNode {
-  if (!truth) return node;
+  // What the log has as done stays so. The last reading of its thread and of GitHub can be older than that.
+  if (!truth || DONE.includes(node.status)) return node;
   const next = { ...node };
   if (truth.reason !== "event") next.status = truth.status;
   if (truth.thread && node.thread) {
@@ -22,12 +23,19 @@ export function observedNode(node: EpicNode, truth: NodeTruth | undefined): Epic
   }
   const { pr } = truth;
   if (pr && node.pr?.number === pr.number) {
+    // It can have been read before the event that ended it.
+    const isOlder = node.pr.state !== "open" && pr.state === "open";
+    if (isOlder) return isUnchanged(next, node) ? node : next;
     if (pr.state !== node.pr.state) next.pr = { ...node.pr, state: pr.state };
     if (pr.checks !== "none" && pr.checks !== node.ci?.state) next.ci = { ...node.ci, state: pr.checks };
   }
-  const isSame = next.status === node.status && next.thread === node.thread && next.pr === node.pr && next.ci === node.ci;
-  return isSame ? node : next;
+  return isUnchanged(next, node) ? node : next;
 }
+
+const DONE: readonly NodeStatus[] = ["merged", "passed", "skipped"];
+
+const isUnchanged = (next: EpicNode, node: EpicNode) =>
+  next.status === node.status && next.thread === node.thread && next.pr === node.pr && next.ci === node.ci;
 
 /** All nodes of a live page. A replay uses the state of its moment as it is. */
 export function observedNodes(nodes: Nodes, truth: EpicTruth | undefined): Nodes {

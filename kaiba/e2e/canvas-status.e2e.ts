@@ -4,6 +4,7 @@ import { fold } from "../src/shared/fold.ts";
 import type { Blocker, EpicHealthState } from "../src/shared/health.ts";
 import type { NodeThread, NodeTruth } from "../src/shared/truth.ts";
 import { syntheticEpic } from "../tests/client/replay/synthetic.ts";
+import { fixtureTruth } from "./fixtures/truth.ts";
 import { serveLive } from "./live.ts";
 import { expectNoOverflow, isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
@@ -195,7 +196,7 @@ test("a change of the status is read out once, and what stays is not", async ({ 
   live.observe({}, { state: "needs_you", done: 4, total: 8 });
   await live.waitsChanged();
   await expect(status(page)).toContainText("4/8");
-  expect(new Set(await said()).size).toBe(1);
+  expect(await said()).toEqual(["The epic is now: Needs you, 3 of 8 done"]);
 });
 
 test("a replay shows the status of its moment, from the events alone", async ({ page }) => {
@@ -220,6 +221,13 @@ test("what is observed shows on the card, in the counts, in the jobs and in the 
   live.observe({ "issue:45": { status: "running", reason: "thread", thread: thread("running", { since: ago(4) }) } });
   await open();
   await expect(card(page, "issue:45")).toHaveAccessibleName(/, Running/);
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.click();
+  // #44, #45 and the phase around them. Nothing waits any more.
+  const filters = page.getByRole("complementary", { name: "Canvas settings" });
+  await expect(filters.getByRole("button", { name: /^Running/ })).toHaveText(/3$/);
+  await expect(filters.getByRole("button", { name: /^Waiting/ })).toHaveText(/0$/);
+  await settings.click();
   await choose(page, "issue:45");
   await expect(inspector(page).getByTestId("chips")).toContainText("Running");
   await expect(inspector(page).getByTestId("node-now")).toContainText("Its agent has been working for 4m");
@@ -296,6 +304,24 @@ test("the alert about a question opens the chat at that question", async ({ page
   await expect(choice).toBeFocused();
   await still(inspector(page));
   await shot(page, testInfo, "node-question");
+});
+
+test("an answer opens the agent that asks, also after a look at its reviewer", async ({ page }) => {
+  const { live, open } = await start(page);
+  live.observe({ "issue:44": ASKS }, { state: "needs_you", blockers });
+  await open();
+  await choose(page, "issue:44");
+  await chatButton(page).click();
+  const title = inspector(page).locator('[data-panel="chat"]').getByRole("heading", { level: 3 });
+  const own = await title.textContent();
+  await inspector(page).getByRole("button", { name: "More about this chat" }).click();
+  await page.getByRole("menuitemradio", { checked: false }).first().click();
+  await expect(title).not.toHaveText(own!);
+  await inspector(page).getByRole("button", { name: "Close the panel" }).click();
+  await alertsButton(page).click();
+  await side(page, "Alerts").getByRole("button", { name: /^Answer/ }).click();
+  await expect(title).toHaveText(own!);
+  await expect(option(page, "IndexedDB")).toBeFocused();
 });
 
 test("the world has a button on the right, and is remembered", async ({ page }, testInfo) => {
@@ -447,42 +473,50 @@ test.describe("with reduced motion", () => {
 test("the frame of the chat is there in a tenth of a second", async ({ page }, testInfo) => {
   const { open } = await start(page);
   await open();
-  await choose(page, "issue:45");
-  await still(inspector(page));
-  const times = await page.evaluate(async () => {
-    const frame = () => new Promise<number>(requestAnimationFrame);
-    const panel = document.querySelector<HTMLElement>(".inspector")!;
-    const found: number[] = [];
-    for (let turn = 0; turn < 9; turn += 1) {
-      const from = performance.now();
-      panel.querySelector<HTMLElement>(".node-chat")!.click();
-      const isThere = () => panel.dataset.view === "chat" && panel.querySelector('[data-panel="chat"] .chat-header');
-      while (!isThere()) await frame();
-      await frame();
-      found.push(performance.now() - from);
-      panel.querySelector<HTMLElement>(".node-back")!.click();
-      while (panel.dataset.view !== "overview") await frame();
-      await frame();
-    }
-    return found;
-  });
+  const times: number[] = [];
+  // Each node makes a chat of its own, so every one of them is a first opening.
+  for (const id of ["issue:43", "issue:44", "issue:45", "issue:46", "issue:example-docs-7"]) {
+    await choose(page, id);
+    await still(inspector(page));
+    times.push(
+      await page.evaluate(async () => {
+        const frame = () => new Promise<number>(requestAnimationFrame);
+        const panel = document.querySelector<HTMLElement>(".inspector")!;
+        const from = performance.now();
+        panel.querySelector<HTMLElement>(".node-chat")!.click();
+        while (panel.dataset.view !== "chat" || !panel.querySelector('[data-panel="chat"] .chat-header')) await frame();
+        await frame();
+        return performance.now() - from;
+      }),
+    );
+    await inspector(page).getByRole("button", { name: /^Back to/ }).click();
+  }
   const sorted = times.toSorted((a, b) => a - b);
-  console.log(`${testInfo.project.name}: the chat opened in ${times[0]!.toFixed(0)} ms first, then ${sorted[4]!.toFixed(0)} ms (median of 9)`);
+  console.log(`${testInfo.project.name}: the first openings of 5 chats took ${times.map((time) => time.toFixed(0)).join(", ")} ms`);
   // The median, as a busy machine takes single frames away.
-  expect(sorted[4]).toBeLessThan(100);
+  expect(sorted[2]).toBeLessThan(100);
 });
 
 test("60 nodes pan smoothly next to the open panel", async ({ page }, testInfo) => {
   const events: EpicEvent[] = syntheticEpic(60, 600);
-  const state = fold(events);
+  const state = fold(events)!;
+  const ids = Object.keys(state.nodes).filter((id) => id.startsWith("issue:"));
+  const observed = fixtureTruth(state);
+  for (const id of ids) Object.assign(observed.truth.nodes[id]!, { status: "running", reason: "thread", thread: thread("running") });
+  const inTheWay = ids.slice(0, 3).map((node): Blocker => ({ id: node, node, kind: "question", since: ago(12), summary: QUESTION }));
+  const health = { ...observed.health, state: "needs_you", blockers: inTheWay };
   await page.route("**/api/epics/example-large-1**", (route) =>
-    route.fulfill({ json: { state, hazards: [], handoffs: [], has_summary: false } }),
+    route.fulfill({ json: { state, truth: observed.truth, health, hazards: [], handoffs: [], has_summary: false } }),
   );
   await page.route("**/api/epics/example-large-1/events?**", (route) =>
     route.fulfill({ json: { events, last_seq: events.length, has_more: false } }),
   );
   await page.goto("/epics/example-large-1/canvas");
   await expect(page.locator("[data-node]")).toHaveCount(60);
+  await expect(status(page)).toContainText("Needs you");
+  await choose(page, ids[0]!);
+  await expect(inspector(page).getByTestId("node-now")).toBeVisible();
+  await still(inspector(page));
   const session = await page.context().newCDPSession(page);
   await session.send("Performance.enable", { timeDomain: "threadTicks" });
   const worked = async () =>

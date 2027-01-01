@@ -26,7 +26,7 @@ export function attachSheetDrag(
   const down = (event: PointerEvent) => {
     const target = event.target as Element;
     const isHandle = target.closest("[data-sheet-handle], .chat-header") !== null;
-    if (!options.isSheet() || !isHandle || !event.isPrimary || target.closest("button, a")) return;
+    if (!options.isSheet() || !isHandle || !event.isPrimary || event.button !== 0 || target.closest("button, a")) return;
     drag = { id: event.pointerId, from: event.clientY, height: sheet.offsetHeight, by: 0, speed: 0, at: event.timeStamp };
     sheet.setPointerCapture(event.pointerId);
   };
@@ -55,10 +55,13 @@ export function attachSheetDrag(
   sheet.addEventListener("pointermove", move);
   sheet.addEventListener("pointerup", up);
   sheet.addEventListener("pointercancel", up);
+  // For example when a menu of the browser takes over.
+  sheet.addEventListener("lostpointercapture", up);
   return () => {
     sheet.removeEventListener("pointerdown", down);
     sheet.removeEventListener("pointermove", move);
     sheet.removeEventListener("pointerup", up);
     sheet.removeEventListener("pointercancel", up);
+    sheet.removeEventListener("lostpointercapture", up);
   };
 }

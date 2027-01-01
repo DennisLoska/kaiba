@@ -41,6 +41,8 @@ export function createAlerts(options: {
   coordinatorUrl: Accessor<string | undefined>;
   /** False while the server does not know all of them. */
   waitsReady: Accessor<boolean>;
+  /** False while the server has not read the threads, which have the questions. */
+  threadsReady: Accessor<boolean>;
   nameOf: NameOf;
   /** False while the page shows the past. */
   live: Accessor<boolean>;
@@ -53,6 +55,7 @@ export function createAlerts(options: {
       epicId: options.epicId,
       live: options.live(),
       waitsReady: options.waitsReady(),
+      threadsReady: options.threadsReady(),
       world: options.world(),
     }),
   );
@@ -87,7 +90,7 @@ export function createAlerts(options: {
   // Only when something new is known. What another tab dismissed can be ahead of this one, so it
   // must not be judged by what this one knew before.
   createEffect(
-    on([options.world, options.hazards, options.waits, options.blockers, options.waitsReady, options.live], () => {
+    on([options.world, options.hazards, options.waits, options.blockers, options.waitsReady, options.threadsReady, options.live], () => {
       const before = dismissals();
       const left = pruneDismissals(before, present(), isKnown());
       if (left === before) return;

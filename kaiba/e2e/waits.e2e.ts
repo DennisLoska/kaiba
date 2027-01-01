@@ -330,7 +330,30 @@ test("the suggestion leaves room for the chat, and can be edited first", async (
   await shot(page, testInfo, "waits-offer");
 
   const composer = inspector(page).getByRole("textbox", { name: /^Message to/ });
+  /** As when the user comes back from another tab: the sessions are read again. */
+  const reload = async () => {
+    const answer = page.waitForResponse((response) => response.url().endsWith("/sessions"));
+    await page.evaluate(() => {
+      for (const value of ["hidden", "visible"]) {
+        Object.defineProperty(document, "visibilityState", { value, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+    });
+    await (await answer).finished();
+    await page.waitForTimeout(200);
+  };
+  const text = suggestion(page).getByTestId("wait-text");
+  await text.click();
+  const element = await text.elementHandle();
+  await reload();
+  await expect(text).toHaveAttribute("aria-expanded", "true");
+  await expect(text).toBeFocused();
+  expect(await element?.evaluate((node) => node.isConnected)).toBe(true);
+
   await suggestion(page).getByRole("button", { name: "Edit first" }).click();
+  await expect(suggestion(page)).toHaveCount(0);
+  await reload();
+  // It is in the field now, so it must not be offered a second time.
   await expect(suggestion(page)).toHaveCount(0);
   await expect(composer).toBeFocused();
   await expect(composer).toHaveValue(TEXT);
