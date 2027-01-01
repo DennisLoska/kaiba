@@ -267,7 +267,7 @@ describe("loadConfig", () => {
       KAIBA_GEMINI_API_KEY: "canary-g",
       KAIBA_OPENCODE_GO_API_KEY: "canary-c",
     };
-    const given = { HOME: "/home/me", ANTHROPIC_API_KEY: "generic", ...keys };
+    const given = { HOME: "/home/user", ANTHROPIC_API_KEY: "generic", ...keys };
     const config = loadConfig(given);
     expect(config.ai.keys).toEqual({
       anthropic: "canary-a",
@@ -275,7 +275,7 @@ describe("loadConfig", () => {
       gemini: "canary-g",
       "opencode-go": "canary-c",
     });
-    expect(config.env).toEqual({ HOME: "/home/me", ANTHROPIC_API_KEY: "generic" });
+    expect(config.env).toEqual({ HOME: "/home/user", ANTHROPIC_API_KEY: "generic" });
     expect(given).toHaveProperty("KAIBA_OPENAI_API_KEY");
     // A key for an agent is none for the chat.
     const generic = { ANTHROPIC_API_KEY: "x", OPENAI_API_KEY: "x", GEMINI_API_KEY: "x", OPENCODE_API_KEY: "x" };
@@ -297,10 +297,10 @@ describe("loadConfig", () => {
   });
 
   test("uses the login of OpenCode and a local model only on request", () => {
-    const HOME = "/home/me";
+    const HOME = "/home/user";
     expect(loadConfig({ HOME, KAIBA_OPENCODE_AUTH: "0" }).ai.openCodeAuthPath).toBeUndefined();
     expect(loadConfig({ HOME, KAIBA_OPENCODE_AUTH: "1" }).ai.openCodeAuthPath).toBe(
-      "/home/me/.local/share/opencode/auth.json",
+      "/home/user/.local/share/opencode/auth.json",
     );
     expect(loadConfig({ HOME, KAIBA_OPENCODE_AUTH: "1", XDG_DATA_HOME: "/data" }).ai.openCodeAuthPath).toBe(
       "/data/opencode/auth.json",
@@ -336,15 +336,15 @@ describe("loadConfig", () => {
   });
 
   test("reads sessions from fixed folders, and from T3 Code only on request", () => {
-    expect(loadConfig({ HOME: "/home/me" }).sessionRoots).toEqual({
-      claudeAgent: "/home/me/.claude",
-      codex: "/home/me/.codex",
-      opencode: "/home/me/.local/share/opencode",
-      antigravity: "/home/me/.gemini/antigravity-cli",
+    expect(loadConfig({ HOME: "/home/user" }).sessionRoots).toEqual({
+      claudeAgent: "/home/user/.claude",
+      codex: "/home/user/.codex",
+      opencode: "/home/user/.local/share/opencode",
+      antigravity: "/home/user/.gemini/antigravity-cli",
       t3code: null,
     });
-    expect(loadConfig({ HOME: "/home/me", KAIBA_T3_SESSIONS: "1" }).sessionRoots.t3code).toBe(
-      "/home/me/.t3/userdata",
+    expect(loadConfig({ HOME: "/home/user", KAIBA_T3_SESSIONS: "1" }).sessionRoots.t3code).toBe(
+      "/home/user/.t3/userdata",
     );
     expect(() => loadConfig({ KAIBA_T3_SESSIONS: "yes" })).toThrow("KAIBA_T3_SESSIONS");
   });

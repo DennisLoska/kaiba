@@ -229,7 +229,7 @@ describe("redactSecrets", () => {
       "The token count went down, and the basic understanding is good.",
       "function check(token: string, password: string): boolean {",
       "max_tokens: 4096, input_tokens=12",
-      "PWD=/home/me and key: value, primary_key: id, passed=12, compass: north",
+      "PWD=/home/user and key: value, primary_key: id, passed=12, compass: north",
       "run --keyword store --passed 3",
       "Press any key: it goes on, and the key: value pair has a primary key: id",
       "PASS: F3 fixed, and a first-pass review",
