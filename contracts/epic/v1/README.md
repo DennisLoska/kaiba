@@ -567,7 +567,7 @@ Only `epic-gate` writes to `procs/`, and it ends processes only while it holds `
 {"v":1,"kind":"proc","id":"0123456789ab","state":"running","name":"bun dev","folder":"example-app",
  "owner":"child:43","epic_id":"example-app-42","pid":4711,"pid_start":123456,"pid_ns":"pid:[4026531836]","boot_id":"...",
  "session":{"pid":4200,"pid_start":120000,"pid_ns":"pid:[4026531836]"},"watcher":{"pid":4712,"pid_start":123460},
- "cgroup":"/user.slice/.../kaiba-proc-0123456789ab.scope","home":"/user.slice/...","started_at":"...","expires_at":null,
+ "cgroup":"/user.slice/.../kaiba-proc-0123456789ab.scope","started_at":"...","expires_at":null,
  "ended_at":null,"reason":null,"processes":[],"forced":false}
 ```
 
@@ -579,7 +579,6 @@ Only `epic-gate` writes to `procs/`, and it ends processes only while it holds `
 | `pid`, `pid_start` | The command itself. `boot_id` and `pid_ns` say where the PIDs mean something |
 | `session` | The process that it ends with. Null with `--no-session`: then only the end of its own command counts |
 | `cgroup` | Its systemd scope, or null where systemd cannot be reached, in another PID namespace, and inside of a job, whose limits it must not leave |
-| `home` | The cgroup that it was started from |
 | `reason` | `session`, `command` or `time` for what was over, `cleanup` for its node, `stopped` for `procs stop` |
 | `processes`, `forced` | The names of what was ended, and whether it had to be killed |
 
@@ -588,15 +587,16 @@ Only `epic-gate` writes to `procs/`, and it ends processes only while it holds `
   When in doubt, it is one that lives longer. `--session-pid` names another one.
 - **A tree lives while its command and its session both live.** A command that puts itself in the background is
   over at once, so start a server in the foreground mode of its own.
-- **What belongs to it** is its scope, every process with `KAIBA_PROC=<id>` in its environment, which a child
-  inherits, and the children of all these. The scope has the same random ID in its name. It is not enough alone:
-  Chromium asks systemd to move it to a scope of its own. For a job, the mark is `KAIBA_JOB=<id>`.
-- **A service does not belong to it,** also when it has the mark because a script copied its environment to systemd or
-  D-Bus. `KAIBA_INVOCATION` has the `INVOCATION_ID` of the command, and each service has another one.
+- **What belongs to it** is its scope, which has its random ID in the name, and every process with its mark. The scope
+  is not enough alone: Chromium asks systemd to move it to a scope of its own.
+- **The mark** is the ID as a number in the soft limit of `RLIMIT_LOCKS` ("Max file locks" in `/proc/<pid>/limits`),
+  which Linux has not used since 2.4. The kernel copies it to each child. Nothing else gets it: a service or an
+  editor that only got the environment of the command does not belong to it. A job of the queue has its ID there, too.
+- `KAIBA_PROC=<id>` in the environment is a hint, and no proof.
 - **Only that is ever signalled.** The start time of a process is compared on a handle (`pidfd`) right before the
   signal, so a PID that was used again is never hit. Names, command lines and ages decide nothing.
-- **Reported, and left alone,** is what nobody can prove: a service with the mark, a process without
-  a scope that cleared its environment and lost its parent, a record from another PID namespace, and a record that cannot be read.
+- **Reported, and left alone,** is what nobody can prove: a process with its ID in the environment and no
+  mark, one in the terminal session of a command without a scope that has no mark, a record from another PID namespace, and a record that cannot be read.
 - **The end:** SIGTERM for all of it, and a kill of what is left after 5 seconds (`--grace`).
 - **Who does it:** a watcher next to each command, which sleeps until the command or the session is gone. When that
   one was killed, too, `procs sweep` does it. Kaiba sweeps at its start and then every minute.
@@ -668,7 +668,7 @@ Every command prints exactly one JSON object on stdout, and nothing else there. 
 | `gpu use` | `{claim, renewed, change}`. `change` is the change claim that another holder is waiting with, or null |
 | `gpu change` | `{claim, renewed}`. `renewed` is false when a pending claim becomes held |
 | `gpu release` | `{released}`, the claims. Empty when only a wait was given up |
-| `start` | `{id, pid, log, session_pid, tracked_by}`. `tracked_by` is `cgroup` or `environment` |
+| `start` | `{id, pid, log, session_pid, tracked_by}`. `tracked_by` is `cgroup` or `mark` |
 | `procs list` | `{running, orphans, reported, recent}`, see below |
 | `procs stop` | `{ended, still_running}` |
 | `procs sweep` | `{dry_run, running, ended, reported, recent}`. With `--dry-run`, `ended` is what it would end |

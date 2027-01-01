@@ -5720,9 +5720,8 @@ def settle_dead_job(job: dict[str, Any], now_dt: dt.datetime) -> Optional[dict[s
     """What is left of a job whose runner is gone: its tree, its place in the line, or nothing."""
     if job["state"] == "running":
         # A watchdog in the scope kills the tree with the runner. This is for when that one is gone, too.
-        left = strays(job)
-        if left or is_populated(job):
-            kill_all(left)
+        # What nobody can signal here must not hold the threads for as long as it lives.
+        if kill_all(strays(job)) or is_populated(job):
             kill_scope(job)
             return job
         drop_empty_scope(job)
@@ -6090,7 +6089,6 @@ def job_environment(job: dict[str, Any], threads: int) -> dict[str, str]:
         **os.environ,
         **({"XDG_RUNTIME_DIR": user_runtime_dir()} if job["ceiling"] == "cgroup" else {}),
         JOB_ENV: job["id"],
-        INVOCATION_ENV: os.environ.get("INVOCATION_ID", ""),
         "KAIBA_THREADS": str(threads),
         "KAIBA_WORKERS": str(workers),
         "VITEST_MAX_WORKERS": str(workers),
@@ -6114,7 +6112,6 @@ case $cgroup in */"$2") ;; *) exit 125 ;; esac
 printf '%s' "$cgroup" >"$1.cgroup" || exit 125
 setsid -f flock -x "$1.lock" sh -c 'echo 1 >"$0/cgroup.kill"' "/sys/fs/cgroup$cgroup" </dev/null >/dev/null 2>&1
 shift 2
-export KAIBA_INVOCATION="$INVOCATION_ID"
 exec "$@"
 """
 
@@ -6137,7 +6134,7 @@ def scope_command(job: dict[str, Any], own: str, command: list[str]) -> list[str
     ]
 
 
-def child_setup(cpus: list[int]) -> Callable[[], None]:
+def child_setup(cpus: list[int], job_id: str) -> Callable[[], None]:
     """What the child does before it becomes the job. It is made before the fork, and imports nothing."""
     runner = os.getpid()
     libc = None
@@ -6147,8 +6144,10 @@ def child_setup(cpus: list[int]) -> Callable[[], None]:
             import ctypes
 
             libc = ctypes.CDLL(None)
+    mark = mark_setter(job_id)
 
     def setup() -> None:
+        mark()
         if libc is not None:
             libc.prctl(1, int(signal.SIGKILL))  # PR_SET_PDEATHSIG: it ends with its runner
             if os.getppid() != runner:
@@ -6162,7 +6161,7 @@ def child_setup(cpus: list[int]) -> Callable[[], None]:
 
 def start_command(command: list[str], env: dict[str, str], cpus: list[int]) -> subprocess.Popen[bytes]:
     # Not close_fds: what the caller hands down, such as a job server of make, goes to the command.
-    return subprocess.Popen(command, env=env, close_fds=False, preexec_fn=child_setup(cpus))
+    return subprocess.Popen(command, env=env, close_fds=False, preexec_fn=child_setup(cpus, env[JOB_ENV]))
 
 
 def wait_for_child(child: subprocess.Popen[bytes], job: dict[str, Any]) -> tuple[int, bool]:
@@ -6200,8 +6199,8 @@ def strays(job: dict[str, Any], processes: Optional[Dict[int, Process]] = None) 
             if lock not in (read_text_or_none(f"/proc/{pid}/cmdline") or "").split("\0")}
 
 
-def send_signal(pid: int, signum: int, is_it: Callable[[int], bool]) -> None:
-    """Signal a process only if it is the one that is meant.
+def send_signal(pid: int, signum: int, is_it: Callable[[int], bool]) -> bool:
+    """Signal a process only if it is the one that is meant. Returns whether it was.
 
     The handle is taken before the look at it, so the PID cannot go to another process in between.
     """
@@ -6210,18 +6209,20 @@ def send_signal(pid: int, signum: int, is_it: Callable[[int], bool]) -> None:
         try:
             if is_it(pid):
                 signal.pidfd_send_signal(handle, signum)
+                return True
         finally:
             os.close(handle)
+    return False
 
 
-def signal_all(pids: dict[int, int], signum: int) -> None:
-    """Signal the processes that `members` found. With the start time, each one is still the same."""
-    for pid, start in pids.items():
-        send_signal(pid, signum, lambda found, start=start: process_start(found) == start)
+def signal_all(pids: dict[int, int], signum: int) -> int:
+    """Signal the processes that `members` found, and count them. With the start time, each is still the same."""
+    return sum(send_signal(pid, signum, lambda found, start=start: process_start(found) == start)
+               for pid, start in pids.items())
 
 
-def kill_all(pids: dict[int, int]) -> None:
-    signal_all(pids, signal.SIGKILL)
+def kill_all(pids: dict[int, int]) -> int:
+    return signal_all(pids, signal.SIGKILL)
 
 
 def end_job(job: dict[str, Any]) -> None:
@@ -6430,8 +6431,12 @@ def cmd_cpu_guard(args: argparse.Namespace) -> NoReturn:
 # ---------------------------------------------------------------------------
 
 PROC_ENV = "KAIBA_PROC"
-INVOCATION_ENV = "KAIBA_INVOCATION"
-MARKS = {"proc": PROC_ENV, "job": JOB_ENV}
+# The mark of a tree is the ID of its record as the soft limit of RLIMIT_LOCKS, which Linux does not use since
+# 2.4. The kernel copies it at each fork and exec, and shows it to others. So it proves where a process comes
+# from: one that clears its environment or overwrites it, as Chromium does, still has it, and one that only got
+# the environment from somebody, as a service or an editor that already ran, does not.
+RLIMIT_LOCKS = 10
+MARK_RE = re.compile(r"^Max file locks +([0-9]+) ", re.M)
 FIRST_PID_NS = "pid:[4026531836]"  # the number of that of the host is fixed in the kernel
 PROC_SCOPE_RE = re.compile(r"/kaiba-proc-([0-9a-f]{12})\.scope(?:/|\Z)")
 PROC_GRACE_S = 5.0  # from SIGTERM until what is left is killed
@@ -6459,7 +6464,6 @@ PROC_RULE = rec({
     "session": nullable(SESSION_RULE),
     "watcher": nullable(rec({"pid": POS_INT, "pid_start": NONNEG_INT})),
     "cgroup": NULL_TEXT,
-    "home": TEXT,  # the cgroup that it was started from
     "started_at": TIME,
     "expires_at": nullable(TIME),
     "ended_at": nullable(TIME),
@@ -6536,7 +6540,11 @@ def sees_scopes() -> bool:
 def own_pids() -> list[int]:
     """Every process of this user that this process can see."""
     found = []
-    for name in os.listdir("/proc"):
+    try:
+        names = os.listdir("/proc")
+    except OSError:  # macOS has none
+        return []
+    for name in names:
         with contextlib.suppress(OSError):
             if name.isdigit() and os.stat(f"/proc/{name}").st_uid == os.getuid():
                 found.append(int(name))
@@ -6586,7 +6594,7 @@ def find_session() -> Optional[dict[str, Any]]:
 def outer_proc() -> Optional[dict[str, Any]]:
     """The process of `start` that this one comes from."""
     found = PROC_SCOPE_RE.search(own_cgroup())
-    proc_id = found[1] if found else os.environ.get(PROC_ENV, "")
+    proc_id = (found[1] if found else read_mark(os.getpid())) or ""
     record = read_json_or(proc_path(proc_id)) if JOB_ID_RE.match(proc_id) else None
     return record if passes(PROC_RULE, record) and record["state"] == "running" else None
 
@@ -6596,51 +6604,51 @@ def outer_proc() -> Optional[dict[str, Any]]:
 
 class Process(NamedTuple):
     start: int
-    parent: int
-    env: Dict[str, str]  # only what matters here, and nothing when it cannot be read
+    mark: Optional[str]  # the ID of the innermost command or job that it comes from
+    claim: Optional[str]  # the ID of the command that its environment names, which proves nothing
 
 
-def read_marks(pid: int) -> dict[str, str]:
+def mark_setter(mark: Optional[str]) -> Callable[[], bool]:
+    """What gives this process a mark, or takes it away. It imports nothing, so a child can call it before its exec."""
+    if not sys.platform.startswith("linux"):
+        return lambda: False
+    import resource
+
+    def set_it() -> bool:
+        with contextlib.suppress(OSError, ValueError):
+            hard = resource.getrlimit(RLIMIT_LOCKS)[1]
+            resource.setrlimit(RLIMIT_LOCKS, (hard if mark is None else int(mark, 16), hard))
+            return True
+        return False  # somebody set a hard limit that is lower
+
+    return set_it
+
+
+def read_mark(pid: int) -> Optional[str]:
+    found = MARK_RE.search(read_text_or_none(f"/proc/{pid}/limits") or "")
+    return f"{int(found[1]):012x}" if found else None
+
+
+def read_claim(pid: int) -> Optional[str]:
     try:
         with open(f"/proc/{pid}/environ", "rb") as fh:
-            text = fh.read()
+            words = fh.read().split(b"\0")
     except OSError:
-        return {}
-    if b"KAIBA_" not in text:
-        return {}
-    pairs = (word.partition("=") for word in text.decode("utf-8", "replace").split("\0"))
-    return {key: value for key, _, value in pairs if key in (PROC_ENV, JOB_ENV, INVOCATION_ENV, "INVOCATION_ID")}
+        return None
+    start = f"{PROC_ENV}=".encode()
+    return next((word[len(start):].decode("utf-8", "replace") for word in words if word.startswith(start)), None)
 
 
 def scan() -> dict[int, Process]:
-    """Every living process of this user. Its start time is the same before and after the look at it."""
+    """Every living process of this user. Its start time is the same before and after the look at its mark."""
     found = {}
     for pid in own_pids():
-        env = read_marks(pid)
         fields = process_fields(pid)
         if len(fields) > 19 and fields[0] not in "ZX":
-            found[pid] = Process(int(fields[19]), int(fields[1]), env)
-    return {pid: one for pid, one in found.items() if not one.env or process_start(pid) == one.start}
-
-
-def is_from_service(pid: int, record: dict[str, Any]) -> bool:
-    """Whether a service manager started it. Nothing gets into a service by a fork from elsewhere."""
-    cgroup = first_line(f"/proc/{pid}/cgroup").partition("::")[2]
-    units = [part for part in cgroup.split("/") if part.endswith((".service", ".scope"))]
-    return bool(units) and units[-1].endswith(".service") and cgroup != record.get("home")
-
-
-def is_marked(pid: int, env: dict[str, str], record: dict[str, Any]) -> bool:
-    """Whether a process inherited the random ID of the record from the command, however far down it is.
-
-    A script can copy its environment to systemd or D-Bus, and then every service that starts later has
-    the mark as well. systemd gives each of them an INVOCATION_ID of its own, and a cgroup.
-    """
-    return (
-        env.get(MARKS[record.get("kind", "job")]) == record["id"]
-        and env.get("INVOCATION_ID", "") == env.get(INVOCATION_ENV)
-        and not is_from_service(pid, record)
-    )
+            one = Process(int(fields[19]), read_mark(pid), read_claim(pid))
+            if (one.mark is None and one.claim is None) or process_start(pid) == one.start:
+                found[pid] = one
+    return found
 
 
 def scope_pids(record: dict[str, Any]) -> list[int]:
@@ -6655,41 +6663,21 @@ def scope_pids(record: dict[str, Any]) -> list[int]:
 def members(record: dict[str, Any], processes: Optional[Dict[int, Process]] = None) -> dict[int, int]:
     """What certainly belongs to a command or job, each with its start time, without any watcher.
 
-    That is its scope, what has its mark, and the children of these. The scope alone is not enough:
-    Chromium asks systemd to move it into a scope of its own.
+    That is its scope and what has its mark. The scope alone is not enough: Chromium asks systemd to move it
+    into a scope of its own. What a command starts through `start` has the mark of its own record.
     """
     processes = scan() if processes is None else processes
-    kind = record.get("kind", "job")
-    others = {one["id"]: one for _, one in read_records(procs_root(), [PROC_RULE])[0]}
-    began = record.get("started_at") or record.get("since") or ""
-
-    def is_of_another(env: dict[str, str]) -> bool:
-        """What a command starts through `start` has a record of its own."""
-        other = env.get(PROC_ENV)
-        if kind == "proc":
-            return other not in (None, record["id"])
-        return other in others and others[other]["started_at"] > began
-
     found = {}
     for pid in scope_pids(record):
         start = processes[pid].start if pid in processes else process_start(pid)
         if start is not None and process_fields(pid)[:1] not in (["Z"], ["X"], []):
             found[pid] = start
     for pid, one in processes.items():
-        is_command = kind == "proc" and (pid, one.start) == (record["pid"], record["pid_start"])
-        if is_command or (is_marked(pid, one.env, record) and not is_of_another(one.env)):
+        is_command = record.get("kind") == "proc" and (pid, one.start) == (record["pid"], record["pid_start"])
+        if one.mark == record["id"] or is_command:
             found[pid] = one.start
-    children: dict[int, list[int]] = {}
-    for pid, one in processes.items():
-        children.setdefault(one.parent, []).append(pid)
-    line = list(found)
-    while line:
-        for pid in children.get(line.pop(), ()):
-            if pid not in found and not is_of_another(processes[pid].env):
-                found[pid] = processes[pid].start
-                line.append(pid)
-    # The watcher of a command that this one started can have its mark, too, and still has to end that one.
-    for one in (record, *others.values()):
+    # The watcher of a command that this one started can be in its scope, too, and still has to end that one.
+    for one in (record, *(other for _, other in read_records(procs_root(), [PROC_RULE])[0])):
         watcher = one.get("watcher")
         if watcher is not None and found.get(watcher["pid"]) == watcher["pid_start"]:
             del found[watcher["pid"]]
@@ -6711,16 +6699,15 @@ def any_left(pids: dict[int, int]) -> bool:
 def unproven_pids(record: dict[str, Any], processes: dict[int, Process]) -> list[int]:
     """What may belong to a command, and has no proof.
 
-    That is what has its mark and comes from a service manager. Without a scope, it is also what is in the
-    terminal session of the command without the mark: it may have cleared its environment, or it is somebody
-    else with a session of the same number.
+    That is what has its ID in the environment and no mark, such as a service that got the environment of the
+    command. Without a scope, it is also what is in the terminal session of the command and has no mark: it may
+    have taken that away, or it is somebody else with a session of the same number.
     """
-    found = [pid for pid, one in processes.items()
-             if one.env.get(PROC_ENV) == record["id"] and not is_marked(pid, one.env, record)]
+    found = [pid for pid, one in processes.items() if one.claim == record["id"] and one.mark is None]
     if record["cgroup"] is None and process_start(record["pid"]) in (None, record["pid_start"]):
         skipped = (record["pid"], record["watcher"]["pid"] if record["watcher"] else 0)
-        found += [pid for pid in processes
-                  if process_fields(pid)[3:4] == [str(record["pid"])] and pid not in (*skipped, *found)]
+        found += [pid for pid, one in processes.items() if one.mark is None
+                  and process_fields(pid)[3:4] == [str(record["pid"])] and pid not in (*skipped, *found)]
     return found
 
 
@@ -6787,7 +6774,7 @@ def job_as_tree(job: dict[str, Any]) -> Optional[dict[str, Any]]:
     same = ("v", "id", "name", "folder", "owner", "epic_id", "pid", "pid_start", "boot_id", "cgroup")
     return {
         **{key: job[key] for key in same},
-        "kind": "job", "state": "running", "pid_ns": session["pid_ns"], "session": session, "watcher": None, "home": "",
+        "kind": "job", "state": "running", "pid_ns": session["pid_ns"], "session": session, "watcher": None,
         "started_at": job["started_at"] or job["since"], "expires_at": None,
         "ended_at": None, "reason": None, "processes": [], "forced": False,
     }
@@ -6901,7 +6888,7 @@ def sweep(grace: float = PROC_GRACE_S, dry_run: bool = False, only: Optional[str
     with ProcsLock():
         trees, broken = read_trees()
         processes = scan()
-        marked = {one.env.get(PROC_ENV) for one in processes.values()}
+        marked = {name for one in processes.values() for name in (one.mark, one.claim)}
         running, reported, over = [], [], []
         for record in trees:
             if only not in (None, record["id"]):
@@ -7039,16 +7026,16 @@ def become(record: dict[str, Any], command: list[str]) -> NoReturn:
     record.update(pid=os.getpid(), pid_start=process_start(os.getpid()), started_at=now_iso())
     write_proc(record)
     record["cgroup"] = own_cgroup() if join_scope(record, own) else None
-    if record["cgroup"] is None:
-        tell("it has no scope of its own, so its processes are only known by a mark in their environment")
     write_proc(record)
     record["watcher"] = start_watcher(record)
+    has_mark = mark_setter(record["id"])() and read_mark(os.getpid()) == record["id"]
+    if record["cgroup"] is None:
+        tell("it has no scope of its own, so its processes are only known by a mark that they inherit" if has_mark
+             else "it has no scope of its own and cannot get a mark, so nobody can end what it leaves behind")
     write_proc(record)
     for name in ("SIGPIPE", "SIGXFSZ"):
         signal.signal(getattr(signal, name), signal.SIG_DFL)  # Python ignores them, and the command must not
-    os.execvpe(command[0], command, {
-        **os.environ, PROC_ENV: record["id"], INVOCATION_ENV: os.environ.get("INVOCATION_ID", ""),
-    })
+    os.execvpe(command[0], command, {**os.environ, PROC_ENV: record["id"]})
 
 
 def proc_from_args(args: argparse.Namespace) -> dict[str, Any]:
@@ -7084,7 +7071,7 @@ def proc_from_args(args: argparse.Namespace) -> dict[str, Any]:
         "name": clean_name(args.label or "") or job_name(args.command),
         "folder": job_folder(), "owner": owner, "epic_id": epic,
         "pid": 1, "pid_start": 0, "pid_ns": pid_namespace(), "boot_id": boot_id(),
-        "session": session, "watcher": None, "cgroup": None, "home": own_cgroup(),
+        "session": session, "watcher": None, "cgroup": None,
         "started_at": now_iso(), "expires_at": None if expires is None else format_iso(expires),
         "ended_at": None, "reason": None, "processes": [], "forced": False,
     }
@@ -7143,7 +7130,7 @@ def cmd_start(args: argparse.Namespace) -> NoReturn:
         "pid": pid,
         "log": log_path,
         "session_pid": session["pid"] if session else None,
-        "tracked_by": "cgroup" if isinstance(now, dict) and now.get("cgroup") else "environment",
+        "tracked_by": "cgroup" if isinstance(now, dict) and now.get("cgroup") else "mark",
     })
 
 
@@ -7172,8 +7159,10 @@ def cmd_procs_sweep(args: argparse.Namespace) -> NoReturn:
 
 
 def holds_this(record: dict[str, Any]) -> bool:
-    """Whether this command is itself a part of the tree."""
-    if f"/{scope_name(record)}" in own_cgroup() or os.environ.get(MARKS[record["kind"]]) == record["id"]:
+    """Whether this command is itself a part of the tree, or of a job or command that was started in it."""
+    if f"/{scope_name(record)}" in own_cgroup():
+        return True
+    if any(read_mark(pid) == record["id"] for pid in (os.getpid(), *parents(os.getpid()))):
         return True
     return record["kind"] == "job" and (outer_job() or {}).get("id") == record["id"]
 

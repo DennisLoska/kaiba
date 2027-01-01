@@ -25,6 +25,7 @@ loader.exec_module(mod)
 # What this host runs, and the job or process that these tests may be in, must not get in.
 for name in ("KAIBA_JOB", "KAIBA_PROC", "AGENT_WORLD_EMU_POOL_DIR", "TMPDIR"):
     os.environ.pop(name, None)
+mod.mark_setter(None)()
 FULL_PATH = os.environ["PATH"]
 tests, state, started, seen = [], "", [], set()
 
@@ -41,7 +42,7 @@ def test(function):
 
 
 def everywhere(function):
-    """Also on a host where only the mark in the environment tells what belongs to a command."""
+    """Also on a host where only the mark that they inherit tells what belongs to a command."""
     tests.append((function, FULL_PATH, " in a scope"))
     tests.append((function, bare, " by its mark"))
     return function
@@ -142,7 +143,7 @@ def without_watcher(made):
 def expect_way(made):
     """The tests by the mark would prove nothing in a scope, and the other way round."""
     if os.environ["PATH"] == bare:
-        assert made["tracked_by"] == "environment", made
+        assert made["tracked_by"] == "mark", made
     elif HAS_SCOPES:
         assert made["tracked_by"] == "cgroup", made
 
@@ -249,7 +250,7 @@ def write_record(**change):
     proc_id = os.urandom(6).hex()
     gone = {"pid": 2 ** 22 - 7, "pid_start": 1, "pid_ns": mod.pid_namespace()}
     one = {"v": 1, "kind": "proc", "id": proc_id, "state": "running", "name": "x", "folder": "x", "owner": None,
-           "epic_id": None, **gone, "boot_id": mod.boot_id(), "session": gone, "watcher": None, "cgroup": None, "home": "",
+           "epic_id": None, **gone, "boot_id": mod.boot_id(), "session": gone, "watcher": None, "cgroup": None,
            "started_at": mod.now_iso(), "expires_at": None, "ended_at": None, "reason": None, "processes": [],
            "forced": False, **change}
     assert mod.passes(mod.PROC_RULE, one)
@@ -299,14 +300,22 @@ def a_scope_of_somebody_else():
     assert swept["ended"] == swept["reported"] == [] and is_alive(stranger.pid) and records() == []
 
 
+UNMARKED = """
+import os, resource, sys
+resource.setrlimit(10, (resource.getrlimit(10)[1],) * 2)
+open(sys.argv[1], "w").write(str(os.getpid()))
+os.execv(sys.argv[2] if len(sys.argv) > 2 else "/bin/sleep", ["sleep", "303"])
+"""
+
+
 @test
 def nobody_can_prove_it():
-    """Without a scope, a process that cleared its environment and lost its parent is reported and not ended."""
+    """Without a scope, a process that took its mark away and lost its parent is reported and not ended."""
     os.environ["PATH"] = bare
     agent = an_agent()
     pids = os.path.join(state, "pids")
     made = data("start", "--session-pid", str(agent.pid), "--", "sh", "-c",
-                'sh -c "env -i sh -c \'echo \\$\\$ >>\\"\\$0\\"; exec sleep 303\' \\"\\$0\\" &" "$0"; sleep 304', pids)
+                'sh -c "env -i python3 -c \\"\\$1\\" \\"\\$0\\" &" "$0" "$1"; sleep 304', pids, UNMARKED)
     hidden = until(lambda: os.path.exists(pids) and open(pids).read().split() and int(open(pids).read()))
     seen.add(hidden)
     without_watcher(made)
@@ -378,10 +387,10 @@ subprocess.run(["busctl", "--user", "--quiet", "call", "org.freedesktop.systemd1
                 "PIDs", "au", "1", str(os.getpid()), "0"], check=True)
 while scope not in open("/proc/self/cgroup").read():
     time.sleep(0.02)
-if os.fork() == 0:  # like a renderer, whose environment nobody can read
+if os.fork() == 0:
     os.execve("/bin/sleep", ["sleep", "315"], {})
 open(sys.argv[1], "w").write(str(os.getpid()))
-os.execvp("sleep", ["sleep", "316"])
+os.execve("/bin/sleep", ["sleep", "316"], {})  # it overwrites its environment for the title of its process
 """
 
 
@@ -435,19 +444,104 @@ def one_that_leaves_the_scope_of_its_job():
 
 
 @everywhere
-def a_service_with_the_same_mark():
-    """A script copied its environment to systemd. What that one starts later has the mark, and is not ours."""
+def one_that_only_has_the_environment():
+    """A service, or the shell of an editor that already ran, can get the environment of a command from it."""
     agent = an_agent()
     made, pids = tree("--session-pid", str(agent.pid))
-    marks = {"KAIBA_PROC": made["id"], "KAIBA_INVOCATION": os.environ.get("INVOCATION_ID", ""), "INVOCATION_ID": "b" * 32}
-    service = spawn("sleep", "317", env={**os.environ, **marks})
+    service = spawn("sleep", "317", env={**os.environ, "KAIBA_PROC": made["id"]})
+    # What it starts itself is tied to its own session, and not to that command.
+    other = data("start", "--", "sleep", "320", env={"KAIBA_PROC": made["id"]})
+    seen.add(other["pid"])
+    assert other["session_pid"] != made["pid"]
     without_watcher(made)
     end(agent)
     assert [one["id"] for one in data("procs", "sweep")["ended"]] == [made["id"]]
     assert not any(map(is_alive, pids)) and is_alive(service.pid)
     swept = data("procs", "sweep")
     assert swept["ended"] == [] and str(service.pid) in swept["reported"][0]["problem"], swept
-    assert is_alive(service.pid)
+    assert is_alive(service.pid) and is_alive(other["pid"])
+
+
+@everywhere
+def an_orphan_that_ignores_sigterm():
+    """Its parent ends at once, and it has no environment. It is killed, and that is written down."""
+    agent = an_agent()
+    pids = os.path.join(state, "pids")
+    made = data("start", "--session-pid", str(agent.pid), "--", "sh", "-c",
+                'setsid env -i sh -c \'trap "" TERM; echo $$ >"$0"; while :; do sleep 0.2; done\' "$0" & wait', pids)
+    orphan = int(until(lambda: os.path.exists(pids) and open(pids).read()))
+    seen.add(orphan)
+    without_watcher(made)
+    end(agent)
+    ended = data("procs", "sweep", "--grace", "0.5")["ended"]
+    assert [(one["id"], one["forced"]) for one in ended] == [(made["id"], True)] and not is_alive(orphan), ended
+
+
+@everywhere
+def one_of_its_own_in_another():
+    """It has no session and no environment, and so it does not end with the command that started it."""
+    pids = os.path.join(state, "pids")
+    outer = data("start", "--no-session", "--", "sh", "-c",
+                 f"'{gate}' start --no-session -- env -i sh -c 'echo $$ >\"$0\"; exec sleep 321' \"$0\"; exec sleep 322", pids)
+    inner = int(until(lambda: os.path.exists(pids) and open(pids).read()))
+    seen.update((outer["pid"], inner))
+    until(lambda: mod.process_fields(outer["pid"]) and "sleep" == mod.first_line(f"/proc/{outer['pid']}/comm"))
+    assert [one["id"] for one in data("procs", "stop", outer["id"])["ended"]] == [outer["id"]]
+    assert is_alive(inner) and len(data("procs", "list")["running"]) == 1
+
+
+NO_PROC = """
+import builtins, importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("epic_gate", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("epic_gate", loader))
+loader.exec_module(mod)
+sys.platform = "darwin"
+def without_proc(real):
+    def call(path=".", *words, **more):
+        if str(path).startswith("/proc"):
+            raise FileNotFoundError(2, "No such file", path)
+        return real(path, *words, **more)
+    return call
+builtins.open, os.listdir = without_proc(open), without_proc(os.listdir)
+sys.argv = sys.argv[1:]
+mod.main()
+"""
+
+
+@test
+def a_job_without_proc():
+    """On macOS, a job ends with the status of its command and leaves the queue."""
+    os.environ["PATH"] = bare
+    data("cpu", "set", "--threads", "2", "--reserve", "0")
+    for words, code in (("run", "--class", "unit", "--", "sh", "-c", "echo out; exit 3"), 3), (("procs", "list"), 0):
+        got = subprocess.run([sys.executable, "-c", NO_PROC, gate, *words], capture_output=True, text=True, timeout=30)
+        assert got.returncode == code, got
+        assert words[0] != "run" or got.stdout == "out\n", got
+    assert data("cpu", "status")["jobs"] == [] and os.listdir(os.path.join(mod.cpu_root(), "jobs")) == []
+
+
+@test
+def a_job_whose_rest_cannot_be_signalled():
+    """Where Python or the kernel has no handles, its threads still go back to the queue."""
+    os.environ["PATH"] = bare
+    data("cpu", "set", "--threads", "2", "--reserve", "0")
+    pids = os.path.join(state, "pids")
+    runner = spawn(gate, "run", "--class", "unit", "--", "sh", "-c",
+                   'setsid sh -c \'echo $$ >"$0"; exec sleep 323\' "$0" & wait', pids)
+    left = int(until(lambda: os.path.exists(pids) and open(pids).read()))
+    seen.add(left)
+    end(runner)
+    job = json.load(open(next(path for path in mod.glob.glob(os.path.join(mod.cpu_root(), "jobs", "*.json")))))
+    assert list(mod.strays(job)) == [left]
+    real, mod.os.pidfd_open = mod.os.pidfd_open, None
+    del mod.os.pidfd_open
+    try:
+        assert mod.settle_dead_job(job, mod.utc_now()) is None and is_alive(left)
+    finally:
+        mod.os.pidfd_open = real
+    mod.write_job(job)
+    assert mod.settle_dead_job(job, mod.utc_now()) == job
+    until(lambda: not is_alive(left))
 
 
 @test
@@ -464,7 +558,7 @@ def limits_of_the_scope():
                f"'{gate}' start -- sleep 319; exec cat /proc/self/cgroup")
     answer, own = got.stdout.splitlines()
     inner = json.loads(answer)["data"]
-    assert inner["tracked_by"] == "environment" and "/kaiba-job-" in own and not is_alive(inner["pid"]), got
+    assert inner["tracked_by"] == "mark" and "/kaiba-job-" in own and not is_alive(inner["pid"]), got
 
 
 @everywhere

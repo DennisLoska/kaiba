@@ -34,15 +34,18 @@ T3 Code the result is exact. In a terminal with an agent host of another name it
 | Proof | Result |
 | --- | --- |
 | A systemd scope with a random ID in its name | **Used.** A process cannot leave it by detaching, and the kernel lists and kills it as a whole. But it can ask systemd for another scope, and Chromium does: measured, its main process is in `app-org.chromium.Chromium-<pid>.scope` a moment after its start |
-| A random ID in the environment | **Used as well.** Children inherit it, wherever they move to |
-| Being a child of a process that belongs to it | **Used as well.** For a renderer whose environment nobody can read |
+| The random ID as a resource limit | **Used as well.** The kernel copies the limits at each fork and exec, and shows those of every process |
+| A random ID in the environment | Only a hint. Chromium overwrites its environment with the title of its process, so the ID is gone. And a service or an editor that already runs can get it without being a child |
+| Being a child of a process that belongs to it | Not used. It is over as soon as the parent is, and that is the case that matters |
 | The process group or the session ID of the terminal | Not used as proof. `setsid` leaves them, and the number can belong to somebody else later |
 | PID and start time of every process | Not enough. A snapshot misses what is started a moment later |
 | Name or command line | Never |
 
-The mark alone could hit too much. A script that runs `systemctl --user import-environment` gives it to every service
-that starts later. So it only counts with the `INVOCATION_ID` that the command had, as systemd gives each service its
-own, and never for a process in the cgroup of a service. Such a one is reported.
+The limit is `RLIMIT_LOCKS`. Linux has not used it since 2.4, and its default is "unlimited". Only the soft limit is
+set, so a command in a command can set its own. Measured with three builds of Chromium that were started with a debugging
+port and whose script got SIGKILL: all 8 to 15 processes went on, no browser process had the ID in its environment,
+and all had it in the limit, also those in another scope. Reading it for about 400 processes takes some 20 ms. A program
+could take it away from itself. Then its scope is still there, and without one it is reported.
 
 Every signal goes through a `pidfd`: open the handle, look again whether the process is the one, signal the
 handle. So there is no moment in which its PID could go to another process.
