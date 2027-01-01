@@ -77,6 +77,11 @@ export interface CliCall {
   /** Goes to stdin, where no other user of the host can read it and no text is an option. */
   readonly input?: string;
   readonly signal: AbortSignal;
+  /**
+   * Runs the CLI in a process group of its own, so a stop also ends the tools that it has started. Not
+   * for a CLI that can start a shared service, as that would be in the group, too.
+   */
+  readonly ownGroup?: boolean;
 }
 
 export type RunCli = (call: CliCall) => Promise<void>;
@@ -87,7 +92,7 @@ export function findCommand(name: string, env: Env): string | null {
 }
 
 /** Runs a CLI without a shell until it ends. It throws a SendError with the end of its stderr. */
-export const runCli: RunCli = ({ command, args, cwd, env, input, signal }) =>
+export const runCli: RunCli = ({ command, args, cwd, env, input, signal, ownGroup = false }) =>
   new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(new SendError("Kaiba is stopping"));
@@ -97,14 +102,31 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal }) =>
       cwd,
       env: { ...env } as NodeJS.ProcessEnv,
       shell: false,
+      detached: ownGroup,
       stdio: ["pipe", "ignore", "pipe"],
     });
     let stderr = "";
     let isCut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let hasGroup = ownGroup;
+    /** Signal 0 only tests whether the group still exists. */
+    const signalGroup = (name: NodeJS.Signals | 0) => {
+      // Without a PID nothing has started, and a wrong number could reach the group of Kaiba.
+      if (!hasGroup || !child.pid) return;
+      try {
+        process.kill(-child.pid, name);
+      } catch {
+        // The group is empty, so its number can soon belong to another one.
+        hasGroup = false;
+      }
+    };
+    const end = (name: NodeJS.Signals) => {
+      if (ownGroup) signalGroup(name);
+      else child.kill(name);
+    };
     const abort = () => {
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_AFTER_MS);
+      end("SIGTERM");
+      killTimer = setTimeout(() => end("SIGKILL"), KILL_AFTER_MS);
     };
     signal.addEventListener("abort", abort, { once: true });
     const finish = (error: SendError | null) => {
@@ -120,7 +142,11 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal }) =>
       stderr = stderr.slice(-STDERR_BYTES);
     });
     child.on("error", () => finish(new SendError("The command of the agent did not start")));
+    // `close` can come much later, when a process outside of the group still has stderr.
+    child.on("exit", () => signalGroup(0));
     child.on("close", (code) => {
+      // A tool that ignores SIGTERM and has closed its output is still running.
+      if (signal.aborted) signalGroup("SIGKILL");
       if (signal.aborted) finish(new SendError("Kaiba stopped before the turn ended"));
       else if (code === 0) finish(null);
       else finish(new SendError(`The agent ended with code ${code}. ${lastLines(stderr, isCut)}`.trim()));

@@ -68,6 +68,7 @@ async function makeHostile(script: ScriptOutcome[]): Promise<Chat> {
     matchType: "thread",
     branch: text,
     updatedAt: "2026-01-05T10:00:00.000Z",
+    held: true,
     sendMode: "unsupported",
     sendReason: null,
   };
@@ -81,7 +82,6 @@ async function makeHostile(script: ScriptOutcome[]): Promise<Chat> {
     },
     sessions: {
       list: async () => [session],
-      state: async () => ({ sendMode: "unsupported", sendReason: null, held: true, deliveries: [] }),
       tail: async () => ({ entries: [entry("assistant"), entry("tool")], reset: true, cursor: null }),
     },
     getWorld: async (): Promise<WorldSnapshot> => ({

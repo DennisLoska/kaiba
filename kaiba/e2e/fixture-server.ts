@@ -75,7 +75,7 @@ const summary = parse(
   await readJson(`${GOLDEN}/summary/executive-summary.json`),
 );
 interface FixtureSession {
-  session: AgentSession;
+  session: Omit<AgentSession, "held">;
   held: boolean | null;
   entries: SessionEntry[];
 }
@@ -204,7 +204,7 @@ app.get("/api/epics/:id/assets/:name", (c) => {
 app.get("/api/epics/:id/nodes/:node/sessions", (c) => {
   const node = c.req.param("node");
   if (!Object.hasOwn(state.nodes, node)) return fail(c, 404, "Node not found");
-  const sessions = (nodeSessions[node] ?? []).map(({ session }) => session);
+  const sessions = (nodeSessions[node] ?? []).map(({ session, held }) => ({ ...session, held }));
   return c.json({ sessions } satisfies NodeSessionsResponse);
 });
 app.get("/api/world", (c) => c.json(world));
@@ -237,6 +237,8 @@ app.get("/api/stream", (c) => {
   });
   return c.body(stream, 200, STREAM_HEADERS);
 });
+/** Nothing runs in this fixture, so there is nothing to stop. */
+const interrupt = { deliveryId: null, reason: "No turn from Kaiba is running" };
 /** The open session streams. A message only reaches these, so tests do not see those of each other. */
 const followers = new Map<string, Set<(text: string) => void>>();
 app.get("/api/sessions/:id/stream", (c) => {
@@ -261,7 +263,7 @@ app.get("/api/sessions/:id/stream", (c) => {
       follower = (text) => controller.enqueue(encoder.encode(text));
       streams.add(follower);
       follower(sessionFrame("session.entries", { reset: true, entries }));
-      follower(sessionFrame("session.state", { sendMode, sendReason, held, deliveries: [] }));
+      follower(sessionFrame("session.state", { sendMode, sendReason, held, deliveries: [], interrupt }));
       heartbeat = setInterval(() => follower(": heartbeat\n\n"), STREAM_HEARTBEAT_MS);
     },
     cancel: stop,
@@ -293,6 +295,7 @@ app.post("/api/sessions/:id/messages", async (c) => {
         sendReason,
         held,
         deliveries: [{ ...delivery, status }],
+        interrupt,
       }),
     );
   publishState("queued");

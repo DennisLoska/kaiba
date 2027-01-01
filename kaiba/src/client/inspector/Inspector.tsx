@@ -9,7 +9,6 @@ import {
   createSignal,
   createUniqueId,
   For,
-  type JSX,
   on,
   onCleanup,
   onMount,
@@ -22,11 +21,14 @@ import { toggleSet } from "../lib/util.ts";
 import type { Timeline } from "../replay/timeline.ts";
 import { formatDuration } from "../sequence/model.ts";
 import { CI_LOOKS } from "../summary/looks.ts";
-import { Moment, PanelGroup, Sha } from "../ui.tsx";
+import { Moment, PanelGroup } from "../ui.tsx";
 import { firstAfter, scrollToReveal } from "./events.ts";
 import { ExternalLink } from "./ExternalLink.tsx";
+import { Chip, Fact } from "./facts.tsx";
 import "./inspector.css";
 import { type Icon, SEVERITY_LOOKS, StatusBadge, TYPE_LOOKS } from "./looks.tsx";
+import { canHaveAgent } from "./session-model.ts";
+import { SessionPanel } from "./SessionPanel.tsx";
 
 /**
  * Moves keyboard focus into the inspector on open, returns it on close, and handles Escape while
@@ -67,21 +69,24 @@ export interface Selection {
 }
 
 export interface InspectorProps {
+  epicId: string;
   selection: Selection | undefined;
   timeline: Timeline;
   /** The moment that the page shows. */
   seq: number;
   /** The hazards at that moment. */
   hazards: readonly Hazard[];
+  /** The hazards now, whatever moment the page shows. */
+  latestHazards: readonly Hazard[];
   onClose: () => void;
   onPickEvent: (event: EpicEvent) => void;
   ref?: (element: HTMLElement) => void;
 }
 
-type Tab = "overview" | "events";
+type Tab = "session" | "overview" | "events";
 const PANEL =
   "pelen-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]";
-/** Both tabs keep their size and their place while the other one shows. */
+/** The tabs keep their size and their place while another one shows. */
 const TAB_PANEL = `${PANEL} absolute inset-0 mt-0 focus-visible:ring-inset focus-visible:ring-offset-0`;
 
 /** Slides over the right side, or up from the bottom on a phone. The page behind stays usable. */
@@ -98,6 +103,8 @@ export function Inspector(props: InspectorProps) {
   /** Whether the last selection was about something else than the one before. */
   let isOther = false;
 
+  const latestNode = (id: string | undefined) =>
+    id === undefined ? undefined : props.timeline.latest?.nodes[id];
   const open = (seq: number, isOpen = true) => setOpened((before) => toggleSet(before, seq, isOpen));
   createEffect(
     on(
@@ -109,7 +116,8 @@ export function Inspector(props: InspectorProps) {
         batch(() => {
           setShown(next);
           if (isOther) setOpened(new Set<number>());
-          if (isOther || seq !== undefined) setTab(seq === undefined ? "overview" : "events");
+          if (seq !== undefined) setTab("events");
+          else if (isOther) setTab(canHaveAgent(latestNode(node)) ? "session" : "overview");
           if (seq !== undefined) open(seq);
         });
       },
@@ -161,6 +169,16 @@ export function Inspector(props: InspectorProps) {
   );
   const current = () => shown().seq ?? props.seq;
   const firstLater = createMemo(() => firstAfter(events(), props.seq));
+  // `shown` follows the selection one effect later. Without the comparison, an inspector that opens again
+  // would ask for the sessions of the node before.
+  const isSessionActive = () =>
+    nodeId() !== undefined && props.selection?.node === nodeId() && tab() === "session";
+  /** The node whose session has shown. It stays mounted while another tab shows. */
+  const sessionNode = createMemo<string | undefined>((before) => {
+    const id = nodeId();
+    if (!latestNode(id)) return undefined;
+    return isSessionActive() || before === id ? id : undefined;
+  });
   const type = () => (known() ? TYPE_LOOKS[known()!.type] : undefined);
 
   return (
@@ -168,6 +186,7 @@ export function Inspector(props: InspectorProps) {
       ref={(element) => props.ref?.(element)}
       class="inspector slide-panel z-20 flex flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
       data-open={props.selection ? "" : undefined}
+      data-tab={nodeId() === undefined ? undefined : tab()}
       inert={!props.selection}
       aria-labelledby={titleId}
       tabindex="-1"
@@ -229,7 +248,8 @@ export function Inspector(props: InspectorProps) {
             class="min-h-0 flex-1 gap-0"
           >
             <div class="border-b border-border px-4 py-2 max-md:py-1">
-              <TabsList class="grid w-full grid-cols-2 max-md:p-0.5" aria-label="About this node">
+              <TabsList class="grid w-full grid-cols-3 max-md:p-0.5" aria-label="About this node">
+                <TabsTrigger value="session" class="sm:text-xs">Session</TabsTrigger>
                 <TabsTrigger value="overview" class="sm:text-xs">Overview</TabsTrigger>
                 <TabsTrigger value="events" class="sm:text-xs">Events ({events().length})</TabsTrigger>
               </TabsList>
@@ -293,6 +313,41 @@ export function Inspector(props: InspectorProps) {
                       )}
                     </For>
                   </ol>
+                </Show>
+              </TabsContent>
+              {/* The last one, so the Tab key goes from the tabs straight to the events. */}
+              <TabsContent
+                value="session"
+                forceMount
+                hidden={false}
+                tabIndex={sessionNode() === undefined ? 0 : -1}
+                data-panel="session"
+                class={cn(
+                  "absolute inset-0 mt-0 flex flex-col overflow-hidden",
+                  tab() !== "session" && "invisible",
+                )}
+              >
+                <Show
+                  when={sessionNode()}
+                  keyed
+                  fallback={
+                    <Show when={!latestNode(nodeId())}>
+                      <p class="p-4 text-sm text-muted-foreground">
+                        This node no longer exists in the epic.
+                      </p>
+                    </Show>
+                  }
+                >
+                  {(id) => (
+                    <SessionPanel
+                      epicId={props.epicId}
+                      nodeId={id}
+                      timeline={props.timeline}
+                      hazards={props.latestHazards}
+                      isActive={isSessionActive()}
+                      isReplay={props.seq < props.timeline.lastSeq}
+                    />
+                  )}
                 </Show>
               </TabsContent>
             </div>
@@ -621,39 +676,6 @@ function TimelineEntry(props: {
 
 const Tag = (props: ParentProps<{ class: string }>) => (
   <span class={`shrink-0 rounded-full px-1.5 text-[10px] leading-4 font-semibold ${props.class}`}>
-    {props.children}
-  </span>
-);
-
-/** A row of a list of facts. A fact that is not known has no row. Give it text: its content is only
- * made again when the value differs, so a link keeps the focus while the epic changes. */
-function Fact<T extends {}>(props: {
-  name: string;
-  value: T | undefined;
-  kind?: "mono" | "sha" | "time";
-  children?: (value: T) => JSX.Element;
-}) {
-  const value = createMemo(() => props.value);
-  const render = (v: T) =>
-    props.children
-      ? props.children(v)
-      : props.kind === "sha"
-        ? <Sha sha={String(v)} />
-        : props.kind === "time"
-          ? <Moment ts={String(v)} class="tabular-nums" />
-          : String(v);
-  return (
-    <Show when={value() !== undefined}>
-      <dt class="min-w-0 text-muted-foreground">{props.name}</dt>
-      <dd class={cn("min-w-0", props.kind === "mono" && "font-mono text-xs leading-5")}>
-        {render(value() as T)}
-      </dd>
-    </Show>
-  );
-}
-
-const Chip = (props: ParentProps) => (
-  <span class="inline-flex shrink-0 items-center rounded-full border border-border px-2 py-0.5 text-[11px] leading-4 text-muted-foreground">
     {props.children}
   </span>
 );

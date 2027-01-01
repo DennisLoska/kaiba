@@ -36,7 +36,7 @@ const OPERATOR = "operator";
 export interface KaibaAiOptions {
   readonly config: Pick<Config, "ai" | "env" | "dbPath" | "operators" | "procDir">;
   readonly db: Pick<KaibaDb, "listEpics" | "getEpicMeta" | "getEpicDetail" | "getEpicEvents">;
-  readonly sessions: Pick<SessionService, "list" | "state" | "tail">;
+  readonly sessions: Pick<SessionService, "list" | "tail">;
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly system: Pick<KaibaSystemService, "sampler">;
   /** Tests and the fixture server replace these, so they use no key and start no agent. */

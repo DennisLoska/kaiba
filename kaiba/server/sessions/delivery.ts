@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SessionDelivery } from "../../src/shared/sessions.ts";
+import type { DeliveryStatus, SessionDelivery, SessionState } from "../../src/shared/sessions.ts";
 import { NotReadyError, type SessionAdapter, SendError } from "./adapter.ts";
 
 const RETRY_MS = 2_000;
@@ -10,7 +10,19 @@ const GRACE_MS = 60_000;
 export const MAX_QUEUED = 20;
 const MAX_FINISHED = 10;
 
+const STOPPING = "Kaiba is stopping this turn";
+const ENDED = "This turn has already ended.";
+const HELD_BY_OTHER = "Another program runs this session. Stop it there.";
+const NOTHING_RUNS = "No turn from Kaiba is running";
+
+/** The delivery after the request, or why there is nothing to stop. */
+export type InterruptResult = { delivery: SessionDelivery } | { refusal: string };
+
 interface Item {
+  /** The place among all messages, as a withdrawn one can finish before an earlier one. */
+  readonly order: number;
+  /** Aborted when a user withdraws the message or stops its turn. */
+  readonly abort: AbortController;
   readonly text: string;
   readonly queuedAt: number;
   delivery: SessionDelivery;
@@ -22,7 +34,7 @@ interface Lane {
   readonly adapter: SessionAdapter;
   readonly sessionId: string;
   readonly waiting: Item[];
-  /** The one that is being sent and the finished ones, oldest first. */
+  /** The one that is being sent and the finished ones. */
   readonly started: Item[];
   pumping: boolean;
 }
@@ -40,6 +52,7 @@ export class DeliveryQueue {
   readonly #retryMs: number;
   readonly #now: () => number;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  #added = 0;
 
   constructor({ retryMs = RETRY_MS, now = Date.now }: DeliveryQueueOptions = {}) {
     this.#retryMs = retryMs;
@@ -60,14 +73,51 @@ export class DeliveryQueue {
     const queuedAt = this.#now();
     const createdAt = new Date(queuedAt).toISOString();
     const delivery: SessionDelivery = { id: randomUUID(), status: "queued", createdAt, error: null };
-    lane.waiting.push({ text, queuedAt, delivery, blockedAt: null });
+    const order = this.#added++;
+    lane.waiting.push({ order, abort: new AbortController(), text, queuedAt, delivery, blockedAt: null });
     this.#pump(lane);
     return delivery;
   }
 
   list(key: string): SessionDelivery[] {
     const lane = this.#lanes.get(key);
-    return lane ? [...lane.started, ...lane.waiting].map(({ delivery }) => delivery) : [];
+    if (!lane) return [];
+    return [...lane.started, ...lane.waiting]
+      .sort((a, b) => a.order - b.order)
+      .map(({ delivery }) => delivery);
+  }
+
+  /**
+   * Withdraws a waiting message, or stops the turn of the one that is being sent. A turn that started
+   * just before a withdrawal is stopped, too, because the user wants that message gone.
+   */
+  interrupt(key: string, deliveryId: string): InterruptResult {
+    const lane = this.#lanes.get(key);
+    const isWanted = ({ delivery }: Item) => delivery.id === deliveryId;
+    const queued = lane?.waiting.find(isWanted);
+    if (lane && queued) {
+      queued.abort.abort();
+      this.#move(lane, queued, "stopped");
+      return { delivery: queued.delivery };
+    }
+    const item = lane?.started.find(isWanted);
+    if (!lane || item?.delivery.status !== "sending") return { refusal: ENDED };
+    if (item.abort.signal.aborted) return { refusal: STOPPING };
+    if (lane.adapter.noInterrupt) return { refusal: lane.adapter.noInterrupt };
+    item.abort.abort();
+    return { delivery: item.delivery };
+  }
+
+  /** What `interrupt` can stop now. `held` is the answer of the adapter for this session. */
+  interruptOf(key: string, adapter: SessionAdapter, held: boolean | null): SessionState["interrupt"] {
+    const sending = this.#lanes.get(key)?.started.find(({ delivery }) => delivery.status === "sending");
+    const no = (reason: string) => ({ deliveryId: null, reason });
+    if (sending?.abort.signal.aborted) return no(STOPPING);
+    if (sending && !adapter.noInterrupt) return { deliveryId: sending.delivery.id, reason: null };
+    if (!sending && held === true) return no(HELD_BY_OTHER);
+    // T3 Code never says whether a thread is busy, so "nothing runs" could be wrong.
+    if (adapter.noInterrupt && (sending || held === null)) return no(adapter.noInterrupt);
+    return no(NOTHING_RUNS);
   }
 
   /** Ends the agents that it has started, and drops what still waits. */
@@ -100,51 +150,69 @@ export class DeliveryQueue {
     }, this.#retryMs);
   }
 
-  async #sendWaiting({ adapter, sessionId, waiting, started }: Lane): Promise<void> {
+  /** Gives an item that is being sent or has ended its new status. */
+  #move({ waiting, started }: Lane, item: Item, status: DeliveryStatus, error: string | null = null): void {
+    const at = waiting.indexOf(item);
+    if (at !== -1) {
+      waiting.splice(at, 1);
+      started.push(item);
+    }
+    item.delivery = { ...item.delivery, status, error };
+    // The one that is being sent stays, however many are withdrawn meanwhile.
+    if (started.length > MAX_FINISHED) {
+      started.splice(started.findIndex(({ delivery }) => delivery.status !== "sending"), 1);
+    }
+  }
+
+  async #sendWaiting(lane: Lane): Promise<void> {
+    const { adapter, sessionId, waiting, started } = lane;
     const { signal } = this.#stop;
     while (!signal.aborted) {
       const [item] = waiting;
       if (!item) return;
-      const start = (status: SessionDelivery["status"], error: string | null = null) => {
-        item.delivery = { ...item.delivery, status, error };
-        if (waiting[0] === item) {
-          waiting.shift();
-          started.push(item);
-          if (started.length > MAX_FINISHED) started.shift();
-        }
-      };
       /** Whether the problem is new, so the message stays first in the queue for the next try. */
       const waitsOut = (): boolean => {
         item.blockedAt ??= this.#now();
         return this.#now() - item.blockedAt < GRACE_MS;
       };
       const { sendMode, sendReason } = await adapter.sendMode(sessionId);
+      // A message can be withdrawn during every `await`.
+      if (item.abort.signal.aborted) continue;
       if (sendMode === "unsupported") {
         if (waitsOut()) return;
-        start("failed", sendReason);
+        this.#move(lane, item, "failed", sendReason);
         continue;
       }
       // Checked last, so the time in which another process can take the session stays short.
-      if (sendMode === "when-idle" && (await adapter.isHeld(sessionId)) !== false) {
-        item.blockedAt = null;
-        if (this.#now() - item.queuedAt < MAX_WAIT_MS) return;
-        start("failed", "A process held the session for too long");
-        continue;
+      if (sendMode === "when-idle") {
+        const held = await adapter.isHeld(sessionId);
+        if (item.abort.signal.aborted) continue;
+        if (held !== false) {
+          item.blockedAt = null;
+          if (this.#now() - item.queuedAt < MAX_WAIT_MS) return;
+          this.#move(lane, item, "failed", "A process held the session for too long");
+          continue;
+        }
       }
       if (signal.aborted) return;
-      start("sending");
+      this.#move(lane, item, "sending");
       try {
-        await adapter.send(sessionId, item.text, signal);
-        start("delivered");
+        await adapter.send(sessionId, item.text, AbortSignal.any([signal, item.abort.signal]));
+        this.#move(lane, item, item.abort.signal.aborted ? "stopped" : "delivered");
       } catch (error) {
+        // First, as a stopped message must not go back into the queue.
+        if (item.abort.signal.aborted) {
+          this.#move(lane, item, "stopped");
+          continue;
+        }
         if (error instanceof NotReadyError && waitsOut()) {
-          started.pop();
+          started.splice(started.indexOf(item), 1);
           waiting.unshift(item);
           item.delivery = { ...item.delivery, status: "queued" };
           return;
         }
         if (!(error instanceof SendError)) console.error("kaiba: sending failed:", error);
-        start("failed", error instanceof SendError ? error.message : "Sending failed");
+        this.#move(lane, item, "failed", error instanceof SendError ? error.message : "Sending failed");
       }
     }
   }

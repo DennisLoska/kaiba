@@ -156,4 +156,6 @@ if (import.meta.main) {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  // The terminal was closed. The turns have process groups of their own, so this does not reach them.
+  process.once("SIGHUP", shutdown);
 }

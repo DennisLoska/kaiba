@@ -12,7 +12,7 @@ import { createAntigravityAdapter } from "./antigravity.ts";
 import { findCheckouts, isOwnBranch } from "./checkouts.ts";
 import { createClaudeAdapter } from "./claude.ts";
 import { createCodexAdapter } from "./codex.ts";
-import { DeliveryQueue, type DeliveryQueueOptions } from "./delivery.ts";
+import { DeliveryQueue, type DeliveryQueueOptions, type InterruptResult } from "./delivery.ts";
 import { createOpenCodeAdapter } from "./opencode.ts";
 import { redactSecrets } from "./redact.ts";
 import type { AdapterOptions } from "./resume.ts";
@@ -74,6 +74,7 @@ export class SessionService {
         const { nativeId, title, matchType, branch, updatedMs } = session;
         const id = opaqueId(adapter.provider, nativeId);
         this.#known.set(id, { adapter, nativeId });
+        const [support, held] = await Promise.all([adapter.sendMode(nativeId), adapter.isHeld(nativeId)]);
         return {
           id,
           provider: adapter.provider,
@@ -81,7 +82,8 @@ export class SessionService {
           matchType,
           branch,
           updatedAt: new Date(updatedMs).toISOString(),
-          ...(await adapter.sendMode(nativeId)),
+          held,
+          ...support,
         };
       }),
     );
@@ -101,13 +103,20 @@ export class SessionService {
     if (!session) return null;
     const { adapter, nativeId } = session;
     const [support, held] = await Promise.all([adapter.sendMode(nativeId), adapter.isHeld(nativeId)]);
-    return { ...support, held, deliveries: this.#queue.list(id) };
+    // Both after the last `await`, so they describe the same moment.
+    const deliveries = this.#queue.list(id);
+    return { ...support, held, deliveries, interrupt: this.#queue.interruptOf(id, adapter, held) };
   }
 
   /** Null when too many messages already wait for the session. */
   send(id: string, text: string): SessionDelivery | null {
     const session = this.#known.get(id);
     return session ? this.#queue.add(id, session.adapter, session.nativeId, text) : null;
+  }
+
+  /** Withdraws a waiting message, or stops the turn that Kaiba runs for it. */
+  interrupt(id: string, deliveryId: string): InterruptResult {
+    return this.#queue.interrupt(id, deliveryId);
   }
 
   stop(): Promise<void> {

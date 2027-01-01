@@ -33,7 +33,7 @@ const MAX_LABEL_CHARS = 120;
 
 export interface ToolOptions {
   readonly db: Pick<KaibaDb, "listEpics" | "getEpicDetail" | "getEpicEvents">;
-  readonly sessions: Pick<SessionService, "list" | "state" | "tail">;
+  readonly sessions: Pick<SessionService, "list" | "tail">;
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly system: Pick<KaibaSystemService, "sampler">;
   readonly actions: Pick<ActionStore, "propose">;
@@ -115,8 +115,8 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
   const readSessions = async (epicId: string, nodeId: string) => {
     const found = (await sessions.list(epicId, nodeId)) ?? [];
     const latest = await Promise.all(
-      found.slice(0, MAX_NODE_SESSIONS).map(async ({ id, provider, title, matchType, branch, updatedAt }) => {
-        const [state, tail] = await Promise.all([sessions.state(id), sessions.tail(id, undefined)]);
+      found.slice(0, MAX_NODE_SESSIONS).map(async ({ id, provider, title, matchType, branch, updatedAt, held }) => {
+        const tail = await sessions.tail(id, undefined);
         const last = (role: string) => tail?.entries.findLast((entry) => entry.role === role)?.text ?? null;
         return {
           provider,
@@ -124,7 +124,7 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
           matched_by: matchType,
           branch,
           updated_at: updatedAt,
-          held_by_a_process: state?.held ?? null,
+          held_by_a_process: held,
           latest_words: last("assistant"),
           latest_tool: last("tool"),
         };

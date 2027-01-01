@@ -18,6 +18,7 @@ import {
   nodeQuery,
   type ProtobufField,
   protobuf,
+  until,
   uuid,
   writeDatabase,
   writeLines,
@@ -131,6 +132,13 @@ describe("Claude Code", () => {
       sendReason: "Kaiba cannot tell whether a process holds this session",
     });
   });
+
+  test("a turn runs in a process group of its own, and nothing refuses a stop", async () => {
+    const { adapter, host } = await setUpClaude();
+    await adapter.send(uuid(1), "next", signal);
+    expect(host.calls).toMatchObject([{ ownGroup: true }]);
+    expect(adapter.noInterrupt).toBeUndefined();
+  });
 });
 
 describe("Codex", () => {
@@ -185,6 +193,13 @@ describe("Codex", () => {
     expect(host.calls).toMatchObject([
       { args: ["exec", "resume", "--skip-git-repo-check", uuid(1), "-"], cwd: repo, input: "next" },
     ]);
+  });
+
+  test("a turn runs in a process group of its own, and nothing refuses a stop", async () => {
+    const { adapter, host } = await setUpCodex();
+    await adapter.send(uuid(1), "next", signal);
+    expect(host.calls).toMatchObject([{ ownGroup: true }]);
+    expect(adapter.noInterrupt).toBeUndefined();
   });
 });
 
@@ -280,6 +295,13 @@ describe("OpenCode", () => {
       expect((await adapter.sendMode("ses_a")).sendMode).toBe("unsupported");
     }
   });
+
+  test("a turn keeps the signal to its direct child, and says why Kaiba cannot stop it", async () => {
+    const { adapter, host } = await setUpOpenCode();
+    await adapter.send("ses_a", "next", signal);
+    expect(host.calls[0]?.ownGroup).not.toBe(true);
+    expect(adapter.noInterrupt).toBe("OpenCode runs this turn in its own service, so Kaiba cannot stop it");
+  });
 });
 
 describe("Antigravity", () => {
@@ -356,6 +378,13 @@ describe("Antigravity", () => {
     }
     expect(readField(new Uint8Array([0xff, 0xff, 0xff]), [1])).toBeNull();
   });
+
+  test("a turn runs in a process group of its own, and nothing refuses a stop", async () => {
+    const { adapter, host } = await setUpAntigravity();
+    await adapter.send(uuid(1), "next", signal);
+    expect(host.calls).toMatchObject([{ ownGroup: true }]);
+    expect(adapter.noInterrupt).toBeUndefined();
+  });
 });
 
 describe("T3 Code", () => {
@@ -409,6 +438,13 @@ describe("T3 Code", () => {
     expect(host.calls).toMatchObject([
       { args: ["thread", "send", "--base-dir", join(dir, ".."), THREAD, "-"], input: "next" },
     ]);
+  });
+
+  test("a turn keeps the signal to its direct child, and says why Kaiba cannot stop it", async () => {
+    const { adapter, host } = await setUpT3();
+    await adapter.send(THREAD, "next", signal);
+    expect(host.calls[0]?.ownGroup).not.toBe(true);
+    expect(adapter.noInterrupt).toBe("T3 Code runs this turn. Stop it there.");
   });
 });
 
@@ -479,5 +515,97 @@ describe("processes", () => {
     setTimeout(() => stop.abort(), 20);
     expect(running).rejects.toThrow("Kaiba stopped");
     await running.catch(() => {});
+  });
+
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** The group of a process, from field 5 of its `stat`. */
+  const groupOf = async (pid: number | "self") =>
+    (await Bun.file(`/proc/${pid}/stat`).text()).split(") ").at(-1)?.split(" ")[2];
+
+  /** Starts a turn whose shell writes the PID of its background child to `PID_FILE`. */
+  async function startTurn(script: string, ownGroup: boolean) {
+    const root = await makeTempDir();
+    const pidFile = join(root, "pid");
+    const stop = new AbortController();
+    const outcome = runCli({
+      command: "/bin/sh",
+      args: ["-c", script.replace("PID_FILE", pidFile)],
+      cwd: root,
+      env: { PATH: process.env.PATH },
+      signal: stop.signal,
+      ownGroup,
+    }).then(
+      () => "ended normally",
+      (error: Error) => error.message,
+    );
+    await until(async () => (await Bun.file(pidFile).text().catch(() => "")).endsWith("\n"), "the child");
+    const grandchild = Number(await Bun.file(pidFile).text());
+    return { outcome, grandchild, stop: () => stop.abort() };
+  }
+
+  /** A child that is still there keeps its PID, so this reaches no other process. */
+  const killLeft = (pid: number) => {
+    if (isAlive(pid)) process.kill(pid, "SIGKILL");
+  };
+
+  test("runCli stops a background child of a turn along with the turn", async () => {
+    const { outcome, grandchild, stop } = await startTurn("sleep 30 & echo $! > PID_FILE; wait", true);
+    try {
+      expect(await groupOf(grandchild)).not.toBe(await groupOf("self"));
+      stop();
+      await until(() => !isAlive(grandchild), "the end of the child");
+      expect(await outcome).toBe("Kaiba stopped before the turn ended");
+    } finally {
+      killLeft(grandchild);
+    }
+  });
+
+  // It writes its PID after the trap, so the stop cannot come before it ignores SIGTERM.
+  const STUBBORN = `sh -c 'trap "" TERM; echo $$ > PID_FILE; exec sleep 30' >/dev/null 2>&1 & wait`;
+
+  test("runCli kills a child that ignores SIGTERM once the turn is stopped", async () => {
+    const { outcome, grandchild, stop } = await startTurn(STUBBORN, true);
+    try {
+      stop();
+      expect(await outcome).toBe("Kaiba stopped before the turn ended");
+      await until(() => !isAlive(grandchild), "the end of the child");
+    } finally {
+      killLeft(grandchild);
+    }
+  });
+
+  test("runCli signals only the direct child without a group of its own", async () => {
+    const script = "sleep 30 >/dev/null 2>&1 & echo $! > PID_FILE; wait";
+    const { outcome, grandchild, stop } = await startTurn(script, false);
+    try {
+      expect(await groupOf(grandchild)).toBe(await groupOf("self"));
+      stop();
+      expect(await outcome).toBe("Kaiba stopped before the turn ended");
+      await Bun.sleep(50);
+      expect(isAlive(grandchild)).toBe(true);
+    } finally {
+      killLeft(grandchild);
+    }
+  });
+
+  test("runCli leaves a background child alone when the turn ends by itself", async () => {
+    const script = "sleep 30 >/dev/null 2>&1 & echo $! > PID_FILE";
+    const { outcome, grandchild, stop } = await startTurn(script, true);
+    try {
+      expect(await outcome).toBe("ended normally");
+      stop();
+      await Bun.sleep(50);
+      expect(isAlive(grandchild)).toBe(true);
+    } finally {
+      killLeft(grandchild);
+    }
   });
 });

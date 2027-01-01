@@ -732,6 +732,7 @@ test("the inspector has room for its content on a short phone", async ({ page },
     await page.keyboard.press("Enter");
     const drawer = inspector(page);
     await expect(drawer).toBeVisible();
+    await drawer.getByRole("tab", { name: "Overview" }).click();
     await page.waitForTimeout(600);
     const sheet = await box(drawer);
     const stage = await box(page.getByTestId("stage"));
@@ -873,20 +874,20 @@ test("a click on an event never moves it", async ({ page }, testInfo) => {
   expect(await placeOf(first)).toEqual(before);
   await shot(page, testInfo, "inspector-events");
 
-  // The overview keeps its own place, and another card starts at the top of its overview.
+  // The overview keeps its own place, and another card starts with its session and every tab at its top.
   await drawer.getByRole("tab", { name: "Overview" }).click();
   await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
   await page.getByRole("button", { name: "Jump to live" }).click();
   await card(page, "issue:44").focus();
   await page.keyboard.press("Enter");
-  await expect(drawer.getByRole("tab", { name: "Overview" })).toHaveAttribute(
+  await expect(drawer.getByRole("tab", { name: "Session" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
   await expect(drawer.getByTestId("event-details")).toHaveCount(0);
   expect(
     await drawer.locator("[data-panel]").evaluateAll((all) => all.map((panel) => panel.scrollTop)),
-  ).toEqual([0, 0]);
+  ).toEqual([0, 0, 0]);
 });
 
 test("the Tab key goes from the tabs straight to the events", async ({ page }) => {
@@ -971,6 +972,8 @@ test("nothing makes the inspector scroll sideways", async ({ page }, testInfo) =
       const panel = all[0]?.closest(".inspector")?.getBoundingClientRect();
       const isOutside = (element: Element) => {
         if (element.getClientRects().length === 0) return false;
+        // The picker keeps a native one for screen readers, which nobody sees.
+        if (element.closest("select")) return false;
         const { left, right } = element.getBoundingClientRect();
         return !panel || left < panel.left - 1 || right > panel.right + 1;
       };
@@ -984,8 +987,12 @@ test("nothing makes the inspector scroll sideways", async ({ page }, testInfo) =
     });
     expect(wide).toEqual([]);
   };
+  await drawer.getByRole("tab", { name: "Overview" }).click();
   await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
   await page.waitForTimeout(600);
+  await expectNarrow();
+  await drawer.getByRole("tab", { name: "Session" }).click();
+  await expect(drawer.getByRole("region", { name: "Session log" })).toBeVisible();
   await expectNarrow();
   await drawer.getByRole("tab", { name: /^Events/ }).click();
   for (const index of [2, 6]) {
@@ -1005,6 +1012,7 @@ test("a click on a card opens everything about it", async ({ page }, testInfo) =
   await expect(drawer.getByRole("heading", { level: 2 })).toHaveText(
     "Add a transactional note store",
   );
+  await drawer.getByRole("tab", { name: "Overview" }).click();
   await expect(drawer).toContainText("implementer");
   await expect(drawer).toContainText("example/builder-1");
   await expect(drawer).toContainText("src/store/**");
@@ -1353,6 +1361,8 @@ test("an imported epic says so, and an unsafe address is no link", async ({ page
   await card(page, "issue:43").focus();
   await settled(page);
   await card(page, "issue:43").click();
+  // Roles only count in the tab that shows.
+  await inspector(page).getByRole("tab", { name: "Overview" }).click();
   await expect(inspector(page)).toContainText("PR #51");
   await expect(inspector(page).getByRole("link", { name: "PR #51" })).toHaveCount(0);
   await expect(inspector(page).getByRole("link", { name: "Open thread" })).toHaveCount(0);
@@ -1555,7 +1565,8 @@ test("the links of the inspector keep the focus when the history is loaded again
   // The keyboard also reaches a card that a phone does not show at first.
   await card(page, "issue:43").focus();
   await page.keyboard.press("Enter");
-  const links = inspector(page).locator("dd a");
+  await inspector(page).getByRole("tab", { name: "Overview" }).click();
+  const links = inspector(page).locator('[data-panel="overview"] dd a');
   await expect(links).toHaveCount(4);
   const before = await links.elementHandles();
   for (const [index, seq] of [80, 78, 80, 79].entries()) {

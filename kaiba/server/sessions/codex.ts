@@ -43,7 +43,7 @@ export function createCodexAdapter(codexHome: string, options: AdapterOptions): 
       const cwd = (await index.find(sessionId))?.cwd;
       // Not `codex queue`: `codex exec` takes such a message and then ends without an answer.
       const args = ["exec", "resume", "--skip-git-repo-check", sessionId, "-"];
-      await resume(run, { command: "codex", args, cwd, env, input: text, signal });
+      await resume(run, { command: "codex", args, cwd, env, input: text, signal, ownGroup: true });
     },
   };
 }
