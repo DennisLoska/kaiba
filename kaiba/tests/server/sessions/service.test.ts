@@ -165,6 +165,7 @@ describe("what the waits need", () => {
 describe("what cannot be read is not missing", () => {
   const EPIC = "example-app-42";
   const NODE = "issue:43";
+  const T3_TTL_MS = 1_000;
 
   /** Real adapters for OpenCode and T3 Code, and a Codex with one session. */
   async function setup() {
@@ -191,13 +192,14 @@ describe("what cannot be read is not missing", () => {
       isHeld: async () => false,
       send: async () => {},
     };
-    const t3 = createT3CodeAdapter(join(root, "t3"), host.options, new T3Reader(join(root, "t3"), { ttlMs: 0 }));
     const git = async (script: string) => {
       await writeFile(join(host.bin, "git"), `#!/bin/sh\n${script}\n`);
       await chmod(join(host.bin, "git"), 0o755);
     };
     await git("exit 0");
     const clock = { now: 1_000 };
+    const reader = new T3Reader(join(root, "t3"), { now: () => clock.now, ttlMs: T3_TTL_MS });
+    const t3 = createT3CodeAdapter(join(root, "t3"), host.options, reader);
     const service = new SessionService({
       db: dbOf(state, source),
       adapters: [codex, createOpenCodeAdapter(join(root, "opencode"), host.options), t3],
@@ -227,12 +229,13 @@ describe("what cannot be read is not missing", () => {
   });
 
   test("without the links of T3 Code, nobody knows the sessions of a thread", async () => {
-    const { service, t3Path, failed, providers } = await setup();
+    const { service, t3Path, clock, failed, providers } = await setup();
     const unlock = lockDatabase(t3Path);
     expect(await failed()).toEqual(["codex", "opencode", "t3code"]);
     expect(await providers()).toEqual(["codex", "opencode"]);
     expect(await service.strongMatches(EPIC, NODE)).toMatchObject({ isComplete: false });
     unlock();
+    clock.now += T3_TTL_MS;
     expect(await failed()).toEqual([]);
   });
 

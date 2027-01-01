@@ -7,7 +7,10 @@ import type { T3Thread } from "./t3-read-process.ts";
 
 export type { T3Pr, T3Question, T3Run, T3Thread } from "./t3-read-process.ts";
 
-/** Callers within this time share a reading, as the waits ask for each node. */
+/**
+ * Callers within this time share a reading, as the waits ask for each node. They also share an error: a
+ * locked database takes seconds to say so, and that for each node would hold up all the others.
+ */
 const TTL_MS = 5_000;
 /** The database can have many gigabytes, and the first reading after a start finds nothing in memory. */
 const TIMEOUT_MS = 120_000;
@@ -50,6 +53,7 @@ interface Call {
   readonly result: Promise<T3Reading | null>;
   readonly startedAt: number;
   isRunning: boolean;
+  failedAt: number | null;
 }
 
 /** One that could be read, and what was asked for. */
@@ -93,6 +97,11 @@ export class T3Reader {
     for (;;) {
       if (this.#closed.signal.aborted) throw new Error("Kaiba is stopping");
       const last = this.#last;
+      if (last && last.failedAt !== null) {
+        const age = this.#now() - last.failedAt;
+        // Below 0, the clock was set back.
+        return age >= 0 && age < this.#ttlMs ? last.result : this.#start(sinceMs).result;
+      }
       const isFresh = last !== null && (last.isRunning || this.#now() - last.startedAt < this.#ttlMs);
       if (last && isFresh && (last.isRunning ? isAsked(last, sinceMs, wanted) : this.#hasAll(sinceMs, wanted))) {
         return last.result;
@@ -112,7 +121,7 @@ export class T3Reader {
     const startedAt = this.#now();
     for (const [id, at] of this.#wanted) if (startedAt - at > WANTED_MS) this.#wanted.delete(id);
     const ids = new Set(this.#wanted.keys());
-    const call: Call = { sinceMs, ids, result: this.#run(sinceMs, ids), startedAt, isRunning: true };
+    const call: Call = { sinceMs, ids, result: this.#run(sinceMs, ids), startedAt, isRunning: true, failedAt: null };
     this.#last = call;
     call.result.then(
       (reading) => {
@@ -122,8 +131,7 @@ export class T3Reader {
       },
       () => {
         call.isRunning = false;
-        // The next caller tries again.
-        this.#last = null;
+        call.failedAt = this.#now();
       },
     );
     return call;
