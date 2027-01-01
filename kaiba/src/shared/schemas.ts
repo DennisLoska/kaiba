@@ -470,10 +470,10 @@ const pciAddress = matching(
   "a PCI address like 0000:03:00.0",
   /^(?:[0-9a-f]{4}|[1-9a-f][0-9a-f]{4,7}):[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$/,
 );
-/** Who has a claim: the owner and the epic together, as for leases. */
-const gpuHolderFields = { owner: shortText, epic_id: nullable(slug) };
+/** Who has or wants something: the owner and the epic together. */
+const holderFields = { owner: shortText, epic_id: nullable(slug) };
 const gpuChangeFields = {
-  ...gpuHolderFields,
+  ...holderFields,
   state: oneOf(["pending", "held"]),
   reason: oneOf(["no-room", "reconfigure", "wedged"]),
   note: matching("a string that is not blank", /\S/),
@@ -491,7 +491,7 @@ const baseGpuClaimFields = {
 export type GpuUseClaim = Infer<typeof gpuUseClaim>;
 const gpuUseClaim = object({
   ...baseGpuClaimFields,
-  ...gpuHolderFields,
+  ...holderFields,
   type: oneOf(["use"]),
   need_bytes: nullable(count),
   measured_bytes: nullable(count),
@@ -510,6 +510,54 @@ export const gpuClaimSchema: Schema<GpuClaim> = (value, path) => {
   const { type } = value as GpuClaim;
   (type === "use" ? gpuUseClaim : gpuChangeClaim)(value, path);
 };
+
+const leaseResource = withLeaseScope(
+  object({
+    kind: oneOf(["lease"]),
+    class: oneOf(LEASE_CLASSES),
+    scope: nullable(string),
+    device: nullable(emulatorSerial),
+    need_bytes: nullable(positive),
+  }),
+);
+const gpuResource = object({
+  kind: oneOf(["gpu"]),
+  type: oneOf(["use", "change"]),
+  pool: pciAddress,
+  target: shortText,
+  need_bytes: nullable(count),
+});
+const resourceKind = object({ kind: oneOf(["lease", "gpu"]) });
+/** What an agent asks `epic-gate` for, or what it holds. */
+export type WaitResource = Infer<typeof leaseResource> | Infer<typeof gpuResource>;
+const waitResource: Schema<WaitResource> = (value, path) => {
+  resourceKind(value, path);
+  const { kind } = value as WaitResource;
+  (kind === "lease" ? leaseResource : gpuResource)(value, path);
+};
+const waitFields = {
+  ...holderFields,
+  resource: waitResource,
+  reason: oneOf(["device", "full", "space", "change", "loading", "no-room", "in-use", "turn"]),
+  blocked_by: array(object(holderFields)),
+  deadlock: nullable(
+    object({
+      /** Each agent waits for its `resource`, which the next one holds. */
+      cycle: array(object({ ...holderFields, resource: waitResource })),
+      /** What the first agent has to release. */
+      release: array(waitResource),
+    }),
+  ),
+  since: time,
+  asked_at: time,
+  expires_at: time,
+};
+/** A file in `agent-world/waits/`. */
+export type WaitFile = Infer<typeof waitFileSchema>;
+export const waitFileSchema = object({ v: version, ...waitFields, state: oneOf(["waiting", "deadlock"]) });
+
+export type WorldWait = Infer<typeof worldWait>;
+const worldWait = object({ id: matching("32 hex digits", /^[0-9a-f]{32}$/), ...waitFields });
 
 export type WorldLease = Infer<typeof worldLeaseFields>;
 const worldLeaseFields = object({
@@ -584,7 +632,7 @@ const worldGpuWorkload = object({
   reserved_bytes: count,
   /** Whether it used the card in the last 60 seconds, or null when that is unknown. */
   activity: nullable(oneOf(["active", "idle"])),
-  uses: array(object({ ...gpuHolderFields, changed: nullable(oneOf(["gone", "shrunk"])) })),
+  uses: array(object({ ...holderFields, changed: nullable(oneOf(["gone", "shrunk"])) })),
   change: nullable(object(gpuChangeFields)),
 });
 
@@ -605,6 +653,8 @@ export type WorldSnapshot = Infer<typeof worldSnapshotSchema>;
 export const worldSnapshotSchema = object({
   ts: time,
   leases: array(withLeaseScope(worldLeaseFields)),
+  /** Who waits at `epic-gate`, oldest first. */
+  waits: array(worldWait),
   /** `class` is `<class>:<scope>` for a lease class with a scope. */
   capacity: array(object({ class: string, used: count, total: count })),
   /** `null` when this host cannot be read, and empty without a card. */

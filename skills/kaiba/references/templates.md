@@ -112,7 +112,7 @@ auto-approve: true
 - **Max 2 PRs.** One is normal. Open a second only after the coordinator has merged the first, from the updated default branch. Announce it when you hand back the first: emit `child.checkpoint` with the reason and the remaining scope. Never open a third: hand back a proposed split.
 - **Never merge, release or deploy.** The coordinator owns that.
 - **No permission tokens.** Do not ask for or wait for one. If a capability is missing, report it as a blocker.
-- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before starting or using a shared emulator (`--device emulator-<port>`) or a database in the temp directory (`--need <size>`), follow `verify` for GPU memory claims, and release both right after.
+- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before starting or using a shared emulator (`--device emulator-<port>`) or a database on `/tmp` (`--need <total size>`), and a claim for GPU memory. Use `--owner child:<key> --epic <epic-id>` for all of them, follow the rules of `verify`, and release them right after. Exit 4 means finish or release, never wait.
 - **Order:** verify, commit and push, open the PR, CI green, `epic-gate pre-council` on the pushed SHA, council, handoff.
 - **Events to emit** (examples in section 7 of the command reference). The merge gate and closeout read them:
   - `child.checkpoint` at each milestone. Ten minutes without activity count as a stall.
@@ -287,7 +287,7 @@ Take every number from `state.json`, the handoffs and `executive-summary.json`. 
 
 ## 7. `epic-gate` Commands and Plain-Shell Fallbacks
 
-Set these once. The fallbacks apply only when `epic-gate` cannot be found. An epic without a GitHub parent issue has no epic ID: it uses the lease, `pre-council` and `pre-merge` commands without `--epic` and `--issue`, with a host-unique owner, and the fallbacks for the rest.
+Set these once. The fallbacks apply only when `epic-gate` cannot be found. An epic without a GitHub parent issue has no epic ID: it uses the lease, `pre-council` and `pre-merge` commands without `--epic` and `--issue`, with the thread ID as owner, and the fallbacks for the rest.
 
 ```bash
 epic=example-app-42        # <owner>-<repo>-<number> of the parent issue, lowercase
@@ -449,6 +449,8 @@ epic-gate lease acquire emulators --device emulator-5554 --owner "child:$key" --
 epic-gate lease release emulators --device emulator-5554 --owner "child:$key" --epic "$epic"   # after stopping it
 epic-gate lease reap --dry-run
 ```
+
+`lease release` and `gpu release` also give up a wait. Exit 3: ask again at least every 5 minutes. Exit 4: never wait, finish or release as the error and `verify` say.
 
 **Fallback:** the coordinator hands out heavy resources itself, one child at a time per resource, and records the holder in `oneshot-state.md`.
 

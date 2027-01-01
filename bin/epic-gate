@@ -20,13 +20,16 @@ import math
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.parse
 import uuid
-from typing import Any, Callable, Dict, Iterator, NamedTuple, NoReturn, Optional, Tuple
+from typing import (
+    Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, NoReturn, Optional, Tuple
+)
 
 # ---------------------------------------------------------------------------
 # Contract v1 constants and patterns
@@ -113,6 +116,16 @@ CLAIM_TYPES = ("use", "change")
 CLAIM_STATES = ("pending", "held")
 CHANGE_REASONS = ("no-room", "reconfigure", "wedged")
 GPU_TTL_MAX_MIN = 60
+WAIT_STATES = ("waiting", "deadlock")
+# Who takes several things in this order never closes a circle.
+RESOURCE_ORDER = (
+    "emulators, heavy-tmp-db, GPU workloads by card and then name, repo-migration, repo-release"
+)
+WAIT_REASONS = ("device", "full", "space", "change", "loading", "no-room", "in-use", "turn")
+WAIT_TTL_MIN = 10
+SPACE_TURN_MIN = 15  # from this age on, a wait for space keeps it from others
+HOLD_WANTED_MIN = 60  # who waits for this long cannot renew what others wait for
+HOLD_MAX_MIN = 120  # nor anything from this age on
 
 MIB = 1024 * 1024
 SIZE_UNITS = {"MiB": MIB, "GiB": 1024 * MIB}
@@ -157,6 +170,7 @@ EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
 EXIT_LEASE_BUSY = 3
+EXIT_DEADLOCK = 4
 EXIT_HEAD_MISMATCH = 5
 EXIT_EXT_UNAVAILABLE = 6
 
@@ -233,7 +247,7 @@ def emit_pass(args: argparse.Namespace, name: str, detail: str, data: dict[str, 
     """Finish a command whose outcome is one passed check."""
     log = CheckLog()
     log.pass_(name, detail)
-    emit_json(True, args.cmd_name, checks=log.checks, data=data)
+    emit_json(True, args.cmd_name, checks=log.checks, data={**data, **owner_warnings(args)})
 
 
 def check_failure(
@@ -243,6 +257,26 @@ def check_failure(
     log = CheckLog()
     log.fail(name, problem)
     return GateError(problem, code, checks=log.checks, data=data)
+
+
+class Blocked(GateError):
+    """A request that has to wait for others. by has the leases and claims that are in its way.
+
+    advice is only for who can wait, so it is not part of problem.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        problem: str,
+        reason: str,
+        by: list[dict[str, Any]],
+        data: Optional[dict[str, Any]] = None,
+        advice: str = "",
+    ) -> None:
+        refusal = check_failure(name, problem + advice, data, EXIT_LEASE_BUSY)
+        super().__init__(refusal.message, refusal.code, refusal.checks, refusal.data)
+        self.name, self.problem, self.reason, self.by = name, problem, reason, by
 
 
 def reject_json_constant(value: str) -> NoReturn:
@@ -273,7 +307,7 @@ def read_json(path: str) -> Any:
 def read_json_or(path: str, default: Any = None) -> Any:
     try:
         return read_json(path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # the last one for thousands of nested arrays
         return default
 
 
@@ -394,6 +428,10 @@ def leases_root() -> str:
 
 def gpu_claims_root() -> str:
     return os.path.join(agent_world_root(), "gpu")
+
+
+def waits_root() -> str:
+    return os.path.join(agent_world_root(), "waits")
 
 
 def tmp_root_dir() -> str:
@@ -813,19 +851,21 @@ def summary_rule() -> Rule:
 
 OWNER = pred("expected 1..100 characters", lambda v: is_text(v) and 1 <= len(v) <= 100)
 
+AGENT_FIELDS = {"owner": OWNER, "epic_id": nullable(EPIC_ID)}
+DEVICE = pat(DEVICE_RE, "emulator-<port>")
+
 LEASE_RULE = rec({
     "v": V1,
     "class": one_of(*LEASE_CLASSES),
     "scope": nullable(REPO),
     "slot": NONNEG_INT,
-    "owner": OWNER,
-    "epic_id": nullable(EPIC_ID),
+    **AGENT_FIELDS,
     "pid": nullable(POS_INT),
     "acquired_at": TIME,
     "renewed_at": TIME,
     "expires_at": TIME,
     # Older versions write neither. Each belongs to one class, see lease_own_fields.
-    "device": opt(nullable(pat(DEVICE_RE, "emulator-<port>"))),
+    "device": opt(nullable(DEVICE)),
     "need_bytes": opt(nullable(POS_INT)),
 })
 
@@ -838,14 +878,18 @@ UNKNOWN_LEASE_RULE = rec({
 })
 
 
+WORKLOAD_FIELDS = {
+    "pool": pred("expected PCI address", lambda v: is_text(v) and gpu_id(v) == v),
+    "target": pred("expected a workload name", lambda v: is_text(v) and is_workload_name(v)),
+}
+
+
 def gpu_claim_rule(claim_type: str, own_fields: dict[str, Rule]) -> Rule:
     return rec({
         "v": V1,
         "type": one_of(claim_type),
-        "pool": pred("expected PCI address", lambda v: is_text(v) and gpu_id(v) == v),
-        "target": pred("expected a workload name", lambda v: is_text(v) and is_workload_name(v)),
-        "owner": OWNER,
-        "epic_id": nullable(EPIC_ID),
+        **WORKLOAD_FIELDS,
+        **AGENT_FIELDS,
         **own_fields,
         "acquired_at": TIME,
         "renewed_at": TIME,
@@ -870,6 +914,46 @@ GPU_CLAIM_RULES = {
         "note": NOTE,
     }),
 }
+
+
+RESOURCE_RULES = {
+    "lease": rec({
+        "class": one_of(*LEASE_CLASSES),
+        "scope": nullable(REPO),
+        "device": nullable(DEVICE),
+        "need_bytes": nullable(POS_INT),
+    }),
+    "gpu": rec({
+        "type": one_of(*CLAIM_TYPES),
+        **WORKLOAD_FIELDS,
+        "need_bytes": nullable(NONNEG_INT),
+    }),
+}
+
+
+def check_resource(value: Any, path: str) -> None:
+    OBJECT.check(value, path)
+    one_of(*RESOURCE_RULES).check(value.get("kind"), f"{path}.kind")
+    RESOURCE_RULES[value["kind"]].check(value, path)
+
+
+RESOURCE = Rule(check_resource)
+
+WAIT_RULE = rec({
+    "v": V1,
+    **AGENT_FIELDS,
+    "resource": RESOURCE,
+    "state": one_of(*WAIT_STATES),
+    "reason": one_of(*WAIT_REASONS),
+    "blocked_by": arr(rec(AGENT_FIELDS)),
+    "deadlock": nullable(rec({
+        "cycle": arr(rec({**AGENT_FIELDS, "resource": RESOURCE})),
+        "release": arr(RESOURCE),
+    })),
+    "since": TIME,
+    "asked_at": TIME,
+    "expires_at": TIME,
+})
 
 
 def passes(rule: Rule, value: Any) -> bool:
@@ -989,6 +1073,22 @@ def owner_actor(owner: str) -> str:
     return owner if is_actor(owner) else "coordinator"
 
 
+def owner_warnings(args: argparse.Namespace) -> dict[str, Any]:
+    """What to add to data when nothing can tell which agent --owner and --epic are."""
+    if args.cmd_name not in ("lease acquire", "gpu use", "gpu change"):
+        return {}
+    if is_actor(args.owner) == (args.epic is not None):
+        return {}
+    if args.epic is None:
+        problem = f"--owner {args.owner} without --epic is not unique on this host. Pass --epic too"
+    else:
+        problem = (
+            f"--owner {args.owner} with --epic cannot be matched with the other leases and claims "
+            "of this agent. Use child:<key> or coordinator with --epic, or a thread ID without it"
+        )
+    return {"warnings": [problem]}
+
+
 # ---------------------------------------------------------------------------
 # Registry & Epic File Operations
 # ---------------------------------------------------------------------------
@@ -1068,6 +1168,13 @@ class GpuLock(FileLock):
 
     def __init__(self) -> None:
         super().__init__(os.path.join(agent_world_root(), ".gpu.lock"))
+
+
+@contextlib.contextmanager
+def world_locks() -> Iterator[None]:
+    """Both host-wide locks, always in this order. Every decision about who waits needs both."""
+    with LeasesLock(), GpuLock():
+        yield
 
 
 def read_jsonl(epic_dir: str, filename: str) -> list[dict[str, Any]]:
@@ -2409,44 +2516,60 @@ def measure_gpus() -> Optional[list[dict[str, Any]]]:
 
 GPU_EVENT_FIELDS = ("type", "pool", "target", "owner")
 
-GpuClaimFile = Tuple[str, Dict[str, Any]]
+RecordFile = Tuple[str, Dict[str, Any]]
 
 
 def gpu_claim_label(claim: dict[str, Any]) -> str:
     return f"{claim['type']} claim on {claim['target']} ({claim['pool']})"
 
 
+def hashed_path(folder: str, key: list[Any]) -> str:
+    text = json.dumps(key, ensure_ascii=False, separators=(",", ":"))
+    name = hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+    return os.path.join(folder, f"{name}.json")
+
+
 def gpu_claim_path(claim: dict[str, Any]) -> str:
-    key = json.dumps(
-        [claim[field] for field in (*GPU_EVENT_FIELDS, "epic_id")],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
-    return os.path.join(gpu_claims_root(), f"{name}.json")
+    return hashed_path(gpu_claims_root(), [claim[key] for key in (*GPU_EVENT_FIELDS, "epic_id")])
 
 
-def read_gpu_claims() -> tuple[list[GpuClaimFile], list[str]]:
-    """Return (path, claim) of every valid claim, expired ones too, and the unreadable paths."""
-    valid: list[GpuClaimFile] = []
+def read_records(folder: str, rules: list[Rule]) -> tuple[list[RecordFile], list[str]]:
+    """Return (path, record) of every valid file, expired ones too, and the unreadable paths."""
+    valid: list[RecordFile] = []
     unreadable: list[str] = []
     try:
-        names = sorted(os.listdir(gpu_claims_root()))
+        names = sorted(os.listdir(folder))
     except OSError:
         return valid, unreadable
     for name in names:
         if not name.endswith(".json"):
             continue
-        path = os.path.join(gpu_claims_root(), name)
-        claim = None
+        path = os.path.join(folder, name)
+        record = None
         # A dotfile is an unfinished atomic write.
         if not name.startswith(".") and os.path.isfile(path) and not os.path.islink(path):
-            claim = read_json_or(path)
-        if any(passes(rule, claim) for rule in GPU_CLAIM_RULES.values()):
-            valid.append((path, claim))
+            record = read_json_or(path)
+        if any(passes(rule, record) for rule in rules):
+            valid.append((path, record))
         else:
             unreadable.append(path)
     return valid, unreadable
+
+
+def read_gpu_claims() -> tuple[list[RecordFile], list[str]]:
+    return read_records(gpu_claims_root(), list(GPU_CLAIM_RULES.values()))
+
+
+def abandoned_files(paths: list[str]) -> list[str]:
+    """Those of these unreadable files that nobody can be writing any more."""
+    found = []
+    for path in paths:
+        try:
+            if time.time() - os.lstat(path).st_mtime >= 60.0:
+                found.append(path)
+        except OSError:
+            pass
+    return found
 
 
 def reap_gpu_claims_locked(
@@ -2458,12 +2581,7 @@ def reap_gpu_claims_locked(
     """
     valid, broken = read_gpu_claims()
     expired = [(path, claim) for path, claim in valid if is_lease_stale(claim, now_dt)]
-    for path in broken if unreadable else []:
-        try:
-            if time.time() - os.lstat(path).st_mtime >= 60.0:
-                expired.append((path, {}))
-        except OSError:
-            pass
+    expired += [(path, {}) for path in abandoned_files(broken if unreadable else [])]
     reaped: list[dict[str, Any]] = []
     for path, claim in expired:
         if not dry_run:
@@ -2551,6 +2669,597 @@ def gpu_view(
                 "workloads": workloads,
             })
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Waits: who waits for whom (contract section 2.7)
+# ---------------------------------------------------------------------------
+
+
+Agent = Tuple[str, Optional[str]]  # owner and epic_id
+
+
+class Ask(NamedTuple):
+    """One request of one agent: that of this command, or one that is stored as a wait."""
+
+    kind: str  # "lease" or "gpu"
+    name: str  # the lease class or the claim type
+    owner: str
+    epic_id: Optional[str]
+    scope: Optional[str] = None
+    device: Optional[str] = None
+    pool: Optional[str] = None
+    target: Optional[str] = None
+    need: Optional[int] = None
+    since: str = ""  # when it was asked first, the place in the line
+
+    @property
+    def agent(self) -> Agent:
+        return self.owner, self.epic_id
+
+    @property
+    def key(self) -> list[Any]:
+        """What makes it the same wait when the agent asks again."""
+        what = [self.scope] if self.kind == "lease" else [self.pool, self.target]
+        return [self.kind, self.name, *what, self.owner, self.epic_id]
+
+
+class Wait(NamedTuple):
+    ask: Ask
+    doc: Dict[str, Any]
+    path: Optional[str]  # None for a pending change claim of a version that writes no waits
+
+
+class World(NamedTuple):
+    """All that decides about requests, as read while holding both locks."""
+
+    now_dt: dt.datetime
+    leases: List[LeaseDir]
+    orphans: List[Dict[str, Any]]  # lease directories without a valid lease
+    pool_leases: List[Dict[str, Any]]  # the live ones of emu-pool, whose holders nobody can match
+    claims: List[Dict[str, Any]]
+    waits: List[Wait]
+    temp: Tuple[str, Optional[int], int]  # see temp_file_system
+    cards: Optional[List[Dict[str, Any]]]  # None when they were not measured
+    left: bool = False  # holders were taken away, to see who could go on then
+
+
+def agent_of(record: dict[str, Any]) -> Agent:
+    return record["owner"], record["epic_id"]
+
+
+def agents_of(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The agents of some leases, claims or waits, each once."""
+    found = sorted({agent_of(record) for record in records}, key=lambda a: (a[0], a[1] or ""))
+    return [{"owner": owner, "epic_id": epic_id} for owner, epic_id in found]
+
+
+def agent_label(agent: Agent) -> str:
+    return f"{agent[0]} of {agent[1]}" if agent[1] else agent[0]
+
+
+def resource_of(ask: Ask) -> dict[str, Any]:
+    if ask.kind == "lease":
+        own = {"class": ask.name, "scope": ask.scope, "device": ask.device}
+    else:
+        own = {"type": ask.name, "pool": ask.pool, "target": ask.target}
+    return {"kind": ask.kind, **own, "need_bytes": ask.need}
+
+
+def ask_of_record(record: dict[str, Any], since: str = "") -> Ask:
+    """The request that a lease or claim is the answer to."""
+    kind, name = ("gpu", record["type"]) if "pool" in record else ("lease", record["class"])
+    own = {key: record.get(key) for key in ("scope", "device", "pool", "target")}
+    need = record.get("need_bytes")
+    return Ask(kind, name, record["owner"], record["epic_id"], **own, need=need, since=since)
+
+
+def ask_of_wait(doc: dict[str, Any]) -> Ask:
+    # Without unknown fields, which must not decide about its kind.
+    resource = RESOURCE_RULES[doc["resource"]["kind"]].project(doc["resource"])
+    return ask_of_record({**resource, **agents_of([doc])[0]}, doc["since"])
+
+
+def resource_label(ask: Ask) -> str:
+    if ask.kind == "lease":
+        return lease_label(ask.name, ask.scope) + (f" ({ask.device})" if ask.device else "")
+    return f"a {ask.name} of {ask.target} ({ask.pool})"
+
+
+def release_command(ask: Ask) -> str:
+    if ask.kind == "lease":
+        words = ["lease", "release", ask.name]
+        options = {"--scope": ask.scope, "--device": ask.device}
+    else:
+        words = ["gpu", "release"]
+        options = {"--pool": ask.pool, "--target": ask.target}
+    options.update({"--owner": ask.owner, "--epic": ask.epic_id})
+    for option, value in options.items():
+        words += [option, value] if value is not None else []
+    return f"`{shlex.join(['epic-gate', *words])}`"
+
+
+def wait_path(ask: Ask) -> str:
+    return hashed_path(waits_root(), ask.key)
+
+
+def read_waits(claims: list[dict[str, Any]], now_dt: dt.datetime) -> list[Wait]:
+    """The live waits, with one for each pending change that an older version asked for."""
+    found = read_records(waits_root(), [WAIT_RULE])[0]
+    waits = [Wait(ask_of_wait(d), d, path) for path, d in found if not is_lease_stale(d, now_dt)]
+    known = {tuple(wait.ask.key) for wait in waits}
+    for claim in claims:
+        if claim.get("state") == "pending":
+            ask = ask_of_record(claim, claim["acquired_at"])
+            if tuple(ask.key) not in known:
+                doc = {"state": "waiting", "reason": "in-use", "blocked_by": []}
+                doc["expires_at"] = claim["expires_at"]
+                waits.append(Wait(ask, doc, None))
+    return waits
+
+
+def read_world(
+    claims: Optional[list[dict[str, Any]]] = None,
+    cards: Optional[list[dict[str, Any]]] = None,
+    now_dt: Optional[dt.datetime] = None,
+) -> World:
+    """Read everything that decides about requests. Call while holding both locks."""
+    now_dt = now_dt or utc_now()
+    if claims is None:
+        claims = [c for _, c in read_gpu_claims()[0] if not is_lease_stale(c, now_dt)]
+    leases, incomplete = scan_agent_world_leases()
+    return World(
+        now_dt,
+        leases,
+        [lease for _, lease in incomplete],
+        [lease for lease in read_emu_pool_leases(now_dt) if not lease["stale"]],
+        claims,
+        read_waits(claims, now_dt),
+        temp_file_system(),
+        cards,
+    )
+
+
+def measured(world: World) -> World:
+    """Measure the GPUs if the command did not, and only if who waits for them depends on it.
+
+    A lease command must not hang with the driver of a card that has nothing to do with it.
+    """
+    if world.cards is not None:
+        return world
+    asks = [wait.ask for wait in world.waits if wait.ask.kind == "gpu"]
+    sizes = any(ask.name == "use" for ask in asks)
+    # Whether it is one program on two cards depends on its processes.
+    twice = any(
+        claim["target"] == ask.target and claim["pool"] != ask.pool
+        for ask in asks
+        for claim in world.claims
+    )
+    return world._replace(cards=(measure_gpus() or []) if sizes or twice else [])
+
+
+def live_leases(world: World) -> list[LeaseDir]:
+    return [entry for entry in world.leases if not is_lease_stale(entry[1], world.now_dt)]
+
+
+def asked_since(ask: Ask, world: World) -> str:
+    """When this agent asked for it first: now, unless it waits for it already."""
+    found = (wait.ask.since for wait in world.waits if wait.ask.key == ask.key)
+    return next(found, format_iso(world.now_dt))
+
+
+def check_request(ask: Ask, world: World) -> None:
+    """Refuse a request that cannot be granted in this world. Whose turn it is does not matter here.
+
+    It decides for the caller and for the stored waits of all others.
+    """
+    if ask.kind == "lease":
+        check_lease(ask, world)
+    elif ask.name == "use":
+        check_use(GpuTurn(ask, world))
+    else:
+        check_change(GpuTurn(ask, world))
+
+
+def blocked_now(ask: Ask, world: World) -> Optional[Blocked]:
+    """What the caller has to wait for, or None. Raises every other refusal."""
+    try:
+        check_request(ask, world)
+    except Blocked as blocked:
+        return blocked
+    return None
+
+
+def obstacle(ask: Ask, world: World) -> Optional[Blocked]:
+    """What a request has to wait for. None when it is granted, or refused so that waiting ends."""
+    try:
+        return blocked_now(ask, world)
+    except GateError:
+        return None
+
+
+def what_is_left(world: World, agents: Iterable[Agent]) -> World:
+    """The world once everybody but these agents has finished and released.
+
+    Nobody knows whose files are on the temp file system. Those of a database can be as large as
+    what its lease reserves, so that much goes with it.
+    """
+    kept = [entry for entry in live_leases(world) if agent_of(entry[1]) in agents]
+    left = world._replace(
+        leases=kept,
+        orphans=[],
+        pool_leases=[],
+        claims=[claim for claim in world.claims if agent_of(claim) in agents],
+        left=True,
+    )
+    path, limit, used = world.temp
+    gone = reserved_temp_bytes(world) - reserved_temp_bytes(left)
+    return left._replace(temp=(path, limit, max(0, used - gone)))
+
+
+def waits_that_count(world: World, caller: Agent) -> list[Wait]:
+    """Without those of an agent that was told to release: the others wait for it, and it will."""
+    told = {wait.ask.agent for wait in world.waits if wait.doc["state"] == "deadlock"} - {caller}
+    return [wait for wait in world.waits if wait.ask.agent not in told]
+
+
+def stuck_agents(
+    ask: Ask, world: World, behind: bool = False
+) -> dict[Agent, list[tuple[Ask, Blocked]]]:
+    """Who can never go on while this request waits, each with what it waits for.
+
+    Agents that can go on finish and release, again and again until nothing changes. With behind,
+    the caller itself waits for its turn, and so do those who were told that it is not theirs.
+    """
+    waiting: dict[Agent, list[Ask]] = {ask.agent: [ask]}
+    before: dict[Agent, set[Agent]] = {}
+    counted = waits_that_count(world, ask.agent)
+    for wait in counted:
+        if wait.ask.key != ask.key:
+            waiting.setdefault(wait.ask.agent, []).append(wait.ask)
+        if behind and wait.doc["reason"] == "turn":
+            first = {agent_of(agent) for agent in wait.doc["blocked_by"]}
+            first &= {
+                w.ask.agent
+                for w in counted
+                if competes(wait.ask, w.ask, world) and place(w.ask, world) < place(wait.ask, world)
+            }
+            before.setdefault(wait.ask.agent, set()).update(first)
+    while True:
+        left = what_is_left(world, waiting)
+        stuck: dict[Agent, list[tuple[Ask, Blocked]]] = {}
+        for agent, asks in waiting.items():
+            found = [(wanted, obstacle(wanted, left)) for wanted in asks]
+            stuck[agent] = [(wanted, by) for wanted, by in found if by is not None and by.by]
+        free = [
+            agent
+            for agent, asks in stuck.items()
+            if not asks
+            and not (behind and agent == ask.agent)
+            and not any(first in waiting for first in before.get(agent, ()))
+        ]
+        if not free:
+            return stuck
+        for agent in free:
+            del waiting[agent]
+
+
+def find_deadlock(ask: Ask, world: World) -> Optional[dict[str, Any]]:
+    """The shortest circle that this refused request closes, and what its agent has to release."""
+    world = measured(world)
+    me = ask.agent
+    stuck = stuck_agents(ask, world)
+    steps = [(wanted, by) for wanted, by in stuck.get(me, []) if wanted.key == ask.key]
+    paths = [[step] for step in steps]
+    seen = {me}
+    alone: list[list[tuple[Ask, Blocked]]] = []
+    while paths:
+        path = paths.pop(0)
+        holders = {agent_of(record) for record in path[-1][1].by}
+        if me in holders and len(path) > 1:
+            return deadlock_of(path, me)
+        if holders == {me}:
+            alone = [path]
+        for agent in sorted(holders - seen, key=lambda a: (a[0], a[1] or "")):
+            seen.add(agent)
+            paths += [[*path, step] for step in stuck.get(agent, [])]
+    return deadlock_of(alone[0], me) if alone else None
+
+
+def deadlock_of(path: list[tuple[Ask, Blocked]], me: Agent) -> dict[str, Any]:
+    held = [record for record in path[-1][1].by if agent_of(record) == me]
+    return {
+        "cycle": [
+            {"owner": ask.owner, "epic_id": ask.epic_id, "resource": resource_of(ask)}
+            for ask, _ in path
+        ],
+        "release": [resource_of(ask_of_record(record)) for record in held],
+    }
+
+
+def deadlock_text(deadlock: dict[str, Any]) -> str:
+    """Each step of the circle, and the commands that end it."""
+    cycle = [ask_of_record({**step, **step["resource"]}) for step in deadlock["cycle"]]
+    me = agents_of(deadlock["cycle"][:1])[0]
+    steps = "; ".join(
+        f"{agent_label(ask.agent)} waits for {resource_label(ask)}, and {agent_label(then.agent)} "
+        "holds what is in the way"
+        for ask, then in zip(cycle, cycle[1:] + cycle[:1])
+    )
+    held = [ask_of_record({**resource, **me}) for resource in deadlock["release"]]
+    commands = " or ".join(release_command(ask) for ask in held)
+    return (
+        f"Waiting would never end: {steps}. Finish or release what {agent_label(cycle[0].agent)} "
+        f"holds of that, then ask again: {commands}. Also release all that comes after the first "
+        f"thing that is still needed in this order: {RESOURCE_ORDER}"
+    )
+
+
+def write_wait(doc: dict[str, Any], path: str) -> None:
+    try:
+        write_json_atomic(path, doc)
+    except OSError:
+        pass  # the refusal is right without it, and asking again writes it
+
+
+def refuse(
+    ask: Ask,
+    world: World,
+    blocked: Blocked,
+    deadlock: Optional[dict[str, Any]] = None,
+    until: Optional[str] = None,
+) -> GateError:
+    """Write down what the caller waits for, and return the refusal. until is that of its claim."""
+    now = format_iso(world.now_dt)
+    doc = {
+        "v": 1,
+        "owner": ask.owner,
+        "epic_id": ask.epic_id,
+        "resource": resource_of(ask),
+        "state": "deadlock" if deadlock else "waiting",
+        "reason": blocked.reason,
+        "blocked_by": agents_of(blocked.by),
+        "deadlock": deadlock,
+        "since": ask.since,
+        "asked_at": now,
+        "expires_at": until or wait_expiry(ask, blocked.reason, now, world),
+    }
+    write_wait(doc, wait_path(ask))
+    if deadlock is None:
+        return blocked
+    problem = f"{blocked.problem}. {deadlock_text(deadlock)}"
+    return check_failure(
+        blocked.name, problem, {**blocked.data, "deadlock": deadlock}, EXIT_DEADLOCK
+    )
+
+
+def wait_expiry(ask: Ask, reason: str, asked_at: str, world: World) -> str:
+    """When a wait ends. One for memory lives as long as the change that makes room for it."""
+    until = format_iso(parse_iso_strict(asked_at) + dt.timedelta(minutes=WAIT_TTL_MIN))
+    changes = own_changes(ask, world) if reason == "no-room" else []
+    return max([until, *(claim["expires_at"] for claim in changes)])
+
+
+def own_waits(agent: Agent, world: World) -> list[Wait]:
+    return [wait for wait in world.waits if wait.ask.agent == agent]
+
+
+def end_waits(waits: list[Wait]) -> None:
+    for wait in waits:
+        if wait.path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(wait.path)
+
+
+def ends_wait(wanted: Ask, got: Ask, renewed: bool, pending: bool) -> bool:
+    """Whether an agent that got this no longer waits for that. A renewal that grants less does not.
+
+    pending says that it still has a pending change claim on the workload.
+    """
+    if got.kind == "gpu":
+        if (wanted.pool, wanted.target) != (got.pool, got.target):
+            return False
+        if not renewed:
+            return wanted.name == got.name or not pending
+        if wanted.name != got.name:
+            return False
+    elif (wanted.name, wanted.scope) != (got.name, got.scope):
+        return False
+    elif wanted.device is not None or got.device is not None:
+        return not renewed if wanted.device is None else wanted.device == got.device
+    return not renewed or (got.need or 0) >= (wanted.need or 0)
+
+
+def settle_waits(
+    record: dict[str, Any], renewed: bool, world: World, pending: bool = False
+) -> None:
+    """End the waits that a written lease or claim grants."""
+    got = ask_of_record(record)
+    mine = [wait for wait in own_waits(got.agent, world) if wait.ask.kind == got.kind]
+    end_waits([wait for wait in mine if ends_wait(wait.ask, got, renewed, pending)])
+
+
+def update_waits(waits: list[Wait], world: World, released: bool = False) -> None:
+    """Bring waits up to date with the changes of their agent in this world.
+
+    After it released something, it waits again like all others, at its old place.
+    """
+    for wait in waits:
+        if wait.path is None:
+            continue
+        doc = dict(wait.doc)
+        if doc["reason"] == "no-room":
+            doc["expires_at"] = wait_expiry(wait.ask, doc["reason"], doc["asked_at"], world)
+        if released:
+            doc.update(state="waiting", deadlock=None)
+        if doc != wait.doc:
+            write_wait(doc, wait.path)
+
+
+def way_out(wait: Wait, record: dict[str, Any], world: World) -> str:
+    """How its agent can stop waiting and renew this record, without releasing what it uses."""
+    records = [lease for _, lease in world.leases]
+    records += [claim for claim in world.claims if claim.get("state") != "pending"]
+    held = [ask_of_record(record) for record in records if agent_of(record) == wait.ask.agent]
+    command = release_command(wait.ask)
+    unclear = wait.ask.name == "emulators" and wait.ask.device is None
+    if not unclear and command not in map(release_command, held):
+        return f". Or stop waiting, and then renew it: {command}"
+    if wait.doc["expires_at"] >= record["expires_at"]:
+        return ""  # nothing would be left to renew
+    left = parse_iso_strict(wait.doc["expires_at"]) - world.now_dt
+    minutes = math.ceil(left / dt.timedelta(minutes=1))
+    return (
+        f". Or do not ask for {resource_label(wait.ask)} any more: that wait ends by itself in "
+        f"{minutes} minutes. Then renew this"
+    )
+
+
+def check_hold_limit(ask: Ask, record: dict[str, Any], world: World) -> None:
+    """Refuse to renew this lease or claim when its holder waits for something for too long.
+
+    That ends circles which nobody can see, such as those of an agent with two names.
+    """
+    waits = own_waits(ask.agent, world)
+    if not waits:
+        return
+    longest = min(waits, key=lambda wait: wait.ask.since)
+    age = world.now_dt - parse_iso_strict(longest.ask.since)
+    if age < dt.timedelta(minutes=HOLD_WANTED_MIN):
+        return
+    if age < dt.timedelta(minutes=HOLD_MAX_MIN):
+        others = [w.ask for w in world.waits if w.ask.agent != ask.agent and w.ask.kind == ask.kind]
+        found = [obstacle(wanted, world) for wanted in others]
+        if not any(held is record for blocked in found if blocked for held in blocked.by):
+            return
+    wanted, held = longest.ask, ask_of_record(record)
+    problem = (
+        f"{agent_label(ask.agent)} waits for {resource_label(wanted)} since {wanted.since}, which is "
+        f"too long to keep {resource_label(held)}. Finish or release it: {release_command(held)}"
+        f"{way_out(longest, record, world)}"
+    )
+    name = "lease_acquire" if ask.kind == "lease" else f"gpu_{ask.name}"
+    raise check_failure(name, problem, {"deadlock": None}, EXIT_DEADLOCK)
+
+
+def wants_memory(ask: Ask) -> bool:
+    return ask.kind == "gpu" and ask.name == "use" and bool(ask.need)
+
+
+def own_changes(ask: Ask, world: World) -> list[dict[str, Any]]:
+    """The change claims of the asking agent on the card that it asks for."""
+    return [
+        claim
+        for claim in world.claims
+        if claim["type"] == "change" and claim["pool"] == ask.pool and agent_of(claim) == ask.agent
+    ]
+
+
+def frees_memory(ask: Ask, world: World) -> bool:
+    """Whether memory that becomes free on the card is from this agent, which needs it."""
+    return wants_memory(ask) and any(c["state"] == "held" for c in own_changes(ask, world))
+
+
+def place(ask: Ask, world: World) -> tuple[bool, str]:
+    """The place of a request in the line. The smallest one is served first."""
+    return not frees_memory(ask, world), ask.since
+
+
+def keeps_space(ask: Ask, world: World) -> bool:
+    """Whether space is kept for a wait. Small requests may fill the gaps before that."""
+    age = world.now_dt - parse_iso_strict(ask.since)
+    return frees_memory(ask, world) or age >= dt.timedelta(minutes=SPACE_TURN_MIN)
+
+
+def competes(ask: Ask, other: Ask, world: World) -> bool:
+    """Whether serving the other request first can matter for this one."""
+    if ask.kind != other.kind:
+        return False
+    if ask.kind == "lease":
+        same = (ask.name, ask.scope) == (other.name, other.scope)
+        return same and (ask.name != "heavy-tmp-db" or keeps_space(other, world))
+    if ask.name == other.name == "use":
+        return ask.pool == other.pool and wants_memory(other) and keeps_space(other, world)
+    assert ask.target is not None and ask.pool is not None and other.pool is not None
+    return ask.target == other.target and is_one_program(
+        ask.target, ask.pool, other.pool, world.cards or []
+    )
+
+
+def becomes_pending(blocked: Optional[Blocked]) -> bool:
+    """Whether a change gets its place as a pending claim: only users are in its way."""
+    return (
+        blocked is not None
+        and blocked.reason == "in-use"
+        and all(claim["type"] == "use" for claim in blocked.by)
+    )
+
+
+def has_turn(ask: Ask, other: Ask, world: World) -> bool:
+    """Whether this older request of another agent could be served now, or has space kept for it."""
+    try:
+        blocked = blocked_now(other, world)
+    except GateError:
+        return False  # it gets an answer, but nothing to keep a place for
+    if blocked is None or becomes_pending(blocked):
+        return True
+    if ask.name != other.name or blocked.reason not in ("space", "no-room"):
+        return False
+    return bool(blocked.by) or frees_memory(other, world)
+
+
+def serve(ask: Ask, world: World) -> World:
+    """The world once this request was granted, or its change is pending."""
+    stamp = format_iso(world.now_dt + dt.timedelta(days=1))
+    record = {**resource_of(ask), "owner": ask.owner, "epic_id": ask.epic_id, "expires_at": stamp}
+    if ask.kind == "gpu":
+        state = "pending" if becomes_pending(obstacle(ask, world)) else "held"
+        record.update(measured_bytes=None, state=state, reason="", note="", acquired_at=ask.since)
+        rest = [claim for claim in world.claims if ask_of_record(claim).key != ask.key]
+        return world._replace(claims=[*rest, record])
+    held = held_lease(ask, world)
+    leases = [lease for _, lease in world.leases] + world.orphans
+    taken = {lease["slot"] for lease in leases if is_same_line(lease, ask)}
+    record["slot"] = next(slot for slot in itertools.count() if slot not in taken)
+    return world._replace(leases=[*(e for e in world.leases if e is not held), ("", record)])
+
+
+def ahead(ask: Ask, world: World) -> Optional[Blocked]:
+    """Who has to be served before this request, which is for something new, or None.
+
+    A request waits for its turn when it can be granted now but not after those before it were.
+    """
+    older = [
+        wait.ask
+        for wait in waits_that_count(world, ask.agent)
+        if wait.ask.agent != ask.agent
+        and competes(ask, wait.ask, world)
+        and place(wait.ask, world) < place(ask, world)
+    ]
+    if not older:
+        return None
+    world = measured(world)
+    # Who cannot go on while the caller waits could not take its turn.
+    stuck = stuck_agents(ask, world, behind=True)
+    then = world._replace(leases=live_leases(world))  # the next request reaps the others
+    first: list[Ask] = []
+    for wanted in sorted(older, key=lambda wanted: place(wanted, world)):
+        if wanted.agent not in stuck and has_turn(ask, wanted, then):
+            then = serve(wanted, then)
+            first.append(wanted)
+    after = obstacle(ask, then) if first else None
+    if after is None or (becomes_pending(after) and becomes_pending(obstacle(ask, world))):
+        return None
+    by = [{"owner": wanted.owner, "epic_id": wanted.epic_id} for wanted in first]
+    names = ", ".join(agent_label(agent_of(agent)) for agent in agents_of(by))
+    data = None
+    if ask.kind == "gpu":
+        data = GpuTurn(ask, world).facts()
+    elif ask.name == "heavy-tmp-db":
+        data = temp_facts(ask, world)
+    problem = f"{resource_label(ask)} could be granted, but {names} asked before"
+    advice = ". Ask again every few minutes to keep the place in the line"
+    return Blocked(after.name, problem, "turn", by, data, advice)
 
 
 # ---------------------------------------------------------------------------
@@ -2937,8 +3646,8 @@ def lease_expiry(start: dt.datetime, ttl_min: int) -> dt.datetime:
         raise GateError(f"--ttl-min {ttl_min} overflows timestamp range") from exc
 
 
-def held_leases(holder: tuple[Any, ...]) -> list[LeaseDir]:
-    return [entry for entry in scan_agent_world_leases()[0] if lease_holder(entry[1]) == holder]
+def is_same_line(lease: dict[str, Any], ask: Ask) -> bool:
+    return (lease["class"], lease["scope"]) == (ask.name, ask.scope)
 
 
 def pick_held_lease(held: list[LeaseDir], device: Optional[str]) -> Optional[LeaseDir]:
@@ -2951,19 +3660,23 @@ def pick_held_lease(held: list[LeaseDir], device: Optional[str]) -> Optional[Lea
     return held[0] if held else None
 
 
-def check_device_free(holder: tuple[Any, ...], device: str) -> None:
-    """Refuse a device that a live lease of another holder names. Call while holding LeasesLock."""
-    now_dt = utc_now()
-    others = [
-        lease
-        for _, lease in scan_agent_world_leases()[0]
-        if lease_holder(lease) != holder and not is_lease_stale(lease, now_dt)
-    ]
-    others += [lease for lease in read_emu_pool_leases(now_dt) if not lease["stale"]]
-    naming = [lease for lease in others if lease.get("device") == device]
+def held_lease(ask: Ask, world: World) -> Optional[LeaseDir]:
+    """The lease that a request renews, or None when it is for a new one."""
+    mine = [e for e in world.leases if is_same_line(e[1], ask) and agent_of(e[1]) == ask.agent]
+    held = pick_held_lease(mine, ask.device)
+    if held is None:
+        # A lease from before its emulator had a name gets that name now.
+        held = next((entry for entry in mine if entry[1].get("device") is None), None)
+    return held
+
+
+def check_device_free(ask: Ask, world: World) -> None:
+    """Refuse a device that a live lease of another holder names."""
+    others = [lease for _, lease in live_leases(world) if agent_of(lease) != ask.agent]
+    naming = [x for x in others + world.pool_leases if x.get("device") == ask.device]
     if naming:
-        problem = f"{device} is held by {format_holders(naming)}"
-        raise check_failure("lease_acquire", problem, code=EXIT_LEASE_BUSY)
+        problem = f"{ask.device} is held by {format_holders(naming)}"
+        raise Blocked("lease_acquire", problem, "device", naming)
 
 
 def temp_file_system() -> tuple[str, Optional[int], int]:
@@ -2981,59 +3694,94 @@ def temp_file_system() -> tuple[str, Optional[int], int]:
     return path, total * 4 // 5 if total > 0 else None, used
 
 
-def reserved_temp_bytes() -> int:
+def reserved_temp_bytes(world: World) -> int:
     """What the heavy-tmp-db leases reserve, also the stale ones and directories without a lease."""
-    valid, incomplete = scan_agent_world_leases()
     return sum(
         lease.get("need_bytes") or TMP_NEED_DEFAULT
-        for _, lease in valid + incomplete
+        for lease in [lease for _, lease in world.leases] + world.orphans
         if lease["class"] == "heavy-tmp-db"
     )
 
 
-def check_temp_room(need: int, held: Optional[LeaseDir], reaped: list[dict[str, Any]]) -> None:
-    """Refuse a size that does not fit. Call while holding LeasesLock.
+def temp_facts(ask: Ask, world: World) -> dict[str, Any]:
+    """What the caller needs to decide after a refusal for the temp file system."""
+    _, limit, used = world.temp
+    return {
+        "need_bytes": ask.need or TMP_NEED_DEFAULT,
+        "used_bytes": None if limit is None else used,
+        "reserved_bytes": reserved_temp_bytes(world),
+        "limit_bytes": limit,
+    }
 
-    Reaps stale leases of the class when only that makes room, and adds them to reaped.
-    """
+
+def check_temp_room(ask: Ask, held: Optional[LeaseDir], world: World) -> None:
+    """Refuse a size that does not fit."""
+    need = ask.need or TMP_NEED_DEFAULT
     extra = need
     if held is not None:
         extra -= held[1].get("need_bytes") or TMP_NEED_DEFAULT
         if extra <= 0:
             return
-    path, limit, used = temp_file_system()
-    reserved = reserved_temp_bytes()
-
-    def refusal(problem: str, code: int) -> GateError:
-        data = {
-            "need_bytes": need,
-            "used_bytes": None if limit is None else used,
-            "reserved_bytes": reserved,
-            "limit_bytes": limit,
-        }
-        return check_failure("lease_acquire", problem, data, code)
-
+    path, limit, used = world.temp
+    data = temp_facts(ask, world)
+    reserved = data["reserved_bytes"]
     if limit is None:
         problem = f"the file system of {path} cannot be read, so nothing can be reserved on it"
-        raise refusal(problem, EXIT_EXT_UNAVAILABLE)
+        raise check_failure("lease_acquire", problem, data, EXIT_EXT_UNAVAILABLE)
     if need > limit:
-        raise refusal(
+        problem = (
             f"--need {format_size(need)} is larger than the limit of {path}, "
-            f"{format_size(limit)}. Use a directory on another file system",
-            EXIT_FAIL,
+            f"{format_size(limit)}. Use a directory on another file system"
         )
-    if extra > limit - used - reserved:
-        keep = held[0] if held is not None else None
-        reaped += reap_stale_leases_locked(only=("heavy-tmp-db", None), keep=keep)
-        reserved = reserved_temp_bytes()
-    if extra > limit - used - reserved:
-        raise refusal(
-            f"{format_size(extra)}{' more' if held else ''} do not fit in {path}: "
-            f"{format_size(max(0, limit - used - reserved))} are free, with {format_size(used)} "
-            f"used and {format_size(reserved)} reserved of a limit of {format_size(limit)}. "
-            "Ask again later, or with a smaller --need",
-            EXIT_LEASE_BUSY,
-        )
+        raise check_failure("lease_acquire", problem, data)
+    if extra <= limit - used - reserved:
+        return
+    databases = [lease for _, lease in world.leases if lease["class"] == "heavy-tmp-db"]
+    others = [lease for lease in databases if agent_of(lease) != ask.agent]
+    # Their files go with them, and can be as large as what they reserve.
+    theirs = sum(lease.get("need_bytes") or TMP_NEED_DEFAULT for lease in others)
+    fits_without = extra <= limit - max(0, used - theirs) - (reserved - theirs)
+    raise Blocked(
+        "lease_acquire",
+        f"{format_size(extra)}{' more' if held else ''} do not fit in {path}: "
+        f"{format_size(max(0, limit - used - reserved))} are free, with {format_size(used)} "
+        f"used and {format_size(reserved)} reserved of a limit of {format_size(limit)}",
+        "space",
+        others if fits_without else [],
+        data,
+        ". Ask again later, or with a smaller --need",
+    )
+
+
+def no_free_slot(ask: Ask, holders: list[dict[str, Any]]) -> Blocked:
+    label = f"{lease_label(ask.name, ask.scope)} (capacity {lease_capacity(ask.name)})"
+    return Blocked("lease_acquire", f"no free slot for {label}", "full", holders)
+
+
+def check_free_slot(ask: Ask, world: World) -> None:
+    """Refuse a new lease when every slot of its class and scope is taken."""
+    capacity = lease_capacity(ask.name)
+    if capacity is None:
+        return
+    leases = [lease for _, lease in world.leases if is_same_line(lease, ask)]
+    slots = [lease["slot"] for lease in leases + world.orphans if is_same_line(lease, ask)]
+    if ask.name == "emulators":
+        leases += world.pool_leases
+        taken = len(slots) + len(world.pool_leases)
+    else:
+        taken = len({slot for slot in slots if slot < capacity})
+    if taken >= capacity:
+        raise no_free_slot(ask, leases)
+
+
+def check_lease(ask: Ask, world: World) -> None:
+    held = held_lease(ask, world)
+    if ask.device is not None:
+        check_device_free(ask, world)
+    if ask.name == "heavy-tmp-db":
+        check_temp_room(ask, held, world)
+    if held is None:
+        check_free_slot(ask, world)
 
 
 def lease_own_fields(
@@ -3069,13 +3817,6 @@ def renew_held_lease(
     return renewed
 
 
-def emulators_in_use() -> int:
-    """Emulator slots taken by live emu-pool leases plus every agent-world lease directory."""
-    emu_live = sum(1 for lease in read_emu_pool_leases(utc_now()) if not lease["stale"])
-    valid, incomplete = scan_agent_world_leases()
-    return emu_live + sum(1 for _, lease in valid + incomplete if lease["class"] == "emulators")
-
-
 def acquire_free_slot(
     holder: tuple[Any, ...],
     capacity: Optional[int],
@@ -3085,8 +3826,6 @@ def acquire_free_slot(
 ) -> Optional[dict[str, Any]]:
     """Claim the first free slot with an atomic mkdir. Call while holding LeasesLock."""
     cls, scope, owner, epic_id = holder
-    if cls == "emulators" and capacity is not None and emulators_in_use() >= capacity:
-        return None
     for slot in itertools.count() if capacity is None else range(capacity):
         dpath = os.path.join(leases_root(), lease_dir_name(cls, scope, slot))
         now_dt = utc_now()
@@ -3122,35 +3861,45 @@ def acquire_or_renew_locked(
     need: Optional[int],
     reaped: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], bool]:
-    """Return the lease and whether it was renewed. Call while holding LeasesLock.
+    """Return the lease and whether it was renewed. Call while holding both locks.
 
     Leases that had to go to make place are added to reaped, also when that was not enough.
     """
-    cls, scope, _, _ = holder
-    leases = held_leases(holder)
-    held = pick_held_lease(leases, args.device)
-    if held is None:
-        # A lease from before its emulator had a name gets that name now.
-        held = next((entry for entry in leases if entry[1].get("device") is None), None)
+    cls, scope, owner, epic_id = holder
+    world = read_world()
+    ask = Ask("lease", cls, owner, epic_id, scope, args.device)
+    held = held_lease(ask, world)
     own_fields = lease_own_fields(cls, held, args.device, need)
-    if own_fields.get("device"):
-        check_device_free(holder, own_fields["device"])
-    if "need_bytes" in own_fields:
-        check_temp_room(own_fields["need_bytes"], held, reaped)
-    if held is not None:
-        return renew_held_lease(held, own_fields, args.ttl_min, args.pid), True
+    device, size = own_fields.get("device"), own_fields.get("need_bytes")
+    ask = ask._replace(device=device, need=size, since=asked_since(ask, world))
 
-    capacity = lease_capacity(cls)
-    lease = acquire_free_slot(holder, capacity, own_fields, args.ttl_min, args.pid)
-    if lease is None:
-        # Reap stale leases of our own class and scope, then retry once.
-        reaped += reap_stale_leases_locked(only=(cls, scope))
-        if reaped:
-            lease = acquire_free_slot(holder, capacity, own_fields, args.ttl_min, args.pid)
-    if lease is None:
-        problem = f"no free slot for {lease_label(cls, scope)} (capacity {capacity})"
-        raise check_failure("lease_acquire", problem, code=EXIT_LEASE_BUSY)
-    return lease, False
+    blocked = blocked_now(ask, world)
+    if blocked is not None and blocked.reason != "device":
+        # Reap stale leases of our own class and scope, then decide once more.
+        keep = held[0] if held is not None else None
+        reaped += reap_stale_leases_locked(only=(cls, scope), keep=keep)
+        world = read_world()
+        blocked = blocked_now(ask, world)
+    if blocked is not None:
+        raise refuse(ask, world, blocked, find_deadlock(ask, world))
+    if held is not None:
+        check_hold_limit(ask, held_record(held, world), world)
+        lease = renew_held_lease(held, own_fields, args.ttl_min, args.pid)
+    else:
+        blocked = ahead(ask, world)
+        if blocked is not None:
+            raise refuse(ask, world, blocked)
+        taken = acquire_free_slot(holder, lease_capacity(cls), own_fields, args.ttl_min, args.pid)
+        if taken is None:
+            raise refuse(ask, world, no_free_slot(ask, []))  # something else has the directory
+        lease = taken
+    settle_waits(lease, held is not None, world)
+    return lease, held is not None
+
+
+def held_record(held: LeaseDir, world: World) -> dict[str, Any]:
+    """The same lease in a world that was read again."""
+    return next((lease for path, lease in world.leases if path == held[0]), held[1])
 
 
 def cmd_lease_acquire(args: argparse.Namespace) -> NoReturn:
@@ -3168,7 +3917,7 @@ def cmd_lease_acquire(args: argparse.Namespace) -> NoReturn:
 
     reaped: list[dict[str, Any]] = []
     try:
-        with LeasesLock():
+        with world_locks():
             lease, renewed = acquire_or_renew_locked(args, holder, need, reaped)
     finally:
         emit_reaped_events(reaped)
@@ -3184,12 +3933,27 @@ def cmd_lease_release(args: argparse.Namespace) -> NoReturn:
     holder = holder_from_args(args)
     cls, scope, owner, epic_id = holder
     released: Optional[dict[str, Any]] = None
-    with LeasesLock():
-        held = pick_held_lease(held_leases(holder), args.device)
-        if held is not None and remove_lease_dir_safely(held[0]):
+    given_up: list[Wait] = []
+    with world_locks():
+        world = read_world()
+        mine = [entry for entry in world.leases if lease_holder(entry[1]) == holder]
+        held = pick_held_lease(mine, args.device)
+        waits = own_waits((owner, epic_id), world)
+        if held is None:
+            given_up = [
+                wait for wait in waits
+                if (wait.ask.kind, wait.ask.name, wait.ask.scope) == ("lease", cls, scope)
+                and args.device in (None, wait.ask.device)
+            ]
+            end_waits(given_up)
+        elif remove_lease_dir_safely(held[0]):
             released = held[1]
+            update_waits(waits, world, released=True)
 
     label = lease_label(cls, scope)
+    if given_up:
+        detail = f"no longer waits for {resource_label(given_up[0].ask)}"
+        emit_pass(args, "lease_release", detail, {"lease": None})
     if released is None:
         named = f" for {args.device}" if args.device else ""
         problem = f"no matching {label} lease{named} held by ({owner}, {epic_id})"
@@ -3211,19 +3975,38 @@ def cmd_lease_list(args: argparse.Namespace) -> NoReturn:
     ]
     leases.extend(read_emu_pool_leases(now_dt))
     leases.sort(key=lambda x: (x["class"], x["scope"] or "", x["slot"], x["source"]))
-    emit_pass(args, "lease_list", f"{len(leases)} lease(s)", {"leases": leases})
+    waits = [wait.doc for wait in read_waits([], now_dt)]
+    emit_pass(args, "lease_list", f"{len(leases)} lease(s)", {"leases": leases, "waits": waits})
+
+
+def reap_waits_locked(now_dt: dt.datetime, dry_run: bool) -> list[str]:
+    """Remove expired waits and unreadable files of 60s while holding both locks."""
+    valid, broken = read_records(waits_root(), [WAIT_RULE])
+    paths = [path for path, doc in valid if is_lease_stale(doc, now_dt)] + abandoned_files(broken)
+    reaped: list[str] = []
+    for path in sorted(paths):
+        with contextlib.suppress(OSError):
+            if not dry_run:
+                os.unlink(path)
+            reaped.append(os.path.basename(path))
+    return reaped
 
 
 def cmd_lease_reap(args: argparse.Namespace) -> NoReturn:
-    with LeasesLock():
+    with world_locks():
         reaped = reap_stale_leases_locked(dry_run=args.dry_run)
-    with GpuLock():
-        gpu_reaped = reap_gpu_claims_locked(utc_now(), unreadable=True, dry_run=args.dry_run)
+        now_dt = utc_now()
+        gpu_reaped = reap_gpu_claims_locked(now_dt, unreadable=True, dry_run=args.dry_run)
+        waits_reaped = reap_waits_locked(now_dt, args.dry_run)
     if not args.dry_run:
         emit_reaped_events(reaped + gpu_reaped)
     verb = "would reap" if args.dry_run else "reaped"
-    detail = f"{verb} {len(reaped)} lease(s) and {len(gpu_reaped)} GPU claim(s)"
-    emit_pass(args, "lease_reap", detail, {"reaped": reaped, "gpu_reaped": gpu_reaped})
+    detail = (
+        f"{verb} {len(reaped)} lease(s), {len(gpu_reaped)} GPU claim(s) "
+        f"and {len(waits_reaped)} wait(s)"
+    )
+    data = {"reaped": reaped, "gpu_reaped": gpu_reaped, "waits_reaped": waits_reaped}
+    emit_pass(args, "lease_reap", detail, data)
 
 
 # ---------------------------------------------------------------------------
@@ -3289,53 +4072,82 @@ def is_one_program(target: str, pool: str, other: str, cards: list[dict[str, Any
 
 
 class GpuTurn:
-    """One workload as one command sees it: measured and read while holding GpuLock."""
+    """One workload as one request sees it."""
 
-    def __init__(
-        self,
-        args: argparse.Namespace,
-        cards: list[dict[str, Any]],
-        claims: list[dict[str, Any]],
-        now_dt: dt.datetime,
-    ) -> None:
-        self.args = args
+    def __init__(self, ask: Ask, world: World) -> None:
+        assert ask.pool is not None and ask.target is not None
+        self.ask, self.world = ask, world
+        self.pool, self.target = ask.pool, ask.target
+        cards = world.cards or []
+        if not any(card["id"] == self.pool for card in cards):
+            cards = [*cards, new_gpu_card(self.pool)]
         self.cards = cards
-        self.claims = claims
-        self.now_dt = now_dt
-        self.pool = resolve_pool(args.pool, cards, claims, now_dt)
-        self.card = next((c for c in cards if c["id"] == self.pool), new_gpu_card(self.pool))
-        self.loaded = workload_bytes(self.card, args.target)
+        self.card = next(card for card in cards if card["id"] == self.pool)
+        self.loaded = workload_bytes(self.card, self.target)
         # A change hits the program on all its cards. Memory and own claims are those of this card.
         self.program_claims = [
-            c for c in claims
-            if c["target"] == args.target and is_one_program(args.target, self.pool, c["pool"], cards)
+            c for c in world.claims
+            if c["target"] == self.target
+            and is_one_program(self.target, self.pool, c["pool"], cards)
         ]
         self.program_claims.sort(key=lambda c: c["pool"] != self.pool)
-        others = [c for c in self.program_claims if not self.is_mine(c)]
-        self.program_uses = [c for c in others if c["type"] == "use"]
-        self.other_change = next((c for c in others if c["type"] == "change"), None)
+        self.others = [c for c in self.program_claims if not self.is_mine(c)]
+        self.program_uses = [c for c in self.others if c["type"] == "use"]
+        # There can be one on each card. What counts is one that this request does not go before.
+        changes = [c for c in self.others if c["type"] == "change"]
+        in_the_way = [c for c in changes if not self.asked_before(c)]
+        self.other_change = next(iter(in_the_way + changes), None)
         self.other_uses = [c for c in self.program_uses if c["pool"] == self.pool]
         mine = {
             c["type"]: c for c in self.program_claims if self.is_mine(c) and c["pool"] == self.pool
         }
         self.my_use, self.my_change = mine.get("use"), mine.get("change")
+        self.is_changing = self.my_change is not None and self.my_change["state"] == "held"
 
     def is_mine(self, claim: dict[str, Any]) -> bool:
-        return (claim["owner"], claim["epic_id"]) == (self.args.owner, self.args.epic)
+        return agent_of(claim) == self.ask.agent
+
+    def asked_before(self, change: dict[str, Any]) -> bool:
+        """Whether this request goes before a pending change, because it is older."""
+        return change["state"] == "pending" and self.ask.since < asked_since(
+            ask_of_record(change), self.world
+        )
 
     def gpu(self) -> dict[str, Any]:
-        rows = gpu_view(self.cards, self.claims, self.now_dt, keep=self.pool)
+        rows = gpu_view(self.cards, self.world.claims, self.world.now_dt, keep=self.pool)
         return next(row for row in rows if row["id"] == self.pool)
 
-    def free_bytes(self) -> Optional[int]:
+    def spare_bytes(self) -> int:
+        """Memory of the other workloads that nobody claims, or that this agent changes."""
+        changes = {w.ask.target for w in self.world.waits if self.is_own_change(w.ask)}
+        changes |= {claim["target"] for claim in own_changes(self.ask, self.world)}
+        kept = {
+            claim["target"]
+            for claim in self.world.claims
+            if claim["pool"] == self.pool
+            and not (self.is_mine(claim) and claim["target"] in changes)
+        }
+        kept.add(self.target)
+        return sum(w["bytes"] for name, w in self.card["workloads"].items() if name not in kept)
+
+    def is_own_change(self, ask: Ask) -> bool:
+        return (ask.name, ask.pool, ask.agent) == ("change", self.pool, self.ask.agent)
+
+    def room(self, spare: bool = False) -> Optional[int]:
+        """Memory that is not used or reserved, below 0 when too much is. spare counts as free."""
         total, used = self.card["total_bytes"], self.card["used_bytes"]
         if total is None or used is None:
             return None
-        return max(0, total - used - self.gpu()["reserved_bytes"])
+        extra = self.spare_bytes() if spare or self.world.left else 0
+        return total - used - self.gpu()["reserved_bytes"] + extra
 
-    def refusal(self, problem: str, code: int, **facts: Any) -> GateError:
-        """Build the error for a refused claim, with what the caller needs to decide."""
-        data = {
+    def free_bytes(self) -> Optional[int]:
+        room = self.room()
+        return None if room is None else max(0, room)
+
+    def facts(self, **more: Any) -> dict[str, Any]:
+        """What the caller needs to decide after a refusal."""
+        return {
             "holders": [
                 {key: claim[key] for key in ("owner", "epic_id", "expires_at")}
                 for claim in self.program_uses
@@ -3343,41 +4155,54 @@ class GpuTurn:
             "change": self.other_change,
             "free_bytes": self.free_bytes(),
             "gpu": self.gpu(),
-            **facts,
+            **more,
         }
-        return check_failure(self.args.cmd_name.replace(" ", "_"), problem, data, code)
+
+    @property
+    def check_name(self) -> str:
+        return f"gpu_{self.ask.name}"
+
+    def refusal(self, problem: str, code: int, **more: Any) -> GateError:
+        return check_failure(self.check_name, problem, self.facts(**more), code)
+
+    def blocked(
+        self, problem: str, reason: str, by: list[dict[str, Any]], advice: str
+    ) -> Blocked:
+        return Blocked(self.check_name, problem, reason, by, self.facts(), advice)
 
     def workloads_text(self) -> str:
         loads = [f"{w['name']} ({format_size(w['bytes'])})" for w in self.gpu()["workloads"]]
         return f"On {self.card['name']}: {', '.join(loads) or 'no workloads'}"
 
     def write(
-        self, claim_type: str, renews: Optional[dict[str, Any]], **fields: Any
+        self, ttl_min: int, renews: Optional[dict[str, Any]], **fields: Any
     ) -> dict[str, Any]:
-        """Write a claim of this holder for --ttl-min from now."""
-        now = format_iso(self.now_dt)
+        """Write the claim that was asked for, for ttl_min from now."""
+        now_dt = self.world.now_dt
+        now = format_iso(now_dt)
         claim = {
             "v": 1,
-            "type": claim_type,
+            "type": self.ask.name,
             "pool": self.pool,
-            "target": self.args.target,
-            "owner": self.args.owner,
-            "epic_id": self.args.epic,
+            "target": self.target,
+            "owner": self.ask.owner,
+            "epic_id": self.ask.epic_id,
             **fields,
             "acquired_at": renews["acquired_at"] if renews else now,
             "renewed_at": now,
-            "expires_at": format_iso(lease_expiry(self.now_dt, self.args.ttl_min)),
+            "expires_at": format_iso(lease_expiry(now_dt, ttl_min)),
         }
         try:
             write_json_atomic(gpu_claim_path(claim), claim)
         except OSError as exc:
             raise check_failure("gpu_claim_written", f"cannot write the claim: {exc}") from exc
-        self.claims = [c for c in self.claims if c is not renews] + [claim]
+        rest = [c for c in self.world.claims if c is not renews]
+        self.world = self.world._replace(claims=[*rest, claim])
         return claim
 
 
 @contextlib.contextmanager
-def gpu_turn(args: argparse.Namespace) -> Iterator[GpuTurn]:
+def gpu_turn(args: argparse.Namespace, need: Optional[int] = None) -> Iterator[GpuTurn]:
     """Lock, measure, drop expired claims, and unlock again before their events are written."""
     require_owner(args.owner)
     require_match(EPIC_ID_RE, args.epic, "--epic")
@@ -3389,12 +4214,15 @@ def gpu_turn(args: argparse.Namespace) -> Iterator[GpuTurn]:
         raise GateError(f"--ttl-min must be an integer from 1 to {GPU_TTL_MAX_MIN}")
     reaped: list[dict[str, Any]] = []
     try:
-        with GpuLock():
+        with world_locks():
             cards = measure_gpus() or []
             now_dt = utc_now()
             reaped = reap_gpu_claims_locked(now_dt)
-            claims = [c for _, c in read_gpu_claims()[0] if not is_lease_stale(c, now_dt)]
-            yield GpuTurn(args, cards, claims, now_dt)
+            world = read_world(cards=cards, now_dt=now_dt)
+            pool = resolve_pool(args.pool, cards, world.claims, now_dt)
+            verb = args.cmd_name.split()[1]
+            ask = Ask("gpu", verb, args.owner, args.epic, pool=pool, target=args.target, need=need)
+            yield GpuTurn(ask._replace(since=asked_since(ask, world)), world)
     finally:
         emit_reaped_events(reaped)
 
@@ -3412,15 +4240,16 @@ def cmd_gpu_status(args: argparse.Namespace) -> NoReturn:
     emit_pass(args, "gpu_status", detail, {"gpus": gpus, "claims": live})
 
 
-def check_new_use(turn: GpuTurn, need: Optional[int]) -> None:
+def check_new_use(turn: GpuTurn) -> None:
     """Refuse a use claim of a new holder while the workload changes, loads or does not exist."""
-    target = turn.args.target
-    if turn.other_change is not None:
-        verb = "is changing" if turn.other_change["state"] == "held" else "is waiting to change"
-        raise turn.refusal(
-            f"{format_holders([turn.other_change])} {verb} {target}: "
-            f"{turn.other_change['reason']}, {turn.other_change['note']}. Ask again later",
-            EXIT_LEASE_BUSY,
+    target, change = turn.target, turn.other_change
+    if change is not None and not turn.asked_before(change):
+        verb = "is changing" if change["state"] == "held" else "is waiting to change"
+        raise turn.blocked(
+            f"{format_holders([change])} {verb} {target}: {change['reason']}, {change['note']}",
+            "change",
+            [change],
+            ". Ask again later",
         )
     # Without a measurement, the last one that a holder made has to do.
     loaded = turn.loaded
@@ -3428,15 +4257,30 @@ def check_new_use(turn: GpuTurn, need: Optional[int]) -> None:
         loaded = max((c["measured_bytes"] or 0 for c in turn.other_uses), default=0)
     loaders = [claim for claim in turn.other_uses if claim["need_bytes"]]
     if not loaded and loaders:
-        raise turn.refusal(
-            f"{target} is being loaded by {format_holders(loaders)}. Ask again once it is loaded",
-            EXIT_LEASE_BUSY,
+        raise turn.blocked(
+            f"{target} is being loaded by {format_holders(loaders)}",
+            "loading",
+            loaders,
+            ". Ask again once it is loaded",
         )
-    if need is None and turn.loaded == 0:
+    if turn.ask.need is None and turn.loaded == 0:
         raise turn.refusal(
             f"no workload is called {target}. {turn.workloads_text()}. Claim one of these names, "
             "or pass --need SIZE to load it, or --need 0 when it runs but cannot be measured",
             EXIT_FAIL,
+        )
+
+
+def check_unchanged(turn: GpuTurn, mine: dict[str, Any]) -> None:
+    """Refuse to renew a use of a workload that is not what its holder claimed."""
+    changed = changed_since(mine, turn.loaded, turn.is_changing)
+    if changed is not None:
+        raise turn.refusal(
+            f"{turn.target} is {changed}: {format_size(mine['measured_bytes'])} when it "
+            f"was claimed, {format_size(turn.loaded)} now. Stop, look at `gpu status`, "
+            "release the claim, and claim again before you go on",
+            EXIT_FAIL,
+            changed=changed,
         )
 
 
@@ -3464,41 +4308,76 @@ def check_need(turn: GpuTurn, need: int) -> None:
             EXIT_EXT_UNAVAILABLE,
         )
     if extra > free:
-        raise turn.refusal(
+        on_card = [c for c in turn.world.claims if c["pool"] == turn.pool and not turn.is_mine(c)]
+        raise turn.blocked(
             f"{format_size(extra)} more do not fit: {format_size(free)} are free. "
-            f"{turn.workloads_text()}. Ask again later, or ask for a change with "
-            "`gpu change --reason no-room`",
-            EXIT_LEASE_BUSY,
+            f"{turn.workloads_text()}",
+            "no-room",
+            [] if extra <= (turn.room(spare=True) or 0) else on_card,
+            ". Ask again later, or ask for a change with `gpu change --reason no-room`",
+        )
+
+
+def check_use(turn: GpuTurn) -> None:
+    if turn.my_use is None:
+        check_new_use(turn)
+    else:
+        check_unchanged(turn, turn.my_use)
+    if turn.ask.need is not None:
+        check_need(turn, turn.ask.need)
+
+
+def check_change(turn: GpuTurn) -> None:
+    # Its holder may have stopped the program already, so a claim on another card that comes to
+    # count for it does not take this one back.
+    if turn.is_changing:
+        return
+    if turn.other_change is not None:
+        raise turn.blocked(
+            f"{format_holders([turn.other_change])} already has a change claim on "
+            f"{turn.target}, {turn.other_change['state']}",
+            "in-use",
+            turn.others,
+            ". Ask again later",
+        )
+    if turn.loaded == 0 and not turn.program_claims:
+        raise turn.refusal(
+            f"no workload is called {turn.target}. {turn.workloads_text()}. "
+            "Claim one of these names",
+            EXIT_FAIL,
+        )
+    if turn.program_uses:
+        raise turn.blocked(
+            f"{turn.target} is in use by {format_holders(turn.program_uses)}",
+            "in-use",
+            turn.program_uses,
+            ". The request is waiting and lets nobody else start. Ask again every few minutes to "
+            "keep it",
         )
 
 
 def cmd_gpu_use(args: argparse.Namespace) -> NoReturn:
     need = None if args.need is None else parse_size(args.need)
-    with gpu_turn(args) as turn:
-        mine, loaded = turn.my_use, turn.loaded
-        changing = turn.my_change is not None and turn.my_change["state"] == "held"
+    with gpu_turn(args, need) as turn:
+        mine, loaded, ask = turn.my_use, turn.loaded, turn.ask
+        blocked = blocked_now(ask, turn.world)
+        if blocked is not None:
+            raise refuse(ask, turn.world, blocked, find_deadlock(ask, turn.world))
         if mine is None:
-            check_new_use(turn, need)
+            blocked = ahead(ask, turn.world)
+            if blocked is not None:
+                raise refuse(ask, turn.world, blocked)
         else:
-            changed = changed_since(mine, loaded, changing)
-            if changed is not None:
-                raise turn.refusal(
-                    f"{args.target} is {changed}: {format_size(mine['measured_bytes'])} when it "
-                    f"was claimed, {format_size(loaded)} now. Stop, look at `gpu status`, "
-                    "release the claim, and claim again before you go on",
-                    EXIT_FAIL,
-                    changed=changed,
-                )
-        if need is not None:
-            check_need(turn, need)
+            check_gpu_hold_limit(turn, mine)
 
         baseline = mine["measured_bytes"] if mine else None
         if loaded is not None:
-            baseline = (loaded if changing else max(loaded, baseline or 0)) or None
+            baseline = (loaded if turn.is_changing else max(loaded, baseline or 0)) or None
         kept_need = mine["need_bytes"] if mine else None
-        claim = turn.write(
-            "use", mine, need_bytes=kept_need if need is None else need, measured_bytes=baseline
-        )
+        size = kept_need if need is None else need
+        claim = turn.write(args.ttl_min, mine, need_bytes=size, measured_bytes=baseline)
+        is_pending = turn.my_change is not None and not turn.is_changing
+        settle_waits(claim, mine is not None, turn.world, pending=is_pending)
 
     if mine is None:
         emit_lease_event("lease.acquired", "Lease acquired", claim, owner_actor(args.owner))
@@ -3512,46 +4391,65 @@ def cmd_gpu_use(args: argparse.Namespace) -> NoReturn:
     emit_pass(args, "gpu_use", detail, data)
 
 
+def check_gpu_hold_limit(turn: GpuTurn, claim: dict[str, Any]) -> None:
+    """As for leases, but with the data that every refusal of a claim has."""
+    try:
+        check_hold_limit(turn.ask, claim, turn.world)
+    except GateError as refusal:
+        refusal.data = turn.facts(**refusal.data)
+        raise
+
+
+def refuse_change(args: argparse.Namespace, turn: GpuTurn, blocked: Blocked) -> GateError:
+    """Return the refusal of a change, which keeps its place as a pending claim if it can."""
+    ask, world, mine = turn.ask, turn.world, turn.my_change
+    deadlock = None if blocked.reason == "turn" else find_deadlock(ask, world)
+    if deadlock is not None:
+        if mine is not None:
+            os.unlink(gpu_claim_path(mine))  # it would keep others out for nothing
+            world = world._replace(claims=[claim for claim in world.claims if claim is not mine])
+            update_waits(own_waits(ask.agent, world), world)
+        return refuse(ask, world, blocked, deadlock)
+    if not becomes_pending(blocked) and (blocked.reason != "turn" or mine is None):
+        return refuse(ask, world, blocked)
+    claim = turn.write(args.ttl_min, mine, state="pending", reason=args.reason, note=args.note)
+    blocked.data.update(change=claim, gpu=turn.gpu())
+    update_waits(own_waits(ask.agent, turn.world), turn.world)
+    return refuse(ask, turn.world, blocked, until=claim["expires_at"])
+
+
 def cmd_gpu_change(args: argparse.Namespace) -> NoReturn:
     if not passes(NOTE, args.note):
         raise GateError("--note must say what will be changed and why")
     with gpu_turn(args) as turn:
-        mine = turn.my_change
-        # Its holder may have stopped the program already, so a claim on another card that comes to
-        # count for it does not take this one back.
-        is_held = mine is not None and mine["state"] == "held"
-        if turn.other_change is not None and not is_held:
-            raise turn.refusal(
-                f"{format_holders([turn.other_change])} already has a change claim on "
-                f"{args.target}, {turn.other_change['state']}. Ask again later",
-                EXIT_LEASE_BUSY,
-            )
-        if turn.loaded == 0 and not turn.program_claims:
-            raise turn.refusal(
-                f"no workload is called {args.target}. {turn.workloads_text()}. "
-                "Claim one of these names",
-                EXIT_FAIL,
-            )
-        state = "pending" if turn.program_uses and not is_held else "held"
-        claim = turn.write("change", mine, state=state, reason=args.reason, note=args.note)
-        if state == "pending":
-            raise turn.refusal(
-                f"{args.target} is in use by {format_holders(turn.program_uses)}. The request is "
-                "waiting and lets nobody else start. Ask again every few minutes to keep it",
-                EXIT_LEASE_BUSY,
-                change=claim,
-            )
+        mine, is_held = turn.my_change, turn.is_changing
+        blocked = blocked_now(turn.ask, turn.world)
+        if not is_held and (blocked is None or becomes_pending(blocked)):
+            blocked = ahead(turn.ask, turn.world) or blocked
+        if blocked is not None:
+            raise refuse_change(args, turn, blocked)
+        if is_held:
+            assert mine is not None
+            check_gpu_hold_limit(turn, mine)
+        claim = turn.write(args.ttl_min, mine, state="held", reason=args.reason, note=args.note)
+        update_waits(own_waits(turn.ask.agent, turn.world), turn.world)
+        settle_waits(claim, is_held, turn.world)
 
     if not is_held:
         emit_lease_event("lease.acquired", "Lease acquired", claim, owner_actor(args.owner))
-    detail = f"{'renewed' if mine else 'acquired'} {gpu_claim_label(claim)}, now held"
-    emit_pass(args, "gpu_change", detail, {"claim": claim, "renewed": mine is not None})
+    detail = f"{'renewed' if is_held else 'acquired'} {gpu_claim_label(claim)}, now held"
+    emit_pass(args, "gpu_change", detail, {"claim": claim, "renewed": is_held})
 
 
 def cmd_gpu_release(args: argparse.Namespace) -> NoReturn:
     with gpu_turn(args) as turn:
         released = [claim for claim in (turn.my_use, turn.my_change) if claim is not None]
-        if not released:
+        waits = own_waits(turn.ask.agent, turn.world)
+        given_up = [
+            w for w in waits
+            if w.path is not None and (w.ask.pool, w.ask.target) == (turn.pool, turn.target)
+        ]
+        if not released and not given_up:
             raise turn.refusal(
                 f"({args.owner}, {args.epic}) has no live claim on {args.target} ({turn.pool}). "
                 "It may have expired, or --owner or --epic differ",
@@ -3560,10 +4458,17 @@ def cmd_gpu_release(args: argparse.Namespace) -> NoReturn:
         for path, claim in read_gpu_claims()[0]:
             if claim in released:
                 os.unlink(path)
+        end_waits(given_up)
+        if released:
+            claims = [claim for claim in turn.world.claims if claim not in released]
+            kept = [wait for wait in waits if wait not in given_up]
+            update_waits(kept, turn.world._replace(claims=claims), released=True)
 
     for claim in released:
         emit_lease_event("lease.released", "Lease released", claim, owner_actor(args.owner))
     detail = "released " + " and ".join(gpu_claim_label(claim) for claim in released)
+    if not released:
+        detail = f"no longer waits for {args.target} ({turn.pool})"
     emit_pass(args, "gpu_release", detail, {"released": released})
 
 
@@ -4671,7 +5576,10 @@ def main(argv: Optional[list[str]] = None) -> NoReturn:
             args.func(args)
         except GateError as exc:
             cmd_name = getattr(exc, "cmd_name", None) or cmd_name
-            emit_json(False, cmd_name, exc.checks, [exc.message], exc.data, exc.code)
+            data = exc.data
+            if exc.code in (EXIT_LEASE_BUSY, EXIT_DEADLOCK):
+                data = {**data, **owner_warnings(args)}
+            emit_json(False, cmd_name, exc.checks, [exc.message], data, exc.code)
     except Exception as exc:  # pragma: no cover - defensive JSON boundary
         emit_json(False, cmd_name, errors=[f"unexpected error: {exc}"], exit_code=EXIT_FAIL)
 

@@ -3,7 +3,7 @@ import Hourglass from "lucide-solid/icons/hourglass";
 import RefreshCw from "lucide-solid/icons/refresh-cw";
 import { createMemo, Index, Match, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { WorldGpu, WorldGpuWorkload } from "../../shared/contracts.ts";
+import type { WorldGpu, WorldGpuWorkload, WorldWait } from "../../shared/contracts.ts";
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { Quiet } from "../ui.tsx";
 import {
@@ -15,21 +15,26 @@ import {
   usedShare,
   workloadSize,
 } from "../dashboard/gpu.ts";
+import { WaitingCount } from "./WaitingCount.tsx";
+import { waitsForWorkload } from "./waiting.ts";
 
 /** What holds the memory of each card, and who has a claim on it. */
-export const GpuMemory = (props: { gpus: readonly WorldGpu[] | null }) => (
+export const GpuMemory = (props: {
+  gpus: readonly WorldGpu[] | null;
+  waits: readonly WorldWait[];
+}) => (
   <Show when={props.gpus} fallback={<Quiet>Unavailable</Quiet>}>
     {(gpus) => (
       <Show when={gpus().length > 0} fallback={<Quiet>No GPU found.</Quiet>}>
         <ul class="gap-2 space-y-2 md:columns-2">
-          <Index each={gpus()}>{(gpu) => <Gpu gpu={gpu()} />}</Index>
+          <Index each={gpus()}>{(gpu) => <Gpu gpu={gpu()} waits={props.waits} />}</Index>
         </ul>
       </Show>
     )}
   </Show>
 );
 
-function Gpu(props: { gpu: WorldGpu }) {
+function Gpu(props: { gpu: WorldGpu; waits: readonly WorldWait[] }) {
   const used = () => usedShare(props.gpu.used_bytes, props.gpu.total_bytes);
   const reserved = () =>
     Math.min(1 - (used() ?? 0), usedShare(props.gpu.reserved_bytes, props.gpu.total_bytes) ?? 0);
@@ -73,7 +78,13 @@ function Gpu(props: { gpu: WorldGpu }) {
       <Show when={props.gpu.workloads.length > 0}>
         <ul class="mt-2 divide-y divide-border/70 border-t border-border/70">
           <Index each={props.gpu.workloads}>
-            {(workload) => <Workload workload={workload()} total={props.gpu.total_bytes} />}
+            {(workload) => (
+              <Workload
+                workload={workload()}
+                total={props.gpu.total_bytes}
+                waiting={waitsForWorkload(workload(), props.gpu.id, props.waits)}
+              />
+            )}
           </Index>
         </ul>
       </Show>
@@ -81,7 +92,12 @@ function Gpu(props: { gpu: WorldGpu }) {
   );
 }
 
-function Workload(props: { workload: WorldGpuWorkload; total: number | null }) {
+function Workload(props: {
+  workload: WorldGpuWorkload;
+  total: number | null;
+  /** How many agents want it, or the room that it takes. */
+  waiting: number;
+}) {
   const unclaimed = createMemo(() => unclaimedState(props.workload));
   return (
     <li data-workload={props.workload.name} class="py-2 text-xs text-muted-foreground last:pb-0">
@@ -112,6 +128,11 @@ function Workload(props: { workload: WorldGpuWorkload; total: number | null }) {
           </div>
         )}
       </Index>
+      <Show when={props.waiting > 0}>
+        <p class="mt-1 flex">
+          <WaitingCount count={props.waiting} />
+        </p>
+      </Show>
       <Show when={props.workload.change}>
         {(change) => (
           <div

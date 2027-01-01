@@ -3,6 +3,7 @@ import { type AgentSession, MATCH_TYPES } from "../../src/shared/sessions.ts";
 import type { NudgeRequest, WaitCounts, WaitMessage, WaitTarget } from "../../src/shared/waits.ts";
 import type { WaitConfig } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
+import { type GateWait, worldWaits } from "../gate-waits.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
 import type { SessionService } from "../sessions/service.ts";
 import { canWait, type DerivedWait, deriveWaits, isOpenEpic, type NodeReading, waitKey } from "./derive.ts";
@@ -38,6 +39,7 @@ export interface WaitTrackerOptions {
   readonly sessions: Sessions;
   readonly readLeases: (nowIso: string) => Promise<readonly WorldLease[]>;
   readonly readClaims: () => Promise<readonly GpuClaim[]>;
+  readonly readWaits: () => Promise<readonly GateWait[]>;
   /** Called when the waits or the messages of an epic have changed. */
   readonly publish: (epicId: string) => void;
   readonly settings: WaitConfig;
@@ -91,7 +93,8 @@ export class WaitTracker {
   readonly #problems = new Set<string>();
   #leases: readonly WorldLease[] = [];
   #claims: readonly GpuClaim[] = [];
-  /** Whether the leases and the claims could be read once. */
+  #waits: readonly GateWait[] = [];
+  /** Whether the leases, the claims and the waits at the gate could be read once. */
   #areHoldersRead = false;
   #running: Promise<void> | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -248,14 +251,16 @@ export class WaitTracker {
   }
 
   async #readHolders(): Promise<void> {
-    const { readLeases, readClaims } = this.#options;
-    const [leases, claims] = await Promise.allSettled([
+    const { readLeases, readClaims, readWaits } = this.#options;
+    const [leases, claims, waits] = await Promise.allSettled([
       readLeases(new Date(this.#now()).toISOString()),
       readClaims(),
+      readWaits(),
     ]);
     if (leases.status === "fulfilled") this.#leases = leases.value;
     if (claims.status === "fulfilled") this.#claims = claims.value;
-    if (leases.status === "fulfilled" && claims.status === "fulfilled") this.#areHoldersRead = true;
+    if (waits.status === "fulfilled") this.#waits = waits.value;
+    if ([leases, claims, waits].every(({ status }) => status === "fulfilled")) this.#areHoldersRead = true;
   }
 
   /** Reads what the sessions of a node did. What cannot be read stays as it was. */
@@ -477,7 +482,8 @@ export class WaitTracker {
     const now = this.#now();
     const messages = db.waitMessages(state.epic_id);
     const names = db.waitNames(state.epic_id);
-    const gpu = gpuWaits({ state, log: memory.log, claims: this.#claims, now, messages, names });
+    const waits = worldWaits(this.#waits, this.#leases, this.#claims, new Date(now).toISOString());
+    const gpu = gpuWaits({ state, log: memory.log, claims: this.#claims, waits, now, messages, names });
     for (const [node, { id, parts }] of gpu) {
       const isKnown = (name: string) =>
         name === id || names.some((known) => known.node === node && known.name === name && known.wait_id === id);
@@ -490,6 +496,7 @@ export class WaitTracker {
       readings: new Map([...memory.nodes].map(([id, { reading }]) => [id, reading])),
       leases: this.#leases,
       claims: this.#claims,
+      waits,
       floors: memory.floors,
       now,
       limits: this.#options.settings,

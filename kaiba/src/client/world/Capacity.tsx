@@ -6,16 +6,27 @@ import { PanelGroup } from "../ui.tsx";
 import { Card } from "./Card.tsx";
 import { Emulators } from "./Emulators.tsx";
 import { GpuMemory } from "./GpuMemory.tsx";
+import { WaitingCount } from "./WaitingCount.tsx";
+import { waitsForCapacity } from "./waiting.ts";
 
 /** What the host has to give, what of it is leased, and what really uses it. */
 export const Capacity = (
-  props: Pick<WorldSnapshot, "capacity" | "observed" | "gpus"> & { now: number },
+  props: Pick<WorldSnapshot, "capacity" | "observed" | "gpus" | "waits"> & { now: number },
 ) => (
   <Card title="Capacity" icon={GaugeIcon}>
     <PanelGroup title="Leased" labeled>
       <ul class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] items-start gap-x-6 gap-y-3">
         <Index each={capacityGauges(props.capacity)}>
-          {(gauge) => <CapacityRow gauge={gauge()} />}
+          {(gauge) => (
+            <CapacityRow
+              gauge={gauge()}
+              waiting={waitsForCapacity(
+                gauge().key,
+                props.capacity.map(({ class: key }) => key),
+                props.waits,
+              )}
+            />
+          )}
         </Index>
       </ul>
     </PanelGroup>
@@ -39,7 +50,7 @@ export const Capacity = (
       labeled
       class={NEXT_GROUP}
     >
-      <GpuMemory gpus={props.gpus} />
+      <GpuMemory gpus={props.gpus} waits={props.waits} />
     </PanelGroup>
   </Card>
 );
@@ -50,7 +61,9 @@ const RUNNING_TITLES: Record<ObservedClass, string> = { emulators: "Running emul
 /** Beyond this, single slots are too small to count. */
 const MAX_SLOTS = 12;
 
-function CapacityRow(props: { gauge: Gauge }) {
+function CapacityRow(props: { gauge: Gauge; waiting: number }) {
+  /** While all of it is taken, each lease says who waits for it. */
+  const waiting = () => (full() ? 0 : props.waiting);
   const known = () => (props.gauge.state === "known" ? props.gauge : undefined);
   const full = () => known()?.free === 0;
   const slots = () => Array.from({ length: Math.min(known()?.total ?? 0, MAX_SLOTS) });
@@ -83,6 +96,11 @@ function CapacityRow(props: { gauge: Gauge }) {
           </Switch>
         </span>
       </div>
+      <Show when={waiting() > 0}>
+        <p class="mt-1 flex">
+          <WaitingCount count={waiting()} />
+        </p>
+      </Show>
       <Show when={known()}>
         <div class="mt-1.5 flex gap-1" aria-hidden="true">
           <For each={slots()}>

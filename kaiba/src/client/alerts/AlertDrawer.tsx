@@ -5,8 +5,13 @@ import { Dynamic } from "solid-js/web";
 import { SidePanel } from "../canvas/SidePanel.tsx";
 import { SEVERITY_LOOKS } from "../inspector/looks.tsx";
 import { createReconciledList } from "../lib/live.tsx";
+import { AppLink } from "../lib/navigation.ts";
 import { Moment, Quiet } from "../ui.tsx";
 import type { Alert } from "./alerts.ts";
+
+/** As high as a thumb on a phone. */
+const LINK =
+  "mt-1 items-center rounded-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:mt-0 max-md:-mb-2 max-md:min-h-11";
 
 /** Every alert, and the way to the node that it is about. */
 export function AlertDrawer(props: {
@@ -103,10 +108,17 @@ export function AlertDrawer(props: {
                         onClick={(event) =>
                           alert.node !== undefined && props.onPick(alert.node, event.detail === 0)
                         }
-                        class="mt-1 flex max-w-full items-center rounded-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:mt-0 max-md:-mb-2 max-md:min-h-11"
+                        class={`flex max-w-full ${LINK}`}
                       >
                         <span class="truncate">Show {name()}</span>
                       </button>
+                    )}
+                  </Show>
+                  <Show when={alert.path}>
+                    {(path) => (
+                      <AppLink href={path()} class={`inline-flex ${LINK}`}>
+                        Show who waits
+                      </AppLink>
                     )}
                   </Show>
                 </div>

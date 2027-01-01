@@ -198,7 +198,7 @@ Run only when deployment/service restart was requested (skip completely if user 
 
 ## 6. Merge Gate
 
-Set `repo`, `pr`, `default` and an `owner` that is unique on the host, such as the thread ID. Resolve `sha` as in section 2 and confirm that it is the commit you verified.
+Set `repo`, `pr`, `default` and `owner`: the thread ID, or `coordinator` in an epic. Resolve `sha` as in section 2 and confirm that it is the commit you verified.
 
 ### With `epic-gate`
 

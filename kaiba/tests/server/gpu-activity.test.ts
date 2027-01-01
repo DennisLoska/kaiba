@@ -66,15 +66,18 @@ describe("nextActivity", () => {
     };
   }
 
-  /** What is said about `app` after each measurement. */
-  function follow(...measurements: GpuMeasurement[]) {
+  /** What is known about `app` after each measurement. Somebody has a claim on it at the `claimed` ones. */
+  function followClaims(claimed: readonly number[], measurements: readonly GpuMeasurement[]) {
     let last: Parameters<typeof nextActivity>[0] = null;
-    return measurements.map((current) => {
-      const activity = nextActivity(last, current);
-      last = { measurement: current, activity };
-      return activity.get(APP)?.state ?? null;
+    return measurements.map((measurement, index) => {
+      const claims = new Set(claimed.includes(index) ? [APP] : []);
+      last = { measurement, claimed: claims, activity: nextActivity(last, measurement, claims) };
+      return last.activity.get(APP);
     });
   }
+  /** What is said about `app` after each measurement. */
+  const follow = (...measurements: GpuMeasurement[]) =>
+    followClaims([], measurements).map((known) => known?.state ?? null);
 
   test("counters need two measurements, and count as busy from 10% of the time between them", () => {
     const from = counted(0, { a: client(ms(5_000)) });
@@ -181,6 +184,18 @@ describe("nextActivity", () => {
       "active",
       "idle",
     ]);
+  });
+
+  test("work counts as claimed by the claims at that time and at the measurement before", () => {
+    const wasClaimed = (claimed: number[], ...measurements: GpuMeasurement[]) =>
+      followClaims(claimed, measurements).map((known) => known?.wasClaimed);
+    const [busy, quiet] = [(at: number) => sampled(at, true), (at: number) => sampled(at, false)];
+    expect(wasClaimed([0], busy(0), quiet(5), quiet(10))).toEqual([true, true, true]);
+    // The counters at second 5 are also those of the time before the release.
+    expect(wasClaimed([0], busy(0), busy(5), busy(10), quiet(15))).toEqual([true, true, false, false]);
+    expect(wasClaimed([1], busy(0), quiet(5), busy(10))).toEqual([false, false, true]);
+    // Too long ago.
+    expect(wasClaimed([0], quiet(0), busy(61))).toEqual([false, false]);
   });
 });
 
@@ -316,6 +331,69 @@ test("a workload whose memory is unknown or 0 has no activity, even while it wor
     { bytes: null, activity: null },
   ]);
   expect(await read("00000000:01:00.0, 501, 0\n")).toMatchObject([{ bytes: 0, activity: null }]);
+});
+
+test("a workload is idle after its last claim has ended, until it works again", async () => {
+  const root = await mkdtemp(join(tmpdir(), "kaiba-activity-test-"));
+  tempDirs.push(root);
+  await mkdir(join(root, "proc", "501"), { recursive: true });
+  await writeFile(join(root, "proc", "501", "cmdline"), "app\0");
+  await mkdir(join(root, "gpu"));
+  const path = join(root, "gpu", "claim.json");
+  const write = (fields: object) =>
+    writeFile(
+      path,
+      JSON.stringify({
+        v: 1,
+        pool: "0000:01:00.0",
+        target: "app",
+        owner: "child:1",
+        epic_id: null,
+        acquired_at: "2026-01-05T11:00:00.000Z",
+        renewed_at: "2026-01-05T11:00:00.000Z",
+        expires_at: "2026-01-05T11:20:00.000Z",
+        ...fields,
+      }),
+    );
+  const use = { type: "use", need_bytes: null, measured_bytes: null };
+  const change = { type: "change", reason: "reconfigure", note: "More context" };
+  const host = { time: Date.parse("2026-01-05T11:00:00.000Z"), busy: 99 };
+  /** 31 seconds after the last one it waits for a new measurement, and after 1 it gets the last one. */
+  const readAfter = async (seconds: number) => {
+    host.time += seconds * SECOND;
+    const gpus = await readGpus({
+      gpuDir: join(root, "gpu"),
+      procDir: join(root, "proc"),
+      drmDir: join(root, "drm"),
+      nvidiaSmi: "nvidia-smi",
+      now: () => host.time,
+      exec,
+    });
+    return gpus?.[0]?.workloads[0]?.activity;
+  };
+  const exec = async (_: string, [first]: readonly string[]) => {
+    if (first?.startsWith("--query-gpu=")) return "00000000:01:00.0, A, 32768, 1\n";
+    return first === "pmon" ? `# gpu pid sm enc dec\n0 501 ${host.busy} - -\n` : "00000000:01:00.0, 501, 1024\n";
+  };
+
+  await write(use);
+  expect(await readAfter(0)).toBe("active");
+  await unlink(path);
+  expect(await readAfter(1)).toBe("idle");
+  // A change that is only requested explains no work, and a held one does.
+  await write({ ...change, state: "pending" });
+  expect(await readAfter(1)).toBe("idle");
+  await write({ ...change, state: "held" });
+  expect(await readAfter(1)).toBe("active");
+  await write({ ...use, expires_at: new Date(host.time + SECOND).toISOString() });
+  expect(await readAfter(1)).toBe("idle");
+  host.busy = 0;
+  expect(await readAfter(31)).toBe("idle");
+
+  host.busy = 99;
+  expect(await readAfter(31)).toBe("active");
+  await write({ ...change, state: "pending", expires_at: "2026-01-05T12:00:00.000Z" });
+  expect(await readAfter(31)).toBe("active");
 });
 
 describe("the activity on a DRM card", () => {

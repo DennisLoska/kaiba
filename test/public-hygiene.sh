@@ -32,9 +32,10 @@ report() {
 
 scan() {
   # Tailscale assigns 100.64.0.0/10 and fd7a:115c:a1e0::/48. The ranges themselves name no host.
+  # 100.64.0.1 and 100.64.0.2 are the example addresses of this repo.
   report 'Tailscale IPv4 address' \
     '(^|[^0-9.])100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}(/[0-9]+)?' \
-    '[^0-9.]100\.64\.0\.0/10$' "$@"
+    '[^0-9.]100\.64\.0\.(0/10|1|2)$' "$@"
   report 'Tailscale IPv6 address' \
     'fd7a:115c:a1e0:[0-9a-f:]*(/[0-9]+)?' \
     ':fd7a:115c:a1e0::/48$' "$@"
@@ -50,7 +51,7 @@ scan() {
 # The check must find what it is for, and nothing else, before its result means anything.
 self_test() {
   local dir found clean
-  local expected="1 2 3 4 5 6 7 8 9 "
+  local expected="1 2 3 4 5 6 7 8 9 10 11 12 "
   dir="$(mktemp -d)"
   cat >"$dir/bad" <<EOF
 host=100.64.1.2
@@ -62,9 +63,13 @@ notexample.ts.net
 /home/alice/work
 file:///home/bob
 one ${EMDASH} two
+100.64.0.3
+100.64.0.12
+100.64.0.1/24
 EOF
   cat >"$dir/good" <<'EOF'
 100.63.1.1 100.128.0.1 1100.64.1.1 10.100.64.1 100.64.0.0/10
+"100.64.0.1" for=100.64.0.2
 fd7a:115c:a1e0::/48
 box.example.ts.net example.ts.net <tailnet>.ts.net *.ts.net
 /home/<user>/work /home/$USER /home/user/work ~/work

@@ -7,6 +7,7 @@ import {
   type LeaseClass,
   TERMINAL_NODE_STATUSES,
   type WorldLease,
+  type WorldWait,
 } from "../../src/shared/contracts.ts";
 import type { NodeWait, WaitKind, WaitLevel } from "../../src/shared/waits.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
@@ -38,6 +39,8 @@ export interface DeriveInput {
   readonly readings: ReadonlyMap<string, NodeReading>;
   readonly leases: readonly WorldLease[];
   readonly claims: readonly GpuClaim[];
+  /** Those at the gate that are not over. */
+  readonly waits: readonly WorldWait[];
   /** From `gpuWaits`. */
   readonly gpu: ReadonlyMap<string, GpuWait>;
   /** The latest activity that was ever seen, by `waitKey`. */
@@ -70,6 +73,8 @@ interface Cause {
   readonly detail?: string | null;
   readonly target?: string | null;
   readonly leaseClass?: LeaseClass | null;
+  /** Whether the agent still asks the gate for it. */
+  readonly isAsking?: boolean;
 }
 
 /** All nodes that wait, in the order of the state, and those that work. */
@@ -123,16 +128,64 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
   if (question) return { on: "user", id: `question:${question.id}`, since: question.ts };
 
   const gpu = input.gpu.get(id);
-  const ofGpu = ({ id, since, claim }: GpuWait): Cause => ({ on: "gpu", id, since, detail: claim?.target ?? null });
-  const ofEvent = ({ kind, about, first }: EventWait): Cause =>
-    kind === "gpu" && gpu
-      ? ofGpu(gpu)
-      : { on: kind, id: eventId(first), since: first.ts, ...details(kind, about, node, input.state) };
+  const ofGpu = ({ id: waitId, since, program, blockedBy, isAsking }: GpuWait): Cause => ({
+    on: "gpu",
+    id: waitId,
+    since,
+    detail: program,
+    target: blockingNode(blockedBy, id, input.state),
+    isAsking,
+  });
+  const leases = input.waits.filter((wait) => isOwn(wait, id, input.state)).flatMap(leaseAtGate);
+  /** The wait at the gate that an event means. It does not have to say the class. */
+  const atGate = ({ kind, about }: EventWait) =>
+    kind === "lease" ? leases.find(({ leaseClass }) => about === null || about === leaseClass) : undefined;
+  const ofLease = ({ wait, leaseClass, device }: LeaseAtGate) => ({
+    leaseClass,
+    detail: device ?? leaseClass,
+    target: blockingNode(wait.blocked_by, id, input.state),
+    isAsking: true,
+  });
+  const ofEvent = (wait: EventWait): Cause => {
+    const { kind, about, first } = wait;
+    if (kind === "gpu" && gpu) return ofGpu(gpu);
+    const lease = atGate(wait);
+    const more = lease ? ofLease(lease) : details(kind, about, node, input.state);
+    return { on: kind, id: eventId(first), since: first.ts, ...more };
+  };
   const strong = log.causes.find(({ source }) => source === "named" || source === "council" || source === "ci");
   if (strong) return ofEvent(strong.wait);
-  if (gpu?.claim) return ofGpu(gpu);
+  if (gpu?.program) return ofGpu(gpu);
+  const said = log.causes.find(({ wait }) => atGate(wait));
+  if (said) return ofEvent(said.wait);
+  const [lease] = leases;
+  if (lease) {
+    const { leaseClass, scope, wait } = lease;
+    const name = scope === null ? leaseClass : `${leaseClass}:${scope}`;
+    return { on: "lease", id: `lease:${name}:${wait.since}`, since: wait.since, ...ofLease(lease) };
+  }
   const [weak] = log.causes;
   return weak ? ofEvent(weak.wait) : null;
+}
+
+interface LeaseAtGate {
+  readonly wait: WorldWait;
+  readonly leaseClass: LeaseClass;
+  readonly scope: string | null;
+  readonly device: string | null;
+}
+function leaseAtGate(wait: WorldWait): LeaseAtGate[] {
+  const { resource } = wait;
+  if (resource.kind !== "lease") return [];
+  return [{ wait, leaseClass: resource.class, scope: resource.scope, device: resource.device }];
+}
+
+/** The first holder that is another node of the epic. Nobody knows which node the coordinator works on. */
+function blockingNode(holders: WorldWait["blocked_by"], own: string, state: EpicState): string | null {
+  const nodes = holders.flatMap(({ owner, epic_id }) =>
+    epic_id === state.epic_id && owner.startsWith("child:") ? [`issue:${owner.slice("child:".length)}`] : [],
+  );
+  return nodes.find((node) => node !== own && Object.hasOwn(state.nodes, node)) ?? null;
 }
 
 /** Only numbers, IDs and classes that were checked, as `messageText` repeats it to an agent. */
@@ -160,6 +213,8 @@ function lastActivity(input: DeriveInput, id: string, node: EpicNode, log: NodeL
   const { on, target } = cause;
   if (on === "user" || on === "coordinator") return Math.max(since, lastEvent(log));
   const times = [since, lastEvent(log), lastSession(input, id)];
+  // It asked within the last minutes, or the wait would be over.
+  if (cause.isAsking) times.push(now);
 
   if (on === "child" && target) {
     const other = input.log.nodes.get(target);

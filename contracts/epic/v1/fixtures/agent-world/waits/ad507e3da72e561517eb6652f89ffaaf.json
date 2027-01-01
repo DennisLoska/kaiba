@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "owner": "coordinator",
+  "epic_id": "example-app-42",
+  "resource": {
+    "kind": "gpu",
+    "type": "change",
+    "pool": "0000:02:00.0",
+    "target": "Example-Chat-35B",
+    "need_bytes": null
+  },
+  "state": "waiting",
+  "reason": "in-use",
+  "blocked_by": [
+    {
+      "owner": "child:44",
+      "epic_id": "example-app-42"
+    }
+  ],
+  "deadlock": null,
+  "since": "2026-01-05T11:12:00.000Z",
+  "asked_at": "2026-01-05T11:12:00.000Z",
+  "expires_at": "2026-01-05T11:22:00.000Z"
+}

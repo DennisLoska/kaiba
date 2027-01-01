@@ -6,6 +6,7 @@ import { KaibaDb } from "../../../server/db.ts";
 import type { MatchedSession, SessionAdapter } from "../../../server/sessions/adapter.ts";
 import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
+import type { GateWait } from "../../../server/gate-waits.ts";
 import { type WaitTracker, type WaitTrackerOptions, createWaitTracker } from "../../../server/waits/tracker.ts";
 import type { EpicEvent, EpicStatus, GpuClaim, WorldLease } from "../../../src/shared/contracts.ts";
 import type { MatchType, SendMode } from "../../../src/shared/sessions.ts";
@@ -63,6 +64,7 @@ async function setup({
     broken: false,
     leases: [] as WorldLease[],
     claims: [] as GpuClaim[],
+    waits: [] as GateWait[],
     send: async (): Promise<void> => {},
     onList: async (): Promise<void> => {},
   };
@@ -136,6 +138,7 @@ async function setup({
       sessions: service,
       readLeases: async () => host.leases,
       readClaims: async () => host.claims,
+      readWaits: async () => host.waits,
       publish: (epicId) => published.push(epicId),
       settings: { warnMs: 20 * MINUTE, stuckMs: 60 * MINUTE, pollMs: 5, autoMessage },
       now: () => at(clock.min),
@@ -847,6 +850,57 @@ describe("reading the host", () => {
     expect(wait(tracker)).toMatchObject({ on: "user", agents: 1 });
   });
 
+  test("an agent that asks the gate is never stuck, and gets no second message after that", async () => {
+    const says = (min: number): Draft => ({ min, actor: "child:43", summary: "Waiting for the GPU" });
+    const { host, clock, tracker, service, wait, view, passTo, track } = await setup({ autoMessage: true, drafts: [says(1)] });
+    await passTo(62);
+    await until(() => view().wait_messages[0]?.status === "delivered", "the message");
+    const first = wait();
+    expect(first).toMatchObject({ id: "event:2", level: "stuck" });
+    const gate = (min: number): GateWait => ({
+      v: 1,
+      id: "a".repeat(32),
+      owner: "child:43",
+      epic_id: EPIC,
+      resource: { kind: "gpu", type: "use", pool: "0000:01:00.0", target: "example-render", need_bytes: null },
+      state: "waiting",
+      reason: "in-use",
+      blocked_by: [{ owner: "child:44", epic_id: EPIC }],
+      deadlock: null,
+      since: iso(63),
+      asked_at: iso(min),
+      expires_at: iso(min + 10),
+    });
+    host.claims = [
+      {
+        v: 1,
+        type: "use",
+        pool: "0000:01:00.0",
+        target: "example-render",
+        owner: "child:44",
+        epic_id: EPIC,
+        need_bytes: null,
+        measured_bytes: null,
+        acquired_at: iso(0),
+        renewed_at: iso(0),
+        expires_at: iso(1000),
+      },
+    ];
+    for (let min = 64; min < 200; min += 5) {
+      host.waits = [gate(min)];
+      await passTo(min);
+      expect(wait()).toMatchObject({ id: "event:2", target: "issue:44", level: "waiting", last_activity_at: iso(min) });
+    }
+    // Then it stops to ask.
+    await tracker.stop();
+    await service.stop();
+    const next = track().tracker;
+    for (clock.min = 210; clock.min < 400; clock.min += 5) await next.refresh();
+    expect(wait(next)).toMatchObject({ id: "event:2", level: "stuck", offer: null });
+    await Bun.sleep(10);
+    expect(host.sent).toHaveLength(1);
+  });
+
   test("the last activity does not go back when a session or a lease is gone", async () => {
     const lease = { min: 2, actor: "child:43", data: { waits_on: { kind: "lease", class: "emulators" } } } as const;
     const { host, clock, tracker, wait, passTo } = await setup({ drafts: [lease] });
@@ -946,12 +1000,12 @@ describe("changes", () => {
       expect(view().waits_ready).toBe(true);
     });
 
-    test("no agent is stuck before the leases could be read", async () => {
+    test.each(["readLeases", "readWaits"])("no agent is stuck before %s has worked once", async (name) => {
       const drafts: Draft[] = [{ min: 1, actor: "child:43", summary: "Waiting for an emulator" }];
       const { track, view, wait } = await setup({ now: 90, drafts });
       let isBroken = true;
-      const readLeases = () => (isBroken ? Promise.reject(new Error("No access")) : Promise.resolve([]));
-      const { tracker } = track({ readLeases });
+      const read = () => (isBroken ? Promise.reject(new Error("No access")) : Promise.resolve([]));
+      const { tracker } = track({ [name]: read });
       await tracker.refresh();
       expect([view(tracker).waits_ready, wait(tracker)?.level]).toEqual([false, "waiting"]);
       isBroken = false;

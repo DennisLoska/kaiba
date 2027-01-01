@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { deriveWaits, type NodeReading, waitKey } from "../../../server/waits/derive.ts";
 import { gpuWaits } from "../../../server/waits/gpu.ts";
 import { EpicLog } from "../../../server/waits/log.ts";
-import type { EpicEvent, GpuClaim, WorldLease } from "../../../src/shared/contracts.ts";
+import type { EpicEvent, GpuClaim, WaitResource, WorldLease, WorldWait } from "../../../src/shared/contracts.ts";
 import { at, type Draft, EPIC, history, iso, MINUTE, patch43, PR, stateOf } from "./helpers.ts";
 
 const LIMITS = { warnMs: 20 * MINUTE, stuckMs: 60 * MINUTE };
@@ -13,10 +13,14 @@ interface Extra {
   readings?: Record<string, Partial<NodeReading> | undefined>;
   leases?: WorldLease[];
   claims?: GpuClaim[];
+  waits?: WorldWait[];
   floors?: ReadonlyMap<string, number>;
 }
 
-function derive(events: readonly EpicEvent[], { min, readings = {}, leases = [], claims = [], floors = new Map() }: Extra) {
+function derive(
+  events: readonly EpicEvent[],
+  { min, readings = {}, leases = [], claims = [], waits = [], floors = new Map() }: Extra,
+) {
   const state = stateOf(events);
   const log = new EpicLog();
   for (const event of events) log.apply(event);
@@ -25,8 +29,9 @@ function derive(events: readonly EpicEvent[], { min, readings = {}, leases = [],
     const given = Object.hasOwn(readings, id) ? readings[id] : {};
     if (given) nodes.set(id, { ...QUIET, ...given });
   }
-  const gpu = gpuWaits({ state, log, claims, now: at(min), messages: [], names: [] });
-  return deriveWaits({ state, log, readings: nodes, leases, claims, gpu, floors, now: at(min), limits: LIMITS });
+  const gpu = gpuWaits({ state, log, claims, waits, now: at(min), messages: [], names: [] });
+  const host = { leases, claims, waits, gpu };
+  return deriveWaits({ state, log, readings: nodes, ...host, floors, now: at(min), limits: LIMITS });
 }
 
 /** The wait of `issue:43`, or undefined while it is none. */
@@ -351,5 +356,145 @@ describe("the last activity", () => {
     // Also before a quiet node counts as a wait.
     const active = new Map([[waitKey("issue:43", "event:1"), at(80)]]);
     expect(wait43(history(), { min: 90, floors: active })).toBeUndefined();
+  });
+});
+
+describe("a wait at the gate", () => {
+  const onLease = (extra: object = {}): WaitResource =>
+    ({ kind: "lease", class: "emulators", scope: null, device: null, need_bytes: null, ...extra }) as WaitResource;
+  const onGpu = (type: "use" | "change" = "use"): WaitResource => ({
+    kind: "gpu",
+    type,
+    pool: "0000:01:00.0",
+    target: "example-render",
+    need_bytes: null,
+  });
+  const gate = (extra: Partial<WorldWait> = {}): WorldWait => ({
+    id: "a".repeat(32),
+    owner: "child:43",
+    epic_id: EPIC,
+    resource: onLease(),
+    reason: "full",
+    blocked_by: [{ owner: "child:44", epic_id: EPIC }],
+    deadlock: null,
+    since: iso(3),
+    asked_at: iso(88),
+    expires_at: iso(98),
+    ...extra,
+  });
+  const says = (min: number, summary: string, data = {}): Draft => ({ min, actor: "child:43", summary, data });
+
+  test("is one of the node, for as long as the agent asks", () => {
+    expect(wait43(history(), { min: 90, waits: [gate()] })).toMatchObject({
+      on: "lease",
+      id: `lease:emulators:${iso(3)}`,
+      since: iso(3),
+      detail: "emulators",
+      target: "issue:44",
+      last_activity_at: iso(90),
+      level: "waiting",
+    });
+    expect(wait43(history(), { min: 90, waits: [gate({ resource: onGpu() })] })).toMatchObject({
+      on: "gpu",
+      id: `gpu:0000:01:00.0:example-render:${iso(3)}`,
+      since: iso(3),
+      detail: "example-render",
+      target: "issue:44",
+      last_activity_at: iso(90),
+      level: "waiting",
+    });
+  });
+
+  test("is only that of its own agent in this epic", () => {
+    for (const other of [{ owner: "child:44" }, { owner: "coordinator" }, { epic_id: "example-app-77" }, { epic_id: null }]) {
+      expect(wait43(history(waiting), { min: 5, waits: [gate(other)] })?.on).toBe("unknown");
+    }
+    const release = { nodes: { "release:app": { type: "release", label: "Release", status: "running" } } };
+    const resource = onLease({ class: "repo-release", scope: "example/app" });
+    const waits = [gate({ owner: "coordinator", resource })];
+    expect(derive(history({ patch: release }), { min: 5, waits }).find(({ node }) => node === "release:app")).toMatchObject({
+      on: "lease",
+      id: `lease:repo-release:example/app:${iso(3)}`,
+      detail: "repo-release",
+      isWait: true,
+    });
+  });
+
+  test("names the emulator, and a holder only when it is another node of the epic", () => {
+    const shown = (blocked_by: WorldWait["blocked_by"]) =>
+      wait43(history(), { min: 5, waits: [gate({ resource: onLease({ device: "emulator-5554" }), blocked_by })] });
+    const names = (...owners: string[]) => owners.map((owner) => ({ owner, epic_id: EPIC }));
+    expect(shown(names("child:43", "coordinator", "child:99", "child:44"))).toMatchObject({
+      detail: "emulator-5554",
+      target: "issue:44",
+    });
+    expect(shown(names("child:43", "coordinator", "child:99"))?.target).toBeNull();
+    expect(shown([{ owner: "child:44", epic_id: null }])?.target).toBeNull();
+  });
+
+  test("gives an event that says the same a detail and a target, and nothing else", () => {
+    const resource = onLease({ device: "emulator-5554" });
+    for (const event of [
+      says(5, "Waiting for a lease"),
+      says(5, "Waiting for an emulator"),
+      says(5, "Going on", { waits_on: { kind: "lease" } }),
+      says(5, "Going on", { waits_on: { kind: "lease", class: "emulators" } }),
+      { min: 5, patch: patch43({ activity: "Waiting for an emulator" }) },
+    ]) {
+      const alone = wait43(history(event), { min: 90 });
+      expect(alone).toMatchObject({ id: "event:2", since: iso(5), level: "stuck" });
+      expect(wait43(history(event), { min: 90, waits: [gate({ resource })] })).toEqual({
+        ...alone!,
+        detail: "emulator-5554",
+        target: "issue:44",
+        last_activity_at: iso(90),
+        level: "waiting",
+      });
+    }
+  });
+
+  test("counts less than what counts more than a pending claim, and more than any other text", () => {
+    const waits = [gate()];
+    const ci = { min: 2, patch: patch43({ ci: { state: "pending" } }) };
+    const council = { min: 2, patch: patch43({ council: { round: 1, verdict: null } }) };
+    const question = { id: "7", ts: iso(4) };
+    expect(wait43(history(ci), { min: 5, waits })).toMatchObject({ on: "ci", target: null });
+    expect(wait43(history(council), { min: 5, waits })).toMatchObject({ on: "child", target: null });
+    expect(wait43(history(), { min: 5, waits, readings: { "issue:43": { question } } })?.on).toBe("user");
+    // It named another class, so this is another wait.
+    const named = says(4, "Going on", { waits_on: { kind: "lease", class: "heavy-tmp-db" } });
+    expect(wait43(history(named), { min: 5, waits })).toMatchObject({ id: "event:2", detail: "heavy-tmp-db", target: null });
+    for (const text of ["Waiting for CI", "Waiting for #44", "Waiting for a heavy-tmp-db lease", "Working"]) {
+      expect(wait43(history(says(4, text)), { min: 5, waits })?.id).toBe(`lease:emulators:${iso(3)}`);
+    }
+  });
+
+  test("for a graphics card keeps the ID of a pending claim and of an event", () => {
+    const change = gate({ resource: onGpu("change"), since: iso(1) });
+    const before = wait43(history(), { min: 90, claims: [claim()] });
+    expect(before).toMatchObject({ id: `gpu:0000:01:00.0:example-render:${iso(1)}`, level: "stuck" });
+    expect(wait43(history(), { min: 90, claims: [claim()], waits: [change] })).toEqual({
+      ...before!,
+      target: "issue:44",
+      last_activity_at: iso(90),
+      level: "waiting",
+    });
+    const said = history(says(2, "Waiting for the GPU"));
+    expect(wait43(said, { min: 90, waits: [gate({ resource: onGpu() })] })).toMatchObject({
+      id: "event:2",
+      since: iso(2),
+      detail: "example-render",
+      target: "issue:44",
+      last_activity_at: iso(90),
+    });
+  });
+
+  test("keeps the agent alive while it asks for another program than that of its claim", () => {
+    const other = gate({ resource: { ...onGpu(), target: "example-voice" } as WaitResource });
+    expect(wait43(history(), { min: 90, claims: [claim()], waits: [other] })).toMatchObject({
+      detail: "example-render",
+      target: null,
+      level: "waiting",
+    });
   });
 });

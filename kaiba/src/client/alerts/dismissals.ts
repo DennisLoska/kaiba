@@ -1,7 +1,15 @@
 import type { WorldSnapshot } from "../../shared/contracts.ts";
 import type { Store } from "../canvas/storage.ts";
 import { isRecord } from "../lib/util.ts";
-import { type Alert, epicAlertId, POSTGRES_ID, TMP_ID, waitAlertId } from "./alerts.ts";
+import { waitsInCircles } from "../world/waiting.ts";
+import {
+  type Alert,
+  epicAlertId,
+  POSTGRES_ID,
+  STARVED_ID,
+  TMP_ID,
+  waitAlertId,
+} from "./alerts.ts";
 
 /** The signature that each alert had when it was dismissed, by its id. */
 export type Dismissals = Readonly<Record<string, string>>;
@@ -88,12 +96,15 @@ export function knownIds(options: {
   world: WorldSnapshot | undefined;
 }): (id: string) => boolean {
   const { epicId, live, waitsReady, world } = options;
+  // A wait that is part of a circle has an alert of the circle, and is no shorter for that.
+  const inCircle = waitsInCircles(world?.waits ?? []);
   return (id) => {
     if (id.startsWith(waitAlertId(epicId, ""))) return live && waitsReady;
     if (id.startsWith(epicAlertId(epicId, ""))) return live;
     if (!world || !id.startsWith("host:")) return false;
     if (id === TMP_ID) return world.tmp !== null;
     if (id === POSTGRES_ID) return world.postgres !== "unknown";
+    if (id.startsWith(STARVED_ID)) return !inCircle.has(id.slice(STARVED_ID.length));
     return true;
   };
 }

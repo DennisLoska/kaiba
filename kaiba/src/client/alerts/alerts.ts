@@ -6,10 +6,20 @@ import {
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
 import type { NodeWait } from "../../shared/waits.ts";
+import { holderLabel } from "../dashboard/gpu.ts";
 import { formatCountdown } from "../dashboard/time.ts";
 import { type TmpLevel, tmpLevel } from "../dashboard/tmp.ts";
 import { quotaState } from "../dashboard/world.ts";
+import { WORLD_PATH } from "../lib/route.ts";
 import { elapsedSince, type NameOf, waitedOn } from "../lib/waits.ts";
+import {
+  CIRCLE_ALERT_MS,
+  circles,
+  heldInWords,
+  listed,
+  LONG_WAIT_MS,
+  waitingRows,
+} from "../world/waiting.ts";
 
 export interface Alert {
   /** The same for as long as the same trouble lasts. */
@@ -20,6 +30,8 @@ export interface Alert {
   detail: string;
   /** The node that it is about. */
   node?: string;
+  /** The page that shows more. */
+  path?: typeof WORLD_PATH;
   ts?: string;
   /** What a user dismisses. Another one means that the trouble changed. */
   signature: string;
@@ -29,6 +41,9 @@ export const epicAlertId = (epicId: string, hazardId: string) => `epic:${epicId}
 export const waitAlertId = (epicId: string, node: string) => epicAlertId(epicId, `wait:${node}`);
 export const TMP_ID = "host:tmp";
 export const POSTGRES_ID = "host:postgres";
+/** In front of the id of a wait at `epic-gate`. */
+const DEADLOCK_ID = "host:deadlock:";
+export const STARVED_ID = "host:starved:";
 
 export function epicAlerts(epicId: string, hazards: readonly Hazard[]): Alert[] {
   return hazards
@@ -83,11 +98,12 @@ const isTmpLevel = (text: string | undefined): text is TmpLevel =>
  * value raises nothing.
  */
 export function hostAlerts(
-  { tmp, postgres, quota }: WorldSnapshot,
+  world: WorldSnapshot,
   now: number,
   before: readonly Pick<Alert, "id" | "signature">[],
 ): Alert[] {
-  const alerts: Alert[] = [];
+  const { tmp, postgres, quota } = world;
+  const alerts: Alert[] = gateAlerts(world, now, before);
   const lastTmp = before.find(({ id }) => id === TMP_ID)?.signature;
   const level = tmp && tmpLevel(tmp.used_percent, isTmpLevel(lastTmp) ? lastTmp : undefined);
   if (tmp && level) {
@@ -126,6 +142,44 @@ export function hostAlerts(
     });
   }
   return alerts;
+}
+
+/**
+ * Circles, and waits that take too long. The time of the server can go back a little with a new snapshot,
+ * so what was raised stays for as long as the wait is the same.
+ */
+function gateAlerts(
+  world: WorldSnapshot,
+  now: number,
+  before: readonly Pick<Alert, "id" | "signature">[],
+): Alert[] {
+  const isDue = (id: string, since: string, limit: number) =>
+    now - Date.parse(since) >= limit ||
+    before.some((alert) => alert.id === id && alert.signature === since);
+  const about = (id: string, since: string) =>
+    ({ id, source: "host", path: WORLD_PATH, ts: since, signature: since }) as const;
+  const stuck = circles(world).flatMap(({ id: wait, since, steps, release }): Alert[] => {
+    const id = `${DEADLOCK_ID}${wait}`;
+    if (!isDue(id, since, CIRCLE_ALERT_MS)) return [];
+    const names = listed(steps.map(({ agent }) => agent.owner));
+    const words = steps.length > 1 ? "Agents wait for each other" : "An agent waits for itself";
+    const detail = `${words} for ${elapsedSince(since, now)}: ${names}`;
+    return [{ ...about(id, since), severity: "critical", title: release, detail }];
+  });
+  const starved = waitingRows(world).flatMap(({ id: wait, since, links: [link] }): Alert[] => {
+    const id = `${STARVED_ID}${wait}`;
+    if (!link || !isDue(id, since, LONG_WAIT_MS)) return [];
+    const why = link.free === null ? `, ${heldInWords(link)}` : `. ${link.free}`;
+    return [
+      {
+        ...about(id, since),
+        severity: "warn",
+        title: `${holderLabel(link.agent)} has been waiting a while ${link.wants.goal}`,
+        detail: `Waits for ${elapsedSince(since, now)}${why}`,
+      },
+    ];
+  });
+  return [...stuck, ...starved];
 }
 
 /** The most severe first, then those of the epic, and then the newest. */

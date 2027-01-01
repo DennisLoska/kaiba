@@ -1,5 +1,6 @@
 import type { Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
+import { readGateWaits } from "../gate-waits.ts";
 import { readGpuClaims } from "../gpu.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { StreamHub } from "../stream.ts";
@@ -18,6 +19,7 @@ export function trackWaits(
     sessions,
     readLeases: (nowIso) => readLeases(config, nowIso),
     readClaims: () => readGpuClaims(config.gpuDir),
+    readWaits: () => readGateWaits(config.waitsDir),
     publish: (epicId) => streamHub.publishWaitsChanged(epicId),
     settings: config.waits,
   });

@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "owner": "child:46",
+  "epic_id": "example-app-42",
+  "resource": {
+    "kind": "lease",
+    "class": "emulators",
+    "scope": null,
+    "device": "emulator-5554",
+    "need_bytes": null
+  },
+  "state": "waiting",
+  "reason": "device",
+  "blocked_by": [
+    {
+      "owner": "example-mobile",
+      "epic_id": null
+    }
+  ],
+  "deadlock": null,
+  "since": "2026-01-05T10:50:00.000Z",
+  "asked_at": "2026-01-05T10:50:00.000Z",
+  "expires_at": "2026-01-05T11:00:00.000Z"
+}

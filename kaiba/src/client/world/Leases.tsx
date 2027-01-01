@@ -1,20 +1,22 @@
 import KeyRound from "lucide-solid/icons/key-round";
 import TimerOff from "lucide-solid/icons/timer-off";
 import { createMemo, For, Show } from "solid-js";
-import type { WorldLease } from "../../shared/contracts.ts";
+import type { WorldLease, WorldWait } from "../../shared/contracts.ts";
 import { formatCountdown } from "../dashboard/time.ts";
 import { classLabel, leaseClock, leaseKey, leaseSubject } from "../dashboard/world.ts";
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { createReconciledList, sameItems } from "../lib/live.tsx";
-import { AppLink } from "../lib/navigation.ts";
-import { epicPath } from "../lib/route.ts";
 import { Quiet } from "../ui.tsx";
+import { EpicName } from "./AgentName.tsx";
 import { Card } from "./Card.tsx";
 import { bySoonestEnd } from "./order.ts";
+import { WaitingCount } from "./WaitingCount.tsx";
+import { waitsForLease } from "./waiting.ts";
 
 /** Who holds what, and for how long. */
 export function Leases(props: {
   leases: readonly WorldLease[];
+  waits: readonly WorldWait[];
   now: number;
   /** The epics that Kaiba knows. A lease can name another one, which has no page. */
   epicIds: ReadonlySet<string>;
@@ -43,7 +45,14 @@ export function Leases(props: {
       <Show when={rows().length > 0} fallback={<Quiet>Nobody holds a lease.</Quiet>}>
         <ul class="grid gap-2 md:grid-cols-2 2xl:grid-cols-1">
           <For each={rows()}>
-            {(row) => <Lease lease={row.lease} now={props.now} epicIds={props.epicIds} />}
+            {(row) => (
+              <Lease
+                lease={row.lease}
+                waiting={waitsForLease(row.lease, props.waits)}
+                now={props.now}
+                epicIds={props.epicIds}
+              />
+            )}
           </For>
         </ul>
       </Show>
@@ -51,7 +60,13 @@ export function Leases(props: {
   );
 }
 
-function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<string> }) {
+function Lease(props: {
+  lease: WorldLease;
+  /** How many agents want it. */
+  waiting: number;
+  now: number;
+  epicIds: ReadonlySet<string>;
+}) {
   const clock = createMemo(() => leaseClock(props.lease, props.now));
   const left = () => formatCountdown(clock().remainingMs);
   return (
@@ -96,17 +111,7 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
           {(id) => (
             <>
               <span aria-hidden="true">·</span>
-              <Show
-                when={props.epicIds.has(id())}
-                fallback={<span class="font-mono break-all">{id()}</span>}
-              >
-                <AppLink
-                  href={epicPath(id(), "canvas")}
-                  class="rounded-sm font-mono break-all text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  {id()}
-                </AppLink>
-              </Show>
+              <EpicName id={id()} epicIds={props.epicIds} />
             </>
           )}
         </Show>
@@ -120,6 +125,7 @@ function Lease(props: { lease: WorldLease; now: number; epicIds: ReadonlySet<str
             </>
           )}
         </Show>
+        <WaitingCount count={props.waiting} />
       </p>
       <Show when={!clock().stale}>
         <span

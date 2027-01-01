@@ -16,6 +16,7 @@ import { Capacity } from "./Capacity.tsx";
 import { Leases } from "./Leases.tsx";
 import { Quota } from "./Quota.tsx";
 import { Services } from "./Services.tsx";
+import { Waiting } from "./Waiting.tsx";
 
 /** Three columns from 2xl on: capacity, leases with the services, and agents with the quota. */
 const COLUMNS =
@@ -59,29 +60,38 @@ export default function WorldView() {
       <Switch fallback={<Loading />}>
         <Match when={world()}>
           {(snapshot) => (
-            <div class={COLUMNS}>
-              <div class="grid min-w-0 gap-4 2xl:contents">
-                <Capacity
-                  capacity={snapshot().capacity}
-                  observed={snapshot().observed}
-                  gpus={snapshot().gpus}
-                  now={serverNow()}
-                />
-                <div class="grid min-w-0 gap-4">
-                  <Leases leases={snapshot().leases} now={serverNow()} epicIds={epicIds()} />
-                  <Show when={hasThreeColumns()}>
+            <div class="space-y-4">
+              <Waiting world={snapshot()} now={serverNow()} epicIds={epicIds()} />
+              <div class={COLUMNS}>
+                <div class="grid min-w-0 gap-4 2xl:contents">
+                  <Capacity
+                    capacity={snapshot().capacity}
+                    observed={snapshot().observed}
+                    gpus={snapshot().gpus}
+                    waits={snapshot().waits}
+                    now={serverNow()}
+                  />
+                  <div class="grid min-w-0 gap-4">
+                    <Leases
+                      leases={snapshot().leases}
+                      waits={snapshot().waits}
+                      now={serverNow()}
+                      epicIds={epicIds()}
+                    />
+                    <Show when={hasThreeColumns()}>
+                      <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
+                    </Show>
+                  </div>
+                </div>
+                <div class="grid min-w-0 items-start gap-4 md:max-lg:grid-cols-2">
+                  <Agents agents={snapshot().agents} />
+                  <div class="min-w-0 md:max-lg:row-span-2">
+                    <Quota quota={snapshot().quota} now={serverNow()} />
+                  </div>
+                  <Show when={!hasThreeColumns()}>
                     <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
                   </Show>
                 </div>
-              </div>
-              <div class="grid min-w-0 items-start gap-4 md:max-lg:grid-cols-2">
-                <Agents agents={snapshot().agents} />
-                <div class="min-w-0 md:max-lg:row-span-2">
-                  <Quota quota={snapshot().quota} now={serverNow()} />
-                </div>
-                <Show when={!hasThreeColumns()}>
-                  <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />
-                </Show>
               </div>
             </div>
           )}

@@ -109,6 +109,7 @@ async function start(page: Page, waits: NodeWait[], messages: WaitMessage[] = []
     ...body,
     ts: new Date(NOW + 10_000).toISOString(),
     quota: [],
+    waits: [],
   }));
   await page.goto(`/epics/${EPIC}/canvas`);
   await expect(card(page, "phase:charter")).toBeVisible({ timeout: 15_000 });

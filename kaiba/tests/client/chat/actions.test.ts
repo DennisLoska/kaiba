@@ -7,7 +7,7 @@ const ACTION: ActionView = {
   id: ID,
   kind: "oneshot",
   repo: "example/app",
-  folder: "/home/alice/app",
+  folder: "/home/user/app",
   goal: "Add a CSV export",
   state: "pending",
   expiresAt: "2026-01-05T10:10:00.000Z",
