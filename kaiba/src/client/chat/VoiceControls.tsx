@@ -47,6 +47,17 @@ export function VoiceButtons(props: { target: string }) {
           </button>
         }
       >
+        <Match when={activity() === "starting"}>
+          <button
+            type="button"
+            aria-label="Cancel voice input"
+            title="Cancel"
+            onClick={voice.cancelStart}
+            class={ROUND_GHOST}
+          >
+            <LoaderCircle class="size-4.5 motion-safe:animate-spin" aria-hidden="true" />
+          </button>
+        </Match>
         <Match when={activity() === "recording"}>
           <button
             type="button"
@@ -70,6 +81,7 @@ export function VoiceButtons(props: { target: string }) {
 }
 
 const WORDS: Record<Exclude<VoiceActivity, "off">, string> = {
+  starting: "One moment, the microphone is still off",
   recording: "Recording",
   transcribing: "Writing it down",
   listening: "Listening",
@@ -82,7 +94,7 @@ export function VoiceBar(props: { target: string; listens: string }) {
   const { voice } = useAssistant();
   const activity = () => voice.activity(props.target);
   const active = createMemo(() => (activity() === "off" ? undefined : (activity() as keyof typeof WORDS)));
-  const isTalk = () => activity() === "recording" || activity() === "transcribing";
+  const isListening = () => LISTENING.includes(activity());
   return (
     <>
       <Show when={voice.error(props.target)}>
@@ -103,17 +115,17 @@ export function VoiceBar(props: { target: string; listens: string }) {
         {(now) => (
           <div
             role="group"
-            aria-label={isTalk() ? "Voice recording" : "Listening"}
+            aria-label={isListening() ? "Listening" : now() === "starting" ? "Starting" : "Voice recording"}
             class="voice-bar"
-            data-tone={isTalk() ? "talk" : "listen"}
+            data-tone={now() === "recording" ? "talk" : "listen"}
           >
-            <Waves isQuiet={now() === "transcribing" || now() === "writing"} />
+            <Waves isQuiet={!["recording", "listening", "speech"].includes(now())} />
             <p class="min-w-0 flex-1 truncate" aria-live="polite">
               <span class="font-medium text-foreground">{WORDS[now()]}</span>
               <Show
                 when={voice.interim().trim()}
                 fallback={
-                  <Show when={!isTalk()}>
+                  <Show when={isListening()}>
                     <span class="text-muted-foreground"> · {props.listens}</span>
                   </Show>
                 }

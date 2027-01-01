@@ -12,6 +12,7 @@ import {
   untrack,
   useContext,
 } from "solid-js";
+import { createMediaQuery } from "../inspector/motion.ts";
 import { insertWords } from "../inspector/composer-state.ts";
 import { currentPath, currentSearch, navigate } from "../lib/navigation.ts";
 import { parseRoute } from "../lib/route.ts";
@@ -47,6 +48,8 @@ export interface Assistant {
   canSpeak: Accessor<boolean>;
   /** Whether the sidebar is open. It is hidden on the chat pages, and comes back after them. */
   isOpen: Accessor<boolean>;
+  /** Whether the open sidebar is above the page and not next to it. */
+  isCovering: Accessor<boolean>;
   open: () => void;
   close: () => void;
   /** Which chat the page shows, if it is a chat page. */
@@ -67,6 +70,9 @@ export function ChatProvider(props: ParentProps) {
     const { name } = parseRoute(currentPath());
     return name === "chat" || name === "node-chat" ? name : undefined;
   });
+  // Next to a narrower page there is no room for the sidebar.
+  const isWide = createMediaQuery("(width >= 80rem)");
+  const isCovering = createMemo(() => page() === undefined && isOpen() && !isWide());
   const isShown = () => page() === "chat" || (page() === undefined && isOpen());
 
   const chat = createPelenChat({
@@ -203,6 +209,7 @@ export function ChatProvider(props: ParentProps) {
     voice,
     canSpeak,
     isOpen,
+    isCovering,
     open: () => setOpen(true),
     close: () => setOpen(false),
     page,

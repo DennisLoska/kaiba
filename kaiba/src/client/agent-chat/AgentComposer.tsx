@@ -58,7 +58,7 @@ export function AgentComposer(props: {
 }) {
   const hintId = createUniqueId();
   const countId = createUniqueId();
-  const { voice, page } = useAssistant();
+  const { voice, page, isCovering } = useAssistant();
   let field: HTMLTextAreaElement | undefined;
   let keepButton: HTMLButtonElement | undefined;
   /** The delivery that the open dialog is about. Another turn may run when the user confirms. */
@@ -85,7 +85,7 @@ export function AgentComposer(props: {
 
   // Without a `send`, as only the user decides when an agent gets something.
   const target = `session:${id}`;
-  const canSpeak = createMemo(() => props.isActive && !isForbidden());
+  const canSpeak = createMemo(() => props.isActive && !isForbidden() && !isCovering());
   createEffect(() => {
     if (!canSpeak()) return;
     const remove = voice.add({

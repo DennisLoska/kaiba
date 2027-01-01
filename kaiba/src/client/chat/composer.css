@@ -24,7 +24,7 @@
     --glow: var(--primary);
   }
   /* Nothing hides that the microphone is on. */
-  &:not([data-voice="off"], [data-voice="transcribing"]) {
+  &:not([data-voice="off"], [data-voice="starting"], [data-voice="transcribing"]) {
     border-color: var(--glow);
     box-shadow: 0 0 0 3px color-mix(in oklab, var(--glow) 18%, transparent);
   }

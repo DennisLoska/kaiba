@@ -15,7 +15,6 @@ import {
   speechChoice,
   speechLanguage,
 } from "../preferences.ts";
-import { createSoundGate } from "./gate.ts";
 import { createLocalSpeech } from "./local-speech.ts";
 import { type VoicePlan, voicePlan, voiceProblem } from "./plan.ts";
 import { createVoiceTargets, type VoiceTarget } from "./targets.ts";
@@ -24,10 +23,11 @@ import { createTranscriptQueue } from "./transcripts.ts";
 import workletUrl from "./vad-worklet.js?url&no-inline";
 
 /**
- * What one composer does with the microphone. The first two are push-to-talk. The last three are
- * listening: for a voice, to a voice, and turning it into text.
+ * What one composer does with the microphone. While it is `starting`, the microphone is still closed. Then
+ * come the two of push-to-talk, and those of listening: for a voice, to a voice, and turning it into text.
+ * The end of both is `transcribing`, when the microphone is closed already.
  */
-export type VoiceActivity = "off" | "recording" | "transcribing" | "listening" | "speech" | "writing";
+export type VoiceActivity = "off" | "starting" | "recording" | "transcribing" | "listening" | "speech" | "writing";
 
 export type Voice = ReturnType<typeof createVoice>;
 
@@ -50,10 +50,17 @@ export function createVoice(options: {
   const [error, setError] = createSignal<{ target: string | undefined; message: string }>();
   /** What the user wanted when Kaiba first had to ask how. */
   const [setup, setSetup] = createSignal<{ target: string; wants: "talk" | "listen" }>();
-  /** The user has gone there while the words for `bound` were still on their way. */
-  let next: VoiceTarget | undefined;
+  /** Waits until Kaiba knows how, and until the words for the composer before have arrived. */
+  const [starting, setStarting] = createSignal<{ target: string; wants: "talk" | "listen" }>();
   /** Goes up when the user wants something else, so a start that still waits never opens the microphone. */
   let turn = 0;
+  /** The last words are on their way, and the microphone is closed already. */
+  const [isEnding, setEnding] = createSignal(false);
+  let microphone: { close: () => void; endSentence: () => void } | undefined;
+  /** What the browser has written of a recording. It sends all of it again with every new piece. */
+  let written = "";
+  /** Whether words that were not sent may open their chat. */
+  let canReveal = true;
   /** Looks for what this browser and Kaiba can do, without asking the user for anything. */
   const prepare = () => Promise.all([options.prepare(), local.prepare()]);
 
@@ -79,14 +86,13 @@ export function createVoice(options: {
     options.onError(message, untrack(bound));
   };
   const queue = createTranscriptQueue({
-    isIdle: () => bound()?.isIdle?.() ?? false,
+    isIdle: () => !isEnding() && (bound()?.isIdle?.() ?? false),
     send: (text) => bound()?.send?.(text),
     toComposer(text) {
-      bound()?.reveal?.();
+      if (canReveal) bound()?.reveal?.();
       bound()?.write(text);
     },
   });
-  const gate = createSoundGate(() => next !== undefined && controller.vadState() === "transcribing");
   const controller = createVoiceController({
     // `plan` decides, as it also knows what the user has agreed to.
     persistMode: false,
@@ -99,16 +105,24 @@ export function createVoice(options: {
     } as unknown as LocalWebGpuEngine,
     language: speechLanguage(),
     vadSensitivity: sensitivity(),
-    openVadMicrophone(events, signal) {
-      gate.open(events.onSamples);
-      return openMicrophone({ ...events, onSamples: gate.push }, signal);
+    async openVadMicrophone(events, signal) {
+      const opened = await openMicrophone(events, signal);
+      // The detector ends a sentence only after a silence.
+      const silence = () => events.onSamples(new Float32Array(Math.round(opened.sampleRate * END_SECONDS)));
+      microphone = { close: opened.close, endSentence: silence };
+      return opened;
     },
     // Without a language, because that of the browser is often not the one that somebody speaks.
     async transcribeAudio(audio, { signal }) {
       const { text } = await transcribeChatAudio(audio, { apiBase: "/api", mode: "raw", signal });
       return { text };
     },
-    onTranscript: (text) => bound()?.write(text),
+    onTranscript(text, way) {
+      const isMore = way === "browser" && written !== "" && text.startsWith(written);
+      const fresh = isMore ? text.slice(written.length).trim() : text;
+      written = text;
+      if (fresh !== "") bound()?.write(fresh);
+    },
     onVadTranscript(text) {
       // Nothing waits for a pause when the user sends it anyway.
       if (bound()?.send) queue.add(text);
@@ -123,61 +137,71 @@ export function createVoice(options: {
     },
   });
 
-  const isBusy = () => controller.vadActive() || controller.state() !== "idle";
   createEffect(on(speechLanguage, controller.setLanguage, { defer: true }));
   createEffect(on(sensitivity, controller.setVadSensitivity, { defer: true }));
   // Such as a choice in another place of the page. Words must not go another way than the one agreed to.
-  createEffect(on(mode, () => isBusy() && controller.cancel(), { defer: true }));
+  createEffect(on(mode, () => controller.cancel(), { defer: true }));
 
-  const bind = (target: VoiceTarget) => {
-    // Pieces that still wait for a pause belong to the composer before.
-    if (bound() !== target) queue.stop();
-    next = undefined;
-    setBound(target);
-  };
-  /** Goes on to the next composer as soon as nothing for the one before is on its way. */
-  const moveOn = () => {
-    if (!next || !controller.vadActive()) return;
-    if (targets.get(next.id) !== next) next = undefined;
-    else if (controller.vadState() === "listening" && controller.interimTranscript().trim() === "") bind(next);
-  };
   createEffect(
     on(controller.vadState, (state) => {
       if (state === "off") {
-        next = undefined;
+        microphone = undefined;
         queue.stop();
-      } else if (state === "listening") {
-        queue.resume();
-        moveOn();
-      } else queue.hold();
+        setEnding(false);
+      } else if (state !== "listening") queue.hold();
+      else if (isEnding()) controller.stopVad();
+      else queue.resume();
     }),
   );
   // The kit says nothing about the voice in the way of the browser, except for these words.
   const isDictating = createMemo(() => controller.vadActive() && controller.interimTranscript().trim() !== "");
-  createEffect(
-    on(
-      isDictating,
-      (dictating) => {
-        if (dictating) return queue.hold();
-        // The final words arrive right after the others are gone.
-        queueMicrotask(() => {
-          if (!controller.vadActive()) return;
-          if (controller.vadState() === "listening") queue.resume();
-          moveOn();
-        });
-      },
-      { defer: true },
-    ),
-  );
+  createEffect(on(isDictating, (dictating) => (dictating ? queue.hold() : queue.resume()), { defer: true }));
+
+  /** Stops to listen. The microphone closes at once, and the sentence that somebody was at still arrives. */
+  const endListening = () => {
+    if (!controller.vadActive() || isEnding()) return;
+    if (controller.mode() === "browser") {
+      setEnding(true);
+      // It always ends, as the kit waits for two seconds at most.
+      void controller.browserSpeech.stop().finally(() => isEnding() && controller.stopVad());
+      return;
+    }
+    // The browser can still be asking for the permission.
+    if (!microphone) return controller.stopVad();
+    setEnding(true);
+    microphone.close();
+    microphone.endSentence();
+    if (controller.vadState() !== "transcribing") controller.stopVad();
+  };
+  /** Ends what the microphone is used for, without a word getting lost. */
+  const end = () => {
+    if (controller.vadActive()) endListening();
+    else if (controller.state() === "recording") void controller.stop();
+    else if (controller.state() === "idle") controller.cancel();
+  };
+  const isBusy = createMemo(() => controller.vadActive() || controller.state() !== "idle");
+  let waiting: (() => void)[] = [];
+  createEffect(() => {
+    if (isBusy()) return;
+    for (const go of waiting.splice(0)) go();
+  });
+  const whenFree = () => (isBusy() ? new Promise<void>((resolve) => waiting.push(resolve)) : undefined);
 
   /** Starts the microphone for `target`, or says what is missing for that. */
   const begin = async (target: VoiceTarget, wants: "talk" | "listen") => {
-    setError();
-    bind(target);
     const mine = ++turn;
+    setError();
+    setStarting({ target: target.id, wants });
+    end();
     // Before that, a worse way could look like the only one.
     await prepare();
-    if (mine !== turn || targets.get(target.id) !== target) return;
+    await whenFree();
+    if (mine !== turn) return;
+    setStarting();
+    if (targets.get(target.id) !== target) return;
+    setBound(target);
+    canReveal = true;
+    written = "";
     const current = plan();
     if (current.kind === "off") return fail(current.reason);
     if (current.kind === "setup") {
@@ -188,17 +212,11 @@ export function createVoice(options: {
     if (controller.requestedMode() !== current.mode) controller.setMode(current.mode);
     await (wants === "talk" ? controller.start() : controller.startVad());
   };
-  /** A recording is never thrown away for the next one. It is written down first. */
-  const isWritingDown = (id: string): boolean => {
-    if (controller.vadActive() || controller.state() === "idle") return false;
-    if (controller.state() === "recording") void controller.stop();
-    setError({ target: id, message: "Kaiba still writes down what you said before. Try again in a moment." });
-    return true;
-  };
-  const cancel = () => {
+  const cancelStart = () => {
     turn++;
-    controller.cancel();
+    setStarting();
   };
+  const isListening = () => controller.vadActive() && !isEnding();
   const isBound = (id: string) => bound()?.id === id;
 
   return {
@@ -207,16 +225,18 @@ export function createVoice(options: {
     setup,
     error: (id: string) => (error()?.target === id ? error()?.message : undefined),
     clearError: () => setError(),
-    isListening: controller.vadActive,
-    state: controller.vadState,
+    isListening,
+    state: () => (isEnding() ? "off" : controller.vadState()),
     /** How loud it is, from 0 to 1. */
-    level: () => (controller.vadActive() ? controller.vadLevel() : Math.max(0, ...controller.levels())),
+    level: () => (isEnding() ? 0 : controller.vadActive() ? controller.vadLevel() : Math.max(0, ...controller.levels())),
     elapsedMs: controller.elapsedMs,
     /** What the browser has understood so far. The other ways only know it at the end. */
     interim: controller.interimTranscript,
 
     activity(id: string): VoiceActivity {
+      if (starting()?.target === id) return "starting";
       if (!isBound(id)) return "off";
+      if (isEnding()) return "transcribing";
       const state = controller.vadState();
       if (state !== "off") return state === "transcribing" ? "writing" : state;
       const recording = controller.state();
@@ -227,42 +247,43 @@ export function createVoice(options: {
     talk(id: string) {
       const target = targets.get(id);
       if (!target) return;
+      if (starting()?.target === id && starting()?.wants === "talk") return cancelStart();
       if (isBound(id) && controller.state() === "recording") return void controller.stop();
       if (isBound(id) && controller.state() === "transcribing") return;
-      if (isWritingDown(id)) return;
-      if (isBusy()) cancel();
       void begin(target, "talk");
     },
     /** Listens for the composer until the next call. Without an ID, for the one that was used last. */
     listen(id?: string) {
+      const isMine = (other: string | undefined) => id === undefined || id === other;
+      if (starting()?.wants === "listen" && isMine(starting()?.target)) return cancelStart();
+      if (isListening() && isMine(bound()?.id)) return endListening();
       const target = id === undefined ? targets.current() : targets.get(id);
-      if (!target) return;
-      if (controller.vadActive() && (id === undefined || isBound(id))) return controller.stopVad();
-      if (isWritingDown(target.id)) return;
-      if (isBusy()) cancel();
-      void begin(target, "listen");
+      if (target) void begin(target, "listen");
     },
-    /** Ends everything that `id` does with the microphone. Only a recording that is being written down goes on. */
+    cancelStart,
+    /** Closes the microphone of `id`. What was said until then still arrives in its draft. */
     leave: (id: string) =>
       untrack(() => {
-        if (next?.id === id) next = undefined;
+        if (starting()?.target === id) cancelStart();
         if (setup()?.target === id) setSetup();
         if (!isBound(id)) return;
-        turn++;
-        if (controller.vadActive()) controller.stopVad();
-        else if (controller.state() !== "transcribing") controller.cancel();
+        canReveal = false;
+        // A start may have got as far as the permission.
+        end();
       }),
     /** Throws away what was recorded. */
-    cancel,
+    cancel() {
+      cancelStart();
+      controller.cancel();
+    },
     /** Only for as long as the user can see the composer, or a button for it. */
     add: targets.add,
     /** The user has gone to this composer, so their next words are for it. */
     use(id: string) {
       targets.use(id);
       const target = targets.get(id);
-      if (!target || !controller.vadActive()) return;
-      next = isBound(id) ? undefined : target;
-      moveOn();
+      const wanted = starting() ?? (isListening() ? { target: bound()?.id, wants: "listen" } : undefined);
+      if (target && wanted?.wants === "listen" && wanted.target !== id) void begin(target, "listen");
     },
     /** The composer that a shortcut is for, without a change for the one that Kaiba listens for. */
     prefer: targets.use,
@@ -279,6 +300,9 @@ export function createVoice(options: {
     closeSetup: () => setSetup(),
   };
 }
+
+/** More than the silence that the detector of the kit waits for. */
+const END_SECONDS = 1.5;
 
 const HAS_BROWSER_SPEECH = detectBrowserSpeechSupport().supported;
 

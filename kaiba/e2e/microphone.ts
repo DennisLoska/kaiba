@@ -24,12 +24,17 @@ export const fakeSpeech = (page: Page) =>
   page.addInitScript(() => {
     let latest: Record<string, ((event: unknown) => void) | null> = {};
     let starts = 0;
+    let last: { isFinal: boolean }[] | undefined;
     class Recognition {
       start() {
         latest = this as unknown as typeof latest;
+        last = undefined;
         starts++;
       }
+      /** As Chrome does it: what it has understood so far is final then. */
       stop() {
+        if (last) latest.onresult?.({ results: last.map((result) => ({ ...result, isFinal: true })) });
+        last = undefined;
         latest.onend?.({});
       }
       abort() {}
@@ -37,7 +42,10 @@ export const fakeSpeech = (page: Page) =>
     Object.assign(window, {
       SpeechRecognition: Recognition,
       webkitSpeechRecognition: Recognition,
-      speech: (name: string, detail: object) => latest[name]?.(detail),
+      speech(name: string, detail: object) {
+        if (name === "onresult") last = (detail as { results: typeof last }).results;
+        latest[name]?.(detail);
+      },
       speechStarts: () => starts,
     });
   });
@@ -48,9 +56,15 @@ export const speech = (page: Page, name: string, detail: object) =>
   }, [name, detail] as const);
 export const speechStarts = (page: Page) =>
   page.evaluate(() => (window as unknown as { speechStarts: () => number }).speechStarts());
-/** The browser has understood `words`, for now or for good. */
-export const understand = (page: Page, words: string, isFinal: boolean) =>
-  speech(page, "onresult", { results: [{ isFinal, 0: { transcript: words }, length: 1 }] });
+/** The browser has understood `words`, for now or for good. It always sends all that it has. */
+export const understand = (page: Page, words: string, isFinal: boolean, before: readonly string[] = []) =>
+  speech(page, "onresult", {
+    results: [...before.map((text) => [text, true] as const), [words, isFinal] as const].map(([transcript, isFinal]) => ({
+      isFinal,
+      0: { transcript },
+      length: 1,
+    })),
+  });
 
 /** The browser refuses the microphone, or finds none. */
 export const brokenMicrophone = (page: Page, name: "NotAllowedError" | "NotFoundError") =>

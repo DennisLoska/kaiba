@@ -271,7 +271,7 @@ export function AgentChat(props: {
                 problem={problem()}
                 onProblem={setProblem}
                 onInterrupt={(deliveryId) => void interrupt(id, deliveryId)}
-                onAccepted={setAccepted}
+                onAccepted={(delivery) => chosenId() === id && setAccepted(delivery)}
                 onMissing={node.query.refetch}
                 onEscape={props.onLeave}
               />

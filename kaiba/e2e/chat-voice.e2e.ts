@@ -204,7 +204,8 @@ test.describe("a chat that nobody sees", () => {
 
   test("new words go to the next composer, and those on their way to the one before", async ({ page }, testInfo) => {
     test.skip(isMobile(testInfo), "a phone shows one composer at a time");
-    await fakeMicrophone(page, [1, 4]);
+    await fakeMicrophone(page);
+    await noteTracks(page);
     const held = Promise.withResolvers<void>();
     let sounds = 0;
     await page.route("**/api/chat/transcribe", async (route) => {
@@ -220,13 +221,59 @@ test.describe("a chat that nobody sees", () => {
     await inInspector(page, START).click();
     await first;
     await assistant(page).click();
-    // The second sound comes and goes while the first one is still being written down.
-    await page.waitForTimeout(4_000);
+    // The microphone is closed until the words for the agent are there, and the page says so.
+    await expect(page.getByRole("group", { name: "Starting" })).toContainText("the microphone is still off");
+    await expect.poll(() => openTracks(page)).toBe(0);
     await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("");
     held.resolve();
     await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("For the agent");
     await expect(page.getByText('You said "For the assistant"')).toBeVisible({ timeout: 10_000 });
     await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("For the agent");
+  });
+
+  test("the last sentence still arrives when the user stops to listen", async ({ page }) => {
+    await fakeMicrophone(page);
+    await noteTracks(page);
+    await page.goto(NODE_CHAT);
+    await listen(page).click();
+    await expect(listening(page)).toContainText("Hearing you");
+    await page.getByRole("button", { name: /stop voice activity detection/i }).click();
+    await expect.poll(() => openTracks(page)).toBe(0);
+    await expect(field(page)).toHaveValue("Spoken words");
+    await expect(listening(page)).toHaveCount(0);
+    await expect(talk(page)).toBeVisible();
+  });
+
+  test("a start that takes long can be taken back", async ({ page }) => {
+    await fakeMicrophone(page);
+    await noteTracks(page);
+    const held = Promise.withResolvers<void>();
+    await page.route("**/api/ai/settings", async (route) => {
+      await held.promise;
+      await route.continue();
+    });
+    await page.goto(NODE_CHAT);
+    await listen(page).click();
+    await expect(page.getByRole("group", { name: "Starting" })).toBeVisible();
+    await listen(page).click();
+    await expect(page.getByRole("group", { name: "Starting" })).toHaveCount(0);
+    const answered = page.waitForResponse("**/api/ai/settings");
+    held.resolve();
+    await answered;
+    await page.waitForTimeout(500);
+    expect(await openTracks(page)).toBe(0);
+  });
+
+  test("the sidebar above the inspector ends what that one listens to", async ({ page }, testInfo) => {
+    if (!isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
+    await fakeMicrophone(page, []);
+    await noteTracks(page);
+    await page.goto(`${CANVAS}?node=issue:43`);
+    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inInspector(page, START).click();
+    await expect.poll(() => openTracks(page)).toBe(1);
+    await openAssistant(page);
+    await expect.poll(() => openTracks(page)).toBe(0);
   });
 
   test.describe("with the speech of the browser", () => {
@@ -242,14 +289,26 @@ test.describe("a chat that nobody sees", () => {
       await openAssistant(page);
       await inInspector(page, START).click();
       await expect.poll(() => speechStarts(page)).toBe(1);
-      await understand(page, "please", false);
+      await understand(page, "please rebase", false);
       await assistant(page).click();
-      await understand(page, "please rebase", true);
       await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("please rebase");
       await expect(listening(page)).toContainText("sends after a pause");
       await expect(assistant(page)).toHaveValue("");
       await page.waitForTimeout(1_500);
       await expect(page.getByText("You said")).toHaveCount(0);
+    });
+
+    test("push-to-talk writes every sentence once", async ({ page }) => {
+      await page.goto(NODE_CHAT);
+      await talk(page).click();
+      await expect.poll(() => speechStarts(page)).toBe(1);
+      await understand(page, "please rebase", true);
+      await understand(page, "then run", false, ["please rebase"]);
+      await understand(page, "then run the tests", true, ["please rebase"]);
+      await expect(field(page)).toHaveValue("please rebase then run the tests");
+      await page.getByRole("button", { name: "Stop recording" }).click();
+      await expect(talk(page)).toBeVisible();
+      await expect(field(page)).toHaveValue("please rebase then run the tests");
     });
 
     test("a sentence never moves into another conversation", async ({ page }) => {
