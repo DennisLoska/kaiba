@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
-import ctypes
 import datetime as dt
 import fcntl
 import fractions
@@ -5625,10 +5624,10 @@ def is_runner_gone(job_id: str) -> bool:
     try:
         with open(job_path(job_id, "lock"), "rb") as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    except OSError:
+    except FileNotFoundError:
         return True
+    except OSError:
+        return False  # locked, or nobody can tell: a job that may live is left alone
     return True
 
 
@@ -5654,6 +5653,14 @@ def kill_scope(job: dict[str, Any]) -> None:
     if folder is not None:
         with contextlib.suppress(OSError), open(os.path.join(folder, "cgroup.kill"), "w") as fh:
             fh.write("1")
+
+
+def drop_empty_scope(job: dict[str, Any]) -> None:
+    """Remove the scope of a job that was stopped before its command was in it. systemd keeps such a one."""
+    folder = scope_dir(job)
+    if folder is not None and os.path.isdir(folder) and not is_populated(job):
+        with contextlib.suppress(GateError):
+            systemctl("stop", "--no-block", os.path.basename(folder))
 
 
 def wait_until(done: Callable[[], bool], seconds: float) -> bool:
@@ -5687,6 +5694,7 @@ def settle_dead_job(job: dict[str, Any], now_dt: dt.datetime) -> Optional[dict[s
         if is_populated(job):
             kill_scope(job)
             return job
+        drop_empty_scope(job)
         remove_job(job["id"])
         return None
     if job["left_at"] is None:
@@ -5775,8 +5783,23 @@ def user_manager_cgroup(own: str) -> str:
     return found[1] if found else f"/user.slice/user-{uid}.slice/user@{uid}.service"
 
 
+def memory_limits(own: str) -> list[str]:
+    """The limits of the session that starts the job. The job leaves its scope, and must not leave them."""
+    found = []
+    for name, option in (("max", "MemoryMax"), ("high", "MemoryHigh"), ("swap.max", "MemorySwapMax")):
+        limits = []
+        folder = own
+        while folder.strip("/"):
+            text = first_line(f"{CGROUP_ROOT}{folder}/memory.{name}")
+            limits += [int(text)] if text.isdigit() else []
+            folder = os.path.dirname(folder)
+        if limits:
+            found += ["-p", f"{option}={min(limits)}"]
+    return found
+
+
 def job_slice(own: str) -> str:
-    """Jobs of T3 Code sessions stay below its slice, so its memory limit still counts for them."""
+    """Jobs of T3 Code sessions stay below its slice, so its limit for all of them still counts."""
     return JOB_SLICES[f"/{T3_SLICE}.slice/" in own]
 
 
@@ -5982,6 +6005,9 @@ def describe_wait(job: dict[str, Any], queue: CpuQueue) -> str:
     text = f"{queue.used} of {limits.capacity} threads are in use by {len(queue.running)} job(s)"
     if queue.set_aside:
         text += f", and {queue.set_aside} by {queue.outside} emulator(s) outside of the queue"
+    if is_service(job):
+        taken = queue.services + queue.set_aside
+        text += f". Emulators have {taken} of the {limits.services} that they can have together"
     return f"waits for {min(job['least'], limits.capacity)} threads. {text}. {ahead} job(s) are ahead"
 
 
@@ -6039,12 +6065,15 @@ def fill_counts(command: list[str], env: dict[str, str]) -> list[str]:
 
 # Runs in the scope before the job. It says in which cgroup it is, and leaves a watchdog behind that gets
 # the lock of the runner as soon as that one is gone, however it ended, and then kills the whole scope.
-# $1 is the path of the files of the job without the suffix.
+# $1 is the path of the files of the job without the suffix, and $2 the name of its scope. It goes on only
+# in that scope and with its note written, as the command is started again without a scope otherwise.
 JOB_SHIM = """
 IFS= read -r line </proc/self/cgroup
-printf '%s' "${line#0::}" >"$1.cgroup"
-setsid -f flock -x "$1.lock" sh -c 'echo 1 >"$0/cgroup.kill"' "/sys/fs/cgroup${line#0::}" </dev/null >/dev/null 2>&1
-shift
+cgroup=${line#0::}
+case $cgroup in */"$2") ;; *) exit 125 ;; esac
+printf '%s' "$cgroup" >"$1.cgroup" || exit 125
+setsid -f flock -x "$1.lock" sh -c 'echo 1 >"$0/cgroup.kill"' "/sys/fs/cgroup$cgroup" </dev/null >/dev/null 2>&1
+shift 2
 exec "$@"
 """
 
@@ -6053,14 +6082,16 @@ def scope_command(job: dict[str, Any], own: str, command: list[str]) -> list[str
     # From version 254 on, it replaces "$$" and "${NAME}" in the arguments of the job when nobody stops it.
     option = "--expand-environment"
     expands = option in run_cmd(["systemd-run", "--help"]).stdout
+    scope = f"kaiba-job-{job['id']}.scope"
     return [
         "systemd-run", "--user", "--scope", "--quiet", "--collect", *([f"{option}=no"] if expands else []),
         f"--slice={job_slice(own)}",
-        f"--unit=kaiba-job-{job['id']}.scope",
+        f"--unit={scope}",
         f"--description=Kaiba job {job['id']}",
         "-p", f"CPUQuota={job['threads'] * 100}%",
         "-p", f"TasksMax={max(4, job['threads']) * TASKS_PER_THREAD}",
-        "--", "/bin/sh", "-c", JOB_SHIM, "sh", job_path(job["id"], "cgroup")[: -len(".cgroup")],
+        *memory_limits(own),
+        "--", "/bin/sh", "-c", JOB_SHIM, "sh", job_path(job["id"], "cgroup")[: -len(".cgroup")], scope,
         *command,
     ]
 
@@ -6068,7 +6099,13 @@ def scope_command(job: dict[str, Any], own: str, command: list[str]) -> list[str
 def child_setup(cpus: list[int]) -> Callable[[], None]:
     """What the child does before it becomes the job. It is made before the fork, and imports nothing."""
     runner = os.getpid()
-    libc = ctypes.CDLL(None, use_errno=True) if sys.platform.startswith("linux") else None
+    libc = None
+    if sys.platform.startswith("linux"):
+        # Only here: some builds of Python do not have it, and the watchdog does the same.
+        with contextlib.suppress(ImportError):
+            import ctypes
+
+            libc = ctypes.CDLL(None)
 
     def setup() -> None:
         if libc is not None:
@@ -6107,7 +6144,9 @@ def wait_for_child(child: subprocess.Popen[bytes], job: dict[str, Any]) -> tuple
 
     signal.signal(signal.SIGALRM, give_up)
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(signum, forward)
+        # What nohup or a shell in the background made it ignore stays ignored, here and in the command.
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, forward)
     status = child.wait()
     signal.alarm(0)
     return 128 - status if status < 0 else status, bool(told)
@@ -6143,6 +6182,8 @@ def end_job(job: dict[str, Any]) -> None:
             ask_to_stop(pid, job)
         wait_until(lambda: not strays(job), STRAY_STOP_S)
     kill_scope(job)
+    if not read_text_or_none(job_path(job["id"], "cgroup")):
+        drop_empty_scope(job)
     if wait_until(lambda: not is_populated(job), STRAY_STOP_S):
         with CpuLock():
             remove_job(job["id"])
@@ -6155,7 +6196,7 @@ def run_job(job: dict[str, Any], own: str, command: list[str]) -> int:
     if job["ceiling"] == "cgroup":
         child = start_command(scope_command(job, own, command), env, job["cpus"])
         status, was_told = wait_for_child(child, job)
-        if was_told or read_text_or_none(job_path(job["id"], "cgroup")) is not None:
+        if was_told or read_text_or_none(job_path(job["id"], "cgroup")):
             return status
         # systemd-run said why on stderr, and the command has not been started.
         tell("systemd did not make a scope, so the job runs without a hard ceiling")
@@ -6269,27 +6310,23 @@ def is_guard_file(path: str) -> bool:
     return not os.path.islink(path) and (read_text_or_none(path) or "").startswith(GUARD_MARK)
 
 
-def run_systemctl(*words: str) -> str:
-    result = run_cmd(["systemctl", "--user", *words])
-    if result.returncode != 0:
-        raise check_failure(
-            "cpu_guard", f"systemctl --user {words[0]} failed: {result.stderr.strip()}", code=EXIT_EXT_UNAVAILABLE
-        )
-    return result.stdout
+def systemctl(*words: str) -> subprocess.CompletedProcess[str]:
+    os.environ.setdefault("XDG_RUNTIME_DIR", user_runtime_dir())
+    return run_cmd(["systemctl", "--user", *words])
 
 
 def guarded_slices() -> list[dict[str, Any]]:
     """The slices of the guard that exist now, with the ceiling that the kernel really has."""
     if shutil.which("systemctl") is None:
         return []
-    listed = run_cmd([
-        "systemctl", "--user", "list-units", "--type=slice", "--plain", "--no-legend", "--no-pager",
+    listed = systemctl(
+        "list-units", "--type=slice", "--plain", "--no-legend", "--no-pager",
         f"{T3_SLICE}-*.slice", "kaiba-agents.slice", JOB_SLICES[False],
-    ])
+    )
     found = []
     for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
         name = line.split()[0]
-        path = run_cmd(["systemctl", "--user", "show", "-P", "ControlGroup", name]).stdout.strip()
+        path = systemctl("show", "-P", "ControlGroup", name).stdout.strip()
         quota, _, period = first_line(f"{CGROUP_ROOT}{path}/cpu.max").partition(" ") if path else ("", "", "")
         limited = quota.isdigit() and period.isdigit()
         found.append({"slice": name, "threads": int(quota) / int(period) if limited else None})
@@ -6320,8 +6357,13 @@ def cmd_cpu_guard(args: argparse.Namespace) -> NoReturn:
                 os.unlink(path)
                 with contextlib.suppress(OSError):
                     os.rmdir(os.path.dirname(path))
-        if changed:
-            run_systemctl("daemon-reload")
+        # Also without a change: the files of a run whose reload failed do not count yet.
+        reloaded = systemctl("daemon-reload")
+        if reloaded.returncode != 0:
+            raise check_failure("cpu_guard", (
+                f"the files are written, but systemd did not read them: {reloaded.stderr.strip()}. "
+                f"Run `epic-gate cpu guard {args.mode}` again"
+            ), code=EXIT_EXT_UNAVAILABLE)
     verb = "would change" if args.dry_run else "changed"
     files = {path: wanted[path] if args.mode == "on" else None for path in changed}
     detail = f"guard {args.mode}: {verb} {len(changed)} file(s)"

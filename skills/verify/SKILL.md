@@ -85,7 +85,7 @@ All agents of a host share its CPU. Start every test suite, browser test, build 
 ```bash
 epic-gate run --class unit -- bun test
 epic-gate run --class e2e -- bunx playwright test --workers={workers}
-epic-gate run --class build -- ./gradlew assembleDebug
+epic-gate run --class build -- cargo build
 epic-gate run --class emulator --device emulator-<port> -- emulator -avd <name> -port <port>
 epic-gate cpu status
 ```
@@ -94,8 +94,8 @@ epic-gate cpu status
 - **Worker counts:** `{workers}` and `{threads}` in the command become the granted numbers. Pass them to Playwright and to every tool with a fixed count of its own. Most others find the right number by themselves.
 - **Waiting is normal.** Run it in the background or with a long timeout, because the wait counts against the timeout of your shell tool. If that ends the wait, run the same command again within 10 minutes: your place is kept. `--max-wait <minutes>` ends it with exit 75.
 - **Leases and claims come first.** In a job, a lease or claim that is not free exits with 4. End the job, get it, and run the job again.
-- **What a job starts ends with it.** Start what others share, such as the adb server (`adb start-server`), before the job. A dev server that stays up does not belong in one.
-- **An emulator** is a job for as long as it runs, so start it in the background. Its lease comes first and is released after it stopped.
+- **What a job starts ends with it.** Start what others share, such as the adb server (`adb start-server`), before the job. A dev server that stays up does not belong in one. Build without a daemon: a daemon that runs elsewhere takes the build out of the job, and one from the job dies with it.
+- **An emulator** is a job for as long as it runs, so start it in the background. Take its lease, then every other lease and claim that you need, and only then start it. All emulators together get half of the threads, so a further one can wait for hours. Release the lease after it stopped.
 - **Never work around it:** no second runner, no raised worker count, no test run outside of it because the line is long. Such work is held to a small share of the host where the guard is on.
 - **Without `epic-gate`:** one heavy command at a time, with at most a quarter of the hardware threads as workers.
 

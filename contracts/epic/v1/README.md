@@ -538,7 +538,8 @@ both for all agents. No environment variable does, as then two agents could coun
   with 4 and writes no wait, because a job that waits keeps threads from the one it waits for.
 
 **The ceiling.** On Linux with systemd, each job runs in a scope of its own with `CPUQuota` at its threads and
-`TasksMax` at 1024 per thread. This needs no root, and the job cannot undo it. `AllowedCPUs` is not used:
+`TasksMax` at 1024 per thread, and with the memory and swap limits of the session that started it, as it is
+no longer in the scope of that one. This needs no root, and the job cannot undo it. `AllowedCPUs` is not used:
 systemd does not delegate `cpuset` to users. Instead, the job starts with the affinity of as many CPUs that no
 other job has, so that tools which ask for the number of CPUs find the right one. Without systemd, only the
 affinity is left, which a program can undo and which does not end detached processes of a killed runner.
@@ -547,7 +548,8 @@ Without that, as on macOS, there is only the queue. stderr says so in both cases
 **The guard** is for work that never asks the queue. It is off until `cpu guard on` writes drop-ins for the
 user's systemd, and `cpu guard off` removes them. They hold `app-t3code-agents-<server>.slice`, in which
 T3 Code runs every agent session of any provider, and `kaiba-agents.slice` to the reserve. Jobs are in a slice
-beside them, so with the guard all work of agents together stays within the threads of the host.
+beside them, so with the guard all work of agents together stays within the threads of the host. Every guarded
+slice has the whole reserve: with several T3 Code servers, or together with `kaiba-agents.slice`, it is more.
 
 ## 3. `epic-gate`
 

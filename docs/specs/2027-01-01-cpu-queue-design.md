@@ -27,8 +27,9 @@ threads, as a normal user.
 
 T3 Code starts each session, of any provider, in a scope below `app-t3code-agents-<server>.slice`. So one
 drop-in holds everything that an agent starts there, whatever the command looks like: a script, a test
-runner, a child of a child. The jobs of the queue are in `app-t3code-agents-kaibajobs.slice` beside it. They
-keep the memory limit that T3 Code has on the slice above both.
+runner, a child of a child. The jobs of the queue are in `app-t3code-agents-kaibajobs.slice` beside it. The
+limit that T3 Code has on the slice above both still counts for them. They leave the scope of their session, so
+`epic-gate` gives each job the memory and swap limits of that session again. Each job has them for itself.
 
 With the default reserve on 32 threads, jobs have 24 and everything else of all agents together has 8. A suite
 that skips the queue still runs, slowly, and slows down the other sessions, but not the jobs and not the desktop.
@@ -43,10 +44,11 @@ none. It could remind agents, but not enforce anything, and the skills do that a
   else of the user. Start it in the guarded slice, for example with an alias:
   `systemd-run --user --scope --quiet --collect --slice=kaiba-agents.slice claude`.
 - On a host that uses both, or several T3 Code servers, each slice has the whole reserve for itself.
+- Build daemons: a build that connects to one that runs elsewhere works there. Use the mode without a daemon.
 - Containers and services that an agent asks another manager to start, such as `podman` with its own slice, a
   system service, or a database server.
 - macOS, and Linux without systemd or cgroup v2: the queue works, the ceiling does not, and the guard refuses.
-- The queue and the guard limit CPU time. They do not limit memory, disk or GPU.
+- The queue and the guard limit CPU time. They do not share out memory, disk or GPU.
 
 ## Decisions
 

@@ -63,7 +63,15 @@ def start(*words, kind="unit", env=None):
     return child
 
 
-def until(what, seconds=15):
+def block(threads):
+    """A job that holds its threads until the function that comes with it is called, however slow the host is."""
+    flag = os.path.join(state, "go")
+    child = start("--threads", str(threads), "--", "sh", "-c", 'until [ -e "$0" ]; do sleep 0.05; done', flag)
+    until(lambda: jobs("running"))
+    return child, lambda: open(flag, "w").close()
+
+
+def until(what, seconds=30):
     end = time.monotonic() + seconds
     while not (got := what()):
         assert time.monotonic() < end, "timed out"
@@ -165,13 +173,14 @@ def many_at_once():
 @test
 def in_the_order_of_the_line():
     log = os.path.join(state, "log")
-    first = start("--threads", "3", "--", "sleep", "1.5")
-    until(lambda: jobs("running"))
+    first, let_go = block(3)
     large = start("--threads", "4", "--", "sh", "-c", 'echo large >>"$0"', log)
     until(lambda: len(jobs("waiting")) == 1)
     small = start("--threads", "1", "--", "sh", "-c", 'echo small >>"$0"', log)
     until(lambda: len(jobs("waiting")) == 2)
+    time.sleep(1.5)
     assert len(jobs("running")) == 1, "the small one would fit, and has to wait"
+    let_go()
     assert [first.wait(20), large.wait(20), small.wait(20)] == [0, 0, 0]
     assert open(log).read().split() == ["large", "small"]
 
@@ -179,11 +188,11 @@ def in_the_order_of_the_line():
 @test
 def a_suspended_runner():
     """It holds nobody up, and has its old place when it goes on."""
-    blocker = start("--threads", "4", "--", "sleep", "2")
-    until(lambda: jobs("running"))
+    blocker, let_go = block(4)
     asleep = start("--threads", "4", "--", "true")
     until(lambda: jobs("waiting"))
     os.kill(asleep.pid, signal.SIGSTOP)
+    let_go()
     run("--threads", "4", "--", "true")
     assert blocker.wait(5) == 0 and asleep.poll() is None
     os.kill(asleep.pid, signal.SIGCONT)
@@ -257,6 +266,52 @@ def signals_and_exit_codes():
 
 
 @test
+def an_ignored_signal():
+    """With nohup, a job outlives its terminal."""
+    log = os.path.join(state, "log")
+    words = ["nohup", gate, "run", "--class", "unit", "--", "sh", "-c", 'echo up >"$0"; sleep 12; echo done >"$0"', log]
+    child = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    started.append(child)
+    until(lambda: os.path.exists(log) and open(log).read())
+    child.send_signal(signal.SIGHUP)
+    assert child.wait(20) == 0 and open(log).read() == "done\n"
+
+
+@test
+def the_memory_of_its_session():
+    """A job does not get around the memory limit of the scope that it was started in."""
+    if not HAS_CEILING:
+        return
+    body = 'd=/sys/fs/cgroup$(sed "s/^0:://" /proc/self/cgroup); cat $d/memory.max $d/memory.swap.max'
+    got = subprocess.run(
+        ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", "MemoryMax=512M", "-p", "MemorySwapMax=64M",
+         "--", gate, "run", "--class", "unit", "--", "sh", "-c", body.replace("$", "$$")], capture_output=True, text=True)
+    assert got.stdout.split() == [str(512 << 20), str(64 << 20)], got
+
+
+@test
+def stopped_at_its_start():
+    """No empty scope stays in systemd, and nothing runs twice when the note about the scope fails."""
+    if not HAS_CEILING:
+        return
+    for _ in range(4):
+        child = start("--", "sleep", "66")
+        record = until(lambda: jobs("running"))[0]
+        child.kill()
+        child.wait()
+        assert jobs() == []
+        until(lambda: not os.path.exists(f"/sys/fs/cgroup{record['cgroup']}"), 5)
+    log = os.path.join(state, "log")
+    job = {"id": "c" * 12, "threads": 1}
+    words = mod.scope_command(job, mod.own_cgroup(), ["sh", "-c", 'echo ran >>"$0"', log])
+    os.makedirs(os.path.join(state, "agent-world/cpu/jobs", f"{job['id']}.cgroup"), exist_ok=True)
+    assert subprocess.run(words, capture_output=True).returncode == 125 and not os.path.exists(log)
+    shim = words.index("-c")
+    here = subprocess.run(["/bin/sh", *words[shim:]], capture_output=True)
+    assert here.returncode == 125 and not os.path.exists(log), "not in the scope of the job"
+
+
+@test
 def nothing_stays_behind():
     pids = os.path.join(state, "pids")
     got = run("sh", "-c", 'setsid sleep 64 & echo $! >"$0"; sleep 0.3', pids)
@@ -316,8 +371,7 @@ def whose_job():
 
 @test
 def a_place_is_kept():
-    blocker = start("--threads", "4", "--", "sleep", "3")
-    until(lambda: jobs("running"))
+    blocker, let_go = block(4)
     log = os.path.join(state, "log")
     mine = ("--threads", "4", "--", "sh", "-c", 'echo mine >>"$0"', log)
     got = run("--max-wait", "0", *mine, code=75)
@@ -325,6 +379,8 @@ def a_place_is_kept():
     other = start("--threads", "4", "--", "sh", "-c", 'echo other >>"$0"', log)
     until(lambda: jobs("waiting"))
     again = start(*mine)
+    until(lambda: len(jobs("waiting")) == 2)
+    let_go()
     assert [blocker.wait(20), other.wait(20), again.wait(20)] == [0, 0, 0]
     assert open(log).read().split() == ["mine", "other"], "it asked first"
 
@@ -451,7 +507,7 @@ def the_guard_files():
         "kaiba-jobs.slice.d/60-kaiba-cpu.conf": "CPUQuota=600%",
     }, texts
     assert open(log).read().count("daemon-reload") == 1
-    assert cpu("guard", "on", env=env)["data"]["changed"] == {} and open(log).read().count("daemon-reload") == 1
+    assert cpu("guard", "on", env=env)["data"]["changed"] == {} and open(log).read().count("daemon-reload") == 2
     assert cpu("guard", "off", env=env)["data"]["changed"] and os.listdir(units) == []
     os.makedirs(os.path.join(units, "kaiba-agents.slice.d"))
     own = os.path.join(units, "kaiba-agents.slice.d/50-kaiba-cpu.conf")
@@ -460,6 +516,9 @@ def the_guard_files():
     cpu("guard", "on", env=env, code=1)
     cpu("guard", "off", env=env)
     assert os.path.exists(own), "a file of somebody else"
+    with open(os.path.join(tools, "systemctl"), "w") as fh:
+        fh.write("#!/bin/sh\nexit 1\n")
+    assert "did not read them" in cpu("guard", "off", env=env, code=6)["errors"][0]
 
 
 @test
