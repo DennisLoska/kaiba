@@ -8,7 +8,7 @@ import type { ErrorResponse } from "../../src/shared/contracts.ts";
 import { operatorAccess } from "../security.ts";
 import { parseRecord } from "../sessions/adapter.ts";
 import type { Autopilot } from "./index.ts";
-import { parseSettings } from "./settings.ts";
+import { parseChange } from "./settings.ts";
 
 /** Everything below `/api/autopilot`. `writeGuard` has checked a write by then. */
 export function autopilotRoutes(autopilot: Autopilot, operators: readonly string[]) {
@@ -22,11 +22,11 @@ export function autopilotRoutes(autopilot: Autopilot, operators: readonly string
       return c.json(autopilot.view() satisfies AutopilotView);
     })
     .put("/settings", async (c) => {
-      const settings = parseSettings(parseRecord(await c.req.text()));
-      if (!settings) {
+      const change = parseChange(parseRecord(await c.req.text()));
+      if (!change) {
         const limits = `${MIN_LIMIT_MINUTES} to ${MAX_LIMIT_MINUTES}`;
-        return fail(c, 400, `The body must have all settings, with limit_minutes from ${limits}`);
+        return fail(c, 400, `The body must have valid settings, with limit_minutes from ${limits}`);
       }
-      return c.json(autopilot.setSettings(settings) satisfies AutopilotView);
+      return c.json(autopilot.setSettings(change) satisfies AutopilotView);
     });
 }

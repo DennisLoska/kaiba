@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseSettings } from "../../../server/autopilot/settings.ts";
+import { parseChange, parseSettings } from "../../../server/autopilot/settings.ts";
 import { type AutopilotSettings, DEFAULT_AUTOPILOT, MAX_FALLBACKS } from "../../../src/shared/autopilot.ts";
 
 const settings: AutopilotSettings = {
@@ -41,4 +41,12 @@ test("needs every setting, each of its own kind and within its limits", () => {
   ];
   for (const change of bad) expect(parseSettings({ ...settings, ...change }), JSON.stringify(change)).toBeNull();
   for (const value of [null, undefined, [], "x"]) expect(parseSettings(value)).toBeNull();
+});
+
+test("a change has some of them, and each one is checked", () => {
+  expect(parseChange({ enabled: false, extra: 1 })).toEqual({ enabled: false });
+  expect(parseChange(settings)).toEqual(settings);
+  for (const value of [{}, { extra: 1 }, null, [], { enabled: false, limit_minutes: 9 }, { decide: undefined }]) {
+    expect(parseChange(value), JSON.stringify(value)).toBeNull();
+  }
 });

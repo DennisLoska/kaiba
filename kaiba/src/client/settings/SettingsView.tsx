@@ -2,9 +2,10 @@ import { AiSettingsPanel, PageHeader, Skeleton } from "@pelen/kit/ui";
 import { Match, Switch } from "solid-js";
 import { AccessNotice } from "../chat/AccessNotice.tsx";
 import { canTranscribe, createAccess } from "../chat/access.ts";
+import { AutopilotCard } from "./AutopilotCard.tsx";
 import { VoiceCard } from "./VoiceCard.tsx";
 
-/** The models of the chat, and how to speak to it. */
+/** The models of the chat, how to speak to it, and the autopilot. */
 export default function SettingsView() {
   const { access, load } = createAccess();
   void load();
@@ -15,7 +16,7 @@ export default function SettingsView() {
   };
   return (
     <div class="mx-auto w-full max-w-4xl space-y-6 px-4 py-6 md:px-6">
-      <PageHeader title="Settings" description="The models of the chat, and how to speak to it." />
+      <PageHeader title="Settings" description="The models of the chat, how to speak to it, and the autopilot." />
       <AccessNotice access={access()} onRetry={() => void load()} />
       <Switch>
         <Match when={access().kind === "loading"}>
@@ -33,6 +34,7 @@ export default function SettingsView() {
           )}
         </Match>
       </Switch>
+      <AutopilotCard />
     </div>
   );
 }

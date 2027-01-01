@@ -11,7 +11,8 @@ import type { SeenPr } from "./pr.ts";
 /** A thread that has just ended a run often gets the next message at once. */
 const IDLE_MS = 5 * 60_000;
 const MAX_QUESTIONS = 10;
-const MAX_OPTIONS = 20;
+/** A question with so many options can have more. */
+export const MAX_OPTIONS = 20;
 const MAX_TEXT_CHARS = 1_000;
 
 /** The thread of a node, and when its latest run that goes on began. */

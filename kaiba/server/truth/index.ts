@@ -41,6 +41,8 @@ export interface Truth {
   threads(state: EpicState): ReadonlyMap<string, NodeThread>;
   /** The ID of the thread of a node in T3 Code, or null. */
   linkedThread(epicId: string, nodeId: string): string | null;
+  /** All that the event log says about the status of a node now. The summary of its blocker is cut. */
+  statusText(state: EpicState, nodeId: string): string | null;
   /** One reading of the sources. Callers during a reading get that one. */
   refresh(): Promise<void>;
   /** Reads the sources now, and then again and again until `stop`. */
@@ -197,6 +199,10 @@ class LiveTruth implements Truth {
 
   linkedThread(epicId: string, nodeId: string): string | null {
     return this.#epics.get(epicId)?.links.get(nodeId)?.threadId ?? null;
+  }
+
+  statusText(state: EpicState, nodeId: string): string | null {
+    return this.#log(state).nodes.get(nodeId)?.status?.last.summary ?? null;
   }
 
   threads(state: EpicState): ReadonlyMap<string, NodeThread> {

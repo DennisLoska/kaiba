@@ -7,7 +7,8 @@ import { redactSecrets } from "../sessions/redact.ts";
 import { isOpenEpic, nodeRef } from "../waits/derive.ts";
 import { type EpicLog, endedWait, eventId } from "../waits/log.ts";
 
-const MAX_SUMMARY_CHARS = 200;
+/** A blocker with a summary of this length can have lost the rest of it. */
+export const MAX_SUMMARY_CHARS = 200;
 
 export interface HealthInput {
   /** With the observed status of each node. */

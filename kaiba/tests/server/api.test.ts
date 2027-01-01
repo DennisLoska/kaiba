@@ -311,7 +311,7 @@ describe("who can write, and the autopilot", () => {
     }
   });
 
-  test("the settings of the autopilot are checked, and stay off for now", async () => {
+  test("the settings of the autopilot are checked and kept", async () => {
     const { request, db } = await createTestHarness();
     const put = (body: unknown, headers: Record<string, string> = {}) =>
       request("/api/autopilot/settings", {
@@ -323,8 +323,9 @@ describe("who can write, and the autopilot", () => {
     try {
       const answer = await put(settings);
       expect(answer.status).toBe(200);
-      // It answers with what is true, and it cannot be turned on yet.
-      expect(await answer.json()).toEqual({ settings: DEFAULT_AUTOPILOT, paused_reason: null, actions: [] });
+      expect(await answer.json()).toEqual({ settings, paused_reason: null, actions: [] });
+      expect(await (await request("/api/autopilot")).json()).toMatchObject({ settings });
+      expect(await (await put({ enabled: false })).json()).toMatchObject({ settings: { ...settings, enabled: false } });
       for (const bad of ["", "[]", "{}", { ...settings, limit_minutes: 9 }]) expect((await put(bad)).status).toBe(400);
       expect((await put(settings, { Origin: "https://evil.example" })).status).toBe(403);
       const stranger = { ...over("mallory@example.com"), Origin: `https://${TAILNET}` };

@@ -1,4 +1,6 @@
-import { expectNoOverflow, shot } from "./pages.ts";
+import type { AutopilotView } from "../src/shared/autopilot.ts";
+import type { EpicListResponse } from "../src/shared/contracts.ts";
+import { expectNoOverflow, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 /** Every test has settings of its own in the fixture server. */
@@ -52,6 +54,101 @@ test("the choice for voice stays in this browser", async ({ page }) => {
   await expect(page.getByRole("radio", { name: /This browser/ })).toBeChecked();
 });
 
+test.describe("the autopilot", () => {
+  test("is off at first, and its settings are kept", async ({ page }, testInfo) => {
+    // The one of the fixture is over.
+    await patchJson<EpicListResponse>(page, "/api/epics", ({ epics }) => ({
+      epics: epics.map((epic) => ({ ...epic, status: "active" })),
+    }));
+    await page.goto("/settings");
+    const card = page.getByRole("region", { name: "Autopilot" });
+    const state = card.getByTestId("autopilot-state");
+    await expect(state).toHaveText("Off");
+    await expect(card.getByRole("button", { name: "Pause now" })).toHaveCount(0);
+    await card.getByRole("switch", { name: "Dry run" }).click();
+    await expect(card.getByRole("switch", { name: "Dry run" })).toBeChecked();
+    await card.getByRole("switch", { name: "Turn the autopilot on" }).click();
+    await expect(state).toHaveText("Dry run");
+    await card.getByRole("switch", { name: "A model may decide" }).click();
+    await expect(card.getByRole("switch", { name: "A model may decide" })).not.toBeChecked();
+
+    const limit = card.getByLabel("Minutes until it acts");
+    await limit.fill("9");
+    await expect(card.getByText("A whole number from 10 to 1440")).toBeVisible();
+    await limit.fill("90");
+    await limit.press("Tab");
+    await card.getByRole("switch", { name: /Offline mode/ }).click();
+    await expect(card.getByRole("switch", { name: /Offline mode/ })).not.toBeChecked();
+
+    await page.reload();
+    await expect(state).toHaveText("Dry run");
+    await expect(limit).toHaveValue("90");
+    await expect(card.getByRole("switch", { name: "A model may decide" })).not.toBeChecked();
+    await expect(card.getByRole("switch", { name: /Offline mode/ })).not.toBeChecked();
+    await expectNoOverflow(page);
+    await shot(page, testInfo, "settings-autopilot");
+    await card.getByRole("button", { name: "Pause now" }).click();
+    await expect(state).toHaveText("Off");
+  });
+
+  test("has a list of models for an agent without quota", async ({ page }) => {
+    await page.goto("/settings");
+    const list = page.getByRole("region", { name: "Models for an agent without quota" });
+    const add = list.getByRole("button", { name: "Add" });
+    await expect(add).toBeDisabled();
+    for (const [provider, model] of [["codex", "first"], ["claudeAgent", "second"]] as const) {
+      await list.getByLabel("Provider").fill(provider);
+      await list.getByLabel("Model", { exact: true }).fill(model);
+      await add.click();
+      await expect(list.getByRole("listitem").filter({ hasText: model })).toBeVisible();
+      await expect(list.getByLabel("Provider")).toHaveValue("");
+    }
+    await list.getByLabel("Provider").fill("--help");
+    await list.getByLabel("Model", { exact: true }).fill("x");
+    await expect(add).toBeDisabled();
+    await list.getByRole("button", { name: "Remove codex / first" }).click();
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await page.reload();
+    await expect(list.getByRole("listitem")).toHaveText(/claudeAgent \/ second/);
+  });
+
+  test("shows what it did, with the whole text", async ({ page }) => {
+    await page.goto("/settings");
+    const log = page.getByRole("region", { name: "What it did in the last 30 days" });
+    await expect(log.locator("details")).toHaveCount(10);
+    await expect(log.locator("details").first()).toContainText("Needs you: issue:44");
+    await log.getByText("Message 1 about issue:43").click();
+    await expect(log.getByText("Kaiba: issue 42 has merged, so you can go on.")).toBeVisible();
+    await expect(log.getByText("t3-thread://v2/example/43")).toBeVisible();
+    await log.getByRole("button", { name: "Show all 13" }).click();
+    await expect(log.locator("details")).toHaveCount(13);
+    await log.locator("details").last().locator("summary").click();
+    await expect(log.locator("details").last().getByText("The server of T3 Code is not running")).toBeVisible();
+    await expectNoOverflow(page);
+  });
+
+  test("says why it stopped itself", async ({ page }) => {
+    const paused_reason = "3 messages in a row could not be sent.";
+    await patchJson<AutopilotView>(page, "/api/autopilot", (view) => ({ ...view, paused_reason }));
+    await page.goto("/settings");
+    const card = page.getByRole("region", { name: "Autopilot" });
+    await expect(card.getByTestId("autopilot-state")).toHaveText("Stopped");
+    await expect(card.getByText(paused_reason)).toBeVisible();
+  });
+
+  test("does not turn on again what was turned off elsewhere", async ({ page, request }) => {
+    await page.goto("/settings");
+    const card = page.getByRole("region", { name: "Autopilot" });
+    await card.getByRole("switch", { name: "Turn the autopilot on" }).click();
+    await expect(card.getByTestId("autopilot-state")).toHaveText("On");
+    const headers = { "x-kaiba-fixture": chatName, origin: new URL(page.url()).origin };
+    const { settings } = (await (await request.get("/api/autopilot", { headers })).json()) as AutopilotView;
+    await request.put("/api/autopilot/settings", { headers, data: { ...settings, enabled: false } });
+    await card.getByRole("switch", { name: "A model may decide" }).click();
+    await expect(card.getByTestId("autopilot-state")).toHaveText("Off");
+  });
+});
+
 test.describe("without access", () => {
   test.use({ allowedProblems: [/status of 403/] });
 
@@ -72,5 +169,6 @@ test.describe("without access", () => {
     await page.goto("/settings");
     await expect(page.getByText("KAIBA_OPERATORS")).toBeVisible();
     await expect(page.getByText("Active chat route")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Autopilot" })).toHaveCount(0);
   });
 });
