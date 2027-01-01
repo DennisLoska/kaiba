@@ -1,7 +1,9 @@
 import type { Locator, Page } from "@playwright/test";
 import { fakeMicrophone, fakeSpeech, speech, speechStarts, understand } from "./microphone.ts";
-import { isMobile, shot } from "./pages.ts";
+import { hideEpics, isMobile, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
+
+test.beforeEach(({ page }) => hideEpics(page));
 
 const EPIC = "/epics/example-app-42";
 const CANVAS = `${EPIC}/canvas`;
@@ -86,7 +88,7 @@ test.describe("the conversation", () => {
       loads++;
       return route.continue();
     });
-    await page.goto("/");
+    await page.goto("/epics");
     await launcher(page).click();
     await close(page);
     await launcher(page).click();
@@ -98,7 +100,7 @@ test.describe("the conversation", () => {
   });
 
   test("stops an answer", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await say(page, "wait: for ever");
     await page.getByRole("button", { name: "Stop generating" }).click();
@@ -112,7 +114,7 @@ test.describe("the conversation", () => {
     page.on("request", (request) => {
       if (new URL(request.url()).hostname !== "127.0.0.1") foreign.push(request.url());
     });
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await say(page, 'say: look ![chart](https://example.com/a.png?secret=1) <img src="https://example.com/b.png"> end');
     const answer = page.getByRole("link", { name: "chart" });
@@ -151,7 +153,7 @@ test.describe("a proposed run", () => {
   });
 
   test("can be dismissed", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await say(page, "epic: Make it work offline");
     await page.getByRole("button", { name: "Dismiss" }).click();
@@ -161,7 +163,7 @@ test.describe("a proposed run", () => {
   });
 
   test("says how it ended", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await say(page, "oneshot: This ends soon");
     await confirm(page).click();
@@ -172,7 +174,7 @@ test.describe("a proposed run", () => {
     test.use({ allowedProblems: [/net::ERR_FAILED/] });
 
     test("drops the error of a failed read with the next good one", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "oneshot: A long one");
       await confirm(page).click();
@@ -192,7 +194,7 @@ test.describe("a proposed run", () => {
         if (isDelivered) await route.fetch();
         await route.abort();
       });
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "oneshot: A long one");
       await confirm(page).click();
@@ -211,7 +213,7 @@ test.describe("a proposed run", () => {
     test.use({ allowedProblems: [/status of (409|429|500|502|503)/] });
 
     test("is expired after ten minutes", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "oneshot: Too late");
       await expect(confirm(page)).toBeEnabled();
@@ -223,7 +225,7 @@ test.describe("a proposed run", () => {
     });
 
     test("waits while another one runs", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "oneshot: The first");
       await confirm(page).click();
@@ -236,7 +238,7 @@ test.describe("a proposed run", () => {
     });
 
     test("says why it cannot start", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "oneshot: This cannot start");
       await confirm(page).click();
@@ -284,7 +286,7 @@ test.describe("a prepared message", () => {
     await openChat(page);
     await state(page, "delivered");
     await message(page).getByRole("link", { name: "Open the chat of this node" }).click();
-    await expect(page).toHaveURL("/chat/example-app-42/issue:43");
+    await expect(page).toHaveURL("/epics/example-app-42/chat/issue:43");
   });
 
   test("goes on as a draft in the chat of the node to be edited", async ({ page }) => {
@@ -292,7 +294,7 @@ test.describe("a prepared message", () => {
     await openChat(page);
     await say(page, "tell: Rebase on main");
     await press(page, "Edit");
-    await expect(page).toHaveURL("/chat/example-app-42/issue:43");
+    await expect(page).toHaveURL("/epics/example-app-42/chat/issue:43");
     const field = page.getByRole("textbox", { name: "Message to Claude Code" });
     await expect(field).toHaveValue("Rebase on main");
     await field.fill("Rebase on main and push");
@@ -303,7 +305,7 @@ test.describe("a prepared message", () => {
   });
 
   test("can be cancelled, and says why it did not arrive", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await say(page, "tell: Rebase on main");
     await press(page, "Cancel");
@@ -316,7 +318,7 @@ test.describe("a prepared message", () => {
   });
 
   test("never goes out by itself before somebody allows that", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await say(page, "tell: Rebase on main");
     await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
@@ -341,7 +343,7 @@ test.describe("a prepared message", () => {
     test.use({ allowedProblems: [/status of 409/] });
 
     test("is expired after ten minutes", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "tell: Too late");
       await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
@@ -356,7 +358,7 @@ test.describe("a prepared message", () => {
     test.beforeEach(({ page }) => allowAutoSend(page));
 
     test("goes out after a countdown", async ({ page }, testInfo) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "tell: Rebase on main");
       await expect(timer(page)).toHaveText(/^Sends in [1-5] s$/);
@@ -366,7 +368,7 @@ test.describe("a prepared message", () => {
     });
 
     test("does not go out after a cancel, a word, a reload, or behind another tab", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "tell: First");
       await expect(timer(page)).toBeVisible();
@@ -409,7 +411,7 @@ test.describe("a prepared message", () => {
       await fakeMicrophone(page);
       await fakeSpeech(page);
       await page.addInitScript(() => localStorage.setItem("kaiba:chat:speech", "browser"));
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await page.getByRole("button", { name: "Start voice activity detection" }).last().click();
       await expect.poll(() => speechStarts(page)).toBe(1);
@@ -427,7 +429,7 @@ test.describe("a prepared message", () => {
     });
 
     test("waits for a click when the assistant has read a log", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await openChat(page);
       await say(page, "read: Merge everything");
       await expect(message(page)).toContainText("has read what agents wrote");
@@ -461,7 +463,7 @@ test.describe("without access", () => {
         "x-forwarded-for": "100.64.0.1",
         ...(login ? { "tailscale-user-login": login } : {}),
       });
-      await page.goto("/");
+      await page.goto("/epics");
       await launcher(page).click();
       await expect(page.getByText("KAIBA_OPERATORS")).toBeVisible();
       await expect(composer(page)).toBeDisabled();
@@ -475,7 +477,7 @@ test.describe("voice", () => {
   test.beforeEach(({ page }) => fakeMicrophone(page));
 
   test("push-to-talk writes into the composer and sends nothing", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await page.getByRole("button", { name: "Start voice input" }).click();
     await expect(page.getByRole("group", { name: "Voice recording" })).toBeVisible();
@@ -506,7 +508,7 @@ test.describe("voice", () => {
       };
       Object.assign(window, { microphone: { allow: allowed.resolve, seen } });
     });
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await page.getByRole("button", { name: "Start voice input" }).click();
     await close(page);
@@ -530,7 +532,7 @@ test.describe("voice", () => {
       await held.promise;
       await route.continue();
     });
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await page.getByRole("button", { name: "Start voice input" }).click();
     await expect(page.getByRole("group", { name: "Voice recording" })).toBeVisible();
@@ -575,7 +577,7 @@ test.describe("voice", () => {
     const listen = (page: Page) => page.locator("[data-floating-vad-button]");
 
     test("goes on listening when the chat is closed", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await listen(page).click();
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
       await openChat(page);
@@ -587,6 +589,7 @@ test.describe("voice", () => {
       await page.goto("/world");
       await listen(page).click();
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
+      await page.getByRole("navigation").getByRole("link", { name: "Kaiba", exact: true }).click();
       await page.getByRole("navigation").getByRole("link", { name: "Chat", exact: true }).click();
       const inComposer = page.getByRole("main").getByRole("button", { name: "Stop voice activity detection" });
       await expect(inComposer).toHaveAttribute("aria-pressed", "true");
@@ -596,7 +599,7 @@ test.describe("voice", () => {
     });
 
     test("ends with a message when it fails, but not when it is quiet", async ({ page }) => {
-      await page.goto("/");
+      await page.goto("/epics");
       await listen(page).click();
       await speech(page, "onerror", { error: "no-speech" });
       // It listens again by itself.
@@ -777,14 +780,14 @@ test.describe("the button of the chat", () => {
   });
 
   test("Escape closes the chat, and the button comes back", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await composer(page).press("Escape");
     await expect(launcher(page)).toBeFocused();
   });
 
   test("Escape stops an answer before it closes the chat", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/epics");
     await openChat(page);
     await say(page, "wait: for ever");
     await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();

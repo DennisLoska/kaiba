@@ -5,9 +5,16 @@ import { expectNoOverflow, isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 const EPIC = "example-app-42";
-const NODE_CHAT = `/chat/${EPIC}/issue:43`;
+/** The assistant next to the epic. */
+const CHAT = `/epics/${EPIC}/chat`;
+const NODE_CHAT = `/epics/${EPIC}/chat/issue:43`;
 
 const tab = (page: Page, name: string) => page.getByRole("navigation").getByRole("link", { name, exact: true });
+/** From any page to the chat of the epic. */
+async function openPage(page: Page): Promise<void> {
+  await tab(page, "Kaiba").click();
+  await tab(page, "Chat").click();
+}
 const launcher = (page: Page) => page.getByRole("button", { name: "Open assistant" });
 const sidebar = (page: Page) => page.getByRole("button", { name: "Close assistant" });
 const composer = (page: Page) => page.getByRole("textbox", { name: "Message", exact: true });
@@ -18,6 +25,7 @@ const chats = (page: Page) => page.getByRole("region", { name: "Chats" });
 /** On a phone the list is a sheet. */
 async function openList(page: Page): Promise<void> {
   const button = page.getByRole("button", { name: "All chats" });
+  await expect(page.locator(".chat-page")).toBeVisible();
   if (await button.isVisible()) await button.click();
   await expect(chats(page)).toBeVisible();
 }
@@ -55,10 +63,10 @@ async function say(page: Page, text: string): Promise<void> {
 }
 
 test("the chat page opens from its tab and its address, and survives a reload", async ({ page }, testInfo) => {
-  await page.goto("/");
-  await tab(page, "Chat").click();
-  await expect(page).toHaveURL("/chat");
-  await expect(page).toHaveTitle("Chat · Kaiba");
+  await page.goto("/epics");
+  await openPage(page);
+  await expect(page).toHaveURL(CHAT);
+  await expect(page).toHaveTitle(`Chat · ${EPIC} · Kaiba`);
   await expect(tab(page, "Chat")).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
   await expect(composer(page)).toBeEnabled();
@@ -66,10 +74,10 @@ test("the chat page opens from its tab and its address, and survives a reload", 
   await expect(launcher(page)).toHaveCount(0);
   await expectNoOverflow(page);
   await say(page, "hello");
-  await expect(page.getByText('You said "hello" on /chat.')).toBeVisible();
+  await expect(page.getByText(`You said "hello" on ${CHAT}.`)).toBeVisible();
   await shot(page, testInfo, "chat-page");
   await page.reload();
-  await expect(page.getByText('You said "hello" on /chat.')).toBeVisible();
+  await expect(page.getByText(`You said "hello" on ${CHAT}.`)).toBeVisible();
   await expect(composer(page)).toBeEnabled();
 });
 
@@ -81,19 +89,19 @@ test("the page and the sidebar show the same conversation", async ({ page }, tes
   await expect(page.getByText('You said "from the sidebar" on /world.')).toBeVisible();
   await composer(page).fill("a draft");
   if (isMobile(testInfo)) await sidebar(page).click();
-  await tab(page, "Chat").click();
+  await openPage(page);
   await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
   await expect(sidebar(page)).toHaveCount(0);
   await expect(launcher(page)).toHaveCount(0);
   await expect(page.getByText('You said "from the sidebar" on /world.')).toBeVisible();
   await expect(composer(page)).toHaveValue("a draft");
   await say(page, "from the page");
-  await expect(page.getByText('You said "from the page" on /chat.')).toBeVisible();
+  await expect(page.getByText(`You said "from the page" on ${CHAT}.`)).toBeVisible();
   await tab(page, "World").click();
   if (isMobile(testInfo)) await launcher(page).click();
   // Next to a page it was open before, so it comes back by itself.
   await expect(sidebar(page)).toBeVisible();
-  await expect(page.getByText('You said "from the page" on /chat.')).toBeVisible();
+  await expect(page.getByText(`You said "from the page" on ${CHAT}.`)).toBeVisible();
 });
 
 test("the chat page can lead to another page", async ({ page }) => {
@@ -114,7 +122,6 @@ test("the chat with the agent of a node opens from its address and after a reloa
     await expect(tab(page, "Chat")).toHaveAttribute("aria-current", "page");
     await expect(message).toBeVisible();
     await expect(launcher(page)).toHaveCount(0);
-    await expect(page.getByRole("banner").getByRole("button", { name: /^Epic: Offline mode/ })).toBeVisible();
   }
   await expect(message).toBeInViewport({ ratio: 1 });
   await expectNoOverflow(page);
@@ -125,7 +132,7 @@ test("the chat with the agent of a node opens from its address and after a reloa
   await page.goBack();
   await openList(page);
   await chats(page).getByRole("link", { name: "Assistant", exact: true }).click();
-  await expect(page).toHaveURL("/chat");
+  await expect(page).toHaveURL(CHAT);
   await expect(composer(page)).toBeVisible();
 });
 
@@ -183,16 +190,16 @@ test("older conversations with the assistant can be opened again", async ({ page
   await page.goto("/chat");
   await expect(composer(page)).toBeEnabled();
   await say(page, "the first chat");
-  await expect(page.getByText('You said "the first chat" on /chat.')).toBeVisible();
+  await expect(page.getByText(`You said "the first chat" on ${CHAT}.`)).toBeVisible();
   await page.getByRole("button", { name: /^(Start a new|New) chat$/ }).click();
   await say(page, "the second chat");
-  await expect(page.getByText('You said "the second chat" on /chat.')).toBeVisible();
+  await expect(page.getByText(`You said "the second chat" on ${CHAT}.`)).toBeVisible();
   await openList(page);
   const saved = chats(page).getByRole("list", { name: "Saved chats" }).getByRole("button");
   await expect(saved).toHaveCount(2);
   await expect(saved.first()).toHaveAttribute("aria-current", "true");
   await saved.last().click();
-  await expect(page.getByText('You said "the first chat" on /chat.')).toBeVisible();
+  await expect(page.getByText(`You said "the first chat" on ${CHAT}.`)).toBeVisible();
   await expect(page.getByText('You said "the second chat"')).toHaveCount(0);
 });
 
@@ -316,7 +323,7 @@ test("the world panel has a place, and a desktop remembers it", async ({ page },
 });
 
 test("an unknown node and a malformed address say so", async ({ page }) => {
-  await page.goto(`/chat/${EPIC}/release:v9.9.9`);
+  await page.goto(`/epics/${EPIC}/chat/release:v9.9.9`);
   await expect(page.getByRole("heading", { name: "Node not found" })).toBeVisible();
   await expect(page.getByText(`The epic ${EPIC} has no node release:v9.9.9.`)).toBeVisible();
   await page.goto(`/chat/${EPIC}`);
@@ -331,7 +338,7 @@ test.describe("an unknown epic", () => {
     await expect(page.getByRole("heading", { name: "Epic not found" })).toBeVisible();
     await expect(page.getByText("Kaiba does not know an epic example-gone-1.")).toBeVisible();
     await page.getByRole("button", { name: "Go to the chat" }).click();
-    await expect(page).toHaveURL("/chat");
+    await expect(page).toHaveURL(CHAT);
     await expect(composer(page)).toBeEnabled();
   });
 });

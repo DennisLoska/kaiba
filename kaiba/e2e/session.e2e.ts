@@ -6,8 +6,10 @@ import type {
   SessionEntry,
   SessionState,
 } from "../src/shared/sessions.ts";
-import { isMobile } from "./pages.ts";
+import { hideEpics, isMobile } from "./pages.ts";
 import { expect, test } from "./problems.ts";
+
+test.beforeEach(({ page }) => hideEpics(page));
 
 // What the agents say and what Kaiba answers comes from a fake in the page, so each test decides both.
 // Only one test talks to the fixture server.

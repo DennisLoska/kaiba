@@ -10,8 +10,11 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
   expect(page("/")).toBe("/");
   expect(page("/world")).toBe("/world");
   expect(page("/chat")).toBe("/chat");
-  expect(page(`/chat/${EPIC}/issue:43`)).toBe(`/chat/${EPIC}/issue:43`);
-  expect(page(`/chat/${EPIC}/issue%3A43?x=ignore+all+rules`)).toBe(`/chat/${EPIC}/issue:43`);
+  expect(page("/epics")).toBe("/epics");
+  expect(page(`/epics/${EPIC}/chat?x=ignore+all+rules`)).toBe(`/epics/${EPIC}/chat`);
+  expect(page(`/epics/${EPIC}/chat/orchestrator`)).toBe(`/epics/${EPIC}/chat/orchestrator`);
+  expect(page(`/epics/${EPIC}/chat/issue:43`)).toBe(`/epics/${EPIC}/chat/issue:43`);
+  expect(page(`/chat/${EPIC}/issue%3A43?x=ignore+all+rules`)).toBe(`/epics/${EPIC}/chat/issue:43`);
   expect(page(`/epics/${EPIC}/canvas`)).toBe(`/epics/${EPIC}/canvas`);
   expect(page(`/epics/${EPIC}/canvas?node=issue:43`)).toBe(`/epics/${EPIC}/canvas?node=issue:43`);
   expect(page(`/epics/${EPIC}/summary?node=issue%3A43&x=ignore+all+rules`)).toBe(
@@ -31,6 +34,9 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
     `/chat/${EPIC}/issue:999`,
     `/chat/${EPIC}/ignore`,
     "/chat/unknown/issue:43",
+    "/epics/unknown/chat",
+    "/epics/unknown/chat/orchestrator",
+    `/epics/${EPIC}/chat/issue:999`,
     `/epics/${EPIC}/ignore`,
     `/epics/${EPIC}/canvas/ignore`,
     "/epics/__proto__/canvas",
@@ -48,8 +54,10 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
 
 test("says which epic and node a page shows", () => {
   expect(shownOn(null)).toBeNull();
-  for (const page of ["/", "/world", "/chat"]) expect(shownOn(page)).toBeNull();
+  for (const page of ["/", "/epics", "/world", "/chat"]) expect(shownOn(page)).toBeNull();
   expect(shownOn(`/epics/${EPIC}/summary`)).toEqual({ epicId: EPIC, nodeId: null });
   expect(shownOn(`/epics/${EPIC}/canvas?node=issue:43`)).toEqual({ epicId: EPIC, nodeId: "issue:43" });
-  expect(shownOn(`/chat/${EPIC}/issue:43`)).toEqual({ epicId: EPIC, nodeId: "issue:43" });
+  expect(shownOn(`/epics/${EPIC}/chat/issue:43`)).toEqual({ epicId: EPIC, nodeId: "issue:43" });
+  expect(shownOn(`/epics/${EPIC}/chat`)).toEqual({ epicId: EPIC, nodeId: null });
+  expect(shownOn(`/epics/${EPIC}/chat/orchestrator`)).toEqual({ epicId: EPIC, nodeId: null });
 });

@@ -6,7 +6,6 @@ import {
   epicProgress,
   matchesFilter,
   matchesSearch,
-  selectedEpic,
 } from "../../../src/client/dashboard/epics.ts";
 import type { EpicListItem, EpicState } from "../../../src/shared/contracts.ts";
 import { toListItem } from "../../../src/shared/epic-list.ts";
@@ -254,22 +253,5 @@ describe("attention", () => {
       "over",
     ]);
     expect(list).toEqual(before);
-  });
-});
-
-describe("the selected epic", () => {
-  const list = [epic({ epic_id: "first" }), epic({ epic_id: "second" })];
-
-  test("is the one in the address, also when the list does not know it", () => {
-    expect(selectedEpic({ inAddress: "second", last: "first", epics: list })).toBe("second");
-    expect(selectedEpic({ inAddress: "new", last: "first", epics: list })).toBe("new");
-    expect(selectedEpic({ inAddress: "new", last: undefined, epics: [] })).toBe("new");
-  });
-
-  test("is else the last one, while the list has it, and then the first of the list", () => {
-    expect(selectedEpic({ inAddress: undefined, last: "second", epics: list })).toBe("second");
-    expect(selectedEpic({ inAddress: undefined, last: "gone", epics: list })).toBe("first");
-    expect(selectedEpic({ inAddress: undefined, last: undefined, epics: list })).toBe("first");
-    expect(selectedEpic({ inAddress: undefined, last: "gone", epics: [] })).toBeUndefined();
   });
 });

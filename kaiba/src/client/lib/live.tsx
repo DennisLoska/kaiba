@@ -12,6 +12,7 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import type { WorldSnapshot } from "../../shared/contracts.ts";
 import { oneAtATime } from "./one-at-a-time.ts";
+import { watchReturn } from "./refresh.ts";
 import { openStream, type StreamMessage, type StreamStatus, watchLoss } from "./stream.ts";
 
 /** A snapshot goes out of date while nothing new arrives, so it needs the time it was received. */
@@ -31,6 +32,13 @@ export interface Live {
   world: Accessor<ReceivedWorld | undefined>;
   /** Calls `listener` for every message until the calling component is gone. */
   listen: (listener: (message: StreamMessage) => void) => void;
+  /** When the last answer of a query arrived, on the clock of this browser. */
+  updatedAt: Accessor<number | undefined>;
+  /** Loads every query of the page again. Settles when all of them have an answer, also a bad one. */
+  refetchAll: () => Promise<void>;
+  /** For `createLiveQuery`: adds its `refetch` until the calling component is gone. */
+  addQuery: (refetch: () => Promise<void>) => void;
+  noteUpdate: () => void;
 }
 
 const LiveContext = createContext<Live>();
@@ -71,6 +79,11 @@ export function LiveProvider(props: ParentProps) {
   });
   onCleanup(close);
 
+  const [updatedAt, setUpdatedAt] = createSignal<number>();
+  const queries = new Set<() => Promise<void>>();
+  const refetchAll = async () => void (await Promise.all([...queries].map((refetch) => refetch())));
+  onCleanup(watchReturn(window, document, () => void refetchAll()));
+
   const live: Live = {
     status,
     lostAt,
@@ -80,6 +93,13 @@ export function LiveProvider(props: ParentProps) {
       listeners.add(listener);
       onCleanup(() => listeners.delete(listener));
     },
+    updatedAt,
+    refetchAll,
+    addQuery(refetch) {
+      queries.add(refetch);
+      onCleanup(() => queries.delete(refetch));
+    },
+    noteUpdate: () => setUpdatedAt(Date.now()),
   };
   return <LiveContext.Provider value={live}>{props.children}</LiveContext.Provider>;
 }
@@ -99,7 +119,8 @@ export interface LiveQuery<T> {
 }
 
 /**
- * Loads over REST now, each time the stream opens, and after every message that `concerns` accepts.
+ * Loads over REST now, each time the stream opens, when the user comes back to the page or asks for it, and
+ * after every message that `concerns` accepts.
  * Messages that arrive close together cause one request.
  */
 export function createLiveQuery<T>(
@@ -123,18 +144,20 @@ export function createLiveQuery<T>(
       const result = await load();
       setData(() => result);
       setError(undefined);
+      live.noteUpdate();
     } catch (reason) {
       setError(reason);
     }
   });
 
-  refetch();
+  void refetch();
+  live.addQuery(refetch);
   // Whatever happened while the stream was down is only in the answer of a new request.
   createEffect(
     on(
       live.status,
       (status) => {
-        if (status === "live") refetch();
+        if (status === "live") void refetch();
       },
       { defer: true },
     ),

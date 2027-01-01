@@ -1,12 +1,13 @@
-import { Button, EmptyState, IconButton, Sheet, SheetContent, SheetTitle } from "@pelen/kit/ui";
+import { Button, buttonVariants, EmptyState, IconButton, Sheet, SheetContent, SheetTitle } from "@pelen/kit/ui";
 import PanelLeft from "lucide-solid/icons/panel-left";
 import Plus from "lucide-solid/icons/plus";
 import { createSignal, type JSX, Match, Show, Switch } from "solid-js";
 import { AgentChat } from "../agent-chat/AgentChat.tsx";
 import { createMediaQuery } from "../inspector/motion.ts";
 import { ApiError } from "../lib/api.ts";
+import { safeHref } from "../lib/links.ts";
 import { navigate } from "../lib/navigation.ts";
-import { CHAT_PATH } from "../lib/route.ts";
+import { CHAT_PATH, ORCHESTRATOR } from "../lib/route.ts";
 import { createEpicData } from "../replay/epic-data.ts";
 import { LoadAlert } from "../ui.tsx";
 import { AssistantChat } from "./AssistantChat.tsx";
@@ -95,8 +96,11 @@ function NodeChat(props: { epicId: string; nodeId: string; listButton: () => JSX
           when={data.timeline()?.latest?.nodes[nodeId] && data.timeline()}
           fallback={
             <>
-              <Header title={nodeId} start={props.listButton()} end={<WorldToggle />} />
+              <Header title={nodeId === ORCHESTRATOR ? "Orchestrator" : nodeId} start={props.listButton()} end={<WorldToggle />} />
               <Switch fallback={<div class="flex-1" aria-busy="true" aria-label="Loading the chat" />}>
+                <Match when={nodeId === ORCHESTRATOR && data.timeline()}>
+                  <Orchestrator url={safeHref(data.truth()?.coordinator?.url)} />
+                </Match>
                 <Match when={data.timeline()}>
                   <Unknown title="Node not found" description={`The epic ${props.epicId} has no node ${nodeId}.`} />
                 </Match>
@@ -138,6 +142,28 @@ const Header = (props: { title: string; start?: JSX.Element; end?: JSX.Element }
     <h1 class="min-w-0 truncate text-sm font-semibold">{props.title}</h1>
     <div class="ml-auto flex shrink-0 items-center">{props.end}</div>
   </header>
+);
+
+/** The agent that runs the epic is no node of it. Its chat is where it works. */
+const Orchestrator = (props: { url: string | undefined }) => (
+  <EmptyState
+    class="m-4"
+    title="The orchestrator of this epic"
+    description={
+      props.url
+        ? "It plans the epic and starts the other agents. You can talk to it where it works."
+        : "Kaiba does not know yet which agent runs this epic."
+    }
+    action={
+      <Show when={props.url}>
+        {(url) => (
+          <a href={url()} class={buttonVariants()}>
+            Open its thread
+          </a>
+        )}
+      </Show>
+    }
+  />
 );
 
 const Unknown = (props: { title: string; description: string }) => (

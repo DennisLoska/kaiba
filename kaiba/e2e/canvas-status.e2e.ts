@@ -6,8 +6,10 @@ import type { NodeThread, NodeTruth } from "../src/shared/truth.ts";
 import { syntheticEpic } from "../tests/client/replay/synthetic.ts";
 import { fixtureTruth } from "./fixtures/truth.ts";
 import { serveLive } from "./live.ts";
-import { expectNoOverflow, isMobile, patchJson, shot } from "./pages.ts";
+import { expectNoOverflow, hideEpics, isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
+
+test.beforeEach(({ page }) => hideEpics(page));
 
 // The status of the epic, the two views of the node panel, and how the panels share the canvas. The server
 // observes the threads, so here every answer about them comes from the test.

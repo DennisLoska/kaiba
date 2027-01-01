@@ -6,8 +6,8 @@ import { expect, test } from "./problems.ts";
 // Speech in the chats with agents, and the ways without a provider. The assistant has its own in chat.e2e.ts.
 
 const EPIC = "example-app-42";
-const NODE_CHAT = `/chat/${EPIC}/issue:43`;
-const OTHER_CHAT = `/chat/${EPIC}/issue:44`;
+const NODE_CHAT = `/epics/${EPIC}/chat/issue:43`;
+const OTHER_CHAT = `/epics/${EPIC}/chat/issue:44`;
 
 const field = (page: Page) => page.getByRole("textbox", { name: /^Message to/ });
 const talk = (page: Page) => page.getByRole("button", { name: "Start voice input" });

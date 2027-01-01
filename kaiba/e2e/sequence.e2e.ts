@@ -1,5 +1,8 @@
 import type { Page, TestInfo } from "@playwright/test";
+import { hideEpics } from "./pages.ts";
 import { expect, test } from "./problems.ts";
+
+test.beforeEach(({ page }) => hideEpics(page));
 
 const SEQUENCE = "/epics/example-app-42/sequence";
 const row = (page: Page, seq: number) => page.locator(`[data-seq="${seq}"]`);

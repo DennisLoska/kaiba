@@ -13,7 +13,7 @@ import { createEpicData, type EpicData } from "./replay/epic-data.ts";
 import type { Timeline } from "./replay/timeline.ts";
 
 export const EPIC_VIEW_TABS: readonly { view: EpicView; label: string; icon: typeof Workflow }[] = [
-  { view: "canvas", label: "Canvas", icon: Workflow },
+  { view: "canvas", label: "Graph", icon: Workflow },
   { view: "sequence", label: "Sequence", icon: ListTree },
   { view: "summary", label: "Summary", icon: FileText },
 ];

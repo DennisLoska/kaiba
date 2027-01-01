@@ -3,8 +3,10 @@ import type { EpicEvent, EpicState, Hazard, WorldSnapshot } from "../src/shared/
 import { fold } from "../src/shared/fold.ts";
 import { syntheticEpic } from "../tests/client/replay/synthetic.ts";
 import { serveLive } from "./live.ts";
-import { expectNoOverflow, patchJson } from "./pages.ts";
+import { expectNoOverflow, hideEpics, patchJson } from "./pages.ts";
 import { expect, test } from "./problems.ts";
+
+test.beforeEach(({ page }) => hideEpics(page));
 
 const CANVAS = "/epics/example-app-42/canvas";
 const isMobile = (testInfo: TestInfo) => testInfo.project.name.startsWith("mobile");
@@ -156,6 +158,7 @@ test("a pan beyond the end gives way and swings back", async ({ page }) => {
   const start = await ground(page);
   const viewport = page.viewportSize();
   if (!viewport) throw new Error("no viewport");
+  const middle = (await box(page.getByTestId("stage"))).width / 2;
   const readLeft = async () => (await readView(page)).x;
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
@@ -169,11 +172,11 @@ test("a pan beyond the end gives way and swings back", async ({ page }) => {
   await page.mouse.move(viewport.width - 4, start.y, { steps: 6 });
   const pulled = await readLeft();
   // The left edge of the content may rest in the middle of the canvas, and not further right.
-  expect(pulled).toBeGreaterThan(viewport.width / 2 + 5);
+  expect(pulled).toBeGreaterThan(middle + 5);
   await page.waitForTimeout(100);
   await page.mouse.up();
   await settled(page);
-  expect(await readLeft()).toBeCloseTo(viewport.width / 2, 0);
+  expect(await readLeft()).toBeCloseTo(middle, 0);
 });
 
 test("a dragged card stays where it was put, until a reset", async ({ page }, testInfo) => {
@@ -254,7 +257,7 @@ test("the settings filter, change the layout and close again", async ({ page }, 
 
 test("a phone starts vertical, and a stored mode means nothing", async ({ page }, testInfo) => {
   const key = "kaiba:canvas:settings";
-  await page.goto("/");
+  await page.goto("/epics");
   await page.evaluate((name) => localStorage.setItem(name, '{"mode":"compact"}'), key);
   await open(page);
   const [start, other, height] = isMobile(testInfo)
@@ -754,6 +757,8 @@ test("the inspector has room for its content on a short phone", async ({ page },
     await expect(drawer.getByRole("heading", { level: 2 })).toHaveText("Add a transactional note store");
     await expect(chatButton(page)).toBeInViewport({ ratio: 1 });
     await openFold(page, "events");
+    // While the list still opens, Playwright tries the click again with the event at the lower edge of the panel.
+    await page.waitForTimeout(500);
     const row = drawer.locator("[data-event]").nth(4);
     await row.locator("button").first().click();
     await expect(row.getByTestId("event-details")).toBeInViewport();
@@ -1632,8 +1637,8 @@ test("closing the settings by choosing a card moves the view no further than nee
   await expect(inspector(page)).toBeVisible();
   const after = await settled(page);
   expect({ x: after.x, zoom: after.zoom }).toEqual({ x: before.x, zoom: before.zoom });
-  // The title and the buttons get rows of their own next to the panel, and the cards make room for that at most.
-  expect(Math.abs(after.y - before.y)).toBeLessThan(68);
+  // The toggle, the title and the buttons get rows of their own next to the panel, and the cards make room for that at most.
+  expect(Math.abs(after.y - before.y)).toBeLessThan(112);
 });
 
 test("the replay stays in reach next to the inspector of a narrow window", async ({
@@ -1936,7 +1941,7 @@ test("the address follows the choice, and back and forward follow the address", 
   expect(await page.evaluate(() => history.length)).toBe(entries);
 
   await choose(page, "issue:43");
-  await page.getByRole("link", { name: "Canvas", exact: true }).first().click();
+  await page.getByRole("link", { name: "Graph", exact: true }).click();
   await expect(page).toHaveURL(CANVAS);
   await expect(inspector(page)).toHaveCount(0);
   await page.goBack();
@@ -1948,7 +1953,8 @@ test("the address follows the choice, and back and forward follow the address", 
   // Another page has an address of its own.
   await page.goBack();
   await expect(inspector(page)).toBeVisible();
-  await page.getByRole("link", { name: "Summary", exact: true }).first().click();
+  await page.getByRole("button", { name: "More views" }).click();
+  await page.getByRole("menuitem", { name: "Summary" }).click();
   await expect(page).toHaveURL("/epics/example-app-42/summary");
   await page.goBack();
   await expectChosen(page, "issue:43", testInfo);

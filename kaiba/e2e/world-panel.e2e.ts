@@ -2,8 +2,10 @@ import type { Locator, Page } from "@playwright/test";
 import type { SystemSnapshot } from "@pelen/kit/system";
 import type { WorldSnapshot } from "../src/shared/contracts.ts";
 import { lowContrast } from "./contrast.ts";
-import { expectNoOverflow, isMobile } from "./pages.ts";
+import { expectNoOverflow, hideEpics, isMobile } from "./pages.ts";
 import { expect, test } from "./problems.ts";
+
+test.beforeEach(({ page }) => hideEpics(page));
 
 // See e2e/panel/main.tsx: the panel over a page of text, and the World page that its rows lead to.
 const PAGE = "/e2e/panel/index.html";
