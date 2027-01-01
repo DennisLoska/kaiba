@@ -1,6 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, type Stats } from "node:fs";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
+import { parse, type Schema } from "../src/shared/schemas.ts";
 
 /** Far more than a quota ledger or a `PROVIDERS.md` needs. */
 export const MAX_HARNESS_FILE_BYTES = 256 * 1024;
@@ -48,6 +49,24 @@ export function isMissing(error: unknown): boolean {
 /** The sorted names in a directory. An unreadable directory has none. */
 export async function listDir(path: string): Promise<string[]> {
   return (await readdir(path).catch(() => [])).sort();
+}
+
+/** The valid `<name>.json` files of a directory. A dotfile is an unfinished write. */
+export async function readJsonFiles<T>(dir: string, schema: Schema<T>): Promise<{ name: string; value: T }[]> {
+  const files = (await listDir(dir)).filter((entry) => /^[^.].*\.json$/.test(entry));
+  const read = await Promise.all(
+    files.map(async (entry) => {
+      const path = join(dir, entry);
+      if (!(await regularFileStat(path))) return null;
+      try {
+        const value = parse(schema, JSON.parse(await readFile(path, "utf8")));
+        return { name: entry.slice(0, -".json".length), value };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return read.filter((file) => file !== null);
 }
 
 export function rejectSymlink(path: string): void {

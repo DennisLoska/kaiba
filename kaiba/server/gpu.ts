@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import type {
   GpuChangeClaim,
   GpuClaim,
@@ -7,8 +5,8 @@ import type {
   WorldGpu,
   WorldGpuWorkload,
 } from "../src/shared/contracts.ts";
-import { gpuClaimSchema, parse } from "../src/shared/schemas.ts";
-import { listDir, regularFileStat } from "./fs-util.ts";
+import { gpuClaimSchema } from "../src/shared/schemas.ts";
+import { readJsonFiles } from "./fs-util.ts";
 import {
   type ClientWork,
   type GpuMeasurement,
@@ -42,20 +40,7 @@ export async function readGpus(options: GpuOptions): Promise<WorldGpu[] | null> 
 
 /** Every valid claim, also those that are over. */
 export async function readGpuClaims(gpuDir: string): Promise<GpuClaim[]> {
-  // A dotfile is an unfinished write.
-  const files = (await listDir(gpuDir)).filter((entry) => /^[^.].*\.json$/.test(entry));
-  const claims = await Promise.all(
-    files.map(async (entry) => {
-      const path = join(gpuDir, entry);
-      if (!(await regularFileStat(path))) return null;
-      try {
-        return parse(gpuClaimSchema, JSON.parse(await readFile(path, "utf8")));
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return claims.filter((claim) => claim !== null);
+  return (await readJsonFiles(gpuDir, gpuClaimSchema)).map(({ value }) => value);
 }
 
 export function gpuView(
@@ -110,7 +95,10 @@ function cardView(
     .map((name) => {
       const workload = workloadView(card, name, byTarget.get(name) ?? [], measuredAt);
       // What is not loaded cannot work, and without a size nobody knows whether it is.
-      const state = workload.bytes ? activity.get(activityKey(card.id, name))?.state : null;
+      const known = workload.bytes ? activity.get(activityKey(card.id, name)) : undefined;
+      const isClaimed = workload.uses.length > 0 || workload.change?.state === "held";
+      // What it did under a claim that has ended says nothing about work without one.
+      const state = known?.wasClaimed && !isClaimed ? "idle" : known?.state;
       return { ...workload, activity: state ?? null };
     })
     .sort(
@@ -178,27 +166,43 @@ interface WorkloadActivity {
   readonly state: WorldGpuWorkload["activity"];
   /** When a measurement last found it at work, on the steady clock. */
   readonly busyAt: number | null;
+  /** Whether somebody had a claim on it then. */
+  readonly wasClaimed: boolean;
 }
 export type GpuActivity = ReadonlyMap<string, WorkloadActivity>;
 export interface GpuReading {
   readonly measurement: GpuMeasurement;
+  /** The workloads with a claim at that time, by `activityKey`. */
+  readonly claimed: ReadonlySet<string>;
   readonly activity: GpuActivity;
 }
 
 const activityKey = (card: string, workload: string) => `${card} ${workload}`;
 
+/** The workloads that somebody may use or change now. A change that is only requested allows no work. */
+function claimedWorkloads(claims: readonly GpuClaim[], now: number): ReadonlySet<string> {
+  const allowed = claims.filter(
+    (claim) => Date.parse(claim.expires_at) > now && (claim.type === "use" || claim.state === "held"),
+  );
+  return new Set(allowed.map(({ pool, target }) => activityKey(pool, target)));
+}
+
 /**
  * What each workload did in the last 60 seconds. Work that was seen counts for that long, so a pause
  * between two batches does not flicker. What could not be seen is unknown, and never idle.
  */
-export function nextActivity(last: GpuReading | null, current: GpuMeasurement): GpuActivity {
+export function nextActivity(
+  last: GpuReading | null,
+  current: GpuMeasurement,
+  claimed: ReadonlySet<string>,
+): GpuActivity {
   const elapsed = last ? current.steadyAt - last.measurement.steadyAt : Number.NaN;
   const before = elapsed > 0 && elapsed <= ACTIVITY_WINDOW_MS ? last : null;
   // Also of a workload that this measurement does not list, because the next one may list it again.
   const activity = new Map<string, WorkloadActivity>();
-  for (const [key, { busyAt }] of last?.activity ?? []) {
-    const age = busyAt === null ? Number.NaN : current.steadyAt - busyAt;
-    if (age >= 0 && age <= ACTIVITY_WINDOW_MS) activity.set(key, { state: "active", busyAt });
+  for (const [key, known] of last?.activity ?? []) {
+    const age = known.busyAt === null ? Number.NaN : current.steadyAt - known.busyAt;
+    if (age >= 0 && age <= ACTIVITY_WINDOW_MS) activity.set(key, known);
   }
   for (const card of current.cards) {
     const earlier = before?.measurement.cards.find(({ id }) => id === card.id);
@@ -212,9 +216,12 @@ export function nextActivity(last: GpuReading | null, current: GpuMeasurement): 
     for (const name of card.workloads.keys()) {
       const key = activityKey(card.id, name);
       const busy = work.get(name) ?? null;
-      if (busy) activity.set(key, { state: "active", busyAt: current.steadyAt });
-      else if (!activity.has(key)) {
-        activity.set(key, { state: busy === false ? "idle" : null, busyAt: null });
+      if (busy) {
+        // Counters grew since the measurement before, so a claim of that time covers the work, too.
+        const wasClaimed = claimed.has(key) || before?.claimed.has(key) === true;
+        activity.set(key, { state: "active", busyAt: current.steadyAt, wasClaimed });
+      } else if (!activity.has(key)) {
+        activity.set(key, { state: busy === false ? "idle" : null, busyAt: null, wasClaimed: false });
       }
     }
   }
@@ -256,6 +263,7 @@ interface Meter {
 let meter: Meter | null = null;
 
 const sameHost = (a: GpuOptions, b: GpuOptions) =>
+  a.gpuDir === b.gpuDir &&
   a.procDir === b.procDir &&
   a.drmDir === b.drmDir &&
   a.nvidiaSmi === b.nvidiaSmi &&
@@ -276,9 +284,10 @@ async function latestReading(options: GpuOptions): Promise<GpuReading> {
   const isYoungerThan = (ms: number) => age >= 0 && age < ms;
   if (last && isYoungerThan(MEASUREMENT_TTL_MS)) return last;
 
-  current.running ??= measureGpus(options)
-    .then((measurement) => {
-      const reading = { measurement, activity: nextActivity(current.last, measurement) };
+  current.running ??= Promise.all([measureGpus(options), readGpuClaims(options.gpuDir)])
+    .then(([measurement, claims]) => {
+      const claimed = claimedWorkloads(claims, measurement.at);
+      const reading = { measurement, claimed, activity: nextActivity(current.last, measurement, claimed) };
       current.last = reading;
       return reading;
     })
