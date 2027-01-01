@@ -15,6 +15,13 @@ export function timeAgo(ts: string, now: number): string {
   return relative.format(-Math.floor(age / (365 * DAY)), "year");
 }
 
+/** In whole minutes: `< 1 min`, `25m`, `1h 05m` or `2d 3h`. */
+export function formatElapsed(ms: number): string {
+  if (ms < MINUTE) return "< 1 min";
+  const whole = ms - (ms % MINUTE);
+  return whole < HOUR ? `${whole / MINUTE}m` : formatCountdown(whole);
+}
+
 /** The two largest units of `ms`: `2d 3h`, `1h 05m` or `4m 09s`. Never below zero. */
 export function formatCountdown(ms: number): string {
   const seconds = Math.max(0, Math.ceil(ms / 1000));

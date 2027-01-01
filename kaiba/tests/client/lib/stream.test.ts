@@ -67,6 +67,23 @@ async function until(done: () => boolean): Promise<void> {
   }
 }
 
+test("a change of the waits arrives, and an unknown message does not", async () => {
+  const { fetcher } = serve([
+    body(
+      'event: waits.changed\ndata: {"epic_id":"example-app-42"}\n\nevent: other\ndata: {}\n\n',
+      false,
+    ),
+  ]);
+  const messages: StreamMessage[] = [];
+  close = openStream({
+    fetch: fetcher,
+    onMessage: (message) => messages.push(message),
+    onStatus: () => {},
+  });
+  await Bun.sleep(20);
+  expect(messages).toEqual([{ type: "waits.changed", data: { epic_id: "example-app-42" } }]);
+});
+
 test("reconnects with the last event ID and reports its status", async () => {
   const event = (id: number) =>
     `id: ${id}\nevent: epic.event\ndata: {"seq":${id}}\n\nevent: world\ndata: {"ts":"x"}\n\n`;

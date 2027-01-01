@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { formatCountdown, timeAgo } from "../../../src/client/dashboard/time.ts";
+import { formatCountdown, formatElapsed, timeAgo } from "../../../src/client/dashboard/time.ts";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -13,6 +13,16 @@ test("a countdown shows the two largest units and stops at zero", () => {
   expect(formatCountdown(2 * DAY + 3 * HOUR)).toBe("2d 3h");
   expect(formatCountdown(0)).toBe("0m 00s");
   expect(formatCountdown(-MINUTE)).toBe("0m 00s");
+});
+
+test("an elapsed time shows whole minutes", () => {
+  expect(formatElapsed(0)).toBe("< 1 min");
+  expect(formatElapsed(59.9 * SECOND)).toBe("< 1 min");
+  expect(formatElapsed(-HOUR)).toBe("< 1 min");
+  expect(formatElapsed(MINUTE)).toBe("1m");
+  expect(formatElapsed(25 * MINUTE + 59.9 * SECOND)).toBe("25m");
+  expect(formatElapsed(HOUR + 5 * MINUTE + 59.9 * SECOND)).toBe("1h 05m");
+  expect(formatElapsed(2 * DAY + 3 * HOUR)).toBe("2d 3h");
 });
 
 test("the age of a time", () => {

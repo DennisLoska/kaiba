@@ -10,6 +10,7 @@ import type {
   SessionState,
   SessionStreamEvents,
 } from "../../shared/sessions.ts";
+import type { NudgeRequest, NudgeResponse, WaitMessage } from "../../shared/waits.ts";
 import { ApiError } from "./api.ts";
 import { createSseParser, sleep } from "./stream.ts";
 import { isRecord } from "./util.ts";
@@ -19,6 +20,8 @@ export interface SessionApi {
   send(sessionId: string, text: string): Promise<SessionDelivery>;
   /** Takes a waiting message back, or stops the turn that it started. */
   interrupt(sessionId: string, deliveryId: string): Promise<SessionDelivery>;
+  /** Sends the offered message of a stuck wait. */
+  nudge(epicId: string, nodeId: string, request: NudgeRequest): Promise<WaitMessage>;
 }
 
 export function createSessionApi(
@@ -31,7 +34,7 @@ export function createSessionApi(
     return (await response.json()) as T;
   }
 
-  const post = <T>(path: string, body: SendMessageRequest | InterruptRequest) =>
+  const post = <T>(path: string, body: SendMessageRequest | InterruptRequest | NudgeRequest) =>
     request<T>(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -40,8 +43,7 @@ export function createSessionApi(
 
   return {
     async list(epicId, nodeId) {
-      const path = `/api/epics/${encodeURIComponent(epicId)}/nodes/${encodeURIComponent(nodeId)}/sessions`;
-      return (await request<NodeSessionsResponse>(path)).sessions;
+      return (await request<NodeSessionsResponse>(`${nodeUrl(epicId, nodeId)}/sessions`)).sessions;
     },
     async send(sessionId, text) {
       const path = `${sessionUrl(sessionId)}/messages`;
@@ -51,11 +53,16 @@ export function createSessionApi(
       const path = `${sessionUrl(sessionId)}/interrupt`;
       return (await post<InterruptResponse>(path, { deliveryId })).delivery;
     },
+    async nudge(epicId, nodeId, request) {
+      return (await post<NudgeResponse>(`${nodeUrl(epicId, nodeId)}/nudge`, request)).message;
+    },
   };
 }
 
 export const sessionApi = createSessionApi();
 
+const nodeUrl = (epicId: string, nodeId: string) =>
+  `/api/epics/${encodeURIComponent(epicId)}/nodes/${encodeURIComponent(nodeId)}`;
 const sessionUrl = (sessionId: string) => `/api/sessions/${encodeURIComponent(sessionId)}`;
 
 async function errorMessage(response: Response): Promise<string> {
