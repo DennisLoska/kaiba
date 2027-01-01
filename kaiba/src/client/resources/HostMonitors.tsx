@@ -96,9 +96,9 @@ const Loading = () => (
   </>
 );
 
-const METERS: Record<LoadLevel | "fine", { text: string; used: string; soft: string }> = {
-  critical: { text: "text-destructive", used: "bg-destructive", soft: "bg-destructive/40" },
-  warning: { text: "text-warning", used: "bg-warning", soft: "bg-warning/40" },
+const METERS: Record<LoadLevel | "fine", { word?: string; text: string; used: string; soft: string }> = {
+  critical: { word: "Critical", text: "text-destructive", used: "bg-destructive", soft: "bg-destructive/40" },
+  warning: { word: "High", text: "text-warning", used: "bg-warning", soft: "bg-warning/40" },
   fine: { text: "", used: "bg-primary", soft: "bg-primary/40" },
 };
 
@@ -124,8 +124,9 @@ function Reading(props: { icon: Icon; reading: HostReading }) {
             )}
           </Show>
         </p>
-        <span class={`font-mono font-semibold tabular-nums ${look().text}`}>
-          {formatPercent(props.reading.percent)}
+        <span class={`shrink-0 ${look().text}`}>
+          <Show when={look().word}>{(word) => <span class="mr-1.5 text-xs">{word()}</span>}</Show>
+          <span class="font-mono font-semibold tabular-nums">{formatPercent(props.reading.percent)}</span>
         </span>
       </div>
       <div

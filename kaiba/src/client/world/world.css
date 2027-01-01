@@ -74,6 +74,10 @@
 }
 
 @media (height >= 44rem) {
+  /* A part inside a card goes to the top of that card, and the card stays below the header. */
+  :root:has(.world) {
+    scroll-padding-top: 4rem;
+  }
   @container world (width >= 76rem) {
     .world-page {
       /* The button of the chat is next to it, so nothing has to stay free below. */
@@ -81,6 +85,10 @@
       /* The header of Kaiba is above it. */
       height: calc(100dvh - 3.5625rem);
       margin-bottom: -3.5rem;
+      /* The button that ends the listening is left of it. */
+      :root:has(.chat-button.is-listen) & {
+        width: min(100% - 16rem, 88rem);
+      }
     }
     .world-page > .world-card {
       max-height: 40%;
@@ -95,8 +103,10 @@
       min-height: 0;
       > .world-card-body {
         overflow-y: auto;
-        overscroll-behavior: contain;
         scrollbar-width: thin;
+        .world-part {
+          scroll-margin-top: 0.25rem;
+        }
       }
     }
   }

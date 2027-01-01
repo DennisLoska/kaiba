@@ -11,10 +11,10 @@ const DESKTOPS = [
   [1536, 864],
 ] as const;
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, path = "/world"): Promise<void> {
   await muteStream(page);
   await patchJson<WorldSnapshot>(page, "/api/world", (body) => ({ ...body, ...BUSY_WORLD }));
-  await page.goto("/world");
+  await page.goto(path);
   await expect(page.locator("[data-job]")).toHaveCount(5);
   await expect(page.locator("#world-gpu").getByText("Example dedicated GPU")).toBeVisible();
 }
@@ -36,8 +36,6 @@ test("a busy world is centered and fits on the screen of a desktop", async ({ pa
   for (const [width, height] of DESKTOPS) {
     await page.setViewportSize({ width, height });
     const [all, seen] = await heights(page);
-    const cards = await scrolling(page);
-    console.log(`${width}x${height}: page ${all} of ${seen}; scrolls: ${cards.join(", ") || "nothing"}`);
     await page.screenshot({
       path: `.verify/screenshots/world-busy-${width}-${isDark(testInfo) ? "dark" : "light"}.png`,
       animations: "disabled",
@@ -66,6 +64,33 @@ test("what a card has no room for can be scrolled to", async ({ page }, testInfo
   }
   const host = page.getByRole("region", { name: "Host" });
   await expect(host).toBeInViewport({ ratio: 0.9 });
+});
+
+test("an address leads to a part inside a card that scrolls", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo));
+  for (const [width, height] of [[1536, 864], [1440, 900], [1280, 720]] as const) {
+    await page.setViewportSize({ width, height });
+    await open(page, "/world#world-emulators");
+    const part = page.locator("#world-emulators");
+    await expect(part).toBeFocused();
+    await expect(page.locator("[data-emulator]").first()).toBeInViewport({ ratio: 0.9 });
+    const [header, top] = await Promise.all([page.getByRole("banner").boundingBox(), part.boundingBox()]);
+    expect(top?.y, `${width}x${height}`).toBeGreaterThanOrEqual((header?.y ?? 0) + (header?.height ?? 0));
+    await page.goto("about:blank");
+  }
+});
+
+test("next to an open chat it has fewer columns, and nothing is cut", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const columns = () =>
+    page.locator(".world-column").evaluateAll((all) => new Set(all.map((one) => Math.round(one.getBoundingClientRect().x))).size);
+  expect(await columns()).toBe(3);
+  await page.getByRole("button", { name: "Open assistant" }).click();
+  await expect.poll(columns).toBe(2);
+  await expect.poll(() => scrolling(page)).toEqual([]);
+  await expectNoOverflow(page);
 });
 
 test("on a phone it is one column, and only the page scrolls", async ({ page }, testInfo) => {
