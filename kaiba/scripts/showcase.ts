@@ -62,7 +62,7 @@ try {
   const strip = (page: Page) =>
     page.getByRole("banner").getByRole("link", { name: /^World, with the resources of the host.*CPU/s }).waitFor();
   const dashboard = async (page: Page) => {
-    await page.getByRole("link", { name: "Canvas of example-app-42" }).waitFor();
+    await page.locator('[data-epic="example-app-42"]').waitFor();
     await strip(page);
   };
   const wide = { width: 1360, height: 520 };
