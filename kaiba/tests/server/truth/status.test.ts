@@ -32,6 +32,7 @@ function see(status: NodeStatus, extra: { thread?: Partial<T3Thread>; by?: Actor
 describe("the first rule that fits", () => {
   const asks = { question: { id: "q", askedAt: iso(5), questions: [] }, runningSince: iso(4) };
   const open: SeenPr = { ...merged(null), state: "open" };
+  const dropped: SeenPr = { ...merged(null), state: "closed" };
   const works = { runningSince: iso(11) };
   const closed = { isClosed: true, isCompleted: true, closedAt: iso(20) };
 
@@ -41,7 +42,10 @@ describe("the first rule that fits", () => {
     ["1: skipped stays", see("skipped", { thread: failed(20) }), ["skipped", "event"]],
     ["2: the open PR is merged", see("waiting", { pr: "open", seen: merged(12) }), ["merged", "pr"]],
     ["2: also before the last event", see("waiting", { pr: "open", seen: merged(9) }), ["merged", "pr"]],
-    ["2: before a question", see("waiting", { pr: "open", seen: merged(12), thread: asks }), ["merged", "pr"]],
+    ["2: not while its agent asks", see("running", { pr: "open", seen: merged(12), thread: asks }), ["waiting", "thread"]],
+    ["2: not while the run that opened it goes on", see("running", { pr: "open", seen: merged(12), thread: { runningSince: iso(5) } }), ["running", "event"]],
+    ["2: nor while a subagent of it works", see("running", { pr: "open", seen: merged(12), thread: { ...ended(9), subagentSince: iso(8) } }), ["running", "event"]],
+    ["2: as soon as its agent has stopped", see("running", { pr: "open", seen: merged(12), thread: ended(29) }), ["merged", "pr"]],
     ["2: the coordinator set it back", see("running", { pr: "open", seen: merged(9), by: "coordinator", started: 10 }), ["running", "event"]],
     ["2: the coordinator said so before the merge", see("running", { pr: "open", seen: merged(12), by: "coordinator", started: 10 }), ["merged", "pr"]],
     ["2: and then its agent reported", see("waiting", { pr: "open", seen: merged(8), started: 9 }), ["waiting", "event"]],
@@ -84,6 +88,10 @@ describe("the first rule that fits", () => {
     ["10: also when the log has the first as open", see("waiting", { pr: "open", seen: merged(12), more: [open] }), ["waiting", "event"]],
     ["10: nobody has seen the second PR yet", see("waiting", { pr: "merged", seen: merged(12), thread: ended(20), more: [null] }), ["waiting", "event"]],
     ["10: both are merged", see("waiting", { pr: "merged", seen: merged(9), thread: ended(20), started: 10, more: [merged(18)] }), ["merged", "pr"]],
+    ["10: the second PR was closed without a merge", see("waiting", { pr: "open", seen: merged(8), more: [dropped], issue: { isClosed: false, isCompleted: false, closedAt: null } }), ["waiting", "event"]],
+    ["10: also without an issue", see("waiting", { pr: "open", seen: merged(8), more: [dropped], thread: ended(20) }), ["waiting", "event"]],
+    ["10: unless its issue is done", see("waiting", { pr: "open", seen: merged(8), more: [dropped], issue: closed }), ["passed", "issue"]],
+    ["10: a third PR is merged", see("waiting", { pr: "open", seen: merged(8), more: [dropped, merged(18)] }), ["merged", "pr"]],
     ["11: a new run after the merge", see("waiting", { pr: "open", seen: merged(12), thread: { runningSince: iso(14) } }), ["running", "thread"]],
     ["8: the event", see("waiting"), ["waiting", "event"]],
     ["8: an idle thread", see("pending", { thread: {} }), ["pending", "event"]],

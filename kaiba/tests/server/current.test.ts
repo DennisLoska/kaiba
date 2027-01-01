@@ -7,7 +7,7 @@ import type { EpicDetail, EpicListItem, EpicListResponse } from "../../src/share
 import type { NodeSessionsResponse } from "../../src/shared/sessions.ts";
 import { claudeAssistant, claudeUser, makeHost, makeTempDir, uuid, writeLines } from "./sessions/helpers.ts";
 import { T3Database } from "./sessions/t3-database.ts";
-import { type Draft, EPIC, history, iso, patch43, PR } from "./waits/helpers.ts";
+import { type Draft, EPIC, history, iso, PR } from "./waits/helpers.ts";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -166,7 +166,7 @@ test("the logo of a repo runs nothing", async () => {
 
 test("a node knows a change of its status after a restart without GitHub", async () => {
   const { start, gh, write } = await setup();
-  await write({ min: 2, actor: "child:43", patch: patch43({ status: "waiting", pr: PR }) });
+  await write({ min: 2, actor: "child:44", patch: { nodes: { "issue:44": { status: "waiting", pr: PR } } } });
   await gh({ p51: { state: "MERGED", mergedAt: iso(20), commits: { nodes: [] } } });
   const first = start();
   expect((await first.list())?.nodes.merged).toBe(1);

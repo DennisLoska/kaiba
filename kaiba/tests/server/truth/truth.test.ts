@@ -306,6 +306,48 @@ describe("what the list and the page of an epic say is the same", () => {
   const second = { kind: "pr.opened", actor: "child:43", node: "issue:43" } as const;
   const url52 = PR.url.replace("51", "52");
 
+  const idle = { status: "completed", startedAt: iso(1), endedAt: iso(11) };
+  const mergedAt = (min: number) => ({ state: "MERGED", mergedAt: iso(min), commits: { nodes: [] } });
+  const pr52 = { ...PR, number: 52, url: url52 };
+
+  test("a merge of GitHub that the coordinator answers with running is not the end", async () => {
+    const { t3Db, look, github, add } = await setup({
+      gh: true,
+      drafts: [
+        linked,
+        { min: 5, ...second, patch: patch43({ status: "waiting", pr: PR }) },
+        { min: 21, kind: "pr.merged", actor: "github", node: "issue:43", patch: patch43({ status: "running", pr: { state: "merged" } }) },
+      ],
+      repository: { p51: mergedAt(20), i43: { state: "CLOSED", stateReason: "COMPLETED", closedAt: iso(20) } },
+    });
+    t3Db.thread("a").run("a", idle);
+    expect((await look(30)).statusOf("issue:43")).toEqual(["waiting", "thread"]);
+    // The pull request that was still to come.
+    add({ min: 35, ...second, patch: patch43({ status: "waiting", pr: pr52 }) });
+    github.repository.p52 = mergedAt(40);
+    expect((await look(50)).statusOf("issue:43")).toEqual(["merged", "pr"]);
+  });
+
+  test("the merge of an earlier pull request does not end a node whose latest was closed", async () => {
+    const { t3Db, look } = await setup({
+      gh: true,
+      drafts: [
+        linked,
+        { min: 5, ...second, patch: patch43({ status: "waiting", pr: PR }) },
+        { min: 15, ...second, patch: patch43({ status: "waiting", pr: pr52 }) },
+      ],
+      repository: {
+        p51: mergedAt(12),
+        p52: { state: "CLOSED", mergedAt: null, commits: { nodes: [] } },
+        i43: { state: "OPEN", stateReason: null, closedAt: null },
+      },
+    });
+    t3Db.thread("a").run("a", idle);
+    const { statusOf, truth } = await look(30);
+    expect(statusOf("issue:43")).toEqual(["waiting", "event"]);
+    expect(truth.nodes["issue:43"]?.pr).toMatchObject({ number: 52, state: "closed" });
+  });
+
   test("also where only GitHub and the threads know it", async () => {
     const { t3Db, look } = await setup({
       gh: true,

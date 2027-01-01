@@ -57,7 +57,7 @@ export interface LoggedStatus {
   readonly first: Mark;
   /** The last event that said so. */
   readonly last: Mark & { readonly by: Actor; readonly summary: string };
-  /** When the coordinator last said that the node runs, whatever its agent has said since then. */
+  /** When anyone but its agent last said that the node runs, whatever its agent has said since then. */
   readonly startedAt: string | null;
 }
 
@@ -196,7 +196,8 @@ export class EpicLog {
     log.node = after;
     if (after.status && typeof asRecord(patch)?.status === "string") {
       const first = log.status?.status === after.status ? log.status.first : mark;
-      const isStart = actor === "coordinator" && after.status === "running";
+      // A merge that is not the last one is written as `running`, by the coordinator in the name of `github`.
+      const isStart = !actor.startsWith("child:") && after.status === "running";
       const startedAt = isStart ? ts : (log.status?.startedAt ?? null);
       log.status = { status: after.status, first, last: { ...mark, by: actor, summary }, startedAt };
     }

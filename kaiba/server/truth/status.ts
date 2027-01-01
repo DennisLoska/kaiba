@@ -87,7 +87,7 @@ export interface NodeFacts {
   readonly node: EpicNode;
   readonly logged: LoggedStatus | null;
   readonly thread: SeenThread | null;
-  /** Those that the events name. Null for one of which nobody has said anything yet. */
+  /** Those that the events name, the latest last. Null for one of which nobody has said anything yet. */
   readonly prs: readonly (SeenPr | null)[];
   readonly issue: SeenIssue | null;
   readonly now: number;
@@ -126,26 +126,23 @@ function doneOf({ node, logged, thread, prs, issue, now }: NodeFacts): SeenStatu
   // One that nobody has seen can be open, too.
   if (prs.some((pr) => pr === null || pr.state === "open")) return null;
   const startedAt = logged?.startedAt ?? null;
-  // By the coordinator. What the agent says after that is about its new work.
+  // By anyone but the agent itself. What the agent says after that is about its new work.
   const isSetBack = (end: string) => startedAt !== null && Date.parse(startedAt) >= Date.parse(end);
-  const isAtRest =
-    !thread ||
-    (thread.shown.state !== "asking" && thread.workedSince === null && now - Date.parse(thread.shown.since) >= IDLE_MS);
+  const isBusy = thread !== null && (thread.shown.state === "asking" || thread.workedSince !== null);
+  const isAtRest = !thread || (!isBusy && now - Date.parse(thread.shown.since) >= IDLE_MS);
   /** Whether nothing goes on after that. Without a thread, only the log can say so. */
   const isEnd = (end: string) =>
     !isSetBack(end) && isAtRest && (thread !== null || !logged || Date.parse(logged.last.ts) <= Date.parse(end));
 
   const merged = prs.filter((pr) => pr?.state === "merged");
-  if (merged.length > 0) {
+  // After one that was closed without a merge, an earlier merge says nothing about the work that was left.
+  if (prs.at(-1)?.state === "merged") {
     const mergedAt = merged.flatMap((pr) => pr?.mergedAt ?? []).sort().at(-1) ?? null;
     const byPr: SeenStatus = { status: "merged", reason: "pr", endedAt: mergedAt };
     if (node.pr?.state === "merged") {
       // The log knows a merge and goes on, so there has to be more than that.
       if (mergedAt !== null && isEnd(mergedAt) && (issue === null || issue.isClosed)) return byPr;
-    } else {
-      const worksAgain = mergedAt !== null && thread?.workedSince != null && Date.parse(thread.workedSince) > Date.parse(mergedAt);
-      if (mergedAt === null || !(isSetBack(mergedAt) || worksAgain)) return byPr;
-    }
+    } else if (!isBusy && (mergedAt === null || !isSetBack(mergedAt))) return byPr;
   }
   if (!issue?.isCompleted) return null;
   const { closedAt } = issue;
