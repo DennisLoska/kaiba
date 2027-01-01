@@ -4,6 +4,7 @@ import { activityOf, defaultSession, mergeEntries, otherInUse } from "../inspect
 import { createLiveQuery } from "../lib/live.tsx";
 import { openSessionStream, type SessionStreamStatus, sessionApi } from "../lib/sessions.ts";
 import { toggleSet } from "../lib/util.ts";
+import { takeWantedSession } from "./wanted-session.ts";
 
 /** Some changes of a session come without an event of the epic. */
 const RELOAD_MS = 30_000;
@@ -43,9 +44,10 @@ export function createNodeSession(epicId: string, nodeId: string, isActive: Acce
     });
   };
   const sessions = () => query.data() ?? [];
+  const wanted = takeWantedSession(epicId, nodeId);
   // Only while nothing is chosen. A later switch could send a message to another agent.
   createEffect(() => {
-    const first = defaultSession(sessions());
+    const first = sessions().find(({ id }) => id === wanted) ?? defaultSession(sessions());
     if (chosenId() === undefined && first) choose(first);
   });
   /** As it was last known, also after it left the list. */

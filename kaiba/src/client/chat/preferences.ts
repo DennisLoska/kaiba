@@ -7,6 +7,7 @@ const CONSENT_KEY = "kaiba:chat:browser-speech";
 const LISTEN_KEY = "kaiba:chat:listen";
 const MODEL_KEY = "kaiba:chat:speech-model";
 const LANGUAGE_KEY = "kaiba:chat:speech-language";
+const AUTO_SEND_KEY = "kaiba:chat:auto-send";
 const SENSITIVITY_KEY = "kaiba:chat:sensitivity";
 const store = browserStore();
 
@@ -32,12 +33,13 @@ const [speechChoice, setChoice] = createSignal<SpeechChoice>(
 // Who chose the browser in the settings has read there what it does with their words.
 const [hasConsent, setConsent] = createSignal(read(CONSENT_KEY) === "yes" || speechChoice() === "browser");
 const [canListen, setListen] = createSignal(read(LISTEN_KEY) === "on");
+const [sendsByItself, setAutoSend] = createSignal(read(AUTO_SEND_KEY) === "on");
 const [speechModel, setModel] = createSignal(read(MODEL_KEY));
 const [speechLanguage, setLanguage] = createSignal(read(LANGUAGE_KEY) ?? navigator.language);
 const savedSensitivity = Number(read(SENSITIVITY_KEY) ?? Number.NaN);
 const [sensitivity, setLevel] = createSignal(savedSensitivity >= 0 && savedSensitivity <= 1 ? savedSensitivity : 0.5);
 
-export { canListen, hasConsent, sensitivity, speechChoice, speechLanguage, speechModel };
+export { canListen, hasConsent, sendsByItself, sensitivity, speechChoice, speechLanguage, speechModel };
 
 export function setSpeechChoice(choice: SpeechChoice): void {
   if (choice === "browser") allowBrowserSpeech();
@@ -55,6 +57,12 @@ export function allowBrowserSpeech(): void {
 export function setCanListen(on: boolean): void {
   setListen(on);
   write(LISTEN_KEY, on ? "on" : "off");
+}
+
+/** Whether a message that the assistant has prepared goes to its agent after a few seconds without a click. */
+export function setSendsByItself(on: boolean): void {
+  setAutoSend(on);
+  write(AUTO_SEND_KEY, on ? "on" : "off");
 }
 
 export function setSpeechModel(id: string): void {

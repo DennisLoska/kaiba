@@ -6,14 +6,21 @@
  * - `POST /api/ai/actions/:id/confirm` and `/dismiss` take `{}` and answer with an `ActionView`. An
  *   unknown action gets 404, one that no longer waits 409, and too many active runs 429, which leaves
  *   the action as it is. A start that fails is a 200 with the state `failed`.
+ * - `GET /api/ai/messages/:id`, and `POST` to `/confirm` and `/dismiss` below it, do the same for a
+ *   prepared message with a `MessageView`. 409 also says why the agent cannot get it now, and 429 that too
+ *   many messages already wait for the agent.
  *
  * All of them are for the operator: 401 without a login, and 403 for a login that is not listed.
  */
+
+import type { DeliveryStatus, SessionProvider } from "./sessions.ts";
 
 /** The kind of a custom part with an `OpenPart`. */
 export const OPEN_PART = "kaiba.open";
 /** The kind of a custom part with the `ActionView` of a proposed run. */
 export const ACTION_PART = "kaiba.action";
+/** The kind of a custom part with the `MessageView` of a prepared message. */
+export const MESSAGE_PART = "kaiba.message";
 /** The page sends its address here with every message: a path with its query. */
 export const PAGE_HEADER = "x-kaiba-page";
 
@@ -58,5 +65,29 @@ export interface ActionView {
   /** The session of Claude Code, once the user has confirmed the run. */
   sessionId?: string;
   /** Why it failed, without secrets. */
+  error?: string;
+}
+
+/** `pending` waits for the user. Once they have confirmed it, it has the state of its delivery. */
+export type MessageState = "pending" | DeliveryStatus | "dismissed" | "expired";
+
+/** A message to the agent of a node that the model has prepared. */
+export interface MessageView {
+  /** Only for the page. The model never gets it. */
+  id: string;
+  epicId: string;
+  epicTitle: string;
+  nodeId: string;
+  nodeLabel: string;
+  /** Who gets it. */
+  session: { id: string; provider: SessionProvider; title: string | null };
+  /** Exactly what the agent gets. */
+  text: string;
+  state: MessageState;
+  /** Until when a pending message can be confirmed. */
+  expiresAt: string;
+  /** Why it never goes out by itself, also when this browser sends messages without a click. */
+  needsClick: string | null;
+  /** Why it was not delivered, without secrets. */
   error?: string;
 }

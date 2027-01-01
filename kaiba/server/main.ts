@@ -111,7 +111,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     router,
     publish: (epicId) => streamHub.publishWaitsChanged(epicId),
   });
-  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, getWorld, system, router });
+  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, autopilot, getWorld, system, router });
 
   const app = createApp({
     address: config,

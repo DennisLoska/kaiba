@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import type { ChatEvent, ChatRequest, ChatTransport } from "@pelen/kit/chat";
 import { createKaibaTransport } from "../../../src/client/chat/transport.ts";
-import { ACTION_PART, OPEN_PART, PAGE_HEADER } from "../../../src/shared/ai.ts";
+import { takeArrival } from "../../../src/client/chat/actions.ts";
+import { ACTION_PART, MESSAGE_PART, OPEN_PART, PAGE_HEADER } from "../../../src/shared/ai.ts";
 
 const REQUEST: ChatRequest = { message: { content: "hi" } };
 const open = (id: string, address: unknown, kind = OPEN_PART) =>
@@ -78,4 +79,43 @@ test("a conversation that is gone after a restart says what to do", async () => 
   };
   expect(await errors(404)).toEqual([expect.stringContaining("Start a new chat")]);
   expect(await errors(503)).not.toEqual([expect.stringContaining("Start a new chat")]);
+});
+
+test("only a live message that the chat can show has arrived, and only once", async () => {
+  const ids = ["a1", "b2", "c3"].map((part) => part.repeat(16));
+  const message = (id: string, state = "pending") =>
+    ({
+      type: "custom",
+      part: {
+        type: "custom",
+        id,
+        kind: MESSAGE_PART,
+        data: {
+          id,
+          state,
+          epicId: "e",
+          epicTitle: "e",
+          nodeId: "issue:1",
+          nodeLabel: "n",
+          session: { id: "s", provider: "codex", title: null },
+          text: "Go on",
+          expiresAt: "2026-01-05T10:10:00.000Z",
+          needsClick: null,
+        },
+      },
+    }) as ChatEvent;
+  const [live = "", broken = "", stopped = ""] = ids;
+  // The card appears with the event, so it has to be known by then.
+  const known: boolean[] = [];
+  const source: ChatTransport = async function* () {
+    yield message(live);
+    yield message(live);
+    yield message(broken, "unknown");
+  };
+  const transport = createKaibaTransport({ source, page: () => "/", open: () => {} });
+  for await (const _ of transport(REQUEST, new AbortController().signal)) known.push(takeArrival(live));
+  expect(known).toEqual([true, false, false]);
+  expect(takeArrival(broken)).toBe(false);
+  await run([message(stopped)], (_event, abort) => abort.abort());
+  expect(takeArrival(stopped)).toBe(false);
 });

@@ -27,3 +27,13 @@ export function validatePage(header: string | null, db: Pick<KaibaDb, "getEpicMe
   const node = new URLSearchParams(query).get("node");
   return epicAddress(route.epicId, route.view, node !== null && Object.hasOwn(nodes, node) ? node : undefined);
 }
+
+/** The epic and the node that a page of `validatePage` shows, or null when it shows no epic. */
+export function shownOn(page: string | null): { readonly epicId: string; readonly nodeId: string | null } | null {
+  if (page === null) return null;
+  const [path = "", query = ""] = page.split("?");
+  const route = parseRoute(path);
+  if (!("epicId" in route)) return null;
+  const nodeId = route.name === "node-chat" ? route.nodeId : new URLSearchParams(query).get("node");
+  return { epicId: route.epicId, nodeId };
+}

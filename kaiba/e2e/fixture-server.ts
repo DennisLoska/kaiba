@@ -47,9 +47,9 @@ import type { RunRequest } from "../server/ai/runs.ts";
 import { KaibaDb } from "../server/db.ts";
 import { createLiveIngestor } from "../server/ingestor.ts";
 import { cspOf, describeAccess, originGuard, writeGuard } from "../server/security.ts";
-import { SessionService } from "../server/sessions/service.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 import { fixtureAutopilot } from "./fixtures/autopilot.ts";
+import { fixtureAgents } from "./fixtures/chat-agents.ts";
 import { chatScript } from "./fixtures/chat-scripts.ts";
 import { fixtureTruth } from "./fixtures/truth.ts";
 
@@ -352,7 +352,8 @@ const chatOf = (c: Context): FixtureChat => {
       // In memory, so the settings of one test are not those of another.
       config: { ai: { keys: {} }, env, dbPath: ":memory:", operators: [], procDir: "/proc" },
       db,
-      sessions: new SessionService({ db, adapters: [] }),
+      sessions: fixtureAgents(nodeSessions),
+      autopilot: fixtureAutopilot(),
       // As in the details above: nothing waits.
       waits: {
         counts: () => NO_WAITS,

@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { reply, type ScriptOutcome } from "@pelen/kit/testing";
 import { MAX_RESULT_CHARS } from "../../../server/ai/untrusted.ts";
 import type { AgentSession, SessionEntry } from "../../../src/shared/sessions.ts";
-import { ACTION_PART, type ActionView, MAX_GOAL_CHARS, OPEN_PART, type OpenPart } from "../../../src/shared/ai.ts";
+import { ACTION_PART, type ActionView, MAX_GOAL_CHARS, MESSAGE_PART, OPEN_PART, type OpenPart } from "../../../src/shared/ai.ts";
 import type { EpicDetail, EpicEvent, EpicListItem, WorldSnapshot } from "../../../src/shared/contracts.ts";
 import type { NodeWait, WaitCounts, WaitMessage } from "../../../src/shared/waits.ts";
 import { parseRoute } from "../../../src/client/lib/route.ts";
 import { until } from "../sessions/helpers.ts";
 import type { KaibaAiOptions } from "../../../server/ai/index.ts";
+import { fixtureAutopilot } from "../../../e2e/fixtures/autopilot.ts";
+import { fixtureTruth } from "../../../e2e/fixtures/truth.ts";
 import { EPIC, makeChat, partsOf, removeTempDirs, REPO } from "./helpers.ts";
 
 const SECRET = ["sk-", "ant-api03-", "Ab3dEf6hIj9kLm2nOp5q"].join("");
@@ -41,6 +43,11 @@ const READ_TOOLS: readonly [name: string, args?: object][] = [
   ["get_epic", { epic_id: EPIC }],
   ["analyze_node", { epic_id: EPIC, node_id: "issue:43" }],
   ["analyze_events", { epic_id: EPIC }],
+  ["find_node", { query: "43" }],
+  ["list_jobs"],
+  ["list_blockers"],
+  ["read_node_chat", { epic_id: EPIC, node_id: "issue:43" }],
+  ["get_autopilot"],
 ];
 
 const SESSION = "c3".repeat(16);
@@ -120,7 +127,26 @@ async function makeHostile(script: ScriptOutcome[]): Promise<Chat> {
     },
     sessions: {
       list: async () => [session],
+      strongMatches: async () => ({ sessions: [session], isComplete: true }),
       tail: async () => ({ entries: [entry("assistant"), entry("tool")], reset: true, cursor: null }),
+      send: () => {
+        throw new Error("No tool may send a message");
+      },
+    },
+    truth: {
+      view: (state) => ({
+        truth: fixtureTruth(state).truth,
+        health: {
+          ...fixtureTruth(state).health,
+          blockers: [{ id: "x", node: "issue:43", kind: "question", since: "2026-01-05T10:00:00.000Z", summary: text }],
+        },
+      }),
+    },
+    autopilot: {
+      view: () => ({
+        ...fixtureAutopilot().view(),
+        paused_reason: text,
+      }),
     },
     waits: stuckWaits({ detail: text }),
     getWorld: async (): Promise<WorldSnapshot> => ({
@@ -147,6 +173,7 @@ describe("read tools", () => {
       }
       // An instruction in the data is only data: there is no card and no run.
       expect(partsOf(events, ACTION_PART), name).toEqual([]);
+      expect(partsOf(events, MESSAGE_PART), name).toEqual([]);
       expect(chat.runs, name).toEqual([]);
       chat.rig.verify();
     }
@@ -154,9 +181,11 @@ describe("read tools", () => {
   }, 30_000);
 
   test("answer with what Kaiba knows", async () => {
-    const chat = await makeChat(READ_TOOLS.flatMap(([name, args]) => [call(name, args), done()]));
+    // Closed, and no agent of it is known here. The tests of the agent tools have both.
+    const tools = READ_TOOLS.filter(([name]) => !["list_jobs", "list_blockers", "read_node_chat"].includes(name));
+    const chat = await makeChat(tools.flatMap(([name, args]) => [call(name, args), done()]));
     const results: Record<string, string> = {};
-    for (const [name] of READ_TOOLS) {
+    for (const [name] of tools) {
       await chat.ask("Look");
       results[name] = lastResult(chat);
     }
@@ -169,6 +198,8 @@ describe("read tools", () => {
     expect(results.get_epic).not.toContain('"cut"');
     expect(results.analyze_node).toContain('"comes_before":[{"node_id":');
     expect(results.analyze_events).toContain('"total":80');
+    expect(results.find_node).toContain('"result":"one","node":{"epic_id":"example-app-42","node_id":"issue:43"}');
+    expect(results.get_autopilot).toContain('"enabled":false');
   });
 
   test("the epics and their nodes say what their agents wait for", async () => {

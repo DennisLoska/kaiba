@@ -138,6 +138,7 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
     sessions,
     waits,
     truth,
+    autopilot,
     getWorld: async () => snapshot,
     system,
     router: rig.router,

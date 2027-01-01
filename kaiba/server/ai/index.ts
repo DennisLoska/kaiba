@@ -14,6 +14,7 @@ import { memorySessionStore } from "@pelen/kit/chat/server";
 import { aiSettingsFeature, chatFeature, createPelenServer, type PelenRoute } from "@pelen/kit/server";
 import { ACTION_ID_PATTERN, PAGE_HEADER } from "../../src/shared/ai.ts";
 import type { ErrorResponse, WorldSnapshot } from "../../src/shared/contracts.ts";
+import type { Autopilot } from "../autopilot/index.ts";
 import type { AiConfig, Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
 import { MAX_AUDIO_BYTES, MAX_JSON_BYTES, operatorAccess } from "../security.ts";
@@ -23,24 +24,27 @@ import type { KaibaSystemService } from "../system.ts";
 import type { Truth } from "../truth/index.ts";
 import type { WaitTracker } from "../waits/tracker.ts";
 import { type ActionStore, createActionStore } from "./actions.ts";
+import { createMessageStore, type MessageStore } from "./messages.ts";
 import { validatePage } from "./page.ts";
 import { systemPrompt } from "./prompt.ts";
 import type { RunStarter } from "./runs.ts";
 import { createSettingsStore } from "./settings-store.ts";
+import type { ToolTurn } from "./toolkit.ts";
 import { createTools } from "./tools.ts";
 
 /** A turn with several tools takes longer than the 30 seconds of the kit. */
 const TURN_TIMEOUT_MS = 180_000;
-const MAX_TOOL_STEPS = 8;
+const MAX_TOOL_STEPS = 12;
 /** All operators share the conversations, so one goes on from the computer to the phone. */
 const OPERATOR = "operator";
 
 export interface KaibaAiOptions {
   readonly config: Pick<Config, "ai" | "env" | "dbPath" | "operators" | "procDir">;
   readonly db: Pick<KaibaDb, "listEpics" | "getEpicMeta" | "getEpicDetail" | "getEpicEvents">;
-  readonly sessions: Pick<SessionService, "list" | "tail">;
+  readonly sessions: Pick<SessionService, "list" | "tail" | "strongMatches" | "send">;
   readonly waits: Pick<WaitTracker, "counts" | "view">;
   readonly truth: Pick<Truth, "view">;
+  readonly autopilot: Pick<Autopilot, "view">;
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly system: Pick<KaibaSystemService, "sampler">;
   /** Tests and the fixture server replace these, so they use no key and start no agent. */
@@ -57,16 +61,16 @@ export interface KaibaAi {
   /** Answers everything below `/api/chat` and `/api/ai`. It needs the request itself, not a copy. */
   readonly fetch: (request: Request) => Promise<Response>;
   readonly actions: ActionStore;
+  readonly messages: MessageStore;
 }
 
 /** What the tools and the prompt of a turn know about its request. */
-interface Turn {
+interface Turn extends ToolTurn {
   readonly principal: string;
-  readonly page: string | null;
 }
 
 export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
-  const { config, db, sessions, waits, truth, getWorld, system, starter, principalOf = () => OPERATOR, now, maxRuns } = options;
+  const { config, db, sessions, starter, principalOf = () => OPERATOR, now, maxRuns } = options;
   const { env, operators, procDir } = config;
   const dataDir = config.dbPath === ":memory:" ? null : dirname(config.dbPath);
   const router = options.router ?? createAiRouter(config.ai);
@@ -74,7 +78,8 @@ export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
   const runsDir = dataDir && join(dataDir, "runs");
   const actions = createActionStore({ db, env, runsDir, procDir, starter, now, maxRuns });
   const onError = (error: unknown) => logError("tool", error);
-  const tools = createTools({ db, sessions, waits, truth, getWorld, system, actions, onError });
+  const messages = createMessageStore({ db, sessions, now });
+  const tools = createTools({ ...options, actions, messages, onError });
 
   const server = createPelenServer<Turn>({
     router,
@@ -96,6 +101,9 @@ export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
       store: memorySessionStore<Turn>({ principal: ({ principal }) => principal, now }),
       system: ({ page }) => systemPrompt(page),
       tools,
+      onTurnStart({ ctx, sessionId }) {
+        ctx.sessionId = sessionId;
+      },
       maxToolSteps: MAX_TOOL_STEPS,
       maxBodyBytes: MAX_JSON_BYTES,
       voice: { maxBytes: MAX_AUDIO_BYTES },
@@ -107,9 +115,9 @@ export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
       ladder: { store: settings.ladder },
       models: { store: settings.models },
     }),
-    routes: actionRoutes(actions),
+    routes: [...cardRoutes("actions", actions), ...cardRoutes("messages", messages)],
   });
-  return { fetch: server.fetch, actions };
+  return { fetch: server.fetch, actions, messages };
 }
 
 /**
@@ -135,29 +143,31 @@ export function createAiRouter({ keys, openCodeAuthPath, lmstudioModel }: AiConf
   });
 }
 
-function actionRoutes(actions: ActionStore): PelenRoute<Turn>[] {
-  const write = (path: string, run: ActionStore["confirm"] | ActionStore["dismiss"]): PelenRoute<Turn> => ({
+/** The routes of everything that waits for the user on a card: runs and messages. */
+function cardRoutes(name: "actions" | "messages", store: ActionStore | MessageStore): PelenRoute<Turn>[] {
+  const write = (verb: "confirm" | "dismiss"): PelenRoute<Turn> => ({
     method: "POST",
-    path,
+    path: `/ai/${name}/:id/${verb}`,
     contentTypes: ["application/json"],
     maxBodyBytes: MAX_JSON_BYTES,
-    // The body is not read: the server runs what it has stored under the ID.
+    // The body is not read: the server does what it has stored under the ID.
     async handler(_request, { params: { id = "" } }) {
-      const answer = await run(id);
-      return answer.status === 200 ? noStore(answer.action) : fail(answer.status, answer.error);
+      const answer = await store[verb](id);
+      if (answer.status !== 200) return fail(answer.status, answer.error);
+      return noStore("action" in answer ? answer.action : answer.message);
     },
   });
   return [
     {
       method: "GET",
-      path: "/ai/actions/:id",
+      path: `/ai/${name}/:id`,
       handler(_request, { params: { id = "" } }) {
-        const action = ACTION_ID_PATTERN.test(id) ? actions.get(id) : null;
-        return action ? noStore(action) : fail(404, "Kaiba does not know this action");
+        const card = ACTION_ID_PATTERN.test(id) ? store.get(id) : null;
+        return card ? noStore(card) : fail(404, `Kaiba does not know this ${name === "actions" ? "action" : "message"}`);
       },
     },
-    write("/ai/actions/:id/confirm", (id) => actions.confirm(id)),
-    write("/ai/actions/:id/dismiss", (id) => actions.dismiss(id)),
+    write("confirm"),
+    write("dismiss"),
   ];
 }
 

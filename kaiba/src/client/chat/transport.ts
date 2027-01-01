@@ -1,7 +1,8 @@
 import { type ChatTransport, sseTransport } from "@pelen/kit/chat";
-import { OPEN_PART, PAGE_HEADER } from "../../shared/ai.ts";
+import { MESSAGE_PART, OPEN_PART, PAGE_HEADER } from "../../shared/ai.ts";
 import { knownAddress } from "../lib/route.ts";
 import { isRecord } from "../lib/util.ts";
+import { noteArrival, parseMessage } from "./actions.ts";
 
 const LOST_CHAT = "Kaiba was restarted and no longer has this conversation. Start a new chat.";
 
@@ -31,8 +32,17 @@ export function createKaibaTransport(options: {
       }) as typeof fetch,
     });
   const opened = new Set<string>();
+  const arrived = new Set<string>();
   return async function* (request, signal) {
     for await (const event of source(request, signal)) {
+      // Before its card appears. The same message again is no new one.
+      if (event.type === "custom" && event.part.kind === MESSAGE_PART && !signal.aborted) {
+        const id = parseMessage(event.part.data)?.id;
+        if (id !== undefined && !arrived.has(id)) {
+          arrived.add(id);
+          noteArrival(id);
+        }
+      }
       // The message of the kit does not say what to do.
       if (event.type === "error" && lost.has(signal)) yield { ...event, message: LOST_CHAT };
       else yield event;
