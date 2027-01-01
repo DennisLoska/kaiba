@@ -1,17 +1,7 @@
-import {
-  type EpicEvent,
-  type EpicNode,
-  type EventKind,
-  TERMINAL_NODE_STATUSES,
-} from "../../shared/contracts.ts";
+import type { EpicEvent, EpicNode, EventKind } from "../../shared/contracts.ts";
+import { isActive } from "../../shared/activity.ts";
 
-/** Whether an agent works on this node. A coordinator marks it as waiting while its PR is open. */
-export function isActive(node: EpicNode): boolean {
-  // Many merged nodes still say that their thread runs.
-  if (TERMINAL_NODE_STATUSES.includes(node.status)) return false;
-  if (node.status === "running" || node.thread?.status === "running") return true;
-  return node.council !== undefined && node.council.verdict === undefined;
-}
+export { isActive };
 
 export interface Job {
   id: string;
