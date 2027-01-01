@@ -121,5 +121,7 @@ test("reads what the gate really writes", async () => {
     job.kill();
     await job.exited;
   }
+  // One that is stopped right at its start leaves its record to whoever looks next.
+  await Bun.spawn([gate, "cpu", "status"], { env, stdout: "ignore" }).exited;
   expect(await readdir(join(cpuDir(), "jobs"))).toEqual([]);
 }, 20_000);
