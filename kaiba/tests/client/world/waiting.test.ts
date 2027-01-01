@@ -235,6 +235,11 @@ describe("words", () => {
     );
   });
 
+  test("never call a turn free, as the agent before it may have it now", () => {
+    const [row] = rowsOf([gateWait("a", emulator(), [], { reason: "turn" })]);
+    expect(row?.links[0]?.free).toBe("Nobody is before it any more, the agent will ask again");
+  });
+
   test("say who asked first when it is only a turn", () => {
     const [row] = rowsOf([
       gateWait("a", emulator(), ["b"], { reason: "turn", since: minutesAgo(1) }),
@@ -332,6 +337,29 @@ describe("a circle", () => {
     );
   });
 
+  test("says which emulator an agent has, and not the one that was asked for", () => {
+    const wanted = emulator("emulator-5556");
+    const held = emulator("emulator-5554");
+    const cycle = [
+      { ...agent("a"), resource: wanted },
+      { ...agent("b"), resource: aLease() },
+    ];
+    const world = hostWorld({
+      leases: [
+        heldLease("b", { class: "emulators", scope: null, device: held.device }),
+        heldLease("a"),
+      ],
+      waits: [
+        gateWait("b", aLease(), ["a"]),
+        gateWait("a", wanted, ["b"], { deadlock: { cycle, release: [aLease()] } }),
+      ],
+    });
+    expect(circles(world)[0]?.steps[1]?.holds).toEqual(["the Android emulator emulator-5554"]);
+    // Once it has both, only the named one is in the way.
+    world.leases.push(heldLease("b", { class: "emulators", scope: null, slot: 1, device: wanted.device }));
+    expect(circles(world)[0]?.steps[1]?.holds).toEqual(["the Android emulator emulator-5556"]);
+  });
+
   test("of one agent alone is one, too", () => {
     const resource = emulator();
     const deadlock = { cycle: [{ ...agent("a"), resource }], release: [emulator("emulator-5554")] };
@@ -377,6 +405,14 @@ describe("how many wait", () => {
       gateWait("c", emulator(), ["a"], { reason: "turn" }),
     ];
     expect(leases.map((lease) => waitsForLease(lease, waits))).toEqual([2, 1, 0, 0]);
+  });
+
+  test("for every lease of a full class, also when one emulator was named", () => {
+    const leases = ["x", "y", "z"].map((owner, slot) =>
+      heldLease(owner, { ...phone, slot, device: `emulator-${5554 + 2 * slot}` }),
+    );
+    const waits = [gateWait("a", emulator("emulator-5560"), ["x", "y", "z"])];
+    expect(leases.map((lease) => waitsForLease(lease, waits))).toEqual([1, 1, 1]);
   });
 
   test("for a class that has something free", () => {

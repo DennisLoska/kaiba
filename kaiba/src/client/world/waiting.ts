@@ -241,10 +241,14 @@ export function waitingRows({ waits, gpus }: World): WaitingRow[] {
   }));
 }
 
-const freeText = (reason: Reason) =>
-  reason === "space" || reason === "no-room"
-    ? "No agent is in the way, but there may be too little room"
-    : "Free now, the agent will ask again";
+function freeText(reason: Reason): string {
+  if (reason === "space" || reason === "no-room") {
+    return "No agent is in the way, but there may be too little room";
+  }
+  // The one before it may have taken it.
+  if (reason === "turn") return "Nobody is before it any more, the agent will ask again";
+  return "Free now, the agent will ask again";
+}
 
 /** The circles that the gate found, the oldest first. */
 export function circles(world: World): Circle[] {
@@ -289,9 +293,12 @@ export function circles(world: World): Circle[] {
 function heldBy(agent: Agent, resource: WaitResource, { leases, gpus }: World): string[] {
   let held: string[];
   if (resource.kind === "lease") {
-    held = leases
-      .filter((lease) => !lease.stale && isSame(lease, agent) && isLeaseOf(lease, resource))
-      .map((lease) => leaseThing(lease).held);
+    const all = leases.filter(
+      (lease) => !lease.stale && isSame(lease, agent) && isLeaseOf(lease, resource),
+    );
+    // Without a free slot, any other emulator is in the way as well.
+    const named = all.filter(({ device }) => device !== null && device === resource.device);
+    held = (named.length > 0 ? named : all).map((lease) => leaseThing(lease).held);
   } else {
     const cards = gpus ?? [];
     const claimed = (workloads: readonly WorldGpuWorkload[]) =>
@@ -308,9 +315,7 @@ const hasClaim = ({ uses, change }: WorldGpuWorkload, agent: Agent) =>
   uses.some((use) => isSame(use, agent)) || (change !== null && isSame(change, agent));
 
 const isLeaseOf = (lease: WorldLease, resource: Extract<WaitResource, { kind: "lease" }>) =>
-  lease.class === resource.class &&
-  lease.scope === resource.scope &&
-  (resource.device === null || lease.device === resource.device);
+  lease.class === resource.class && lease.scope === resource.scope;
 
 /** The whole row for a screen reader. `now` is the time of the server. */
 export function rowInWords({ links, since, place }: WaitingRow, now: number): string {
@@ -345,6 +350,7 @@ export const waitsForLease = (lease: WorldLease, waits: readonly WorldWait[]): n
           resource.kind === "lease" &&
           reason !== "turn" &&
           isLeaseOf(lease, resource) &&
+          (reason !== "device" || lease.device === resource.device) &&
           blockers.some((agent) => isSame(agent, lease)),
       ).length;
 
