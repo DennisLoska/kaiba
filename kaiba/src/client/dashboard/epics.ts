@@ -1,5 +1,5 @@
 import { type EpicListItem, NODE_STATUSES, type NodeStatus } from "../../shared/contracts.ts";
-import { formatCountdown } from "./time.ts";
+import { formatElapsed } from "./time.ts";
 
 export const EPIC_FILTERS = ["all", "active", "closed", "imported"] as const;
 export type EpicFilter = (typeof EPIC_FILTERS)[number];
@@ -79,37 +79,39 @@ export interface Attention {
   reasons: string[];
 }
 
-/** Without news for this long, work that is under way counts as stuck. */
-const STUCK_AFTER_MS = 60 * 60_000;
-
 const counted = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
-/** Why somebody should look at an epic. `now` is the time of this browser. */
+/**
+ * Why somebody should look at an epic. `now` is the time of this browser. Only the words depend on it,
+ * as the server decides when a wait is too long.
+ */
 export function epicAttention(epic: EpicListItem, now: number): Attention {
   if (isOver(epic)) return { level: "none", reasons: [] };
-  const { failed, blocked, running, waiting } = epic.nodes;
+  const { failed, blocked } = epic.nodes;
+  const { warning: long, stuck, quiet_since: since } = epic.waits;
+  // The longest time of all of them, so it comes once.
+  const quiet =
+    since === null
+      ? ""
+      : `, quiet for ${long + stuck > 1 ? "up to " : ""}${formatElapsed(now - Date.parse(since))}`;
   const errors: string[] = [];
   if (failed > 0) errors.push(`${counted(failed, "node")} failed`);
   if (blocked > 0) errors.push(`${counted(blocked, "node")} blocked`);
   if (epic.status === "blocked") errors.push("Epic blocked");
+  if (stuck > 0) errors.push(`${counted(stuck, "node")} stuck${long > 0 ? "" : quiet}`);
 
   const warnings: string[] = [];
   if (epic.open_hazards > 0) warnings.push(counted(epic.open_hazards, "open hazard"));
-  // The list has no time for each node, only the latest update of the whole epic. #156 adds one.
-  const quiet = now - Date.parse(epic.updated_at);
-  const underWay = running + waiting;
-  if (epic.status === "active" && underWay > 0 && quiet >= STUCK_AFTER_MS) {
-    warnings.push(`${counted(underWay, "node")} stuck, no update for ${formatCountdown(quiet)}`);
-  }
+  if (long > 0) warnings.push(`${counted(long, "long wait")}${quiet}`);
   const level = errors.length > 0 ? "error" : warnings.length > 0 ? "warning" : "none";
   return { level, reasons: [...errors, ...warnings] };
 }
 
 /** Errors first, then warnings. Within a level the order stays, which is the latest update first. */
-export function byAttention(epics: readonly EpicListItem[], now: number): EpicListItem[] {
+export function byAttention(epics: readonly EpicListItem[]): EpicListItem[] {
   const ranks = new Map(
-    epics.map((epic) => [epic, ATTENTION_LEVELS.indexOf(epicAttention(epic, now).level)]),
+    epics.map((epic) => [epic, ATTENTION_LEVELS.indexOf(epicAttention(epic, 0).level)]),
   );
   return [...epics].sort((a, b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0));
 }

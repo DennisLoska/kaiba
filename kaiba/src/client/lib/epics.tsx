@@ -22,7 +22,7 @@ export interface Epics {
   /** The ID of the epic that the header shows and that its tabs lead to. */
   selected: Accessor<string | undefined>;
   select: (epicId: string) => void;
-  /** The time by which the epics are in order, once per second. */
+  /** The time of this browser, once per second. */
   now: Accessor<number>;
 }
 
@@ -33,8 +33,8 @@ export function EpicsProvider(props: ParentProps) {
   const query = createLiveQuery(api.epics, (message) => message.type !== "world");
   const now = createClock();
   const known = createReconciledList(() => query.data()?.epics, "epic_id");
-  // An epic gets stuck by time alone. Without a change in the order nothing is drawn again.
-  const epics = createMemo(() => byAttention(known(), now()), [], { equals: sameItems });
+  // Without a change in the order nothing is drawn again.
+  const epics = createMemo(() => byAttention(known()), [], { equals: sameItems });
 
   const inAddress = createMemo(() => {
     const route = parseRoute(currentPath());

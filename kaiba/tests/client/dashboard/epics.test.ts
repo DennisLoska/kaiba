@@ -10,10 +10,15 @@ import {
 } from "../../../src/client/dashboard/epics.ts";
 import type { EpicListItem, EpicState } from "../../../src/shared/contracts.ts";
 import { toListItem } from "../../../src/shared/epic-list.ts";
+import { NO_WAITS, type WaitCounts } from "../../../src/shared/waits.ts";
 import { GOLDEN, readJson } from "../../fixtures.ts";
 
 const golden = toListItem((await readJson(`${GOLDEN}/state.json`)) as EpicState, [], true);
-const epic = (change: Partial<EpicListItem>): EpicListItem => ({ ...golden, ...change });
+const epic = (change: Partial<EpicListItem>): EpicListItem => ({
+  ...golden,
+  waits: NO_WAITS,
+  ...change,
+});
 
 describe("filters", () => {
   test("a planned, active or blocked epic is active, a failed one is closed", () => {
@@ -109,38 +114,53 @@ describe("attention", () => {
     expect(epicAttention(running({ open_hazards: 2 }), NOW).reasons).toEqual(["2 open hazards"]);
   });
 
-  test("warns about nodes that are stuck, from an hour without an update on", () => {
-    const nodes = { running: 2, waiting: 1 };
-    expect(epicAttention(running({ updated_at: ago(125) }, nodes), NOW)).toEqual({
-      level: "warning",
-      reasons: ["3 nodes stuck, no update for 2h 05m"],
+  const waits = (warning: number, stuck: number, quiet = 125): { waits: WaitCounts } => ({
+    waits: { warning, stuck, quiet_since: ago(quiet) },
+  });
+
+  test("a stuck node is an error, and a long wait a warning, with the time it has been quiet", () => {
+    expect(epicAttention(running(waits(0, 1)), NOW)).toEqual({
+      level: "error",
+      reasons: ["1 node stuck, quiet for 2h 05m"],
     });
-    expect(epicAttention(running({ updated_at: ago(60) }, { waiting: 1 }), NOW).reasons).toEqual([
-      "1 node stuck, no update for 1h 00m",
+    expect(epicAttention(running(waits(1, 0, 25)), NOW)).toEqual({
+      level: "warning",
+      reasons: ["1 long wait, quiet for 25m"],
+    });
+    // The time is the longest of several.
+    expect(epicAttention(running(waits(2, 0, 25)), NOW).reasons).toEqual([
+      "2 long waits, quiet for up to 25m",
     ]);
-    expect(epicAttention(running({ updated_at: ago(59.9) }, nodes), NOW).level).toBe("none");
-    // Nothing is under way, so nothing is stuck.
-    expect(epicAttention(running({ updated_at: ago(600) }, { pending: 3 }), NOW).level).toBe("none");
-    expect(
-      epicAttention(running({ status: "planned", updated_at: ago(600) }, nodes), NOW).level,
-    ).toBe("none");
-    expect(epicAttention(running({ updated_at: "no time" }, nodes), NOW).level).toBe("none");
+  });
+
+  test("with both, the time comes once, as it can belong to either of them", () => {
+    expect(epicAttention(running(waits(1, 2)), NOW)).toEqual({
+      level: "error",
+      reasons: ["2 nodes stuck", "1 long wait, quiet for up to 2h 05m"],
+    });
+  });
+
+  test("time without an update alone is no reason", () => {
+    const old = running({ updated_at: ago(600) }, { running: 2, waiting: 1 });
+    expect(epicAttention(old, NOW)).toEqual({ level: "none", reasons: [] });
   });
 
   test("lists the warnings of an error, too, after it", () => {
-    const all = running(
-      { status: "active", open_hazards: 1, updated_at: ago(90) },
-      { failed: 1, running: 1 },
-    );
+    const all = running({ open_hazards: 1, ...waits(1, 1, 90) }, { failed: 1 });
     expect(epicAttention(all, NOW)).toEqual({
       level: "error",
-      reasons: ["1 node failed", "1 open hazard", "1 node stuck, no update for 1h 30m"],
+      reasons: [
+        "1 node failed",
+        "1 node stuck",
+        "1 open hazard",
+        "1 long wait, quiet for up to 1h 30m",
+      ],
     });
   });
 
   test("leaves an epic alone that is over", () => {
     for (const status of ["closed", "failed"] as const) {
-      const over = running({ status, open_hazards: 3 }, { failed: 2, blocked: 1 });
+      const over = running({ status, open_hazards: 3, ...waits(1, 1) }, { failed: 2, blocked: 1 });
       expect(epicAttention(over, NOW)).toEqual({ level: "none", reasons: [] });
     }
   });
@@ -155,7 +175,7 @@ describe("attention", () => {
       running({ epic_id: "bad-2" }, { blocked: 9 }),
     ];
     const before = [...list];
-    expect(byAttention(list, NOW).map(({ epic_id }) => epic_id)).toEqual([
+    expect(byAttention(list).map(({ epic_id }) => epic_id)).toEqual([
       "bad-1",
       "bad-2",
       "warn-1",
