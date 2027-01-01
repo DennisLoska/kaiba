@@ -24,6 +24,8 @@ export interface EventWait {
    * that. The next source that does then means this one.
    */
   about: readonly string[];
+  /** Whether it is also for something that is no node of the epic, so nobody knows when that ends. */
+  hasOthers: boolean;
   readonly first: Mark;
 }
 
@@ -55,6 +57,8 @@ export interface LoggedStatus {
   readonly first: Mark;
   /** The last event that said so. */
   readonly last: Mark & { readonly by: Actor; readonly summary: string };
+  /** When the coordinator last said that the node runs, whatever its agent has said since then. */
+  readonly startedAt: string | null;
 }
 
 export interface NodeLog {
@@ -178,7 +182,9 @@ export class EpicLog {
     log.node = after;
     if (after.status && typeof asRecord(patch)?.status === "string") {
       const first = log.status?.status === after.status ? log.status.first : mark;
-      log.status = { status: after.status, first, last: { ...mark, by: actor, summary } };
+      const isStart = actor === "coordinator" && after.status === "running";
+      const startedAt = isStart ? ts : (log.status?.startedAt ?? null);
+      log.status = { status: after.status, first, last: { ...mark, by: actor, summary }, startedAt };
     }
     const { ci } = after;
     // Checks of another commit are others, also when those before never ended.
@@ -214,7 +220,7 @@ function updateWaits(log: NodeLog, mark: Mark): void {
   };
   const waits: NodeLog["waits"] = {};
   const say = (speaker: Speaker, kind: WaitKind, about: readonly string[] = []) => {
-    const wait = find(kind, about) ?? { kind, about, first: mark };
+    const wait = find(kind, about) ?? { kind, about, hasOthers: false, first: mark };
     if (wait.about.length === 0) wait.about = about;
     open.add(wait);
     waits[speaker] = wait;
@@ -232,7 +238,10 @@ function updateWaits(log: NodeLog, mark: Mark): void {
 
   const current = waits[isActivity ? "activity" : "child"];
   // Another source can have named more nodes, or others that are no longer meant.
-  if (told && current && aboutOf(told).length > 0) current.about = aboutOf(told);
+  if (told && current && aboutOf(told).length > 0) {
+    current.about = aboutOf(told);
+    current.hasOthers = told.hasOthers;
+  }
   log.waits = waits;
   log.stated = told && current ? toStated(told, current, log.stated) : null;
   const bySource: Partial<Record<WaitSource, EventWait>> = {
@@ -280,8 +289,8 @@ export function endedWait(log: NodeLog, state: EpicState): EventWait | null {
 }
 
 /** Whether it is for nodes of the epic, and all of them are done. One that failed can still go on. */
-export function isWaitOver({ kind, about }: EventWait, { nodes }: EpicState): boolean {
-  return kind === "child" && about.length > 0 && about.every((id) => isDone(nodes[id]));
+export function isWaitOver({ kind, about, hasOthers }: EventWait, { nodes }: EpicState): boolean {
+  return kind === "child" && !hasOthers && about.length > 0 && about.every((id) => isDone(nodes[id]));
 }
 
 const DONE: readonly NodeStatus[] = ["passed", "merged", "skipped"];

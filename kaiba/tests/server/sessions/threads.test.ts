@@ -56,13 +56,20 @@ test("a thread and its native sessions are one entry", async () => {
   expect((await only?.adapter.sendMode("t"))?.sendMode).toBe("live");
 });
 
-test("the texts of T3 Code are shown when the transcript is gone", async () => {
+test("the texts of T3 Code are shown when the transcript is gone, and never said to be the whole log", async () => {
   const { gone, t3, codex, found } = setup();
   const [only] = joinThreads([found(t3, "t", "thread", { natives: ["codex:b"] }), found(codex, "b", "thread")]);
   const before = await only?.adapter.tail("t", null);
   gone.add("codex");
-  // The cursor of the other one means nothing here.
-  expect(await only?.adapter.tail("t", before?.cursor)).toMatchObject({ reset: true, entries: [{ text: "t3code t null" }] });
+  // Who asks for the last entry looks for a question, which those texts do not show.
+  expect(await only?.adapter.tail("t", null, true)).toBeNull();
+  // A page that shows the transcript does not lose it for one failure.
+  expect(await only?.adapter.tail("t", before?.cursor)).toBeNull();
+  const texts = await only?.adapter.tail("t", null);
+  expect(texts).toMatchObject({ reset: true, entries: [{ text: "t3code t null" }] });
+  expect(await only?.adapter.tail("t", texts?.cursor)).toMatchObject({ entries: [{ text: "t3code t cursor of t3code" }] });
+  gone.clear();
+  expect(await only?.adapter.tail("t", texts?.cursor)).toMatchObject({ reset: true, entries: [{ text: "codex b null" }] });
 });
 
 test("without the native session, the thread stays as it is", () => {

@@ -18,6 +18,8 @@ const MAX_TEXT_CHARS = 1_000;
 export interface SeenThread {
   readonly shown: NodeThread;
   readonly workedSince: string | null;
+  /** When its latest run began, also one that has ended. */
+  readonly lastRunAt: string | null;
 }
 
 export function toThread(thread: T3Thread, url: string, linkedBy: ThreadLink): SeenThread {
@@ -46,6 +48,7 @@ export function toThread(thread: T3Thread, url: string, linkedBy: ThreadLink): S
     },
     // Times in this form sort as text.
     workedSince: starts.sort().at(-1) ?? null,
+    lastRunAt: run && iso(run.startedAt),
   };
 }
 
@@ -96,8 +99,9 @@ export function statusOf({ node, logged, thread, pr, issue, now }: NodeFacts): P
   const isAfterEvent = (time: string) => last === undefined || Date.parse(time) > Date.parse(last.ts);
 
   if (node.pr?.state === "open" && pr?.state === "merged") {
-    const isSetBack =
-      node.status === "running" && last?.by === "coordinator" && pr.mergedAt !== null && !isAfterEvent(pr.mergedAt);
+    // By the coordinator. What the agent says after that is about its new work.
+    const startedAt = logged?.startedAt ?? null;
+    const isSetBack = startedAt !== null && pr.mergedAt !== null && Date.parse(startedAt) >= Date.parse(pr.mergedAt);
     if (!isSetBack) return from("pr", "merged");
   }
   if (thread) {

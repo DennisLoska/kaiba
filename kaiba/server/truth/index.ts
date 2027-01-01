@@ -64,6 +64,7 @@ interface SeenThreads extends ThreadIndex {
 interface SeenNode {
   readonly truth: NodeTruth;
   readonly endedAt: string | null;
+  readonly lastRunAt: string | null;
 }
 
 const NO_LINKS: EpicMemory = { links: new Map(), coordinator: null };
@@ -114,7 +115,7 @@ class LiveTruth implements Truth {
     this.#stop.abort();
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
-    this.#reader?.stop();
+    this.#reader?.close();
     await this.#running;
   }
 
@@ -231,6 +232,7 @@ class LiveTruth implements Truth {
       log: this.#log(state),
       waits: isOpen ? waits(state) : [],
       endedAt: (id) => seen.get(id)?.endedAt ?? null,
+      lastRunAt: (id) => seen.get(id)?.lastRunAt ?? null,
       isIssueDone: this.#github?.issue(state.epic.repo, state.epic.issue)?.isCompleted ?? false,
       now: this.#now(),
       stuckMs: config.waits.stuckMs,
@@ -260,7 +262,7 @@ class LiveTruth implements Truth {
         // An epic that is over stays as its log says.
         if (!isOpen || !this.#isOn) {
           const ofEvent: NodeTruth = { status: node.status, reason: "event", thread: null, pr: null };
-          return [id, { truth: ofEvent, endedAt: log.nodes.get(id)?.status?.first.ts ?? null }];
+          return [id, { truth: ofEvent, endedAt: log.nodes.get(id)?.status?.first.ts ?? null, lastRunAt: null }];
         }
         const link = links.get(id);
         const thread = link ? this.#thread(link) : null;
@@ -290,6 +292,7 @@ class LiveTruth implements Truth {
                   : null,
             },
             endedAt: endedAt ?? null,
+            lastRunAt: thread?.lastRunAt ?? null,
           },
         ];
       }),

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -476,6 +477,26 @@ describe("T3 Code", () => {
       branches: ["feat/store"],
     });
     expect((await adapter.resolveThreads(new Set(["in-project"]))).branches).toEqual([]);
+  });
+
+  test("asks for a thread by its real ID, and says what it asks the user", async () => {
+    const { dir, host } = await setUpT3();
+    const asked: string[][] = [];
+    const reader = new T3Reader(dir, { ttlMs: 0 });
+    const readSoon = reader.readSoon.bind(reader);
+    reader.readSoon = (sinceMs, ids, patienceMs) => {
+      asked.push([...ids]);
+      return readSoon(sinceMs, ids, patienceMs);
+    };
+    const database = new Database(join(dir, "statev2.sqlite"));
+    database.exec(`INSERT INTO orchestration_v2_projection_runs VALUES ('r', '${THREAD}', 1, 'running', '2026-01-05T10:02:00.000Z', NULL, '{}');
+      INSERT INTO orchestration_v2_projection_nodes VALUES ('n', '${THREAD}', 'r');
+      INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('q', '${THREAD}', 'n', 'command', 'pending', '2026-01-05T10:03:00.000Z');`);
+    database.close();
+    const threadIds = new Set([THREAD, encodeURIComponent(THREAD)]);
+    const [session] = await createT3CodeAdapter(dir, host.options, reader).list(nodeQuery({ threadIds }));
+    expect(asked).toEqual([[THREAD]]);
+    expect(session).toMatchObject({ nativeId: THREAD, question: { ts: "2026-01-05T10:03:00.000Z" } });
   });
 
   test("lists, tails and sends live", async () => {

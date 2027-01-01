@@ -128,9 +128,9 @@ export class SessionService {
     const query = { ...node, mentionsSinceMs: Number.POSITIVE_INFINITY };
     const found = await this.#find(query, ({ provider }) => failed.add(provider));
     const sessions = found.flatMap(({ adapter, session }): SessionActivity[] => {
-      const { matchType, updatedMs } = session;
+      const { matchType, updatedMs, question = null } = session;
       if (!Number.isFinite(updatedMs) || matchType === "mention") return [];
-      return [{ id: this.#remember({ adapter, session }), provider: adapter.provider, matchType, updatedMs }];
+      return [{ id: this.#remember({ adapter, session }), provider: adapter.provider, matchType, updatedMs, question }];
     });
     return { sessions, failed: [...failed] };
   }

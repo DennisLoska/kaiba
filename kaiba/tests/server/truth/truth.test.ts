@@ -230,6 +230,22 @@ test("an agent that works again no longer waits for what it said before", async 
   expect((await look(18)).wait43).toMatchObject({ on: "ci", since: iso(15) });
 });
 
+test("an agent that has gone on after the end of its wait is not released again", async () => {
+  const { t3Db, look } = await setup({
+    drafts: [
+      linked,
+      { min: 10, actor: "child:43", summary: "Waiting for #44", patch: patch43({ status: "waiting" }) },
+      { min: 12, patch: { nodes: { "issue:44": { status: "merged" } } } },
+    ],
+  });
+  t3Db.thread("a").run("a", { status: "completed", startedAt: iso(1), endedAt: iso(11) });
+  expect((await look(13)).kinds).toEqual(["released issue:43"]);
+  t3Db.run("a", { status: "completed", startedAt: iso(13), endedAt: iso(17) });
+  expect((await look(18)).kinds).toEqual([]);
+  // It stands still for another reason.
+  expect((await look(80)).kinds).toEqual(["quiet issue:43"]);
+});
+
 describe("pull requests and issues", () => {
   const open = { min: 5, actor: "child:43", patch: patch43({ status: "waiting", pr: PR }) } as const;
   const t3Pr = (snapshot: unknown) => ({ repository: "Example/app", number: 51, url: PR.url, snapshot });

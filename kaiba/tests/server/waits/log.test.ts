@@ -61,7 +61,10 @@ describe("EpicLog", () => {
       status: "blocked",
       first: { seq: 2, ts: iso(1) },
       last: { seq: 3, ts: iso(2), by: "child:43", summary: "Still" },
+      startedAt: iso(0),
     });
+    const start = (min: number, actor: Draft["actor"]): Draft => ({ min, actor, patch: patch43({ status: "running" }) });
+    expect(status(blocked(1), start(2, "coordinator"), start(3, "child:43"), blocked(4))?.startedAt).toBe(iso(2));
     expect(status(blocked(1), { min: 2, patch: patch43({ status: "running" }) }, blocked(3))?.first.seq).toBe(4);
   });
 
@@ -80,6 +83,7 @@ describe("EpicLog", () => {
     expect(logOf(history(named, other))?.stated).toEqual({
       kind: "child",
       targets: ["issue:44"],
+      hasOthers: false,
       leaseClass: null,
       isNamed: true,
       first: { seq: 2, ts: iso(1) },

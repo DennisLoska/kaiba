@@ -18,6 +18,8 @@ export interface HealthInput {
   readonly waits: readonly NodeWait[];
   /** When a node that is done ended. */
   readonly endedAt: (node: string) => string | null;
+  /** When the latest run of the agent of a node began. */
+  readonly lastRunAt: (node: string) => string | null;
   /** Whether the issue of the epic was closed as completed. */
   readonly isIssueDone: boolean;
   readonly now: number;
@@ -80,7 +82,7 @@ function ofThread(node: string | null, { state, since, question, reset_at }: Nod
 }
 
 /** The one that says most about why the node stands still. */
-function blockerOf({ state, nodes, log, waits, endedAt, now, stuckMs }: HealthInput, id: string): Blocker | null {
+function blockerOf({ state, nodes, log, waits, endedAt, lastRunAt, now, stuckMs }: HealthInput, id: string): Blocker | null {
   const node = state.nodes[id];
   const truth = nodes[id];
   const entry = log.nodes.get(id);
@@ -95,9 +97,11 @@ function blockerOf({ state, nodes, log, waits, endedAt, now, stuckMs }: HealthIn
   const over = endedWait(entry, state);
   const isOpen = node.status === "waiting" || node.status === "blocked" || node.status === "running";
   const isIdle = thread ? thread.state !== "running" : node.status !== "running" && !wait?.agents;
-  if (over && isOpen && isIdle) {
-    const ends = over.about.flatMap((target) => endedAt(target) ?? []).sort();
-    const since = ends.at(-1) ?? over.first.ts;
+  const since = over && (over.about.flatMap((target) => endedAt(target) ?? []).sort().at(-1) ?? over.first.ts);
+  const ranAt = lastRunAt(id);
+  // With a run after that, the agent has gone on already, and it stopped for another reason.
+  const hasGoneOn = since !== null && ranAt !== null && Date.parse(ranAt) > Date.parse(since);
+  if (over && since && isOpen && isIdle && !hasGoneOn) {
     return blocker("released", id, eventId(over.first), since, `All that it waited for has ended: ${over.about.map(nodeRef).join(", ")}`);
   }
   if (node.status === "blocked" || node.status === "failed") {

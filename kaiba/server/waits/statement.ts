@@ -7,6 +7,8 @@ export interface Statement {
   readonly kind: WaitKind;
   /** Other nodes of the epic, in the order in which they are named. */
   readonly targets: readonly string[];
+  /** Whether it names something beside them that is no node of the epic. */
+  readonly hasOthers: boolean;
   readonly leaseClass: LeaseClass | null;
 }
 
@@ -25,12 +27,12 @@ export function statementInData(value: unknown, own: string, nodes: KnownNodes):
   const named = asRecord(value);
   const kind = WAIT_KINDS.find((known) => known === named?.kind);
   if (!named || !kind) return null;
-  const targets = [named.node, named.nodes]
-    .flat()
-    .filter((node): node is string => typeof node === "string" && NODE_ID_PATTERN.test(node))
-    .filter((node) => node !== own && nodes.has(node));
+  const all = [named.node, named.nodes].flat().filter((node) => node !== undefined && node !== null && node !== own);
+  const isKnown = (node: unknown): node is string =>
+    typeof node === "string" && NODE_ID_PATTERN.test(node) && nodes.has(node);
+  const targets = all.filter(isKnown);
   const leaseClass = LEASE_CLASSES.find((known) => known === named.class) ?? null;
-  return { kind, targets: [...new Set(targets)], leaseClass };
+  return { kind, targets: [...new Set(targets)], hasOthers: targets.length < all.length, leaseClass };
 }
 
 const SAYS_WAIT =
@@ -63,8 +65,10 @@ export function statementInText(text: string, own: string, nodes: KnownNodes): S
       if (at !== -1) found.push({ at, kind });
     }
     const targets = new Set<string>();
+    let hasOthers = false;
     for (const { index, 1: key = "" } of clause.matchAll(/#([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/gi)) {
       const target = nodes.named(key.toLowerCase());
+      hasOthers ||= target === null;
       if (target === null || target === own) continue;
       targets.add(target);
       found.push({ at: index, kind: "child" });
@@ -75,6 +79,7 @@ export function statementInText(text: string, own: string, nodes: KnownNodes): S
       return {
         kind,
         targets: kind === "child" ? [...targets] : [],
+        hasOthers: kind === "child" && hasOthers,
         leaseClass: kind === "lease" ? leaseClassIn(clause) : null,
       };
     }

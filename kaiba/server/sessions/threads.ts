@@ -47,8 +47,12 @@ function withLogOf(thread: SessionAdapter, { adapter, session: { nativeId } }: F
   };
   return {
     ...thread,
-    // The transcript can be gone while T3 Code still has the texts.
-    tail: async (id, cursor, onlyLast) =>
-      (await tailOf(adapter, nativeId, cursor, onlyLast)) ?? tailOf(thread, id, cursor, onlyLast),
+    tail: async (id, cursor, onlyLast) => {
+      const tail = await tailOf(adapter, nativeId, cursor, onlyLast);
+      // The texts of T3 Code are for a page when the transcript is gone. They show no tools, so they are no
+      // answer to somebody who looks for a question, and no replacement for a log that is already shown.
+      if (tail || onlyLast || (cursor as JoinedCursor | null)?.of === adapter) return tail;
+      return tailOf(thread, id, cursor);
+    },
   };
 }

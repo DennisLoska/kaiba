@@ -201,7 +201,7 @@ describe("what it waits for", () => {
     test.each<[string, Draft]>([
       ["in a text", text],
       ["as a list", data({ kind: "child", node: ["issue:45", "issue:46", "issue:47"] })],
-      ["as `nodes`", data({ kind: "child", nodes: ["issue:45", "nonsense", 7, "issue:43", "issue:46", "issue:47"] })],
+      ["as `nodes`", data({ kind: "child", nodes: ["issue:45", "issue:43", "issue:46", "issue:47", "issue:45"] })],
     ])("%s: the first that has not ended", (_how, said) => {
       expect(wait({}, said)).toMatchObject({ on: "child", target: "issue:45", detail: "#45", id: "event:4" });
       expect(wait({ 45: "merged" }, said)).toMatchObject({ target: "issue:46", detail: "#46", id: "event:4" });
@@ -209,6 +209,15 @@ describe("what it waits for", () => {
       // One that failed can still go on.
       expect(wait({ 45: "merged", 46: "failed" }, said)).toMatchObject({ target: "issue:46" });
       expect(wait({ 45: "merged", 46: "merged", 47: "merged" }, said)).toMatchObject({ on: "unknown", target: null });
+    });
+
+    test.each<[string, Draft]>([
+      ["in a text", { min: 2, actor: "child:43", summary: "Waiting for #45 and #999" }],
+      ["as a list", data({ kind: "child", node: ["issue:45", "issue:999"] })],
+      ["as something else", data({ kind: "child", nodes: ["issue:45", 7] })],
+    ])("does not end while one of them is unknown: %s", (_how, said) => {
+      expect(wait({}, said)).toMatchObject({ on: "child", target: "issue:45" });
+      expect(wait({ 45: "merged" }, said)).toMatchObject({ on: "child", target: null, detail: null, id: "event:4" });
     });
 
     test("is the same wait when the agent names fewer of them, and another one for other nodes", () => {

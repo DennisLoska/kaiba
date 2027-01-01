@@ -11,6 +11,8 @@ export type { T3Pr, T3Question, T3Run, T3Thread } from "./t3-read-process.ts";
 const TTL_MS = 5_000;
 /** The database can have many gigabytes, and the first reading after a start finds nothing in memory. */
 const TIMEOUT_MS = 120_000;
+/** An ID that nobody has asked for since then is of no interest any more. */
+const WANTED_MS = 10 * 60_000;
 const ENVIRONMENT = /^[\w-]{1,64}$/;
 
 export interface T3Reading {
@@ -50,6 +52,13 @@ interface Call {
   isRunning: boolean;
 }
 
+/** One that could be read, and what was asked for. */
+interface Answer {
+  readonly sinceMs: number;
+  readonly ids: ReadonlySet<string>;
+  readonly reading: T3Reading;
+}
+
 /**
  * Reads the threads of T3 Code in another process. SQLite answers a query in one go, and a search through
  * all threads takes longer than the server may stand still.
@@ -59,10 +68,12 @@ export class T3Reader {
   readonly #now: () => number;
   readonly #ttlMs: number;
   readonly #timeoutMs: number;
-  readonly #running = new Set<AbortController>();
+  /** Ends the reading that goes on. */
+  readonly #closed = new AbortController();
+  /** When each ID was last asked for. The next reading has them all, so that everybody can share it. */
+  readonly #wanted = new Map<string, number>();
   #last: Call | null = null;
-  /** The last one that could be read. */
-  #good: { readonly sinceMs: number; readonly ids: ReadonlySet<string>; readonly reading: T3Reading } | null = null;
+  #good: Answer | null = null;
 
   constructor(userdataDir: string, { now = Date.now, ttlMs = TTL_MS, timeoutMs = TIMEOUT_MS }: T3ReaderOptions = {}) {
     this.#userdataDir = userdataDir;
@@ -73,34 +84,49 @@ export class T3Reader {
 
   /**
    * The threads with a change since then, and those with one of `ids`. Null when there is no database.
-   * Rejects when it cannot be read, also when it is that of another version.
+   * Rejects when it cannot be read, also when it is that of another version. Only one reading goes on at a
+   * time, and a caller that it is not enough for waits for the next one.
    */
-  read(sinceMs: number, ids: Iterable<string> = []): Promise<T3Reading | null> {
-    const wanted = new Set(ids);
-    const last = this.#last;
-    const covers = last !== null && last.sinceMs <= sinceMs && [...wanted].every((id) => last.ids.has(id));
-    if (last && covers && (last.isRunning || this.#now() - last.startedAt < this.#ttlMs)) return last.result;
+  async read(sinceMs: number, ids: Iterable<string> = []): Promise<T3Reading | null> {
+    const wanted = [...ids];
+    for (const id of wanted) this.#wanted.set(id, this.#now());
+    for (;;) {
+      if (this.#closed.signal.aborted) throw new Error("Kaiba is stopping");
+      const last = this.#last;
+      const isFresh = last !== null && (last.isRunning || this.#now() - last.startedAt < this.#ttlMs);
+      if (last && isFresh && (last.isRunning ? isAsked(last, sinceMs, wanted) : this.#hasAll(sinceMs, wanted))) {
+        return last.result;
+      }
+      if (!last?.isRunning) return this.#start(sinceMs).result;
+      await last.result.catch(() => {});
+    }
+  }
 
-    const abort = new AbortController();
+  /** Whether the last answer says everything about these. */
+  #hasAll(sinceMs: number, ids: readonly string[]): boolean {
+    const good = this.#good;
+    return good !== null && good.sinceMs <= sinceMs && ids.every((id) => good.ids.has(id) || good.reading.byId.has(id));
+  }
+
+  #start(sinceMs: number): Call {
     const startedAt = this.#now();
-    const result = this.#run(sinceMs, wanted, abort.signal);
-    const call: Call = { sinceMs, ids: wanted, result, startedAt, isRunning: true };
-    this.#running.add(abort);
+    for (const [id, at] of this.#wanted) if (startedAt - at > WANTED_MS) this.#wanted.delete(id);
+    const ids = new Set(this.#wanted.keys());
+    const call: Call = { sinceMs, ids, result: this.#run(sinceMs, ids), startedAt, isRunning: true };
     this.#last = call;
-    const end = (isRead: boolean) => {
-      call.isRunning = false;
-      this.#running.delete(abort);
-      // The next caller tries again after an error.
-      if (!isRead && this.#last === call) this.#last = null;
-    };
-    result.then(
+    call.result.then(
       (reading) => {
-        end(true);
-        if (reading) this.#good = { sinceMs, ids: wanted, reading };
+        call.isRunning = false;
+        this.#good = reading && { sinceMs, ids, reading };
+        if (!reading) this.#last = null;
       },
-      () => end(false),
+      () => {
+        call.isRunning = false;
+        // The next caller tries again.
+        this.#last = null;
+      },
     );
-    return result;
+    return call;
   }
 
   /**
@@ -114,7 +140,7 @@ export class T3Reader {
   ): Promise<{ reading: T3Reading | null; isLate: boolean }> {
     const wanted = [...ids];
     const before = this.#good;
-    const isEnough = before !== null && before.sinceMs <= sinceMs && wanted.every((id) => before.ids.has(id));
+    const isEnough = this.#hasAll(sinceMs, wanted);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("The reading of T3 Code takes long")), patienceMs);
@@ -122,19 +148,20 @@ export class T3Reader {
     try {
       return { reading: await Promise.race([this.read(sinceMs, wanted), late]), isLate: false };
     } catch (error) {
-      if (!isEnough) throw error;
+      if (!before || !isEnough) throw error;
       return { reading: before.reading, isLate: true };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  /** Ends the readings that go on. */
-  stop(): void {
-    for (const abort of this.#running) abort.abort();
+  /** Ends the reading that goes on. There is none after that. */
+  close(): void {
+    this.#closed.abort();
+    if (readers.get(this.#userdataDir) === this) readers.delete(this.#userdataDir);
   }
 
-  async #run(sinceMs: number, ids: ReadonlySet<string>, signal: AbortSignal): Promise<T3Reading | null> {
+  async #run(sinceMs: number, ids: ReadonlySet<string>): Promise<T3Reading | null> {
     const path = join(this.#userdataDir, T3_DATABASE);
     const verified = await verifyRegularFileInside(path, this.#userdataDir);
     if (!verified) {
@@ -144,7 +171,7 @@ export class T3Reader {
       return null;
     }
     const at = this.#now();
-    const threads = await runProcess(verified, sinceMs, ids, AbortSignal.any([signal, AbortSignal.timeout(this.#timeoutMs)]));
+    const threads = await runProcess(verified, sinceMs, ids, AbortSignal.any([this.#closed.signal, AbortSignal.timeout(this.#timeoutMs)]));
     const named = (await readFile(join(this.#userdataDir, "environment-id"), "utf8").catch(() => "")).trim();
     const environment = ENVIRONMENT.test(named) ? named : "local";
     const byId = new Map<string, T3Thread>();
@@ -152,6 +179,9 @@ export class T3Reader {
     return { threads, byId, environment, at };
   }
 }
+
+const isAsked = (call: Call, sinceMs: number, ids: readonly string[]): boolean =>
+  call.sinceMs <= sinceMs && ids.every((id) => call.ids.has(id));
 
 function runProcess(
   path: string,

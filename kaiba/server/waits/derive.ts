@@ -24,8 +24,11 @@ export interface NodeReading {
   /** False until all of it could be read once. No level is raised before. */
   readonly isRead: boolean;
   readonly sessions: readonly SessionActivity[];
-  /** The question to the user that is the last entry of its session. */
-  readonly question: { readonly id: string; readonly ts: string } | null;
+  /**
+   * The question to the user that is the last entry of its session. `isOpen` is set when the provider says
+   * that it still waits for the answer.
+   */
+  readonly question: { readonly id: string; readonly ts: string; readonly isOpen?: boolean } | null;
 }
 
 export interface WaitLimits {
@@ -183,7 +186,7 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
 /** The question of the thread, or else the one that its session ends with. */
 function openQuestion(said: NodeReading["question"], thread: NodeThread | undefined): NodeReading["question"] {
   if (thread?.question) return { id: thread.question.asked_at, ts: thread.question.asked_at };
-  if (!said || !thread) return said;
+  if (!said || said.isOpen || !thread) return said;
   // Nobody can answer it any more when its run has ended.
   const hasEnded = thread.state !== "running" && Date.parse(thread.since) >= Date.parse(said.ts);
   return hasEnded ? null : said;

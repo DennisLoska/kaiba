@@ -15,6 +15,15 @@ interface ThreadRow {
   readonly branch: string | null;
 }
 
+/** A node names its threads also as they stand in a URL. */
+function decoded(id: string): string {
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+}
+
 /** How long a list waits for a fresh reading. */
 const PATIENCE_MS = 3_000;
 
@@ -75,7 +84,7 @@ export function createT3CodeAdapter(
     },
     async list(node) {
       // Never here: a search through all threads would stop the server for too long.
-      const reading = await reader.readSoon(node.sinceMs, node.threadIds, PATIENCE_MS).then(
+      const reading = await reader.readSoon(node.sinceMs, new Set([...node.threadIds].map(decoded)), PATIENCE_MS).then(
         ({ reading, isLate }) => {
           if (isLate) node.onUnreadable?.(new Error("The threads of T3 Code are old"));
           return reading;
@@ -88,7 +97,7 @@ export function createT3CodeAdapter(
       const threads = (reading?.threads ?? [])
         .filter(({ id, isSubagent }) => !isSubagent || node.threadIds.has(id))
         .map(
-          ({ id, title, worktree, branch, updatedAt, natives }): SessionRecord => ({
+          ({ id, title, worktree, branch, updatedAt, natives, question }): SessionRecord => ({
             nativeId: id,
             cwd: worktree,
             branch: worktree ? branch : null,
@@ -96,6 +105,7 @@ export function createT3CodeAdapter(
             prompt: title,
             updatedMs: Date.parse(updatedAt),
             natives,
+            question: question && { id: question.askedAt, ts: question.askedAt },
           }),
         );
       return matchSessions("t3code", threads, node);

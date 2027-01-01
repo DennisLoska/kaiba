@@ -312,8 +312,16 @@ export class WaitTracker {
 
   /** Whether the session of the node ends with a question to the user. */
   async #readQuestion(memory: NodeMemory): Promise<void> {
-    const { sessions } = memory.reading;
+    const { sessions, question } = memory.reading;
     const session = latestOfBest(ownOf(sessions));
+    // Of any session that can be the one of the node. A message to it would pass for the answer.
+    const open = ownOf(sessions).flatMap((own) => own.question ?? [])[0];
+    if (open) {
+      memory.reading = { ...memory.reading, question: { ...open, isOpen: true } };
+      memory.looked = null;
+      return;
+    }
+    if (question?.isOpen) memory.reading = { ...memory.reading, question: null };
     const version = session && `${session.id} ${session.updatedMs}`;
     if (version === memory.looked) return;
     const entry = session && (await this.#options.sessions.lastEntry(session.id));

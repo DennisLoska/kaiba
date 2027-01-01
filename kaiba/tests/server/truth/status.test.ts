@@ -19,11 +19,11 @@ const merged = (min: number | null): SeenPr => ({
 });
 
 /** The status after the event said `status` in minute 10, seen in minute 30. */
-function see(status: NodeStatus, extra: { thread?: Partial<T3Thread>; by?: Actor; pr?: "open" | "merged" } & Partial<Pick<NodeFacts, "issue">> & { seen?: SeenPr } = {}) {
-  const { thread, by = "child:43", pr, seen, issue = null } = extra;
+function see(status: NodeStatus, extra: { thread?: Partial<T3Thread>; by?: Actor; started?: number; pr?: "open" | "merged" } & Partial<Pick<NodeFacts, "issue">> & { seen?: SeenPr } = {}) {
+  const { thread, by = "child:43", started, pr, seen, issue = null } = extra;
   const node = { type: "issue", label: "Store", status, ...(pr && { pr: { ...PR, state: pr } }) } as EpicNode;
   const mark = { seq: 2, ts: iso(10) };
-  const logged: LoggedStatus = { status, first: mark, last: { ...mark, by, summary: "" } };
+  const logged: LoggedStatus = { status, first: mark, last: { ...mark, by, summary: "" }, startedAt: started === undefined ? null : iso(started) };
   const shown = thread ? toThread(t3Thread(thread), "t3-thread://v2/here/thread-43", "event") : null;
   const { status: shownStatus, reason } = statusOf({ node, logged, thread: shown, pr: seen ?? null, issue, now: at(30) });
   return [shownStatus, reason] as const;
@@ -41,8 +41,10 @@ describe("the first rule that fits", () => {
     ["2: the open PR is merged", see("waiting", { pr: "open", seen: merged(12) }), ["merged", "pr"]],
     ["2: also before the last event", see("waiting", { pr: "open", seen: merged(9) }), ["merged", "pr"]],
     ["2: before a question", see("waiting", { pr: "open", seen: merged(12), thread: asks }), ["merged", "pr"]],
-    ["2: the coordinator set it back", see("running", { pr: "open", seen: merged(9), by: "coordinator" }), ["running", "event"]],
-    ["2: the coordinator said so before the merge", see("running", { pr: "open", seen: merged(12), by: "coordinator" }), ["merged", "pr"]],
+    ["2: the coordinator set it back", see("running", { pr: "open", seen: merged(9), by: "coordinator", started: 10 }), ["running", "event"]],
+    ["2: the coordinator said so before the merge", see("running", { pr: "open", seen: merged(12), by: "coordinator", started: 10 }), ["merged", "pr"]],
+    ["2: and then its agent reported", see("waiting", { pr: "open", seen: merged(8), started: 9 }), ["waiting", "event"]],
+    ["2: the start of the work that was merged", see("waiting", { pr: "open", seen: merged(9), started: 1 }), ["merged", "pr"]],
     ["2: a child cannot set it back", see("running", { pr: "open", seen: merged(9) }), ["merged", "pr"]],
     ["2: not for a PR that the event knows as merged", see("running", { pr: "merged", seen: merged(9) }), ["running", "event"]],
     ["2: a PR that is still open", see("waiting", { pr: "open", seen: { ...merged(null), state: "open" } }), ["waiting", "event"]],
