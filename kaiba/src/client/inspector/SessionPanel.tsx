@@ -77,17 +77,19 @@ export function SessionPanel(props: {
   // The list may have waited for hours behind another tab.
   createEffect(on(isShown, (shown) => shown && query.refetch(), { defer: true }));
 
-  const [chosenId, setChosenId] = createSignal<string>();
+  /** As it was when it was chosen. */
+  const [choice, setChoice] = createSignal<AgentSession>();
+  const chosenId = () => choice()?.id;
   const [entries, setEntries] = createSignal<readonly SessionEntry[]>([]);
   const [state, setState] = createSignal<SessionState>();
   const [status, setStatus] = createSignal<SessionStreamStatus>("connecting");
   const [agreed, setAgreed] = createSignal<ReadonlySet<string>>(new Set());
   const [isCardOpen, setIsCardOpen] = createSignal(!createMediaQuery("(width < 48rem)")());
 
-  const choose = (id: string) => {
-    if (id === chosenId()) return;
+  const choose = (session: AgentSession) => {
+    if (session.id === chosenId()) return;
     batch(() => {
-      setChosenId(id);
+      setChoice(session);
       setEntries([]);
       setState();
     });
@@ -97,12 +99,12 @@ export function SessionPanel(props: {
   // Only while nothing is chosen. A later switch could send a message to another agent.
   createEffect(() => {
     const first = defaultSession(sessions());
-    if (chosenId() === undefined && first) choose(first.id);
+    if (chosenId() === undefined && first) choose(first);
   });
   /** As it was last known, also after it left the list. */
   const chosen = createMemo<AgentSession | undefined>((before) => {
     const id = chosenId();
-    return sessions().find((each) => each.id === id) ?? (before?.id === id ? before : undefined);
+    return sessions().find((each) => each.id === id) ?? (before?.id === id ? before : choice());
   });
   const hasLeft = () => !sessions().some(({ id }) => id === chosenId());
 
@@ -206,9 +208,9 @@ export function SessionPanel(props: {
                     chosen={session()}
                     activity={activity()}
                     role={context()?.role}
-                    onPick={(id) => {
-                      agree(id);
-                      choose(id);
+                    onPick={(picked) => {
+                      agree(picked.id);
+                      choose(picked);
                     }}
                   />
                 </div>
@@ -251,7 +253,7 @@ export function SessionPanel(props: {
             </Show>
             <Show when={other()}>
               {(held) => (
-                <Notice action="Show it" onAction={() => choose(held().id)}>
+                <Notice action="Show it" onAction={() => choose(held())}>
                   Another session of this node is in use.
                 </Notice>
               )}

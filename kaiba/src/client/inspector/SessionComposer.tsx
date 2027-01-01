@@ -206,13 +206,14 @@ export function SessionComposer(props: {
 
       <div class="session-composer shrink-0 px-3 pt-2 pb-3">
         <div role="status">
-          <Show when={composer.state().error ?? notice()}>
+          {/* Both, because the first one says why the draft is still there. */}
+          <For each={[composer.state().error, notice()].filter(Boolean)}>
             {(text) => (
               <p class="mb-2 rounded-md border border-destructive/40 bg-destructive/5 px-2 py-1.5 text-xs text-destructive">
-                {text()}
+                {text}
               </p>
             )}
-          </Show>
+          </For>
         </div>
 
         <div class="mb-1.5 px-1 text-[11px] leading-4 text-muted-foreground">

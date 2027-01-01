@@ -22,15 +22,19 @@ export function SessionPicker(props: {
   /** The role of the node. It describes the agent of the node, and no other one. */
   role: string | undefined;
   /** Also called for the session that is already chosen, because that choice is a consent. */
-  onPick: (id: string) => void;
+  onPick: (session: AgentSession) => void;
 }) {
   const [isOpen, setIsOpen] = createSignal(false);
-  /** With the chosen session, also after it left the list. */
-  const all = createMemo(() =>
-    props.sessions.some(({ id }) => id === props.chosen.id)
+  /**
+   * With the chosen session, also after it left the list. An open list box keeps the ones that it shows,
+   * so the user can also pick one that has left since.
+   */
+  const all = createMemo<readonly AgentSession[]>((before) => {
+    if (isOpen()) return before;
+    return props.sessions.some(({ id }) => id === props.chosen.id)
       ? props.sessions
-      : [props.chosen, ...props.sessions],
-  );
+      : [props.chosen, ...props.sessions];
+  }, []);
   const toOption = (session: AgentSession): SelectOption => {
     const activity =
       session.id === props.chosen.id ? props.activity : activityOf(session.held, false);
@@ -70,7 +74,10 @@ export function SessionPicker(props: {
         size="sm"
         options={options()}
         value={props.chosen.id}
-        onChange={props.onPick}
+        onChange={(id) => {
+          const picked = all().find((each) => each.id === id);
+          if (picked) props.onPick(picked);
+        }}
         open={isOpen()}
         onOpenChange={setIsOpen}
         allowDuplicateSelectionEvents

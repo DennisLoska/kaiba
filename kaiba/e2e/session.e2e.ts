@@ -254,6 +254,16 @@ const say = (page: Page, entries: SessionEntry[], reset = false) =>
     for (const { send } of window.fake.open) send("session.entries", data);
   }, { reset, entries });
 
+/** The page comes back from behind another tab, and loads this list. */
+const reload = (page: Page, sessions: AgentSession[]) =>
+  page.evaluate((next) => {
+    window.fake.lists["issue:43"] = next;
+    for (const value of ["hidden", "visible"]) {
+      Object.defineProperty(document, "visibilityState", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  }, sessions);
+
 const gapBelow = (page: Page) =>
   log(page).evaluate((element) =>
     Math.round(element.scrollHeight - element.scrollTop - element.clientHeight),
@@ -782,6 +792,57 @@ test("a waiting message can be taken back", async ({ page }) => {
   await expect(button(page, "Withdraw")).toHaveCount(1);
 });
 
+test("a refused stop is told next to the error of a message that was not sent", async ({ page }) => {
+  await start(page, { states: { [AGENT]: running("turn") } });
+  const status = panel(page).getByRole("status");
+  const sendError = status.getByText("Too many requests. Try again in a minute.");
+  await answer(page, { status: 429, error: "Too many requests. Try again in a minute." });
+  await field(page).fill("Keep me");
+  await button(page, "Send").click();
+  await expect(sendError).toBeVisible();
+
+  await answer(page, { status: 409, error: "This turn has already ended." });
+  await button(page, "Stop turn").click();
+  const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
+  await dialog.getByRole("button", { name: "Stop turn" }).click();
+  // Until then it is in front of the button.
+  await expect(dialog).toHaveCount(0);
+  await expect(status.getByText("This turn has already ended.")).toBeVisible();
+  await expect(sendError).toBeVisible();
+  await expect(field(page)).toHaveValue("Keep me");
+
+  // The reason of a blocked button is told the same way.
+  const reason = "Another program runs this session. Stop it there.";
+  await setState(page, { ...FREE, held: true, interrupt: { deliveryId: null, reason } });
+  await isBlocked(button(page, "Stop turn"));
+  await button(page, "Stop turn").click({ force: true });
+  await expect(status.getByText(reason)).toBeVisible();
+  await expect(sendError).toBeVisible();
+  await expect(status.getByText("This turn has already ended.")).toHaveCount(0);
+
+  await field(page).fill("Something else");
+  await expect(status.getByText(reason)).toHaveCount(0);
+  await expect(sendError).toHaveCount(0);
+});
+
+test("a refused withdrawal is told next to the error of a message that was not sent", async ({
+  page,
+}) => {
+  await start(page, { states: { [AGENT]: running("turn", delivery("one", "queued")) } });
+  const status = panel(page).getByRole("status");
+  const sendError = status.getByText("Too many requests. Try again in a minute.");
+  await answer(page, { status: 429, error: "Too many requests. Try again in a minute." });
+  await field(page).fill("Keep me");
+  await button(page, "Send").click();
+  await expect(sendError).toBeVisible();
+
+  await answer(page, "lose");
+  await button(page, "Withdraw").click();
+  await expect(status.getByText("No answer from Kaiba.", { exact: true })).toBeVisible();
+  await expect(sendError).toBeVisible();
+  await expect(field(page)).toHaveValue("Keep me");
+});
+
 test("a control that the server takes away leaves the focus in the inspector", async ({ page }) => {
   const waiting: SessionState = { ...FREE, held: true, deliveries: [delivery("one", "queued")] };
   await start(page, { states: { [AGENT]: waiting } });
@@ -936,6 +997,46 @@ test("a session that left the list stays chosen", async ({ page }) => {
   await expect.poll(() => openIds(page)).toEqual([REVIEWER]);
   await expect(panel(page)).not.toContainText("no longer listed");
   await expect(inspector(page)).toBeFocused();
+});
+
+test("a session that left the list while the list box was open can still be picked", async ({
+  page,
+}) => {
+  const other = session(OTHER, { provider: "opencode", matchType: "worktree" });
+  await start(page, {
+    lists: { "issue:43": [session(AGENT), reviewer(), other] },
+    logs: { [REVIEWER]: [entry("r", "The transaction covers both tables.")] },
+  });
+  await picker(page).click();
+  await expect(page.getByRole("option")).toHaveCount(3);
+  await reload(page, [session(AGENT), { ...other, held: true }]);
+  // Only the new list says so.
+  await expect(panel(page)).toContainText("Another session of this node is in use.");
+  await page.getByRole("option", { name: /Codex/ }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+
+  await expect(picker(page)).toContainText("Codex · Review");
+  await expect(panel(page)).toContainText("This session is no longer listed for this node.");
+  await expect(row(page, "r")).toBeVisible();
+  await expect.poll(() => openIds(page)).toEqual([REVIEWER]);
+  await page.getByLabel("Message to Codex").fill("For the reviewer");
+  await button(page, "Send").click();
+  await expect
+    .poll(() => calls(page))
+    .toEqual([{ path: `/api/sessions/${REVIEWER}/messages`, body: { text: "For the reviewer" } }]);
+});
+
+test("the list box stays open when only the chosen session is left", async ({ page }) => {
+  await start(page, { lists: { "issue:43": [session(AGENT), reviewer()] } });
+  await picker(page).click();
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await reload(page, [session(AGENT, { matchType: "branch" })]);
+  // Only the new list says so.
+  await expect(panel(page)).toContainText("Same branch");
+  await page.getByRole("option", { name: /Codex/ }).click();
+  await expect(picker(page)).toContainText("Codex · Review");
+  await expect(panel(page)).toContainText("This session is no longer listed for this node.");
+  await expect(page.getByLabel("Message to Codex")).toBeVisible();
 });
 
 test("the log has room, and a thumb hits every button", async ({ page }, testInfo) => {
