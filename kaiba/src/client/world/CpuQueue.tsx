@@ -2,7 +2,7 @@ import Cpu from "lucide-solid/icons/cpu";
 import { type Accessor, Index, Show } from "solid-js";
 import type { WorldCpu, WorldCpuJob } from "../../shared/contracts.ts";
 import { PanelGroup } from "../ui.tsx";
-import { AgentName } from "./AgentName.tsx";
+import { AgentLine } from "./AgentName.tsx";
 import { Card, TILE } from "./Card.tsx";
 import { CPU_CLASS_LABELS, jobThreads, jobTime, threadsInUse, threadsInWords } from "./cpu-queue.ts";
 
@@ -23,6 +23,7 @@ export function CpuQueue(props: Shared & { cpu: WorldCpu }) {
       title="CPU queue"
       part="cpu-queue"
       icon={Cpu}
+      scrolls
       slim={isQuiet()}
       aside={
         <span data-cpu-used={inUse()}>
@@ -42,11 +43,11 @@ export function CpuQueue(props: Shared & { cpu: WorldCpu }) {
           <span class="h-full bg-primary/50" style={{ width: share(props.cpu.outside) }} />
         </div>
         <Show when={props.cpu.outside > 0}>
-          <p class="mt-2 text-xs text-muted-foreground">
+          <p class="mt-1.5 text-xs text-muted-foreground">
             {threadsInWords(props.cpu.outside)} for emulators that run outside of the queue.
           </p>
         </Show>
-        <div class="mt-3 grid items-start gap-4 lg:grid-cols-2">
+        <div class="mt-2 space-y-2.5">
           <Jobs
             title="Running"
             jobs={jobs("running")}
@@ -68,9 +69,19 @@ export function CpuQueue(props: Shared & { cpu: WorldCpu }) {
 }
 
 const Jobs = (props: Shared & { title: string; jobs: readonly WorldCpuJob[]; none: string }) => (
-  <PanelGroup title={props.title} count={props.jobs.length || undefined} labeled>
-    <Show when={props.jobs.length > 0} fallback={<p class="text-sm text-muted-foreground">{props.none}</p>}>
-      <ol class="space-y-2">
+  <PanelGroup
+    title={props.title}
+    count={props.jobs.length || undefined}
+    labeled
+    headerClass={props.jobs.length > 0 ? "mb-1" : "mb-0"}
+    aside={
+      <Show when={props.jobs.length === 0}>
+        <p class="text-xs text-muted-foreground">{props.none}</p>
+      </Show>
+    }
+  >
+    <Show when={props.jobs.length > 0}>
+      <ol class="space-y-1.5">
         <Index each={props.jobs}>{(job) => <Job job={job} now={props.now} epicIds={props.epicIds} />}</Index>
       </ol>
     </Show>
@@ -84,26 +95,28 @@ function Job(props: Shared & { job: Accessor<WorldCpuJob> }) {
     <li
       data-job={job().id}
       data-state={job().state}
-      class={`flex min-w-0 items-start justify-between gap-3 px-3 py-2.5 ${TILE}`}
+      class={`flex min-w-0 items-start justify-between gap-3 px-2.5 py-1.5 ${TILE}`}
     >
       <div class="min-w-0">
         <p class="text-sm leading-5 font-medium [overflow-wrap:anywhere]">{job().name}</p>
-        <p class="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-          {CPU_CLASS_LABELS[job().class]} in {job().folder}
-          <Show when={job().device}>{(device) => <span class="font-mono"> on {device()}</span>}</Show>
+        <p class="flex flex-wrap gap-x-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <span class="min-w-0">
+            {CPU_CLASS_LABELS[job().class]} in {job().folder}
+            <Show when={job().device}>{(device) => <span class="font-mono"> on {device()}</span>}</Show>
+          </span>
+          <Show when={job().owner}>
+            {(owner) => (
+              <span class="min-w-0">
+                <AgentLine agent={{ owner: owner(), epic_id: job().epic_id }} epicIds={props.epicIds} />
+              </span>
+            )}
+          </Show>
         </p>
-        <Show when={job().owner}>
-          {(owner) => (
-            <div class="mt-1">
-              <AgentName agent={{ owner: owner(), epic_id: job().epic_id }} epicIds={props.epicIds} />
-            </div>
-          )}
-        </Show>
         <Show when={isRunning() && job().ceiling !== "cgroup"}>
-          <p class="mt-1 text-xs text-muted-foreground">No hard ceiling on this host: it can use more.</p>
+          <p class="text-xs text-muted-foreground">No hard ceiling on this host: it can use more.</p>
         </Show>
       </div>
-      <div class="shrink-0 text-right text-xs leading-5 text-muted-foreground tabular-nums">
+      <div class="shrink-0 text-right text-xs leading-4.5 text-muted-foreground tabular-nums">
         <p class="font-medium text-foreground">{jobThreads(job())}</p>
         <time
           dateTime={job().started_at ?? job().since}

@@ -18,14 +18,14 @@ export function Agents(props: { agents: readonly WorldAgents[] }) {
         </Show>
       }
     >
-      <ul class="-my-1.5 divide-y divide-border/70">
+      <ul class="grid grid-cols-2 gap-x-6 gap-y-1">
         <Index each={props.agents}>
           {(agent) => (
             <li
               data-agent={agent().provider}
-              class="flex items-baseline justify-between gap-2 py-1.5 text-sm"
+              class="flex items-baseline justify-between gap-2 text-sm"
             >
-              {providerName(agent().provider)}
+              <span class="min-w-0 [overflow-wrap:anywhere]">{providerName(agent().provider)}</span>
               <span
                 class={`tabular-nums ${agent().running ? "font-medium" : "text-xs text-muted-foreground"}`}
               >
@@ -36,7 +36,7 @@ export function Agents(props: { agents: readonly WorldAgents[] }) {
         </Index>
       </ul>
       <Show when={total().running !== null && total().unknown.length > 0}>
-        <p class="mt-2 text-xs text-muted-foreground">
+        <p class="mt-1 text-xs text-muted-foreground">
           The total leaves out {total().unknown.join(" and ")}.
         </p>
       </Show>

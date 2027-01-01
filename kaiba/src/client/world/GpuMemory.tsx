@@ -1,5 +1,6 @@
 import { IconAlert } from "@pelen/kit/ui";
 import Hourglass from "lucide-solid/icons/hourglass";
+import MemoryStick from "lucide-solid/icons/memory-stick";
 import RefreshCw from "lucide-solid/icons/refresh-cw";
 import { createMemo, Index, Match, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
@@ -15,7 +16,7 @@ import {
   usedShare,
   workloadSize,
 } from "../dashboard/gpu.ts";
-import { TILE } from "./Card.tsx";
+import { Card, TILE } from "./Card.tsx";
 import { WaitingCount } from "./WaitingCount.tsx";
 import { waitsForWorkload } from "./waiting.ts";
 
@@ -24,15 +25,17 @@ export const GpuMemory = (props: {
   gpus: readonly WorldGpu[] | null;
   waits: readonly WorldWait[];
 }) => (
-  <Show when={props.gpus} fallback={<Quiet>Unavailable</Quiet>}>
-    {(gpus) => (
-      <Show when={gpus().length > 0} fallback={<Quiet>No GPU found.</Quiet>}>
-        <ul class="gap-2 space-y-2 md:columns-2">
-          <Index each={gpus()}>{(gpu) => <Gpu gpu={gpu()} waits={props.waits} />}</Index>
-        </ul>
-      </Show>
-    )}
-  </Show>
+  <Card title="GPU memory" part="gpu-memory" icon={MemoryStick} scrolls>
+    <Show when={props.gpus} fallback={<Quiet>Unavailable</Quiet>}>
+      {(gpus) => (
+        <Show when={gpus().length > 0} fallback={<Quiet>No GPU found.</Quiet>}>
+          <ul class="space-y-1.5">
+            <Index each={gpus()}>{(gpu) => <Gpu gpu={gpu()} waits={props.waits} />}</Index>
+          </ul>
+        </Show>
+      )}
+    </Show>
+  </Card>
 );
 
 function Gpu(props: { gpu: WorldGpu; waits: readonly WorldWait[] }) {
@@ -46,17 +49,14 @@ function Gpu(props: { gpu: WorldGpu; waits: readonly WorldWait[] }) {
   return (
     <li
       data-gpu={props.gpu.id}
-      class={`break-inside-avoid px-3 py-2.5 ${TILE}`}
+      class={`px-2.5 py-1.5 ${TILE}`}
     >
-      <p class="text-sm leading-5 font-medium [overflow-wrap:anywhere]" title={props.gpu.id}>
-        {props.gpu.name}
-      </p>
-      <p class="flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground tabular-nums">
-        <span>{cardSize(props.gpu)}</span>
-        <Show when={props.gpu.reserved_bytes > 0}>
-          <span>{reservedLabel(props.gpu.reserved_bytes)}</span>
-        </Show>
-      </p>
+      <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+        <p class="min-w-0 text-sm leading-5 font-medium [overflow-wrap:anywhere]" title={props.gpu.id}>
+          {props.gpu.name}
+        </p>
+        <p class="text-xs text-muted-foreground tabular-nums">{size()}</p>
+      </div>
       <Show when={used() !== null}>
         <div
           role="progressbar"
@@ -65,19 +65,19 @@ function Gpu(props: { gpu: WorldGpu; waits: readonly WorldWait[] }) {
           aria-valuemax="100"
           aria-valuenow={Math.round((used() ?? 0) * 100)}
           aria-valuetext={size()}
-          class="mt-1.5 flex h-2 overflow-hidden rounded-full bg-muted-foreground/20"
+          class="mt-1 flex h-1.5 overflow-hidden rounded-full bg-muted-foreground/20"
         >
           <div class="h-full bg-primary" style={{ width: `${(used() ?? 0) * 100}%` }} />
           <div class="h-full bg-primary/40" style={{ width: `${reserved() * 100}%` }} />
         </div>
       </Show>
       <Show when={!props.gpu.measured}>
-        <p class="mt-1.5 text-xs text-muted-foreground">
+        <p class="mt-1 text-xs text-muted-foreground">
           The memory of single programs is unknown.
         </p>
       </Show>
       <Show when={props.gpu.workloads.length > 0}>
-        <ul class="mt-2 divide-y divide-border/70 border-t border-border/70">
+        <ul class="mt-1 divide-y divide-border/70">
           <Index each={props.gpu.workloads}>
             {(workload) => (
               <Workload
@@ -101,11 +101,43 @@ function Workload(props: {
 }) {
   const unclaimed = createMemo(() => unclaimedState(props.workload));
   return (
-    <li data-workload={props.workload.name} class="py-2 text-xs text-muted-foreground last:pb-0">
-      <div class="flex items-baseline justify-between gap-2">
-        <span class="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
-          {props.workload.name}
-        </span>
+    <li data-workload={props.workload.name} class="py-1 text-xs text-muted-foreground last:pb-0">
+      <div class="flex items-baseline justify-between gap-3">
+        <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span class="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
+            {props.workload.name}
+          </span>
+          <Index each={props.workload.uses}>
+            {(use) => (
+              <>
+                <span class="min-w-0 [overflow-wrap:anywhere]">{holderLabel(use())}</span>
+                <Show when={use().changed}>
+                  {(changed) => (
+                    <span data-changed={changed()} class="inline-flex">
+                      <Pill
+                        look={{ icon: IconAlert, tint: TINTS.warn, label: `Changed: ${changed()}` }}
+                      />
+                    </span>
+                  )}
+                </Show>
+              </>
+            )}
+          </Index>
+          <Switch>
+            <Match when={unclaimed() === "active"}>
+              <span class="inline-flex" data-unclaimed="active">
+                <Pill look={{ icon: IconAlert, tint: TINTS.warn, label: "In use without a claim" }} />
+              </span>
+            </Match>
+            <Match when={unclaimed() === "idle"}>
+              <span>Loaded and idle</span>
+            </Match>
+            <Match when={unclaimed() === "unknown"}>
+              <span>No claim</span>
+            </Match>
+          </Switch>
+          <WaitingCount count={props.waiting} />
+        </div>
         <span class="shrink-0 text-right tabular-nums">
           {workloadSize(props.workload, props.total)}
           <Show when={props.workload.reserved_bytes > 0}>
@@ -113,32 +145,11 @@ function Workload(props: {
           </Show>
         </span>
       </div>
-      <Index each={props.workload.uses}>
-        {(use) => (
-          <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span class="min-w-0 [overflow-wrap:anywhere]">{holderLabel(use())}</span>
-            <Show when={use().changed}>
-              {(changed) => (
-                <span data-changed={changed()} class="inline-flex">
-                  <Pill
-                    look={{ icon: IconAlert, tint: TINTS.warn, label: `Changed: ${changed()}` }}
-                  />
-                </span>
-              )}
-            </Show>
-          </div>
-        )}
-      </Index>
-      <Show when={props.waiting > 0}>
-        <p class="mt-1 flex">
-          <WaitingCount count={props.waiting} />
-        </p>
-      </Show>
       <Show when={props.workload.change}>
         {(change) => (
           <div
             data-change={change().state}
-            class={`mt-1.5 flex items-start gap-1.5 rounded-md border px-2 py-1 ${TINTS.info}`}
+            class={`mt-1 flex items-start gap-1.5 rounded-md border px-2 py-0.5 ${TINTS.info}`}
           >
             <Dynamic
               component={change().state === "held" ? RefreshCw : Hourglass}
@@ -148,25 +159,12 @@ function Workload(props: {
             <p class="min-w-0 [overflow-wrap:anywhere]">
               <span class="font-medium">{changeLabel(change())}</span>
               <Show when={change().note}>
-                {(note) => <span class="block text-muted-foreground">{note()}</span>}
+                {(note) => <span class="text-muted-foreground"> · {note()}</span>}
               </Show>
             </p>
           </div>
         )}
       </Show>
-      <Switch>
-        <Match when={unclaimed() === "active"}>
-          <p class="mt-1 flex" data-unclaimed="active">
-            <Pill look={{ icon: IconAlert, tint: TINTS.warn, label: "In use without a claim" }} />
-          </p>
-        </Match>
-        <Match when={unclaimed() === "idle"}>
-          <p class="mt-1">Loaded and idle</p>
-        </Match>
-        <Match when={unclaimed() === "unknown"}>
-          <p class="mt-1">No claim</p>
-        </Match>
-      </Switch>
     </li>
   );
 }

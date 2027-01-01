@@ -21,6 +21,7 @@ export function Quota(props: { quota: readonly WorldQuota[]; now: number }) {
       title="Model quota"
       part="quota"
       icon={Coins}
+      scrolls
       aside={
         pools().length > 0 &&
         (exhausted() > 0
@@ -29,7 +30,7 @@ export function Quota(props: { quota: readonly WorldQuota[]; now: number }) {
       }
     >
       <Show when={pools().length > 0} fallback={<Quiet>No pool is known. One appears once an agent has reported its limit.</Quiet>}>
-        <ul class="space-y-2">
+        <ul class="space-y-1.5">
           <Index each={pools()}>{(entry) => <Pool entry={entry()} now={props.now} />}</Index>
         </ul>
       </Show>
@@ -43,7 +44,7 @@ function Pool(props: { entry: QuotaPool; now: number }) {
   return (
     <li
       data-quota={pool().pool}
-      class={`px-3 py-2.5 ${TILE}`}
+      class={`px-2.5 py-1.5 ${TILE}`}
     >
       <div class="flex items-start justify-between gap-2">
         <p class="min-w-0 text-sm leading-5 font-medium [overflow-wrap:anywhere]">
@@ -52,42 +53,36 @@ function Pool(props: { entry: QuotaPool; now: number }) {
         </p>
         <Pill look={QUOTA_LOOKS[props.entry.state]} />
       </div>
-      <Show when={pool().retry_after}>
-        {(retryAfter) => (
-          <p class="mt-1 text-xs">
-            <time dateTime={retryAfter()} title={retryAfter()}>
+      <p class="flex flex-wrap gap-x-3 text-xs text-muted-foreground [overflow-wrap:anywhere] empty:hidden">
+        <Show when={pool().retry_after}>
+          {(retryAfter) => (
+            <time dateTime={retryAfter()} title={retryAfter()} class="text-foreground">
               {props.entry.state === "exhausted"
                 ? `Back in ${formatCountdown(Date.parse(retryAfter()) - props.now)}`
                 : `Back since ${formatDateTime(retryAfter())}`}
             </time>
-          </p>
-        )}
-      </Show>
-      <Show when={pool().note}>
-        {(note) => (
-          <p class="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{note()}</p>
-        )}
-      </Show>
-      <Show
-        when={lines().length > 0}
-        fallback={<p class="mt-1 text-xs text-muted-foreground">Usage not reported</p>}
-      >
-        <Index each={lines()}>
-          {(line) => (
-            <div class="mt-2">
-              <p class="mb-1 flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                <span class="text-foreground">{line().window}:</span> <span>{line().text}</span>
-              </p>
-              <ProgressBar
-                size="sm"
-                value={line().usedPercent}
-                tone={usageTone(line().usedPercent)}
-                ariaLabel={`${line().window} of ${pool().pool}`}
-              />
-            </div>
           )}
-        </Index>
-      </Show>
+        </Show>
+        <Show when={pool().note}>{(note) => <span class="min-w-0">{note()}</span>}</Show>
+        <Show when={lines().length === 0}>
+          <span>Usage not reported</span>
+        </Show>
+      </p>
+      <Index each={lines()}>
+        {(line) => (
+          <div class="mt-1">
+            <p class="mb-0.5 flex justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+              <span class="text-foreground">{line().window}:</span> <span>{line().text}</span>
+            </p>
+            <ProgressBar
+              size="sm"
+              value={line().usedPercent}
+              tone={usageTone(line().usedPercent)}
+              ariaLabel={`${line().window} of ${pool().pool}`}
+            />
+          </div>
+        )}
+      </Index>
     </li>
   );
 }

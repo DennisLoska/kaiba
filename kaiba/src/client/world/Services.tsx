@@ -15,10 +15,10 @@ import { partId } from "./parts.ts";
 /** What every program on the host uses together. */
 export const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
   <Card title="Shared services" icon={Server}>
-    <div class="space-y-3 text-sm">
+    <div class="space-y-1.5 text-sm">
       <div id={partId("tmp")} class={`rounded-lg ${PART}`} data-testid="tmp">
         <div class="flex items-baseline justify-between gap-2">
-          <span class="inline-flex items-center gap-1.5 self-center">
+          <span class="inline-flex shrink-0 items-center gap-1.5 self-center">
             <HardDrive class="size-3.5 text-muted-foreground" aria-hidden="true" />
             Temp space
           </span>
@@ -27,9 +27,10 @@ export const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
             fallback={<span class="text-xs text-muted-foreground">Unavailable</span>}
           >
             {(tmp) => (
-              <span class="text-xs text-muted-foreground tabular-nums">
+              <span class="text-right text-xs text-muted-foreground tabular-nums">
                 <span class="font-medium text-foreground">{Math.round(tmp().used_percent)}%</span>{" "}
                 used, {formatGib(tmp().used_bytes, 1)} of {formatGib(tmp().total_bytes, 0)}
+                <Show when={tmp().reserved_bytes > 0}>, {reservedLabel(tmp().reserved_bytes)}</Show>
               </span>
             )}
           </Show>
@@ -70,24 +71,19 @@ function TmpSpace(props: { tmp: NonNullable<WorldSnapshot["tmp"]> }) {
   const reservedText = () =>
     props.tmp.reserved_bytes > 0 ? reservedLabel(props.tmp.reserved_bytes) : null;
   return (
-    <>
-      <Show when={reservedText()}>
-        {(text) => <p class="text-right text-xs text-muted-foreground tabular-nums">{text()}</p>}
-      </Show>
-      <div
-        role="progressbar"
-        aria-label="Used temp space"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(props.tmp.used_percent)}
-        aria-valuetext={[`${Math.round(props.tmp.used_percent)}% used`, reservedText()]
-          .filter(Boolean)
-          .join(", ")}
-        class="mt-1.5 flex h-2 overflow-hidden rounded-full bg-muted-foreground/20"
-      >
-        <div class={`h-full ${colors().used}`} style={{ width: `${used()}%` }} />
-        <div class={`h-full ${colors().reserved}`} style={{ width: `${reserved()}%` }} />
-      </div>
-    </>
+    <div
+      role="progressbar"
+      aria-label="Used temp space"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-valuenow={Math.round(props.tmp.used_percent)}
+      aria-valuetext={[`${Math.round(props.tmp.used_percent)}% used`, reservedText()]
+        .filter(Boolean)
+        .join(", ")}
+      class="mt-1 flex h-1.5 overflow-hidden rounded-full bg-muted-foreground/20"
+    >
+      <div class={`h-full ${colors().used}`} style={{ width: `${used()}%` }} />
+      <div class={`h-full ${colors().reserved}`} style={{ width: `${reserved()}%` }} />
+    </div>
   );
 }
