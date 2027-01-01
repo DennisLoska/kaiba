@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHistoryLoader } from "../../../src/client/replay/loader.ts";
 import type { EpicDetail, EpicEvent, EpicState } from "../../../src/shared/contracts.ts";
+import { eventHealth } from "../../../src/shared/epic-list.ts";
 import { fold } from "../../../src/shared/fold.ts";
+import type { EpicTruth } from "../../../src/shared/truth.ts";
 import type { NodeWait, WaitMessage } from "../../../src/shared/waits.ts";
 import { message, wait } from "../waits.ts";
 import { syntheticEpic } from "./synthetic.ts";
@@ -18,6 +20,7 @@ function server(initial: EpicEvent[]) {
     waits: [] as NodeWait[],
     messages: [] as WaitMessage[],
     ready: false,
+    truth: { nodes: {}, coordinator: null, read_at: null, unread: [] } as EpicTruth,
     /** Runs once, between the request and the answer. */
     meanwhile: undefined as (() => void) | undefined,
     async epic(): Promise<EpicDetail> {
@@ -30,6 +33,8 @@ function server(initial: EpicEvent[]) {
         waits: it.waits,
         wait_messages: it.messages,
         waits_ready: it.ready,
+        truth: it.truth,
+        health: eventHealth(state),
       };
     },
     async allEvents(_: string, after = 0): Promise<EpicEvent[]> {
@@ -84,6 +89,16 @@ test("a shorter history replaces the longer one, although nobody said so", async
   await loader.load();
   source.history = rewritten.slice(0, 12);
   expect((await loader.load()).timeline.events).toEqual(rewritten.slice(0, 12));
+});
+
+test("hands on what is observed now", async () => {
+  const source = server(HISTORY);
+  const loader = createHistoryLoader("example-large-1", source);
+  const health = eventHealth(fold(HISTORY) as EpicState);
+  expect(await loader.load()).toMatchObject({ truth: source.truth, health });
+  source.truth = { ...source.truth, unread: ["GitHub"] };
+  expect((await loader.load()).truth.unread).toEqual(["GitHub"]);
+  expect(source.asked).toEqual([0, HISTORY.length]);
 });
 
 test("hands on the waits and their messages, without loading the history again", async () => {

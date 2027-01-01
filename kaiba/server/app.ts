@@ -21,16 +21,20 @@ import {
   SESSION_ID_PATTERN,
   type SendMessageResponse,
 } from "../src/shared/sessions.ts";
+import { parseRoute } from "../src/client/lib/route.ts";
 import type { KaibaAi } from "./ai/index.ts";
+import type { Autopilot } from "./autopilot/index.ts";
+import { autopilotRoutes } from "./autopilot/route.ts";
 import { allowedHosts, type TailnetAddress } from "./config.ts";
 import type { KaibaDb } from "./db.ts";
 import { assetFilePath, parseBoundedInt, verifyRegularFileInside } from "./fs-util.ts";
-import { ASSET_CSP, hostGuard, originGuard, securityHeaders, writeGuard } from "./security.ts";
+import { ASSET_CSP, describeAccess, hostGuard, originGuard, securityHeaders, writeGuard } from "./security.ts";
 import { parseRecord } from "./sessions/adapter.ts";
 import type { SessionService } from "./sessions/service.ts";
 import type { SessionStreams } from "./sessions/stream.ts";
 import { STREAM_HEADERS, type StreamHub } from "./stream.ts";
 import type { KaibaSystemService } from "./system.ts";
+import type { Truth } from "./truth/index.ts";
 import { nudgeRoute } from "./waits/route.ts";
 import type { WaitTracker } from "./waits/tracker.ts";
 
@@ -51,6 +55,8 @@ export interface KaibaAppOptions {
   /** The chat and its settings. Without it, their routes are not there. */
   readonly ai?: KaibaAi;
   readonly waits: WaitTracker;
+  readonly truth: Pick<Truth, "view">;
+  readonly autopilot: Autopilot;
   /** Tailscale logins that can write from another device. Nobody by default. */
   readonly operators?: readonly string[];
   readonly heartbeatMs?: number;
@@ -85,6 +91,8 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     sessionStreams,
     ai,
     waits,
+    truth,
+    autopilot,
     operators = [],
     heartbeatMs = STREAM_HEARTBEAT_MS,
     replayBatchSize,
@@ -117,7 +125,9 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   });
 
   app.get("/api/epics", (c) =>
-    c.json({ epics: db.listEpics((state) => waits.counts(state)) } satisfies EpicListResponse),
+    c.json({
+      epics: db.listEpics((state) => ({ waits: waits.counts(state), health: truth.view(state).health })),
+    } satisfies EpicListResponse),
   );
 
   // This pattern also matches /api/epics/:id itself.
@@ -129,7 +139,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   app.get("/api/epics/:id", (c) => {
     const detail = db.getEpicDetail(c.req.param("id"));
     if (!detail) return fail(c, 404, "Epic not found");
-    return c.json({ ...detail, ...waits.view(detail.state) } satisfies EpicDetail);
+    return c.json({ ...detail, ...waits.view(detail.state), ...truth.view(detail.state) } satisfies EpicDetail);
   });
 
   app.get("/api/epics/:id/events", (c) => {
@@ -220,6 +230,10 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     return c.json({ delivery: result.delivery } satisfies InterruptResponse, 202);
   });
 
+  app.get("/api/access", (c) => c.json(describeAccess(c.req.raw.headers, operators)));
+
+  app.route("/api/autopilot", autopilotRoutes(autopilot, operators));
+
   app.get("/api/world", async (c) => c.json(await getWorld()));
 
   app.get("/api/stream", (c) =>
@@ -254,7 +268,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
 
   app.all("/api/*", (c) => fail(c, 404, "Not found"));
 
-  // Static files + SPA fallback for /, /resources and /epics/* when a client build is present.
+  // Static files + SPA fallback for every page when a client build is present.
   app.get("*", async (c) => {
     if (!distDir) return c.notFound();
     const distRoot = resolve(distDir);
@@ -280,8 +294,8 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
       }
     }
 
-    // Missing files with extensions stay 404 instead of turning into index.html.
-    if (/\.[a-z0-9]+$/i.test(pathname)) return c.notFound();
+    // Missing files with extensions stay 404 instead of turning into index.html. The ID of a node can look like one.
+    if (/\.[a-z0-9]+$/i.test(pathname) && parseRoute(pathname).name === "not-found") return c.notFound();
 
     const indexPath = join(distRoot, "index.html");
     if (!existsSync(indexPath)) return c.notFound();

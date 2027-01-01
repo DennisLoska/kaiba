@@ -1,4 +1,4 @@
-import { epicPath, type EpicView, parseRoute } from "../../src/client/lib/route.ts";
+import { epicPath, type EpicView, nodeChatPath, parseRoute } from "../../src/client/lib/route.ts";
 import type { KaibaDb } from "../db.ts";
 
 const MAX_ADDRESS_CHARS = 500;
@@ -18,9 +18,12 @@ export function validatePage(header: string | null, db: Pick<KaibaDb, "getEpicMe
   const route = parseRoute(path);
   if (route.name === "not-found") return null;
   // The name of every other page is its path.
-  if (route.name !== "epic") return route.name === "dashboard" ? "/" : `/${route.name}`;
+  if (!("epicId" in route)) return route.name === "dashboard" ? "/" : `/${route.name}`;
   const nodes = db.getEpicMeta(route.epicId)?.state.nodes;
   if (!nodes) return null;
+  if (route.name === "node-chat") {
+    return Object.hasOwn(nodes, route.nodeId) ? nodeChatPath(route.epicId, route.nodeId) : null;
+  }
   const node = new URLSearchParams(query).get("node");
   return epicAddress(route.epicId, route.view, node !== null && Object.hasOwn(nodes, node) ? node : undefined);
 }

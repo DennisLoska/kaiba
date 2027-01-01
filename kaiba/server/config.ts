@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -36,6 +37,8 @@ export interface Config extends TailnetAddress {
   readonly sessionRoots: SessionRoots;
   readonly ai: AiConfig;
   readonly waits: WaitConfig;
+  /** Whether Kaiba asks GitHub, through `gh`, about the pull requests and issues of its epics. */
+  readonly github: boolean;
 }
 
 /**
@@ -75,9 +78,12 @@ export interface SessionRoots {
   readonly codex: string;
   readonly opencode: string;
   readonly antigravity: string;
-  /** Null unless `KAIBA_T3_SESSIONS` is 1, as T3 Code is only a fallback. */
+  /** Null unless `KAIBA_T3_SESSIONS` is 1, or is `auto` and T3 Code has a database here. */
   readonly t3code: string | null;
 }
+
+/** The database of T3 Code in its data folder. */
+export const T3_DATABASE = "statev2.sqlite";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -193,7 +199,10 @@ export function loadConfig(env: Env = process.env): Config {
     if (value !== "0" && value !== "1") throw new Error(`${name} must be 0 or 1`);
     return value === "1";
   };
-  const useT3 = readSwitch("KAIBA_T3_SESSIONS");
+  const t3Mode = read("KAIBA_T3_SESSIONS") ?? "0";
+  if (!["0", "1", "auto"].includes(t3Mode)) throw new Error("KAIBA_T3_SESSIONS must be 0, 1 or auto");
+  const t3Dir = resolvePath(read("T3_USERDATA_DIR"), join(homeDir, ".t3", "userdata"));
+  const useT3 = t3Mode === "1" || (t3Mode === "auto" && existsSync(join(t3Dir, T3_DATABASE)));
   const xdgData = read("XDG_DATA_HOME");
   const dataBase = xdgData && isAbsolute(xdgData) ? xdgData : join(homeDir, ".local", "share");
   const sessionRoots: SessionRoots = {
@@ -201,8 +210,7 @@ export function loadConfig(env: Env = process.env): Config {
     codex: resolvePath(read("CODEX_HOME"), join(homeDir, ".codex")),
     opencode: join(dataBase, "opencode"),
     antigravity: join(homeDir, ".gemini", "antigravity-cli"),
-    t3code:
-      useT3 ? resolvePath(read("T3_USERDATA_DIR"), join(homeDir, ".t3", "userdata")) : null,
+    t3code: useT3 ? t3Dir : null,
   };
 
   const keys: Partial<Record<AiKeyProvider, string>> = {};
@@ -227,6 +235,7 @@ export function loadConfig(env: Env = process.env): Config {
     sessionRoots,
     ai,
     waits,
+    github: readSwitch("KAIBA_GITHUB"),
     hostname,
     port,
     tailnetHost,

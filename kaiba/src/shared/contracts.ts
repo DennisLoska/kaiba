@@ -3,7 +3,9 @@
  * The page imports this file, so it takes only types from schemas.ts, which validates the documents.
  */
 
+import type { EpicHealth } from "./health.ts";
 import type { EpicEvent, EpicState, Handoff, Hazard, WorldSnapshot } from "./schemas.ts";
+import type { EpicTruth } from "./truth.ts";
 import type { NodeWait, WaitCounts, WaitMessage } from "./waits.ts";
 
 export type {
@@ -205,6 +207,7 @@ export interface EpicListItem {
   open_hazards: number;
   has_summary: boolean;
   waits: WaitCounts;
+  health: EpicHealth;
 }
 
 export interface EpicListResponse {
@@ -226,6 +229,9 @@ export interface EpicDetail {
    * that for some minutes. Until then, `level` can be too low, and a wait can be missing.
    */
   waits_ready: boolean;
+  /** What the agents and GitHub say. `state` is what the event log says. */
+  truth: EpicTruth;
+  health: EpicHealth;
 }
 
 export interface EventPage {
@@ -233,6 +239,15 @@ export interface EventPage {
   /** The last `seq` of the whole epic, not of this page. */
   last_seq: number;
   has_more: boolean;
+}
+
+/** Whether the one who asks may write. It never names a login. */
+export interface AccessResponse {
+  can_write: boolean;
+  /** From this machine, or over Tailscale. */
+  via: "local" | "tailnet";
+  /** Why not, or null. */
+  reason: string | null;
 }
 
 export interface ErrorResponse {
@@ -247,7 +262,7 @@ export const STREAM_HEARTBEAT_MS = 15_000;
 export interface StreamEvents {
   "epic.event": EpicEvent;
   "epic.changed": { epic_id: string; last_seq: number };
-  /** Time alone can change a wait, so this comes without an event of the epic. */
+  /** The waits, the truth or the health are others. That comes without an event of the epic. */
   "waits.changed": { epic_id: string };
   world: WorldSnapshot;
 }

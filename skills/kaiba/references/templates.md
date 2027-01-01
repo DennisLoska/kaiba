@@ -296,6 +296,7 @@ repo=example/app
 pr=51
 default=main
 sha="$(git rev-parse HEAD)"
+thread_url=t3-thread://v2/example/43   # the link that the launch returned
 ```
 
 `epic-gate` stands for the resolved absolute path. In a script, define `epic-gate() { "$gate" "$@"; }`.
@@ -324,7 +325,10 @@ epic-gate event emit --epic "$epic" --kind wave.started --actor coordinator --no
   --summary "Wave 1 started" --data '{"wave":1}'
 
 epic-gate event emit --epic "$epic" --kind child.launched --actor coordinator --target "child:$key" \
-  --node "issue:$key" --status running --summary "Thread launched for $key"
+  --node "issue:$key" --status running --thread-url "$thread_url" --summary "Thread launched for $key"
+
+epic-gate event emit --epic "$epic" --kind child.checkpoint --actor "child:$key" --target coordinator \
+  --node "issue:$key" --status waiting --summary "Waits for #44" --data '{"waits_on":{"kind":"child","node":"issue:44"}}'
 
 epic-gate event emit --epic "$epic" --kind child.stalled --actor coordinator --target "child:$key" \
   --node "issue:$key" --severity warn --summary "No progress for 10 minutes" --data '{"minutes":10}'
@@ -350,6 +354,10 @@ epic-gate event emit --epic "$epic" --kind child.finished --actor "child:$key" -
 ```
 
 A child emits `child.finished` when it hands back, which is usually before `pr.merged`.
+
+`--thread-url` links the node to its agent, so that Kaiba can show what the agent does and talk to it. Give it at every launch and relaunch. Without one, `child.launched` only warns.
+
+`data.waits_on` says what the agent waits for, on any event that the child itself emits. `kind` is `child`, `ci`, `lease`, `gpu`, `user`, `coordinator` or `unknown`. Add `node` for another node of the epic, and `class` for a lease. Its next event without that ends the wait.
 
 A second PR of the same child, opened after the first has merged, clears what the first one left behind:
 

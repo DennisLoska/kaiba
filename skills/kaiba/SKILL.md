@@ -62,7 +62,7 @@ Every command prints one JSON object. Act on the exit code:
 | Epic opens | `epic-gate event emit --kind epic.started` with every required `epic` field |
 | Phase changes | `epic-gate event emit --kind epic.phase`, ending the old phase node and starting the new one |
 | Scout, architect, wave, council, CI, release, deploy, acceptance | `epic-gate event emit` with the `.started` and `.finished` kind |
-| Child starts, progresses, stalls, ends | `epic-gate event emit` with `child.launched`, `child.checkpoint`, `child.stalled`, `child.finished` |
+| Child starts, progresses, stalls, ends | `epic-gate event emit` with `child.launched` (with `--thread-url`), `child.checkpoint`, `child.stalled`, `child.finished`. An agent that waits adds `data.waits_on` |
 | Risk appears or clears | `epic-gate hazard emit`, and again with `--resolve` |
 | Child workspace opens or closes | `epic-gate tmp init`, `epic-gate tmp cleanup` |
 | Shared resource used | `epic-gate lease acquire`, `epic-gate lease release` |
@@ -167,7 +167,7 @@ Then pass the approval gate of Coordinator Contract Step 2.
 ## Phase 3: Wave Execution
 
 1. **Gate on the host.** Apply `babysit`'s Green, Amber and Red tiers before every launch. Run `epic-gate lease list` to see what other epics hold.
-2. **Emit `wave.started`,** launch each ready issue with the prompt contract of [references/templates.md](references/templates.md) section 4, and emit `child.launched` with its thread URL.
+2. **Emit `wave.started`,** launch each ready issue with the prompt contract of [references/templates.md](references/templates.md) section 4, and emit `child.launched` with `--thread-url`, the link of its thread. Without it, Kaiba cannot show what the agent of the node does.
 3. **End the turn.**
 
 Each child, in its own worktree:

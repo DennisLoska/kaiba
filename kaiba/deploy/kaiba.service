@@ -18,6 +18,9 @@ Environment="KAIBA_HOST={{KAIBA_HOST}}"
 Environment="KAIBA_PORT={{KAIBA_PORT}}"
 Environment="KAIBA_TAILNET_HOST={{KAIBA_TAILNET_HOST}}"
 Environment="KAIBA_TAILNET_IP={{KAIBA_TAILNET_IP}}"
+# Reads T3 Code when it is there, and asks GitHub through `gh`. The file below can turn both off.
+Environment="KAIBA_T3_SESSIONS=auto"
+Environment="KAIBA_GITHUB=1"
 # Optional per-host overrides (such as AGENT_WORLD_EMU_POOL_DIR or AGENT_WORLD_CAP_*).
 # Owned by the user (chmod 600) and never modified by deploy-local.sh.
 EnvironmentFile=-%h/.config/kaiba/kaiba.env

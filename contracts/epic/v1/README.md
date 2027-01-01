@@ -140,6 +140,7 @@ def fold(events):
 | `lease.*` of a GPU claim | `type`, `pool`, `target`, `owner` |
 | `hazard.*` | `hazard_id` |
 | `handoff.written` | `status` |
+| Any, by `child:<issue-key>` | `waits_on`: what the agent waits for, until its next event. `{kind, node?, class?}`, where `kind` is one of `child ci lease gpu user coordinator unknown`, `node` another node of the epic and `class` a lease class |
 
 ### 2.2 State
 
@@ -501,7 +502,7 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 
 | Command | Contract |
 | --- | --- |
-| `event emit --epic E --kind K --actor A --summary S [--target --node --status --severity --patch JSON --data JSON --ts ISO --repo-dir P]` | `epic.started` creates the directory and the registry entry. `--status` is short for a patch of `nodes[--node].status`, and needs `--node`. `--ts` forces the provenance `backfill`. `--repo-dir` only matters for `epic.started` and defaults to the current directory |
+| `event emit --epic E --kind K --actor A --summary S [--target --node --status --thread-url U --severity --patch JSON --data JSON --ts ISO --repo-dir P]` | `epic.started` creates the directory and the registry entry. `--status` is short for a patch of `nodes[--node].status`, and needs `--node`. So does `--thread-url`, which is short for `nodes[--node].thread`, see below. `--ts` forces the provenance `backfill`. `--repo-dir` only matters for `epic.started` and defaults to the current directory |
 | `hazard emit --epic E --category C --severity S --summary T [--node N --actor A --evidence JSON --mitigation T]` | Opens a hazard: writes its line and `hazard.opened` |
 | `hazard emit --epic E --resolve ID [--summary T --evidence JSON --mitigation T --actor A]` | Resolves it: writes the line and `hazard.resolved`. Everything not given is copied from the last line |
 | `handoff write --epic E --issue N --input F` | Validates and rejects more than 2 PRs |
@@ -539,6 +540,9 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `tmp cleanup` | `{removed, kept}`: paths, and `{path, reason}` for each one it left |
 | `import-github` | `{epic_id, dir, seq}` |
 
+- **`--thread-url`** is a URL with `://` and without spaces. It sets `thread.url`, and `thread.status` to
+  `launched` unless `--patch` sets one. A `child.launched` whose patch names no thread URL passes, with a
+  warning on stderr: nothing then links the node to its agent.
 - **Events of the gates:** with `--epic`, `gate.passed` or `gate.failed`.
 - **Events of the leases and GPU claims:** `lease.acquired`, `lease.released` and `lease.reaped` go to the
   epic in the `epic_id` of the lease or claim, whoever runs the command, also when `lease acquire` or a
@@ -655,19 +659,36 @@ never deletes history.
 
 ## 5. REST and SSE
 
-Every route accepts only `GET` and `HEAD`. Anything else returns 405.
+Every route of the first table accepts only `GET` and `HEAD`. The few writes of Kaiba are in the second
+one. Anything else returns 405.
 
 | Route | Response |
 | --- | --- |
 | `/api/health` | `{ok, service:"kaiba", version, db}` |
 | `/api/epics` | `{epics: EpicListItem[]}`, last updated first |
-| `/api/epics/:id` | `{state, hazards, handoffs, has_summary}` |
+| `/api/epics/:id` | `{state, hazards, handoffs, has_summary, waits, wait_messages, waits_ready, truth, health}` |
 | `/api/epics/:id/events?after=0&limit=1000` | `{events, last_seq, has_more}` |
 | `/api/epics/:id/summary` | `ExecutiveSummary` or 404 |
 | `/api/epics/:id/assets/:name` | The image, with `nosniff` and a sandboxed CSP |
 | `/api/world` | `WorldSnapshot` |
+| `/api/access` | `{can_write, via: "local" \| "tailnet", reason}`: whether the one who asks may write. It never names a login |
+| `/api/autopilot` | `AutopilotView`, only for an operator |
 | `/api/stream` | Server-sent events, see below |
 | `/api/system`, `/api/system/stream` | The `@pelen/kit` system handlers |
+
+| Write | Body | Response |
+| --- | --- | --- |
+| `PUT /api/autopilot/settings` | All of `AutopilotSettings` | `AutopilotView`, or 400. For now, the autopilot cannot be turned on, and the settings stay the defaults |
+| `POST /api/ai/messages/:id/confirm`, `/dismiss` | `{}` | Allowed, but not there yet: 404 |
+
+The other writes are in `kaiba/src/shared/`: the chat and its runs in `ai.ts`, messages to sessions in
+`sessions.ts`, and the message to a stuck agent in `waits.ts`. Every write needs:
+
+- an `Origin` that is the host of the request, else 403.
+- over a proxy such as Tailscale Serve, a login in `KAIBA_OPERATORS`, else 403. Reading `/api/autopilot` and
+  everything below `/api/ai` and `/api/chat` needs that as well, and answers 401 without any login.
+- its own type of body, `application/json` in this table, else 415.
+- a declared length within its limit, 64 KiB in this table, else 411 or 413.
 
 - An error is `{error: string}` with status 400 (bad parameter), 404 or 405.
 - `db` is `"ok"` or `"error"`. With `"error"`, `ok` is false and the status is 503.
@@ -685,6 +706,65 @@ interface EpicListItem {
   prs: { open: number; merged: number; closed: number }; // nodes by pr.state
   open_hazards: number;
   has_summary: boolean;
+  waits: { warning: number; stuck: number; quiet_since: string | null };
+  health: EpicHealth;
+}
+
+// Whether an epic goes on. Phases and skipped nodes are in none of the numbers.
+interface EpicHealth {
+  state: "planned" | "running" | "needs_you" | "blocked" | "done" | "failed";
+  done: number; total: number; running: number;
+  blockers: {                      // the oldest first
+    id: string;                    // the same for as long as it lasts
+    node: string | null;           // null for the coordinator
+    kind: "question" | "limit" | "released" | "blocked" | "failed" | "quiet";
+    since: string; summary: string;
+  }[];
+}
+
+// What is observed, beside what `state` says. Every node of the epic is in `nodes`.
+interface EpicTruth {
+  nodes: Record<string, {
+    status: NodeStatus;            // the observed one
+    reason: "event" | "thread" | "pr" | "issue"; // what it comes from
+    thread: NodeThread | null;
+    pr: { number: number; url: string; state: PrState; checks: CiState; synced_at: string } | null;
+  }>;
+  coordinator: NodeThread | null;
+  read_at: string | null;          // null when no source is on
+  unread: string[];                // sources that are on but could not be read
+}
+
+interface NodeThread {
+  host: "antigravity" | "claudeAgent" | "codex" | "opencode" | "t3code";
+  url: string; title: string | null;
+  state: "running" | "asking" | "idle" | "failed" | "limited";
+  since: string; updated_at: string;
+  question: {                      // only while asking
+    id: string; asked_at: string;
+    questions: { header: string; question: string;
+                 options: { label: string; description: string }[]; multi: boolean }[];
+  } | null;
+  reset_at: string | null;         // only while limited, when the host says it
+  linked_by: "event" | "handoff" | "record" | "pr" | "branch";
+}
+
+interface AutopilotView {
+  settings: {
+    enabled: boolean; dry_run: boolean;
+    limit_minutes: number;         // 10 to 1440
+    decide: boolean;
+    fallbacks: { provider: string; model: string }[];
+    paused_epics: string[];
+  };
+  paused_reason: string | null;
+  actions: {                       // the latest first
+    id: string; epic_id: string; node: string | null; blocker_id: string; step: number;
+    kind: "message" | "answer" | "resume" | "switch_model" | "alert";
+    target: string; text: string; reason: string;
+    status: "claimed" | "sent" | "failed" | "dry_run";
+    error: string | null; created_at: string;
+  }[];
 }
 
 interface WorldLease {
@@ -747,6 +827,10 @@ interface WorldSnapshot {
 }
 ```
 
+- **`truth` and `health`** are worked out by the server when they are asked for. They are never written to the
+  event log or its state, and a replay never uses them. Without a source that is on, both say what the
+  event log says. `KAIBA_T3_SESSIONS` (`0`, `1`, or `auto` for when T3 Code has a database here) and
+  `KAIBA_GITHUB` (`0` or `1`) turn the sources on. Unset means off. The deployed unit sets `auto` and `1`.
 - `leases` and `used` follow section 2.5. `capacity` holds every class without a scope, and each class
   with one for every scope that has a lease. GPUs and `heavy-tmp-db` have no capacity.
 - `waits` holds the valid files in `waits/` that have not expired, oldest `since` first. Kaiba reads them like
@@ -810,6 +894,7 @@ interface WorldSnapshot {
 | --- | --- | --- |
 | `epic.event` | `epic_events.id` | The event of section 2.1 |
 | `epic.changed` | none | `{epic_id, last_seq}`. Sent when a hazard, handoff or summary changed, or the epic was re-ingested |
+| `waits.changed` | none | `{epic_id}`. Sent when the waits, the truth or the health of an epic changed, which needs no event |
 | `world` | none | `WorldSnapshot`. Sent on connect and whenever it changes, but not for `asked_at` and `expires_at` of a wait alone |
 
 - With `Last-Event-ID`, the server first sends every row after that ID. Without it, the stream starts
@@ -819,7 +904,8 @@ interface WorldSnapshot {
 - A client loads over REST each time the stream opens, including reconnects. After a re-ingest it may
   see an event twice, so it identifies events by `(epic_id, seq)`.
 
-Client routes are `/` and `/epics/:id/{canvas,sequence,summary}`.
+Client routes are `/`, `/world`, `/settings`, `/chat`, `/chat/:id/:node` and
+`/epics/:id/{canvas,sequence,summary}`.
 
 ## 6. Executive summary
 

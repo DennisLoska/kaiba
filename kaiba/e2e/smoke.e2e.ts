@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { isDark } from "./pages.ts";
+import { isDark, isMobile } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 const EPIC = "/epics/example-app-42";
@@ -61,8 +61,8 @@ for (const view of VIEWS) {
 
 test("every page has the same six tabs, and those of the epic stay with it", async ({ page }) => {
   const tabs = page.getByRole("navigation").getByRole("link");
-  const names = ["Dashboard", "World", "Canvas", "Sequence", "Summary", "Settings"];
-  for (const path of ["/", "/world", "/settings", `${EPIC}/summary`]) {
+  const names = ["Dashboard", "World", "Chat", "Canvas", "Sequence", "Summary"];
+  for (const path of ["/", "/world", "/settings", "/chat", `${EPIC}/summary`]) {
     await page.goto(path);
     await expect(tabs).toHaveText(names);
     await expect(page.getByRole("navigation").locator("[aria-disabled]")).toHaveCount(0);
@@ -78,10 +78,28 @@ test("every page has the same six tabs, and those of the epic stay with it", asy
   await expect(page).toHaveURL("/world");
 });
 
+test("the settings are behind an icon in the header, on a phone as well", async ({ page }, testInfo) => {
+  await page.goto("/world");
+  const settings = page.getByRole("banner").getByRole("link", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  await expect(settings).not.toHaveAttribute("aria-current");
+  const box = await settings.boundingBox();
+  const least = isMobile(testInfo) ? 44 : 32;
+  expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(least);
+  await settings.click();
+  await expect(page).toHaveURL("/settings");
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await expect(settings).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("navigation").locator("[aria-current]")).toHaveCount(0);
+  if (isMobile(testInfo)) await page.setViewportSize({ width: 320, height: 568 });
+  await expect(settings).toBeInViewport({ ratio: 1 });
+  await expectNoOverflow(page);
+});
+
 /** Off for everybody: it goes nowhere, is never the current page, and says so to a screen reader. */
 async function expectEpicTabsOff(page: Page): Promise<void> {
   const tabs = page.getByRole("navigation").getByRole("link");
-  await expect(tabs).toHaveText(["Dashboard", "World", "Canvas", "Sequence", "Summary", "Settings"]);
+  await expect(tabs).toHaveText(["Dashboard", "World", "Chat", "Canvas", "Sequence", "Summary"]);
   const address = page.url();
   if (new URL(address).pathname === "/") {
     await expect(navLink(page, "Dashboard")).toHaveAttribute("aria-current", "page");
@@ -109,9 +127,12 @@ test("without an epic its tabs are off, on the dashboard and on the world", asyn
     await expectNoOverflow(page);
   }
   // The keyboard goes right past the tabs that are off.
-  await navLink(page, "World").focus();
+  await navLink(page, "Chat").focus();
   await page.keyboard.press("Tab");
-  await expect(navLink(page, "Settings")).toBeFocused();
+  await expect(page.getByRole("navigation").getByRole("link")).toHaveCount(6);
+  await expect(page.getByRole("navigation").locator(":focus")).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await expect(navLink(page, "Chat")).toBeFocused();
 });
 
 test("before the first answer the epic tabs are off, and then they come on", async ({ page }) => {

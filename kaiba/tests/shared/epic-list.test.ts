@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { EpicState, Hazard } from "../../src/shared/contracts.ts";
-import { currentHazards, toListItem } from "../../src/shared/epic-list.ts";
+import type { EpicNode, EpicState, Hazard } from "../../src/shared/contracts.ts";
+import { currentHazards, eventHealth, toListItem } from "../../src/shared/epic-list.ts";
 import { NO_WAITS } from "../../src/shared/waits.ts";
 import { GOLDEN, readJson, readJsonl } from "../fixtures.ts";
 
@@ -12,6 +12,26 @@ test("the last line of a hazard wins", () => {
   expect(currentHazards(lines.slice(0, 3)).map(({ status }) => status)).toEqual([
     "resolved",
     "open",
+  ]);
+});
+
+test("the health counts no phase and no skipped node", () => {
+  const node = (type: EpicNode["type"], status: EpicNode["status"]): EpicNode => ({ type, status, label: "x" });
+  const nodes = {
+    "phase:execution": node("phase", "running"),
+    "issue:1": node("issue", "running"),
+    "issue:2": node("issue", "merged"),
+    "scout:1": node("scout", "passed"),
+    "issue:3": node("issue", "blocked"),
+    "issue:4": node("issue", "skipped"),
+  };
+  const health = (status: EpicState["epic"]["status"]) => eventHealth({ epic: { ...state.epic, status }, nodes });
+  expect(health("active")).toEqual({ state: "running", done: 2, total: 4, running: 1, blockers: [] });
+  expect((["planned", "blocked", "closed", "failed"] as const).map((status) => health(status).state)).toEqual([
+    "planned",
+    "blocked",
+    "done",
+    "failed",
   ]);
 });
 
@@ -41,7 +61,8 @@ test("the list item counts nodes, PRs and open hazards", () => {
     open_hazards: 1,
     has_summary: true,
     waits: NO_WAITS,
+    health: { state: "done", done: 10, total: 10, running: 0, blockers: [] },
   });
   const waits = { warning: 1, stuck: 2, quiet_since: "2026-01-05T10:00:00.000Z" };
-  expect(toListItem(state, [], false, waits).waits).toEqual(waits);
+  expect(toListItem(state, [], false, { waits }).waits).toEqual(waits);
 });

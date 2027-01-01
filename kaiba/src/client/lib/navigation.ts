@@ -1,4 +1,4 @@
-import type { ShellLink } from "@pelen/kit/ui";
+import type { ShellLinkProps } from "@pelen/kit/ui";
 import { batch, createSignal, mergeProps, untrack } from "solid-js";
 import { createDynamic } from "solid-js/web";
 
@@ -44,7 +44,7 @@ export function withParam(search: string, name: string, value: string | undefine
 }
 
 /** A link inside Kaiba. It changes the page without a reload, except when a new tab is wanted. */
-export const AppLink: ShellLink = (props) =>
+export const AppLink = (props: ShellLinkProps & { title?: string }) =>
   createDynamic(
     () => "a",
     mergeProps(props, {

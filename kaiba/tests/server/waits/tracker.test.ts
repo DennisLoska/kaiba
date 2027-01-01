@@ -8,7 +8,7 @@ import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
 import type { GateWait } from "../../../server/gate-waits.ts";
 import { type WaitTracker, type WaitTrackerOptions, createWaitTracker } from "../../../server/waits/tracker.ts";
-import type { EpicEvent, EpicStatus, GpuClaim, WorldLease } from "../../../src/shared/contracts.ts";
+import type { EpicEvent, EpicState, EpicStatus, GpuClaim, WorldLease } from "../../../src/shared/contracts.ts";
 import type { MatchType, SendMode } from "../../../src/shared/sessions.ts";
 import type { NodeWait } from "../../../src/shared/waits.ts";
 import {
@@ -1056,9 +1056,19 @@ describe("changes", () => {
     expect(published).toHaveLength(1);
   });
 
+  test("go by the observed status, not by that of the log", async () => {
+    const { track, view } = await setup();
+    const observe = (state: EpicState): EpicState => ({
+      ...state,
+      nodes: Object.fromEntries(Object.entries(state.nodes).map(([id, node]) => [id, { ...node, status: "merged" }])),
+    });
+    expect(view().waits).not.toEqual([]);
+    expect(view(track({ observe }).tracker).waits).toEqual([]);
+  });
+
   test("the list of epics counts raised levels", async () => {
     const { db, tracker, passTo } = await setup();
-    const counts = () => db.listEpics((state) => tracker.counts(state))[0]?.waits;
+    const counts = () => db.listEpics((state) => ({ waits: tracker.counts(state) }))[0]?.waits;
     await passTo(15);
     expect(counts()).toEqual({ warning: 0, stuck: 0, quiet_since: null });
     // `issue:44` has been quiet from the start.

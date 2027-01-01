@@ -9,7 +9,7 @@ import { epicAttention } from "./dashboard/epics.ts";
 import { ATTENTION_LOOKS, EPIC_STATUS_LOOKS } from "./dashboard/looks.ts";
 import { useEpics } from "./lib/epics.tsx";
 import { currentPath, navigate } from "./lib/navigation.ts";
-import { epicPath, parseRoute } from "./lib/route.ts";
+import { CHAT_PATH, epicPath, parseRoute } from "./lib/route.ts";
 
 /** Says in the header of every page which epic its tabs lead to, and changes it. */
 export function EpicSwitcher(props: { class?: string }) {
@@ -40,6 +40,7 @@ export function EpicSwitcher(props: { class?: string }) {
     const route = parseRoute(currentPath());
     // Without the query, as a node of one epic is not in another one.
     if (route.name === "epic") navigate(epicPath(epicId, route.view));
+    else if (route.name === "node-chat") navigate(CHAT_PATH);
   };
 
   return (

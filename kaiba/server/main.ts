@@ -6,11 +6,13 @@ import { type Config, launchEnv, loadConfig } from "./config.ts";
 import { KaibaDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
 import { createApp } from "./app.ts";
+import { createAutopilot } from "./autopilot/index.ts";
 import { MAX_AUDIO_BYTES } from "./security.ts";
 import { createSessionService, type SessionService } from "./sessions/service.ts";
 import { createSessionStreams } from "./sessions/stream.ts";
 import { createStreamHub, type StreamHub } from "./stream.ts";
 import { createKaibaSystemService, type KaibaSystemService } from "./system.ts";
+import { createTruth } from "./truth/index.ts";
 import { trackWaits } from "./waits/host.ts";
 import type { WaitTracker } from "./waits/tracker.ts";
 import { readWorldSnapshot } from "./world.ts";
@@ -88,8 +90,15 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
 
   const sessions = (options.createSessions ?? createSessionService)(config, db);
   const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
-  const waits = trackWaits(config, db, sessions, streamHub);
-  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, getWorld, system });
+  const truth = createTruth({
+    config,
+    db,
+    waits: (state) => waits.view(state).waits,
+    publish: (epicId) => streamHub.publishWaitsChanged(epicId),
+  });
+  const waits = trackWaits(config, db, sessions, streamHub, truth);
+  const autopilot = createAutopilot({ config, db, sessions, truth });
+  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, getWorld, system });
 
   const app = createApp({
     address: config,
@@ -103,6 +112,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     sessionStreams,
     ai,
     waits,
+    truth,
+    autopilot,
     operators: config.operators,
     heartbeatMs,
     replayBatchSize,
@@ -121,7 +132,11 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
   if (startIngestor) {
     ingestor.start();
     // Before the first ingest, there is no epic to look at.
-    void ingestor.pollOnce().finally(() => waits.start());
+    void ingestor.pollOnce().finally(() => {
+      truth.start();
+      waits.start();
+      autopilot.start();
+    });
   }
 
   const port = server.port ?? config.port;
@@ -136,7 +151,9 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     waits,
     async stop() {
       await ingestor.stop();
+      await autopilot.stop();
       await waits.stop();
+      await truth.stop();
       streamHub.closeAll();
       sessionStreams.closeAll();
       await sessions.stop();

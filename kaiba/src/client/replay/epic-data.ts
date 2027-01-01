@@ -1,5 +1,7 @@
 import { type Accessor, createEffect, createMemo, on } from "solid-js";
 import type { Hazard } from "../../shared/contracts.ts";
+import type { EpicHealth } from "../../shared/health.ts";
+import type { EpicTruth } from "../../shared/truth.ts";
 import type { NodeWait, WaitMessage } from "../../shared/waits.ts";
 import { api } from "../lib/api.ts";
 import { aboutEpic, createLiveQuery, useLive } from "../lib/live.tsx";
@@ -15,6 +17,10 @@ export interface EpicData {
   waitMessages: Accessor<WaitMessage[]>;
   /** False while nobody knows all of them. */
   waitsReady: Accessor<boolean>;
+  /** What is observed now, also during a replay. `undefined` until the first answer. */
+  truth: Accessor<EpicTruth | undefined>;
+  /** As it is now, also during a replay. `undefined` until the first answer. */
+  health: Accessor<EpicHealth | undefined>;
   error: Accessor<unknown>;
   refetch: () => void;
 }
@@ -39,6 +45,8 @@ export function createEpicData(epicId: string): EpicData {
     waits: () => query.data()?.waits ?? [],
     waitMessages: () => query.data()?.messages ?? [],
     waitsReady: () => query.data()?.waitsReady ?? false,
+    truth: () => query.data()?.truth,
+    health: () => query.data()?.health,
     error: query.error,
     refetch: query.refetch,
   };

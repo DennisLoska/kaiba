@@ -4,6 +4,7 @@ import { readGateWaits } from "../gate-waits.ts";
 import { readGpuClaims } from "../gpu.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { StreamHub } from "../stream.ts";
+import type { Truth } from "../truth/index.ts";
 import { readLeases } from "../world.ts";
 import { createWaitTracker, type WaitTracker } from "./tracker.ts";
 
@@ -13,10 +14,12 @@ export function trackWaits(
   db: KaibaDb,
   sessions: SessionService,
   streamHub: StreamHub,
+  truth: Pick<Truth, "apply">,
 ): WaitTracker {
   return createWaitTracker({
     db,
     sessions,
+    observe: (state) => truth.apply(state),
     readLeases: (nowIso) => readLeases(config, nowIso),
     readClaims: () => readGpuClaims(config.gpuDir),
     readWaits: () => readGateWaits(config.waitsDir),

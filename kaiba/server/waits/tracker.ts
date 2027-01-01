@@ -37,6 +37,8 @@ type Sessions = Pick<
 export interface WaitTrackerOptions {
   readonly db: KaibaDb;
   readonly sessions: Sessions;
+  /** Puts the observed status of each node in the place of that of the event log. */
+  readonly observe?: (state: EpicState) => EpicState;
   readonly readLeases: (nowIso: string) => Promise<readonly WorldLease[]>;
   readonly readClaims: () => Promise<readonly GpuClaim[]>;
   readonly readWaits: () => Promise<readonly GateWait[]>;
@@ -474,7 +476,8 @@ export class WaitTracker {
     return memory;
   }
 
-  #derive(state: EpicState): DerivedWait[] {
+  #derive(stored: EpicState): DerivedWait[] {
+    const state = this.#options.observe?.(stored) ?? stored;
     if (!isOpenEpic(state)) return [];
     const { db } = this.#options;
     const memory = this.#memory(state.epic_id);

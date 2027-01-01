@@ -427,6 +427,25 @@ test.describe("voice", () => {
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
     });
 
+    test("goes on over the chat page, and stops in the chat with an agent", async ({ page }) => {
+      await page.goto("/world");
+      await listen(page).click();
+      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
+      await page.getByRole("navigation").getByRole("link", { name: "Chat", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "Chat" })).toBeVisible();
+      await page.goBack();
+      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
+      // The words would go to the assistant, which nobody sees there. This keeps the page loaded.
+      await page.evaluate(() => {
+        history.pushState(null, "", "/chat/example-app-42/issue:43");
+        dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await expect(page.getByRole("heading", { level: 1, name: "Add a transactional note store" })).toBeVisible();
+      await expect(listen(page)).toHaveCount(0);
+      await page.goBack();
+      await expect(listen(page)).toHaveAttribute("aria-pressed", "false");
+    });
+
     test("ends with a message when it fails, but not when it is quiet", async ({ page }) => {
       await page.goto("/");
       await listen(page).click();

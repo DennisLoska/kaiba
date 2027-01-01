@@ -17,6 +17,7 @@ import { createKaibaSystemService } from "../../../server/system.ts";
 import { createWaitTracker } from "../../../server/waits/tracker.ts";
 import type { WorldSnapshot } from "../../../src/shared/contracts.ts";
 import { FIXTURES, GOLDEN, readJson } from "../../fixtures.ts";
+import { makeSeams } from "../seams.ts";
 import { writeLines } from "../sessions/helpers.ts";
 
 export const EPIC = "example-app-42";
@@ -130,11 +131,13 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
     publish: () => {},
     settings: loadConfig({}).waits,
   });
+  const { truth, autopilot } = makeSeams(db, sessions);
   const options: KaibaAiOptions = {
     config,
     db,
     sessions,
     waits,
+    truth,
     getWorld: async () => snapshot,
     system,
     router: rig.router,
@@ -153,6 +156,8 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
     sessionStreams: createSessionStreams(sessions),
     ai,
     waits,
+    truth,
+    autopilot,
     operators: options.config.operators,
   });
 
