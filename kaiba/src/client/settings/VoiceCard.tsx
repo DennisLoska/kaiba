@@ -14,11 +14,14 @@ import {
   Switch,
 } from "@pelen/kit/ui";
 import { For, onMount, Show } from "solid-js";
+import { AUTO_SEND_SECONDS } from "../chat/actions.ts";
 import { useAssistant } from "../chat/ChatProvider.tsx";
 import {
   canListen,
+  sendsByItself,
   sensitivity,
   setCanListen,
+  setSendsByItself,
   setSensitivity,
   setSpeechChoice,
   setSpeechLanguage,
@@ -209,6 +212,20 @@ export function VoiceCard(props: { canTranscribe: boolean }) {
           <p id="listen-help" class="text-sm text-muted-foreground">
             Every chat can listen hands-free. This adds a button for the assistant to all other pages. Kaiba then
             sends it what you say after a short pause. Alt+V turns it on and off.
+          </p>
+        </div>
+
+        <div class="space-y-1.5">
+          <Switch
+            label="Send messages to agents without a click"
+            checked={sendsByItself()}
+            onChange={setSendsByItself}
+            aria-describedby="auto-send-help"
+          />
+          <p id="auto-send-help" class="text-sm text-muted-foreground">
+            For hands-free use. When you ask the assistant to tell an agent something, its card sends the message after{" "}
+            {AUTO_SEND_SECONDS} seconds. Cancel it there, or say or type something to stop it. It always waits for your
+            click when the assistant has read what agents wrote.
           </p>
         </div>
       </CardContent>

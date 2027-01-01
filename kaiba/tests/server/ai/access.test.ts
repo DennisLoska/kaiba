@@ -16,6 +16,7 @@ const ROUTES: readonly [method: string, path: string, body?: unknown][] = [
   ["GET", "/api/ai/settings/models?provider=anthropic"],
   ["GET", "/api/ai/settings/ladder/models?provider=anthropic"],
   ["GET", `/api/ai/actions/${ID}`],
+  ["GET", `/api/ai/messages/${ID}`],
   ["POST", "/api/chat", { message: { content: "hi" } }],
   ["PUT", "/api/ai/settings", { provider: "anthropic", model: "x" }],
   ["PUT", "/api/ai/settings/ladder", { expectedRevision: "0", routes: null }],
@@ -27,6 +28,8 @@ const ROUTES: readonly [method: string, path: string, body?: unknown][] = [
   ["DELETE", "/api/ai/settings/voice"],
   ["POST", `/api/ai/actions/${ID}/confirm`, {}],
   ["POST", `/api/ai/actions/${ID}/dismiss`, {}],
+  ["POST", `/api/ai/messages/${ID}/confirm`, {}],
+  ["POST", `/api/ai/messages/${ID}/dismiss`, {}],
 ];
 const protocol = { "x-pelen-chat": "1" };
 const overTailscale = (login?: string) => ({
@@ -97,7 +100,7 @@ describe("access", () => {
     ] as const) {
       expect((await chat.request(method, path, { body: {} })).status, path).toBe(405);
     }
-    for (const path of ["/api/chat/attachments/x", "/api/ai/settings/capabilities", "/api/ai/health", "/api/ai/actions"]) {
+    for (const path of ["/api/chat/attachments/x", "/api/ai/settings/capabilities", "/api/ai/health", "/api/ai/actions", "/api/ai/messages"]) {
       expect((await chat.request("GET", path)).status, path).toBe(404);
     }
     expect((await chat.request("POST", "/api/chat", { body: { message: { content: "hi" } } })).status).toBe(400);

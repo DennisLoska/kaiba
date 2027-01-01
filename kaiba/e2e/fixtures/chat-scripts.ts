@@ -7,6 +7,10 @@ export const chatScript = ({ epic_id, epic }: EpicState): Script => ({ request: 
   const text = typeof question === "string" ? question : JSON.stringify(question);
   const call = (name: string, args: unknown) => reply.toolCalls([{ name, arguments: args }]);
   const [, command = "", rest = ""] = /^(\w+):\s*([\s\S]*)$/.exec(text) ?? [];
+  // As somebody who has read the log of an agent before they write to it.
+  if (command === "read" && messages.at(-1)?.role === "tool" && messages.filter(({ role }) => role === "tool").length === 1) {
+    return call("message_node", { epic_id, node_id: "issue:43", text: rest });
+  }
   if (messages.at(-1)?.role === "tool") return reply.text("Done.");
   switch (command) {
     case "open":
@@ -17,6 +21,10 @@ export const chatScript = ({ epic_id, epic }: EpicState): Script => ({ request: 
       return call("curate_epic", { repo: epic.repo, goal: rest });
     case "oneshot":
       return call("trigger_oneshot", { repo: epic.repo, goal: rest });
+    case "tell":
+      return call("message_node", { epic_id, node_id: "issue:43", text: rest });
+    case "read":
+      return call("read_node_chat", { epic_id, node_id: "issue:43" });
     case "say":
       return reply.text(rest);
     case "wait":

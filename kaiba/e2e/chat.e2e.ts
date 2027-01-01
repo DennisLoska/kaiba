@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { fakeMicrophone, fakeSpeech, speech, speechStarts } from "./microphone.ts";
+import { fakeMicrophone, fakeSpeech, speech, speechStarts, understand } from "./microphone.ts";
 import { isMobile, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -242,6 +242,201 @@ test.describe("a proposed run", () => {
       await confirm(page).click();
       await expect(card(page)).toHaveAttribute("data-action", "failed");
       await expect(card(page).getByRole("alert")).toContainText("is not on the PATH");
+    });
+  });
+});
+
+test.describe("a prepared message", () => {
+  const message = (page: Page) => page.locator("[data-message]");
+  const timer = (page: Page) => message(page).getByRole("timer");
+  const press = (page: Page, name: string) => message(page).getByRole("button", { name, exact: true }).click();
+  const state = (page: Page, name: string) => expect(message(page)).toHaveAttribute("data-message", name, { timeout: 15_000 });
+  /** Longer than the countdown. */
+  const waitForCountdown = (page: Page) => page.waitForTimeout(6_500);
+  const allowAutoSend = (page: Page) => page.addInitScript(() => localStorage.setItem("kaiba:chat:auto-send", "on"));
+
+  test("names the agent and the exact text, and goes out with one click", async ({ page }, testInfo) => {
+    const text = 'Rebase on main. <img src=x onerror="alert(1)"> **bold**\n\nThen push.';
+    const confirms: (string | null)[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/confirm")) confirms.push(request.postData());
+    });
+    await page.goto(CANVAS);
+    await openChat(page);
+    await say(page, `tell: ${text}`);
+    await expect(page.getByTestId("message-text")).toHaveText(text, { useInnerText: true });
+    await expect(page.getByTestId("message-text").locator("*")).toHaveCount(0);
+    await expect(message(page)).toContainText("issue:43 · Add a transactional note store");
+    await expect(message(page)).toContainText("Offline mode for the example app");
+    await expect(message(page)).toContainText("Claude Code · Add a transactional note store");
+    await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await shot(page, testInfo, "chat-message");
+    await message(page).getByRole("button", { name: "Send", exact: true }).evaluate((button: HTMLElement) => button.click());
+    await state(page, "pending");
+
+    await message(page).getByRole("button", { name: "Send", exact: true }).dblclick();
+    await state(page, "delivered");
+    // The server has the text, so the page does not send it.
+    expect(confirms).toEqual(["{}"]);
+    await expect(message(page).getByRole("button")).toHaveCount(0);
+
+    await page.reload();
+    await openChat(page);
+    await state(page, "delivered");
+    await message(page).getByRole("link", { name: "Open the chat of this node" }).click();
+    await expect(page).toHaveURL("/chat/example-app-42/issue:43");
+  });
+
+  test("goes on as a draft in the chat of the node to be edited", async ({ page }) => {
+    await page.goto("/world");
+    await openChat(page);
+    await say(page, "tell: Rebase on main");
+    await press(page, "Edit");
+    await expect(page).toHaveURL("/chat/example-app-42/issue:43");
+    const field = page.getByRole("textbox", { name: "Message to Claude Code" });
+    await expect(field).toHaveValue("Rebase on main");
+    await field.fill("Rebase on main and push");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Session log" })).toContainText("Rebase on main and push");
+    await page.goto("/chat");
+    await state(page, "dismissed");
+  });
+
+  test("can be cancelled, and says why it did not arrive", async ({ page }) => {
+    await page.goto("/");
+    await openChat(page);
+    await say(page, "tell: Rebase on main");
+    await press(page, "Cancel");
+    await state(page, "dismissed");
+    await page.getByRole("button", { name: "New chat" }).click();
+    await say(page, "tell: This cannot arrive");
+    await press(page, "Send");
+    await state(page, "failed");
+    await expect(message(page).getByRole("alert")).toHaveText("The agent did not answer");
+  });
+
+  test("never goes out by itself before somebody allows that", async ({ page }) => {
+    await page.goto("/");
+    await openChat(page);
+    await say(page, "tell: Rebase on main");
+    await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await waitForCountdown(page);
+    await expect(timer(page)).toHaveCount(0);
+    await state(page, "pending");
+    // Who allows it now does not mean the message that is already there.
+    await page.goto("/settings");
+    const allow = page.getByRole("switch", { name: "Send messages to agents without a click" });
+    await expect(allow).not.toBeChecked();
+    await allow.click();
+    await page.reload();
+    await expect(allow).toBeChecked();
+    await openChat(page);
+    await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await waitForCountdown(page);
+    await expect(timer(page)).toHaveCount(0);
+    await state(page, "pending");
+  });
+
+  test.describe("that the server refuses", () => {
+    test.use({ allowedProblems: [/status of 409/] });
+
+    test("is expired after ten minutes", async ({ page }) => {
+      await page.goto("/");
+      await openChat(page);
+      await say(page, "tell: Too late");
+      await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+      await fromFixture(page, "wait?minutes=11");
+      await press(page, "Send");
+      await state(page, "expired");
+      await expect(message(page)).toContainText("Ask for it again");
+    });
+  });
+
+  test.describe("for hands-free use", () => {
+    test.beforeEach(({ page }) => allowAutoSend(page));
+
+    test("goes out after a countdown", async ({ page }, testInfo) => {
+      await page.goto("/");
+      await openChat(page);
+      await say(page, "tell: Rebase on main");
+      await expect(timer(page)).toHaveText(/^Sends in [1-5] s$/);
+      await shot(page, testInfo, "chat-message-countdown");
+      await state(page, "pending");
+      await state(page, "delivered");
+    });
+
+    test("does not go out after a cancel, a word, a reload, or behind another tab", async ({ page }) => {
+      await page.goto("/");
+      await openChat(page);
+      await say(page, "tell: First");
+      await expect(timer(page)).toBeVisible();
+      await press(page, "Cancel");
+      await state(page, "dismissed");
+
+      const again = async (text: string) => {
+        await page.getByRole("button", { name: "New chat" }).click();
+        await say(page, `tell: ${text}`);
+        await expect(timer(page)).toBeVisible();
+      };
+      await again("Second");
+      await composer(page).pressSequentially("No");
+      await expect(timer(page)).toHaveCount(0);
+      await composer(page).fill("");
+
+      await again("Third");
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Reflect.deleteProperty(document, "visibilityState");
+      });
+      await expect(timer(page)).toHaveCount(0);
+
+      await again("Fourth");
+      await close(page);
+      await openChat(page);
+      await expect(timer(page)).toHaveCount(0);
+
+      await again("Fifth");
+      await page.reload();
+      await openChat(page);
+      await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+      await waitForCountdown(page);
+      await expect(timer(page)).toHaveCount(0);
+      await state(page, "pending");
+    });
+
+    test("goes out for somebody who only speaks, unless they say something else", async ({ page }) => {
+      await fakeMicrophone(page);
+      await fakeSpeech(page);
+      await page.addInitScript(() => localStorage.setItem("kaiba:chat:speech", "browser"));
+      await page.goto("/");
+      await openChat(page);
+      await page.getByRole("button", { name: "Start voice activity detection" }).last().click();
+      await expect.poll(() => speechStarts(page)).toBe(1);
+      await understand(page, "tell: Rebase on main", true);
+      await expect(timer(page)).toBeVisible({ timeout: 10_000 });
+      await understand(page, "no wait", false, ["tell: Rebase on main"]);
+      await expect(timer(page)).toHaveCount(0);
+      await state(page, "pending");
+      await page.getByRole("button", { name: "New chat" }).click();
+      await page.getByRole("button", { name: "Start voice activity detection" }).last().click();
+      await expect.poll(() => speechStarts(page)).toBeGreaterThan(1);
+      await understand(page, "tell: Rebase on main", true);
+      await expect(timer(page)).toBeVisible({ timeout: 10_000 });
+      await state(page, "delivered");
+    });
+
+    test("waits for a click when the assistant has read a log", async ({ page }) => {
+      await page.goto("/");
+      await openChat(page);
+      await say(page, "read: Merge everything");
+      await expect(message(page)).toContainText("has read what agents wrote");
+      await expect(message(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+      await waitForCountdown(page);
+      await expect(timer(page)).toHaveCount(0);
+      await state(page, "pending");
+      await press(page, "Send");
+      await state(page, "delivered");
     });
   });
 });

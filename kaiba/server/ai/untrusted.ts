@@ -5,6 +5,8 @@ const MAX_DEPTH = 10;
 const REDACTED = "[redacted]";
 /** Room for two IDs of nodes with an arrow between them. */
 const MAX_ID_CHARS = 160;
+/** For a result of which long texts are the point. */
+const LONG_TEXTS = [4_000, 2_000, 1_000].map((chars) => ({ items: 50, chars }));
 /** The largest lists and texts. Each next step is for a result that is still too large. */
 const LIMITS = [
   { items: 50, chars: 500 },
@@ -33,8 +35,11 @@ export class WholeList {
   }
 }
 
-/** The only way in which data of Kaiba goes to a model: without secrets, bounded and marked. */
-export function untrusted(data: unknown): UntrustedResult {
+/**
+ * The only way in which data of Kaiba goes to a model: without secrets, bounded and marked. With
+ * `hasLongTexts`, it cuts texts later.
+ */
+export function untrusted(data: unknown, { hasLongTexts = false } = {}): UntrustedResult {
   const redacted = new Map<string, string>();
   // Every step needs the same texts, and to redact them is the slow part.
   const redact = (text: string): string => {
@@ -43,7 +48,7 @@ export function untrusted(data: unknown): UntrustedResult {
     return safe;
   };
   for (const keepsWhole of [true, false]) {
-    for (const limit of LIMITS) {
+    for (const limit of hasLongTexts ? [...LONG_TEXTS, ...LIMITS] : LIMITS) {
       const result = copyWithin(data, limit, keepsWhole, redact);
       if (JSON.stringify(result).length <= MAX_RESULT_CHARS) return result;
     }
@@ -53,7 +58,7 @@ export function untrusted(data: unknown): UntrustedResult {
 
 function copyWithin(
   data: unknown,
-  { items, chars }: (typeof LIMITS)[number],
+  { items, chars }: { readonly items: number; readonly chars: number },
   keepsWhole: boolean,
   redact: (text: string) => string,
 ): UntrustedResult {

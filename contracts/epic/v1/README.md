@@ -679,7 +679,7 @@ one. Anything else returns 405.
 | Write | Body | Response |
 | --- | --- | --- |
 | `PUT /api/autopilot/settings` | The settings to change, one or all of `AutopilotSettings` | `AutopilotView`, or 400. `enabled: true` also ends a pause of its own |
-| `POST /api/ai/messages/:id/confirm`, `/dismiss` | `{}` | Allowed, but not there yet: 404 |
+| `POST /api/ai/messages/:id/confirm`, `/dismiss` | `{}` | `MessageView`. A message that the chat has prepared goes to its agent, or not. 404, 409 or 429 say why it stays |
 
 The other writes are in `kaiba/src/shared/`: the chat and its runs in `ai.ts`, messages to sessions in
 `sessions.ts`, and the message to a stuck agent in `waits.ts`. Every write needs:

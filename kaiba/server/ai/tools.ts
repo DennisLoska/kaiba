@@ -1,29 +1,38 @@
-import { randomUUID } from "node:crypto";
-import type { JsonSchema } from "@pelen/kit/ai";
 import { type ChatTool, toolCustomResult } from "@pelen/kit/chat/server";
 import { EPIC_VIEWS, type EpicView } from "../../src/client/lib/route.ts";
-import { ACTION_PART, MAX_GOAL_CHARS, OPEN_PART, type OpenPart, type RunKind } from "../../src/shared/ai.ts";
+import { ACTION_PART, MAX_GOAL_CHARS, type RunKind } from "../../src/shared/ai.ts";
 import {
-  EPIC_ID_PATTERN,
   type EpicEvent,
   type EpicState,
   EVENT_KINDS,
   MAX_EVENT_PAGE,
-  NODE_ID_PATTERN,
   SEVERITIES,
   type WorldSnapshot,
 } from "../../src/shared/contracts.ts";
+import type { NodeTruth } from "../../src/shared/truth.ts";
+import type { Autopilot } from "../autopilot/index.ts";
 import type { KaibaDb } from "../db.ts";
 import { normalizeIsoTimestamp } from "../fs-util.ts";
-import { asRecord } from "../sessions/adapter.ts";
-import { redactSecrets } from "../sessions/redact.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { KaibaSystemService } from "../system.ts";
 import type { Truth } from "../truth/index.ts";
 import type { WaitTracker } from "../waits/tracker.ts";
 import type { ActionStore } from "./actions.ts";
+import { createAgentTools } from "./agent-tools.ts";
+import type { MessageStore } from "./messages.ts";
 import { epicAddress } from "./page.ts";
-import { untrusted, WholeList } from "./untrusted.ts";
+import {
+  ArgumentError,
+  type Args,
+  createToolkit,
+  EPIC_ID,
+  NODE_ID,
+  parameters,
+  readOption,
+  text,
+  type ToolTurn,
+} from "./toolkit.ts";
+import { WholeList } from "./untrusted.ts";
 
 /** An epic with more nodes only shows the ID, status and label of each one. */
 const MAX_FULL_NODES = 50;
@@ -31,84 +40,47 @@ const MAX_EVENTS = 50;
 const MAX_NODE_EVENTS = 20;
 const MAX_NODE_SESSIONS = 3;
 const MAX_RUNNING_NODES = 12;
-const MAX_LABEL_CHARS = 120;
 
 export interface ToolOptions {
   readonly db: Pick<KaibaDb, "listEpics" | "getEpicDetail" | "getEpicEvents">;
-  readonly sessions: Pick<SessionService, "list" | "tail">;
-  /** Only to read. The chat cannot send the message to a stuck agent. */
+  readonly sessions: Pick<SessionService, "list" | "tail" | "strongMatches">;
+  /** Only to read. The chat cannot send the offered message to a stuck agent. */
   readonly waits: Pick<WaitTracker, "counts" | "view">;
   readonly truth: Pick<Truth, "view">;
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly system: Pick<KaibaSystemService, "sampler">;
   readonly actions: Pick<ActionStore, "propose">;
+  readonly messages: Pick<MessageStore, "propose">;
+  /** Only to read, too. */
+  readonly autopilot: Pick<Autopilot, "view">;
+  readonly now?: () => number;
   /** Gets what a tool did not expect. The model only learns that the tool failed. */
   readonly onError: (error: unknown) => void;
 }
 
-type StoredEpic = NonNullable<ReturnType<KaibaDb["getEpicDetail"]>>;
-type Args = Readonly<Record<string, unknown>>;
-
-/** A wrong argument. The model gets the message, so it never repeats the argument. */
-class ArgumentError extends Error {
-  override name = "ArgumentError";
-}
-
-const text = (description: string, extra: JsonSchema = {}) => ({ type: "string", description, ...extra });
-const EPIC_ID = text("The ID of an epic from list_epics, such as example-app-42");
-const NODE_ID = text("The ID of a node of the epic from get_epic, such as issue:43");
-
 const NOT_READY = "While waits_ready is false, more agents can wait than it says.";
 
-function parameters(properties: JsonSchema, required: readonly string[] = Object.keys(properties)): JsonSchema {
-  return { type: "object", properties, required, additionalProperties: false };
-}
-
 /**
- * The tools of the chat. They read Kaiba, move the page of the user and propose runs. None of them
- * starts or confirms anything, and no result has the ID of an action.
+ * The tools of the chat. They read Kaiba, move the page of the user, and propose runs and messages. None
+ * of them starts, sends or confirms anything, and no result has the ID of an action or a message.
  */
-export function createTools(options: ToolOptions): ChatTool<unknown>[] {
-  const { db, sessions, waits, truth, getWorld, system, actions, onError } = options;
+export function createTools(options: ToolOptions): ChatTool<ToolTurn>[] {
+  const { db, sessions, waits, truth, getWorld, system, actions } = options;
+  const kit = createToolkit(options);
+  const { tool, reader, readEpic, readNodeId, open } = kit;
 
-  const tool = (
-    name: string,
-    activity: string,
-    description: string,
-    schema: JsonSchema,
-    run: (args: Args, signal: AbortSignal) => unknown,
-  ): ChatTool<unknown> => ({
-    name,
-    description,
-    parameters: schema,
-    resolveActivityLabel: () => activity,
-    summarize: (result) => {
-      const error = asRecord(result)?.error;
-      return typeof error === "string" ? error : "Done";
+  /** What Kaiba observes about a node, without the addresses of its thread and its pull request. */
+  const toObserved = ({ reason, thread, pr }: NodeTruth) => ({
+    status_from: reason,
+    thread: thread && {
+      state: thread.state,
+      since: thread.since,
+      title: thread.title,
+      question: thread.question,
+      reset_at: thread.reset_at,
     },
-    async execute(args, { signal }) {
-      try {
-        return await run(asRecord(args) ?? {}, signal);
-      } catch (error) {
-        if (error instanceof ArgumentError) return { error: error.message };
-        if (!signal.aborted) onError(error);
-        return { error: "The tool failed" };
-      }
-    },
+    pr: pr && { number: pr.number, state: pr.state, checks: pr.checks },
   });
-  const reader = (...[name, activity, description, schema, run]: Parameters<typeof tool>) =>
-    tool(name, activity, description, schema, async (args, signal) => untrusted(await run(args, signal)));
-
-  const readEpic = (args: Args): StoredEpic => {
-    const id = args.epic_id;
-    const detail = typeof id === "string" && EPIC_ID_PATTERN.test(id) ? db.getEpicDetail(id) : null;
-    if (!detail) throw new ArgumentError("There is no epic with this epic_id. list_epics has all of them");
-    return detail;
-  };
-  const readNodeId = ({ state }: StoredEpic, id: unknown): string => {
-    if (typeof id === "string" && NODE_ID_PATTERN.test(id) && Object.hasOwn(state.nodes, id)) return id;
-    throw new ArgumentError("The epic has no node with this ID. get_epic has all of them");
-  };
 
   /** What each agent of an epic waits for, and the message that it got for that. */
   const readWaits = (state: EpicState) => {
@@ -152,15 +124,6 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
     return { total: found.length, latest };
   };
 
-  const open = (address: string, label: string) => {
-    const part: OpenPart = { address, label: redactSecrets(label).slice(0, MAX_LABEL_CHARS) };
-    return toolCustomResult(
-      { opened: address },
-      [{ type: "custom", id: `open-${randomUUID()}`, kind: OPEN_PART, data: { ...part } }],
-      `Opened ${part.label}`,
-    );
-  };
-
   const propose = (kind: RunKind) => async (args: Args) => {
     const result = await actions.propose({ kind, repo: args.repo, goal: args.goal });
     if (!result.ok) throw new ArgumentError(result.error);
@@ -182,6 +145,7 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
   });
 
   return [
+    ...createAgentTools(options, kit),
     reader(
       "get_resources",
       "Reading the resources",
@@ -205,19 +169,23 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
     reader(
       "get_running_agents",
       "Looking at the agents",
-      "What agents do now: the processes of each provider, and for each running node of an active epic its " +
-        "sessions, whether a process holds them, and their latest words and tool.",
+      "What agents say and do now: the processes of each provider, and for each running node of an active epic its " +
+        "sessions, whether a process holds them, and their latest words and tool. It is slow, and list_jobs is " +
+        "enough to say who works on what.",
       parameters({}),
       async (_args, signal) => {
         const { agents } = await getWorld();
         const running = db
           .listEpics()
           .filter(({ status }) => status === "active")
-          .flatMap(({ epic_id }) =>
-            Object.entries(db.getEpicDetail(epic_id)?.state.nodes ?? {})
-              .filter(([, node]) => node.status === "running")
-              .map(([node_id, node]) => ({ epic_id, node_id, label: node.label, activity: node.activity })),
-          );
+          .flatMap(({ epic_id }) => {
+            const state = db.getEpicDetail(epic_id)?.state;
+            if (!state) return [];
+            const observed = truth.view(state).truth.nodes;
+            return Object.entries(state.nodes)
+              .filter(([id, node]) => (observed[id] ?? node).status === "running")
+              .map(([node_id, node]) => ({ epic_id, node_id, label: node.label, activity: node.activity }));
+          });
         const nodes = [];
         // One after the other, as each one can read many files.
         for (const node of running.slice(0, MAX_RUNNING_NODES)) {
@@ -230,7 +198,8 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
     reader(
       "list_epics",
       "Listing the epics",
-      "All epics with their repo, status, phase, and the number of nodes, pull requests, open hazards and agents " +
+      "All epics with their repo, status, phase, their health with what stands in the way, and the number of nodes, " +
+        "pull requests, open hazards and agents " +
         `that wait for long. ${NOT_READY}`,
       parameters({}),
       () => {
@@ -245,18 +214,19 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
     reader(
       "get_epic",
       "Reading the epic",
-      "One epic with its nodes, what their agents wait for, edges, hazards and handoffs. A large epic only has the " +
+      "One epic with its health, its nodes, what their agents wait for, edges, hazards and handoffs. A large epic only has the " +
         `ID, status and label of each node, and analyze_node has the rest. ${NOT_READY}`,
       parameters({ epic_id: EPIC_ID }),
       (args) => {
         const { state, hazards, handoffs, has_summary } = readEpic(args);
         const entries = Object.entries(state.nodes);
         const { waits_ready, rows } = readWaits(state);
+        const { truth: observed, health } = truth.view(state);
         const isLarge = entries.length > MAX_FULL_NODES;
         // What matters most comes first, because a result that is too large loses its last fields.
         const nodes = entries.map(([node_id, { type, label, status, wave, pr, activity }]) => ({
           node_id,
-          status,
+          status: observed.nodes[node_id]?.status ?? status,
           label,
           ...(isLarge ? {} : { type, wave, activity, pr: pr && { number: pr.number, state: pr.state } }),
         }));
@@ -267,6 +237,7 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
             nodes: new WholeList(nodes),
             by_status: countBy(nodes, ({ status }) => status),
           },
+          health,
           waits_ready,
           waits: rows,
           edges: Object.entries(state.edges).map(([edge, { kind }]) => `${edge} (${kind})`),
@@ -281,7 +252,7 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
     reader(
       "analyze_node",
       "Looking at the node",
-      "One node of an epic with what its agent waits for, what comes before and after it, its hazards, handoff, " +
+      "One node of an epic with its observed status, what its agent waits for, what comes before and after it, its hazards, handoff, " +
         `latest events and sessions. ${NOT_READY}`,
       parameters({ epic_id: EPIC_ID, node_id: NODE_ID }),
       async (args) => {
@@ -293,11 +264,14 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
           const [from = "", to = ""] = edge.split("->");
           return { from, to, kind };
         });
-        const withStatus = (id: string, kind: string) => ({ node_id: id, kind, status: state.nodes[id]?.status });
+        const observed = truth.view(state).truth.nodes;
+        const statusOf = (id: string) => observed[id]?.status ?? state.nodes[id]?.status;
+        const withStatus = (id: string, kind: string) => ({ node_id: id, kind, status: statusOf(id) });
         const events = allEvents(state.epic_id).filter(({ node }) => node === nodeId);
         return {
           node_id: nodeId,
-          node: state.nodes[nodeId],
+          node: { ...state.nodes[nodeId], status: statusOf(nodeId) },
+          observed: observed[nodeId] ? toObserved(observed[nodeId]) : null,
           waits_ready,
           wait: rows.find(({ node_id }) => node_id === nodeId) ?? null,
           comes_after: edges.filter(({ to }) => to === nodeId).map(({ from, kind }) => withStatus(from, kind)),
@@ -406,14 +380,6 @@ const newest = (events: readonly EpicEvent[], count: number) => events.slice(-co
 
 function countBy<T>(list: readonly T[], keyOf: (item: T) => string): Record<string, number> {
   return Object.fromEntries([...Map.groupBy(list, keyOf)].map(([key, items]) => [key, items.length]));
-}
-
-/** One of `values`, or null without the argument. */
-function readOption<const T extends string>(args: Args, name: string, values: readonly T[]): T | null {
-  const value = args[name];
-  if (value === undefined) return null;
-  if (values.includes(value as T)) return value as T;
-  throw new ArgumentError(`${name} must be one of ${values.join(", ")}`);
 }
 
 /** A time in the form of the events, which sorts as text. Null without the argument. */

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { validatePage } from "../../../server/ai/page.ts";
+import { shownOn, validatePage } from "../../../server/ai/page.ts";
 import { EPIC, makeWorld, removeTempDirs } from "./helpers.ts";
 
 afterEach(removeTempDirs);
@@ -44,4 +44,12 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
   ]) {
     expect(page(bad), `${bad}`.slice(0, 40)).toBeNull();
   }
+});
+
+test("says which epic and node a page shows", () => {
+  expect(shownOn(null)).toBeNull();
+  for (const page of ["/", "/world", "/chat"]) expect(shownOn(page)).toBeNull();
+  expect(shownOn(`/epics/${EPIC}/summary`)).toEqual({ epicId: EPIC, nodeId: null });
+  expect(shownOn(`/epics/${EPIC}/canvas?node=issue:43`)).toEqual({ epicId: EPIC, nodeId: "issue:43" });
+  expect(shownOn(`/chat/${EPIC}/issue:43`)).toEqual({ epicId: EPIC, nodeId: "issue:43" });
 });

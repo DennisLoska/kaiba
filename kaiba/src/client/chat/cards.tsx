@@ -8,13 +8,15 @@ import CircleX from "lucide-solid/icons/circle-x";
 import Clock from "lucide-solid/icons/clock";
 import Hand from "lucide-solid/icons/hand";
 import LoaderCircle from "lucide-solid/icons/loader-circle";
-import { createSignal, createUniqueId, type JSX, onCleanup, Show } from "solid-js";
-import { ACTION_PART, type ActionState, type ActionView, OPEN_PART } from "../../shared/ai.ts";
+import { createUniqueId, Show } from "solid-js";
+import { ACTION_PART, type ActionState, type ActionView, MESSAGE_PART, OPEN_PART } from "../../shared/ai.ts";
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { knownAddress } from "../lib/route.ts";
 import { isRecord } from "../lib/util.ts";
-import { type ActionAnswer, createActionApi, type Failure, nextLook, nextProblem, parseAction } from "./actions.ts";
+import { createActionApi, parseAction, parseMessage } from "./actions.ts";
+import { createCardState, Fact, Problem } from "./card-parts.tsx";
+import { MessageCard } from "./MessageCard.tsx";
 
 /** The cards of Kaiba in the chat. Everything in them is from a model, so it is only ever shown as text. */
 export const createCards = (onOpen: () => void): ChatRendererMap<CustomPart> => ({
@@ -22,6 +24,14 @@ export const createCards = (onOpen: () => void): ChatRendererMap<CustomPart> => 
   [ACTION_PART]: ({ data }) => {
     const action = parseAction(data);
     return action ? <ActionCard proposed={action} /> : <p class="text-sm">Kaiba cannot show this run.</p>;
+  },
+  [MESSAGE_PART]: ({ data }) => {
+    const message = parseMessage(data);
+    return message ? (
+      <MessageCard prepared={message} onOpen={onOpen} />
+    ) : (
+      <p class="text-sm">Kaiba cannot show this message.</p>
+    );
   },
 });
 
@@ -63,55 +73,7 @@ const api = createActionApi();
 /** A proposed run. Nothing starts before a click in here, and the server runs what it has stored. */
 function ActionCard(props: { proposed: ActionView }) {
   const titleId = createUniqueId();
-  // One card is about one action, so its ID never changes.
-  const { id } = props.proposed;
-  const [action, setAction] = createSignal(props.proposed);
-  /** Whether the state is that of the server. The one in the conversation can be from long ago. */
-  const [isCurrent, setCurrent] = createSignal(false);
-  const [isUnknown, setUnknown] = createSignal(false);
-  const [isBusy, setBusy] = createSignal(false);
-  const [problem, setProblem] = createSignal<Failure>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let latest = 0;
-  onCleanup(() => {
-    latest = -1;
-    clearTimeout(timer);
-  });
-
-  /** Only the answer to the latest request counts. */
-  const ask = async (request: (id: string) => Promise<ActionAnswer>): Promise<ActionAnswer | undefined> => {
-    clearTimeout(timer);
-    const turn = ++latest;
-    const answer = await request(id);
-    if (turn !== latest) return undefined;
-    if (answer.ok) setAction(answer.action);
-    setCurrent(answer.ok);
-    setUnknown(!answer.ok && answer.status === 404);
-    setProblem((before) => nextProblem(before, answer));
-    return answer;
-  };
-  const look = async () => {
-    const answer = await ask(api.read);
-    if (!answer) return;
-    // Without an answer, a run can still be active. Everything else waits for the user.
-    const wait = answer.ok || action().state !== "pending" ? nextLook(action(), Date.now()) : undefined;
-    if (wait !== undefined && !isUnknown()) timer = setTimeout(look, wait);
-  };
-  const lookAgain = () => {
-    setProblem(undefined);
-    void look();
-  };
-  const decide = async (event: MouseEvent, request: (id: string) => Promise<ActionAnswer>) => {
-    // A script in the page cannot make a trusted click.
-    if (!event.isTrusted || isBusy() || !isCurrent()) return;
-    setBusy(true);
-    setProblem(undefined);
-    const answer = await ask(request);
-    setBusy(false);
-    // Whatever the answer was, the server knows best how it goes on.
-    if (answer) await look();
-  };
-  void look();
+  const { view: action, isCurrent, isUnknown, isBusy, problem, lookAgain, decide } = createCardState(api, props.proposed);
 
   const isPending = () => action().state === "pending" && !isUnknown();
   const count = () => action().goal.length;
@@ -154,13 +116,13 @@ function ActionCard(props: { proposed: ActionView }) {
           can change files, push and use up your quota.
         </p>
         <div class="flex flex-wrap gap-2">
-          <Button loading={isBusy()} disabled={!isCurrent()} onClick={(event) => void decide(event, api.confirm)}>
+          <Button loading={isBusy()} disabled={!isCurrent()} onClick={(event) => void decide(event, "confirm")}>
             Start the run
           </Button>
           <Button
             variant="outline"
             disabled={isBusy() || !isCurrent()}
-            onClick={(event) => void decide(event, api.dismiss)}
+            onClick={(event) => void decide(event, "dismiss")}
           >
             Dismiss
           </Button>
@@ -191,16 +153,3 @@ function ActionCard(props: { proposed: ActionView }) {
     </section>
   );
 }
-
-const Fact = (props: { name: string; children: string }) => (
-  <>
-    <dt class="text-muted-foreground">{props.name}</dt>
-    <dd class="font-mono text-xs leading-5 [overflow-wrap:anywhere]">{props.children}</dd>
-  </>
-);
-
-const Problem = (props: { children: JSX.Element }) => (
-  <p role="alert" class="text-destructive [overflow-wrap:anywhere]">
-    {props.children}
-  </p>
-);
