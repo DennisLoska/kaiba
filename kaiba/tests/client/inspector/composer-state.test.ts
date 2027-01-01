@@ -200,6 +200,9 @@ describe("the messages that are on their way", () => {
   test("one that somebody else sent is gone when it has arrived", () => {
     expect(outbox(EMPTY, [delivery("d1", "queued")], [])).toMatchObject([{ text: undefined }]);
     expect(outbox(EMPTY, [delivery("d1", "delivered")], [])).toEqual([]);
+    // While it waits, what the log has last is another message.
+    expect(outbox(EMPTY, [delivery("d1", "queued")], [entry("Another one")])).toHaveLength(1);
+    expect(outbox(EMPTY, [delivery("d1", "sending")], [entry("This one")])).toEqual([]);
   });
 });
 

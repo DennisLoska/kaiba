@@ -47,11 +47,12 @@ export function SteerMenu(props: { isDisabled: boolean; onPick: (text: string) =
       <DropdownMenuContent
         class="w-64 rounded-xl p-1.5"
         onCloseAutoFocus={(event) => {
-          if (picked === undefined) return;
-          // The user goes on writing where the text ends.
-          event.preventDefault();
-          props.onPick(picked);
+          const text = picked;
+          if (text === undefined) return;
           picked = undefined;
+          event.preventDefault();
+          // The user goes on writing where the text ends. The menu gives the focus to its button first.
+          queueMicrotask(() => props.onPick(text));
         }}
       >
         <For each={STEERING}>

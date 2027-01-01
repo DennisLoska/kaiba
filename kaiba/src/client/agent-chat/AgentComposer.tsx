@@ -56,7 +56,7 @@ export function AgentComposer(props: {
 }) {
   const hintId = createUniqueId();
   const countId = createUniqueId();
-  const { voice } = useAssistant();
+  const { voice, page } = useAssistant();
   let field: HTMLTextAreaElement | undefined;
   let keepButton: HTMLButtonElement | undefined;
   /** The delivery that the open dialog is about. Another turn may run when the user confirms. */
@@ -90,6 +90,8 @@ export function AgentComposer(props: {
     }),
   );
   onCleanup(() => voice.leave(target));
+  // The shortcut is for the chat that the page is about, also before somebody has touched its field.
+  if (page() === "node-chat") voice.prefer(target);
   void checkAccess();
   // Somebody who may not write gets no answer about the providers.
   createEffect(() => writeAccess()?.can_write && voice.prepare());

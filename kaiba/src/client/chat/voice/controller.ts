@@ -68,10 +68,11 @@ export function createVoice(options: {
         hasConsent: hasConsent(),
       }),
   );
-  const mode = () => {
+  // A memo, as a new plan with the same way must not end what runs.
+  const mode = createMemo(() => {
     const current = plan();
     return current.kind === "ready" ? current.mode : undefined;
-  };
+  });
 
   const fail = (message: string) => {
     setError({ target: untrack(bound)?.id, message });

@@ -145,7 +145,9 @@ export function outbox(
     if (!delivery || row.status === "failed" || row.status === "stopped") return true;
     // Nobody here wrote it, so its state says nothing.
     if (row.status === "delivered" && row.text === undefined) return false;
-    const since = Date.parse(delivery.createdAt) - CLOCK_SLACK_MS;
+    // Without its text, a message that waits cannot be found in the log.
+    if (row.status === "queued" && row.text === undefined) return true;
+    const since = Date.parse(delivery.createdAt) - (row.text === undefined ? 0 : CLOCK_SLACK_MS);
     return !entries.some(
       (entry) =>
         entry.role === "user" &&

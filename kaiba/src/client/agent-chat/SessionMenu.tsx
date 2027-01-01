@@ -81,7 +81,8 @@ export function SessionMenu(props: {
           if (!opensDetails) return;
           opensDetails = false;
           event.preventDefault();
-          props.onDetails();
+          // After the menu has given the focus to its button, where the dialog then returns it.
+          queueMicrotask(props.onDetails);
         }}
       >
         <Show when={rows().length > 0}>

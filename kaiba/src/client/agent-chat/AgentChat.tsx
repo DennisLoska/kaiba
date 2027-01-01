@@ -82,7 +82,8 @@ export function AgentChat(props: {
   };
   const since = () => {
     const observed = thread();
-    if (!observed || node.isSending()) return undefined;
+    // For how long an agent has done nothing helps nobody.
+    if (!observed || node.isSending() || observed.state === "idle") return undefined;
     return formatElapsed(now() - Date.parse(observed.since));
   };
 
@@ -138,7 +139,7 @@ export function AgentChat(props: {
           id={cardId}
           context={known()}
           now={nowOf(known(), entries(), !node.isMention() && (isWorking() || node.held() === true))}
-          agent={chosen() && PROVIDER_LABELS[chosen()!.provider]}
+          agent={chosen() ? PROVIDER_LABELS[chosen()!.provider] : undefined}
           activity={chosen() ? ACTIVITY_LABELS[node.activity()] : undefined}
           isNodeAgent={node.isNodeAgent()}
           isAlone={isAlone}

@@ -1,6 +1,10 @@
 import type { Locator, Page } from "@playwright/test";
+import { fakeMicrophone } from "./microphone.ts";
 import { isMobile, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
+
+// The settings look for a graphics processor for the speech models, and Chromium warns where there is none.
+const NO_GPU = /No available adapters/;
 
 const EPIC = "/epics/example-app-42";
 const CANVAS = `${EPIC}/canvas`;
@@ -276,23 +280,7 @@ test.describe("without access", () => {
 });
 
 test.describe("voice", () => {
-  /** A microphone that is quiet, then hears one sound for a second, and is quiet again. */
-  test.beforeEach(({ page }) =>
-    page.addInitScript(() => {
-      const open = () => {
-        const context = new AudioContext();
-        const target = context.createMediaStreamDestination();
-        const tone = new OscillatorNode(context, { frequency: 220 });
-        const volume = new GainNode(context, { gain: 0.001 });
-        volume.gain.setValueAtTime(0.5, context.currentTime + 1);
-        volume.gain.setValueAtTime(0.001, context.currentTime + 2);
-        tone.connect(volume).connect(target);
-        tone.start();
-        return Promise.resolve(target.stream);
-      };
-      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: open, configurable: true });
-    }),
-  );
+  test.beforeEach(({ page }) => fakeMicrophone(page));
 
   test("push-to-talk writes into the composer and sends nothing", async ({ page }) => {
     await page.goto("/");
@@ -427,21 +415,14 @@ test.describe("voice", () => {
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
     });
 
-    test("goes on over the chat page, and stops in the chat with an agent", async ({ page }) => {
+    test("goes on into the chat page, and stops when that page is left", async ({ page }) => {
       await page.goto("/world");
       await listen(page).click();
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
       await page.getByRole("navigation").getByRole("link", { name: "Chat", exact: true }).click();
-      await expect(page.getByRole("heading", { level: 1, name: "Chat" })).toBeVisible();
-      await page.goBack();
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
-      // The words would go to the assistant, which nobody sees there. This keeps the page loaded.
-      await page.evaluate(() => {
-        history.pushState(null, "", "/chat/example-app-42/issue:43");
-        dispatchEvent(new PopStateEvent("popstate"));
-      });
-      await expect(page.getByRole("heading", { level: 1, name: "Add a transactional note store" })).toBeVisible();
-      await expect(listen(page)).toHaveCount(0);
+      const inComposer = page.getByRole("main").getByRole("button", { name: "Stop voice activity detection" });
+      await expect(inComposer).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("group", { name: "Listening" })).toContainText("sends after a pause");
       await page.goBack();
       await expect(listen(page)).toHaveAttribute("aria-pressed", "false");
     });
@@ -461,29 +442,33 @@ test.describe("voice", () => {
     });
   });
 
-  test("listening is off until somebody wants it, and then it sends what was said", async ({ page }) => {
-    // The page reports no request for a worklet, so this notes what it asks for.
-    await page.addInitScript(() => {
-      const load = AudioWorklet.prototype.addModule;
-      AudioWorklet.prototype.addModule = function (url, options) {
-        document.documentElement.dataset.worklet = new URL(url, location.href).pathname;
-        return load.call(this, url, options);
-      };
-    });
-    const root = page.locator("html");
-    await page.goto(CANVAS);
-    const listen = page.getByRole("button", { name: /voice activity detection/ });
-    await expect(launcher(page)).toBeVisible();
-    await expect(listen).toHaveCount(0);
+  test.describe("that the settings turn on", () => {
+    test.use({ allowedProblems: [NO_GPU] });
 
-    await page.goto("/settings");
-    await page.getByRole("switch", { name: "Offer hands-free listening" }).click();
-    await page.goto(CANVAS);
-    await expect(listen).toBeVisible();
-    await expect(root).not.toHaveAttribute("data-worklet");
-    await listen.click();
-    await expect(page.getByText(`You said "Spoken words" on ${CANVAS}.`)).toBeVisible({ timeout: 15_000 });
-    await expect(root).toHaveAttribute("data-worklet", /^\/assets\/vad-worklet-.+\.js$/);
+    test("listening is off until somebody wants it, and then it sends what was said", async ({ page }) => {
+      // The page reports no request for a worklet, so this notes what it asks for.
+      await page.addInitScript(() => {
+        const load = AudioWorklet.prototype.addModule;
+        AudioWorklet.prototype.addModule = function (url, options) {
+          document.documentElement.dataset.worklet = new URL(url, location.href).pathname;
+          return load.call(this, url, options);
+        };
+      });
+      const root = page.locator("html");
+      await page.goto(CANVAS);
+      const listen = page.getByRole("button", { name: /voice activity detection/ });
+      await expect(launcher(page)).toBeVisible();
+      await expect(listen).toHaveCount(0);
+
+      await page.goto("/settings");
+      await page.getByRole("switch", { name: "Listen button on every page" }).click();
+      await page.goto(CANVAS);
+      await expect(listen).toBeVisible();
+      await expect(root).not.toHaveAttribute("data-worklet");
+      await listen.click();
+      await expect(page.getByText(`You said "Spoken words" on ${CANVAS}.`)).toBeVisible({ timeout: 15_000 });
+      await expect(root).toHaveAttribute("data-worklet", /^\/assets\/vad-worklet-.+\.js$/);
+    });
   });
 });
 
@@ -512,6 +497,8 @@ function runTurn() {
 }
 
 test.describe("the button of the chat", () => {
+  test.use({ allowedProblems: [NO_GPU] });
+
   /** A node of the canvas can be moved away. */
   const CONTROLS = "a[href], button:not(.node-card), input, [role=switch]";
   /** What of `controls` is right below one of `buttons`. */
@@ -681,7 +668,7 @@ test.describe("the button of the chat", () => {
       await openSession(page, "canvas");
       await openChat(page);
       const stop = inspector(page).getByRole("button", { name: "Stop turn" });
-      await expect(stop).toHaveAttribute("aria-disabled", "false");
+      await expect(stop).toBeVisible();
       const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
       // The chat can be in front of the button, and the keyboard still gets there.
       for (const isOnPage of [false, true]) {

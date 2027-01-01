@@ -83,16 +83,9 @@ export function VoiceSetup() {
                   </p>
                 )}
               </Show>
-              <Show
-                when={local.download()}
-                fallback={
-                  <Button class="mt-3" onClick={() => void load()}>
-                    Download {formatSize(chosen()?.totalBytes ?? 0)}
-                  </Button>
-                }
-              >
-                {(download) => (
-                  <div class="mt-3 flex items-end gap-3">
+              <div class="mt-3 flex items-end gap-3">
+                <Show when={local.download()}>
+                  {(download) => (
                     <div class="min-w-0 flex-1">
                       <ProgressBar
                         size="sm"
@@ -102,12 +95,16 @@ export function VoiceSetup() {
                         label={`Loading ${formatSize(download().loadedBytes)} of ${formatSize(download().model.totalBytes)}`}
                       />
                     </div>
-                    <Button variant="outline" size="sm" onClick={local.cancelDownload}>
-                      Cancel
-                    </Button>
-                  </div>
-                )}
-              </Show>
+                  )}
+                </Show>
+                {/* One button for both, so the focus stays in the dialog and Escape still closes it. */}
+                <Button
+                  variant={local.download() ? "outline" : "default"}
+                  onClick={() => (local.download() ? local.cancelDownload() : void load())}
+                >
+                  {local.download() ? "Cancel" : `Download ${formatSize(chosen()?.totalBytes ?? 0)}`}
+                </Button>
+              </div>
             </Way>
           </Show>
           <Show when={plan()?.browser}>
