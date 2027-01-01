@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { safeHref } from "../../../src/client/lib/links.ts";
-import { epicPath, parseRoute } from "../../../src/client/lib/route.ts";
+import { epicPath, movedTo, parseRoute } from "../../../src/client/lib/route.ts";
 
 test.each([
   ["/", { name: "dashboard" }],
   ["", { name: "dashboard" }],
-  ["/resources", { name: "resources" }],
-  ["/resources/", { name: "resources" }],
-  ["/resources/gpu", { name: "not-found" }],
+  ["/world", { name: "world" }],
+  ["/world/", { name: "world" }],
+  ["/world/gpu", { name: "not-found" }],
   ["/epics/example-app-42/canvas", { name: "epic", epicId: "example-app-42", view: "canvas" }],
   ["/epics/a.b_c-1/sequence/", { name: "epic", epicId: "a.b_c-1", view: "sequence" }],
   ["/epics/example-app-42/summary", { name: "epic", epicId: "example-app-42", view: "summary" }],
@@ -21,6 +21,18 @@ test.each([
   ["/other", { name: "not-found" }],
 ] as const)("parseRoute(%p)", (path, route) => {
   expect(parseRoute(path)).toEqual(route);
+});
+
+test.each([
+  ["/resources", "/world"],
+  ["/resources/", "/world"],
+  ["/resources/gpu", undefined],
+  ["/resource", undefined],
+  ["/world", undefined],
+  ["/", undefined],
+  ["/epics/resources/canvas", undefined],
+])("movedTo(%p)", (path, target) => {
+  expect(movedTo(path)).toBe(target);
 });
 
 test("epicPath is the inverse of parseRoute", () => {

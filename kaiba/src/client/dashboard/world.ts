@@ -111,14 +111,23 @@ export const quotaState = (pool: WorldQuota, now: number): WorldQuota["state"] =
     ? "recovered"
     : pool.state;
 
+export interface UsageLine {
+  window: string;
+  usedPercent: number;
+  text: string;
+}
+
 /** One line per limit. A window that has reset since says nothing about the current one. */
-export function usageLines(pool: WorldQuota, now: number): string[] {
-  const lines = (pool.usage ?? []).flatMap(({ used_percent, window_minutes, resets_at }) => {
+export function usageLines(pool: WorldQuota, now: number): UsageLine[] {
+  return (pool.usage ?? []).flatMap(({ used_percent, window_minutes, resets_at }) => {
     const left = Date.parse(resets_at) - now;
     if (left <= 0) return [];
-    return `${formatWindow(window_minutes)} limit: ${Math.round(used_percent)}% used, resets in ${formatCountdown(left)}`;
+    return {
+      window: `${formatWindow(window_minutes)} limit`,
+      usedPercent: used_percent,
+      text: `${Math.round(used_percent)}% used, resets in ${formatCountdown(left)}`,
+    };
   });
-  return lines.length > 0 ? lines : ["Usage not reported"];
 }
 
 function formatWindow(minutes: number): string {

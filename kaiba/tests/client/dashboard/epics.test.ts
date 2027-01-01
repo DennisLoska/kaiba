@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  byAttention,
   countByFilter,
+  epicAttention,
   epicProgress,
   matchesFilter,
   matchesSearch,
+  selectedEpic,
 } from "../../../src/client/dashboard/epics.ts";
 import type { EpicListItem, EpicState } from "../../../src/shared/contracts.ts";
 import { toListItem } from "../../../src/shared/epic-list.ts";
@@ -65,5 +68,118 @@ describe("progress", () => {
     const { done, total, parts } = epicProgress({ ...golden.nodes, failed: 1, blocked: 2 });
     expect([done, total]).toEqual([13, 16]);
     expect(parts.map(({ status }) => status)).toEqual(["merged", "passed", "blocked", "failed"]);
+  });
+});
+
+describe("attention", () => {
+  const NOW = Date.parse("2026-01-05T12:00:00.000Z");
+  const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+  const nothing = Object.fromEntries(
+    Object.keys(golden.nodes).map((status) => [status, 0]),
+  ) as EpicListItem["nodes"];
+  const running = (change: Partial<EpicListItem> = {}, nodes = {}): EpicListItem =>
+    epic({
+      status: "active",
+      updated_at: ago(5),
+      open_hazards: 0,
+      ...change,
+      nodes: { ...nothing, passed: 2, ...nodes },
+    });
+
+  test("goes to failed and blocked nodes first, with their number", () => {
+    expect(epicAttention(running({}, { failed: 2 }), NOW)).toEqual({
+      level: "error",
+      reasons: ["2 nodes failed"],
+    });
+    expect(epicAttention(running({}, { failed: 1, blocked: 1 }), NOW)).toEqual({
+      level: "error",
+      reasons: ["1 node failed", "1 node blocked"],
+    });
+    expect(epicAttention(running({ status: "blocked" }), NOW)).toEqual({
+      level: "error",
+      reasons: ["Epic blocked"],
+    });
+  });
+
+  test("warns about open hazards", () => {
+    expect(epicAttention(running({ open_hazards: 1 }), NOW)).toEqual({
+      level: "warning",
+      reasons: ["1 open hazard"],
+    });
+    expect(epicAttention(running({ open_hazards: 2 }), NOW).reasons).toEqual(["2 open hazards"]);
+  });
+
+  test("warns about nodes that are stuck, from an hour without an update on", () => {
+    const nodes = { running: 2, waiting: 1 };
+    expect(epicAttention(running({ updated_at: ago(125) }, nodes), NOW)).toEqual({
+      level: "warning",
+      reasons: ["3 nodes stuck, no update for 2h 05m"],
+    });
+    expect(epicAttention(running({ updated_at: ago(60) }, { waiting: 1 }), NOW).reasons).toEqual([
+      "1 node stuck, no update for 1h 00m",
+    ]);
+    expect(epicAttention(running({ updated_at: ago(59.9) }, nodes), NOW).level).toBe("none");
+    // Nothing is under way, so nothing is stuck.
+    expect(epicAttention(running({ updated_at: ago(600) }, { pending: 3 }), NOW).level).toBe("none");
+    expect(
+      epicAttention(running({ status: "planned", updated_at: ago(600) }, nodes), NOW).level,
+    ).toBe("none");
+    expect(epicAttention(running({ updated_at: "no time" }, nodes), NOW).level).toBe("none");
+  });
+
+  test("lists the warnings of an error, too, after it", () => {
+    const all = running(
+      { status: "active", open_hazards: 1, updated_at: ago(90) },
+      { failed: 1, running: 1 },
+    );
+    expect(epicAttention(all, NOW)).toEqual({
+      level: "error",
+      reasons: ["1 node failed", "1 open hazard", "1 node stuck, no update for 1h 30m"],
+    });
+  });
+
+  test("leaves an epic alone that is over", () => {
+    for (const status of ["closed", "failed"] as const) {
+      const over = running({ status, open_hazards: 3 }, { failed: 2, blocked: 1 });
+      expect(epicAttention(over, NOW)).toEqual({ level: "none", reasons: [] });
+    }
+  });
+
+  test("orders by level, and keeps the order of the server within one", () => {
+    const list = [
+      running({ epic_id: "well-1" }),
+      running({ epic_id: "warn-1", open_hazards: 1 }),
+      running({ epic_id: "bad-1" }, { failed: 1 }),
+      running({ epic_id: "over", status: "failed" }, { failed: 1 }),
+      running({ epic_id: "warn-2", open_hazards: 4 }),
+      running({ epic_id: "bad-2" }, { blocked: 9 }),
+    ];
+    const before = [...list];
+    expect(byAttention(list, NOW).map(({ epic_id }) => epic_id)).toEqual([
+      "bad-1",
+      "bad-2",
+      "warn-1",
+      "warn-2",
+      "well-1",
+      "over",
+    ]);
+    expect(list).toEqual(before);
+  });
+});
+
+describe("the selected epic", () => {
+  const list = [epic({ epic_id: "first" }), epic({ epic_id: "second" })];
+
+  test("is the one in the address, also when the list does not know it", () => {
+    expect(selectedEpic({ inAddress: "second", last: "first", epics: list })).toBe("second");
+    expect(selectedEpic({ inAddress: "new", last: "first", epics: list })).toBe("new");
+    expect(selectedEpic({ inAddress: "new", last: undefined, epics: [] })).toBe("new");
+  });
+
+  test("is else the last one, while the list has it, and then the first of the list", () => {
+    expect(selectedEpic({ inAddress: undefined, last: "second", epics: list })).toBe("second");
+    expect(selectedEpic({ inAddress: undefined, last: "gone", epics: list })).toBe("first");
+    expect(selectedEpic({ inAddress: undefined, last: undefined, epics: list })).toBe("first");
+    expect(selectedEpic({ inAddress: undefined, last: "gone", epics: [] })).toBeUndefined();
   });
 });

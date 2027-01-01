@@ -7,8 +7,8 @@ import { Pill, ProvenanceBadge, STATUS_LOOKS, TINTS } from "../inspector/looks.t
 import { AppLink } from "../lib/navigation.ts";
 import { type EpicView, epicPath } from "../lib/route.ts";
 import { EPIC_VIEW_TABS, Moment } from "../ui.tsx";
-import { epicProgress, type Progress } from "./epics.ts";
-import { EPIC_STATUS_LOOKS } from "./looks.ts";
+import { type Attention, epicAttention, epicProgress, type Progress } from "./epics.ts";
+import { ATTENTION_LOOKS, EPIC_STATUS_LOOKS } from "./looks.ts";
 
 const PART_FILLS: Partial<Record<NodeStatus, string>> = {
   merged: "bg-status-merged",
@@ -23,20 +23,27 @@ const PART_FILLS: Partial<Record<NodeStatus, string>> = {
 /** The whole card opens the canvas. The links to the other views lie on top of it. */
 export function EpicCard(props: { epic: EpicListItem; index: number; now: number }) {
   const progress = createMemo(() => epicProgress(props.epic.nodes));
+  const attention = createMemo(() => epicAttention(props.epic, props.now));
+  const look = () => {
+    const { level } = attention();
+    return level === "none" ? undefined : ATTENTION_LOOKS[level];
+  };
   const prs = () => props.epic.prs.open + props.epic.prs.merged + props.epic.prs.closed;
   const unpublished = (view: EpicView) => view === "summary" && !props.epic.has_summary;
   return (
-    <li class="rise" style={{ "--i": props.index }}>
+    <li class="rise min-w-0" style={{ "--i": props.index }}>
       <article
         data-epic={props.epic.epic_id}
-        class="press lift relative rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm has-[.epic-title:focus-visible]:ring-2 has-[.epic-title:focus-visible]:ring-ring"
+        class={`press lift relative flex h-full flex-col rounded-xl border bg-card p-4 text-card-foreground shadow-sm has-[.epic-title:focus-visible]:ring-2 has-[.epic-title:focus-visible]:ring-ring ${look()?.card ?? "border-border"}`}
       >
+        <AttentionStrip attention={attention()} />
         <div class="flex flex-wrap items-center gap-1.5">
           <Pill
             look={EPIC_STATUS_LOOKS[props.epic.status]}
             iconClass={props.epic.status === "active" ? "pulse-live" : undefined}
           />
-          <Show when={props.epic.open_hazards > 0}>
+          {/* As a reason for attention, the strip has said it already. */}
+          <Show when={props.epic.open_hazards > 0 && !look()}>
             <Pill
               look={{
                 icon: Flame,
@@ -74,7 +81,7 @@ export function EpicCard(props: { epic: EpicListItem; index: number; now: number
 
         <ProgressLine progress={progress()} class="mt-3.5" />
 
-        <div class="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div class="mt-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-3">
           <p class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <GitMerge class="size-3.5" aria-hidden="true" />
             <Show when={prs() > 0} fallback="No pull requests yet">
@@ -106,6 +113,33 @@ export function EpicCard(props: { epic: EpicListItem; index: number; now: number
         </div>
       </article>
     </li>
+  );
+}
+
+/** Why somebody should look at this epic. */
+function AttentionStrip(props: { attention: Attention }) {
+  const level = () => (props.attention.level === "none" ? undefined : props.attention.level);
+  return (
+    <Show when={level()}>
+      {(level) => (
+        <p
+          data-attention={level()}
+          class={`-mx-4 -mt-4 mb-3.5 flex items-start gap-2 rounded-t-[calc(var(--radius-xl)-1px)] border-b px-4 py-2 text-sm leading-5 ${ATTENTION_LOOKS[level()].strip}`}
+        >
+          <Dynamic
+            component={ATTENTION_LOOKS[level()].icon}
+            class={`mt-0.5 size-4 shrink-0 ${ATTENTION_LOOKS[level()].text}`}
+            aria-hidden="true"
+          />
+          <span class="min-w-0">
+            <strong class={`font-semibold ${ATTENTION_LOOKS[level()].text}`}>
+              {ATTENTION_LOOKS[level()].label}:
+            </strong>{" "}
+            {props.attention.reasons.join(", ")}
+          </span>
+        </p>
+      )}
+    </Show>
   );
 }
 

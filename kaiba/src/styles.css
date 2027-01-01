@@ -44,6 +44,48 @@ html {
   }
 }
 
+/*
+ * The header is one row on every screen. AppShell lets the tabs get narrower before the brand, so here
+ * the place of the brand, which has the epic switcher in it, is the one that gives way.
+ */
+.kaiba-shell > header {
+  @media (width >= 48rem) {
+    > div > :first-child {
+      flex: 0 1 auto;
+    }
+    > div > :has(> nav) {
+      flex: none;
+    }
+  }
+  @media (width < 64rem) {
+    nav a {
+      padding-inline: 0.5rem;
+    }
+  }
+  /* The room of five icons is worth more to the title of the epic. */
+  @media (width < 90rem) {
+    nav svg {
+      display: none;
+    }
+  }
+}
+
+/* The bar at the bottom of a small phone. */
+@media (width < 24rem) {
+  .kaiba-shell > nav a {
+    padding-inline: 0;
+  }
+}
+
+.kaiba-shell nav a[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  &:hover {
+    background-color: transparent;
+    color: var(--muted-foreground);
+  }
+}
+
 /* Panels that slide in from an edge; callers set --slide-off for the closed offset. */
 .slide-panel {
   visibility: hidden;

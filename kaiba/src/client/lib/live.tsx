@@ -12,7 +12,7 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import type { WorldSnapshot } from "../../shared/contracts.ts";
 import { oneAtATime } from "./one-at-a-time.ts";
-import { openStream, type StreamMessage, type StreamStatus } from "./stream.ts";
+import { openStream, type StreamMessage, type StreamStatus, watchLoss } from "./stream.ts";
 
 /** A snapshot goes out of date while nothing new arrives, so it needs the time it was received. */
 export interface ReceivedWorld {
@@ -25,6 +25,8 @@ export interface Live {
   status: Accessor<StreamStatus>;
   /** When the connection was lost, on the clock of this browser. `undefined` while there is one. */
   lostAt: Accessor<number | undefined>;
+  /** Whether there has been no connection for `LOST_AFTER_MS`, also when there never was one. */
+  lost: Accessor<boolean>;
   /** The latest snapshot of the stream, `undefined` until the first one. */
   world: Accessor<ReceivedWorld | undefined>;
   /** Calls `listener` for every message until the calling component is gone. */
@@ -38,12 +40,16 @@ export function LiveProvider(props: ParentProps) {
   const [status, setStatus] = createSignal<StreamStatus>("connecting");
   const [world, setWorld] = createSignal<ReceivedWorld>();
   const [lostAt, setLostAt] = createSignal<number>();
+  const [lost, setLost] = createSignal(false);
+  const loss = watchLoss(setLost);
+  onCleanup(loss.stop);
   const listeners = new Set<(message: StreamMessage) => void>();
 
   const close = openStream({
     onStatus(next) {
       setLostAt(next === "reconnecting" ? Date.now() : undefined);
       setStatus(next);
+      loss.onStatus(next);
     },
     onMessage(message) {
       if (message.type === "world") {
@@ -68,6 +74,7 @@ export function LiveProvider(props: ParentProps) {
   const live: Live = {
     status,
     lostAt,
+    lost,
     world,
     listen(listener) {
       listeners.add(listener);
@@ -160,3 +167,7 @@ export function createReconciledList<T extends object, K extends keyof T & strin
   });
   return () => store.items;
 }
+
+/** For the `equals` of a memo that sorts: whether it is the same objects in the same order. */
+export const sameItems = (a: readonly unknown[], b: readonly unknown[]): boolean =>
+  a.length === b.length && a.every((item, index) => item === b[index]);

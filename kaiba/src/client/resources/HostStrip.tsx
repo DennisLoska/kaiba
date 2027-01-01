@@ -2,11 +2,11 @@ import { SystemStatusStrip } from "@pelen/kit/ui";
 import Unplug from "lucide-solid/icons/unplug";
 import { Show } from "solid-js";
 import { AppLink } from "../lib/navigation.ts";
-import { RESOURCES_PATH } from "../lib/route.ts";
+import { WORLD_PATH } from "../lib/route.ts";
 import { useHost } from "./host.tsx";
 
 /** CPU, RAM and GPU in the header, as wide as its content. A click leads to the details. */
-export function HostStrip(props: { class?: string }) {
+export function HostStrip() {
   const { telemetry, status, lastReading } = useHost();
   // The placeholder is as large as the readings of a host with a GPU, so the strip does not grow.
   const look = () => {
@@ -16,10 +16,10 @@ export function HostStrip(props: { class?: string }) {
   return (
     <Show when={telemetry.snapshot() || status() !== "lost"}>
       <AppLink
-        href={RESOURCES_PATH}
-        class={`press group relative inline-flex w-fit rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${props.class ?? ""}`}
+        href={WORLD_PATH}
+        class="press group relative inline-flex w-fit rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-xl:hidden"
       >
-        <span class="sr-only">Resources of the host</span>
+        <span class="sr-only">World, with the resources of the host</span>
         {/* The storage is on the page behind the link. */}
         <SystemStatusStrip
           telemetry={telemetry}

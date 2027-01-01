@@ -18,6 +18,41 @@ export interface StreamOptions {
   silenceMs?: number;
 }
 
+/** After this long without a connection, it takes more than a moment. */
+export const LOST_AFTER_MS = 30_000;
+
+/**
+ * Calls `onChange` with true after `LOST_AFTER_MS` without a live stream, counted from now or from the
+ * loss, however many attempts there are in between. With false as soon as the stream is live again.
+ */
+export function watchLoss(onChange: (lost: boolean) => void): {
+  onStatus: (status: StreamStatus) => void;
+  stop: () => void;
+} {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lost = false;
+  const stop = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const start = () => {
+    timer ??= setTimeout(() => {
+      lost = true;
+      onChange(true);
+    }, LOST_AFTER_MS);
+  };
+  start();
+  return {
+    onStatus(status) {
+      if (status !== "live") return start();
+      stop();
+      if (lost) onChange(false);
+      lost = false;
+    },
+    stop,
+  };
+}
+
 const MESSAGE_TYPES: Record<keyof StreamEvents, true> = {
   "epic.event": true,
   "epic.changed": true,

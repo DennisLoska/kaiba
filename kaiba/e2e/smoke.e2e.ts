@@ -45,9 +45,8 @@ test("a click leads from the dashboard through every view and back", async ({
   }
   await page.goBack();
   await expect(page).toHaveURL(`${EPIC}/sequence`);
-  await navLink(page, "Resources").click();
-  await expect(page.getByRole("heading", { level: 1, name: "Resources" })).toBeVisible();
-  await expect(navLink(page, "Canvas")).toHaveCount(0);
+  await navLink(page, "World").click();
+  await expect(page.getByRole("heading", { level: 1, name: "World" })).toBeVisible();
   await navLink(page, "Dashboard").click();
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
 });
@@ -59,6 +58,150 @@ for (const view of VIEWS) {
     await expect(live(page)).toBeVisible();
   });
 }
+
+test("every page has the same five tabs, and the last three stay with the epic", async ({ page }) => {
+  const tabs = page.getByRole("navigation").getByRole("link");
+  const names = ["Dashboard", "World", "Canvas", "Sequence", "Summary"];
+  for (const path of ["/", "/world", `${EPIC}/summary`]) {
+    await page.goto(path);
+    await expect(tabs).toHaveText(names);
+    await expect(page.getByRole("navigation").locator("[aria-disabled]")).toHaveCount(0);
+    for (const view of VIEWS) {
+      const label = view.charAt(0).toUpperCase() + view.slice(1);
+      await expect(navLink(page, label)).toHaveAttribute("href", `${EPIC}/${view}`);
+    }
+  }
+  await navLink(page, "World").click();
+  await navLink(page, "Sequence").click();
+  await expect(page).toHaveURL(`${EPIC}/sequence`);
+  await page.goBack();
+  await expect(page).toHaveURL("/world");
+});
+
+/** Off for everybody: it goes nowhere, is never the current page, and says so to a screen reader. */
+async function expectEpicTabsOff(page: Page): Promise<void> {
+  const tabs = page.getByRole("navigation").getByRole("link");
+  await expect(tabs).toHaveText(["Dashboard", "World", "Canvas", "Sequence", "Summary"]);
+  const address = page.url();
+  if (new URL(address).pathname === "/") {
+    await expect(navLink(page, "Dashboard")).toHaveAttribute("aria-current", "page");
+  }
+  for (const name of ["Canvas", "Sequence", "Summary"]) {
+    const tab = navLink(page, name);
+    await expect(tab).toBeVisible();
+    await expect(tab).toHaveAttribute("aria-disabled", "true");
+    await expect(tab).not.toHaveAttribute("href");
+    await expect(tab).not.toHaveAttribute("aria-current");
+    await tab.click({ force: true });
+    await tab.focus();
+    await expect(tab).not.toBeFocused();
+  }
+  expect(page.url()).toBe(address);
+}
+
+test("without an epic its tabs are off, on the dashboard and on the world", async ({ page }) => {
+  await page.route("**/api/epics", (route) => route.fulfill({ json: { epics: [] } }));
+  for (const path of ["/", "/world"]) {
+    await page.goto(path);
+    const switcher = page.getByRole("banner").getByRole("button", { name: "No epics" });
+    await expect(switcher).toBeDisabled();
+    await expectEpicTabsOff(page);
+    await expectNoOverflow(page);
+  }
+  // The keyboard goes from the last tab that works right past the others.
+  await navLink(page, "World").focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("navigation").getByRole("link").and(page.locator(":focus"))).toHaveCount(0);
+});
+
+test("before the first answer the epic tabs are off, and then they come on", async ({ page }) => {
+  const answer = Promise.withResolvers<void>();
+  await page.route("**/api/epics", async (route) => {
+    await answer.promise;
+    await route.continue();
+  });
+  await page.goto("/");
+  const loading = page.getByRole("banner").getByRole("button", { name: "Epics loading" });
+  await expect(loading).toBeDisabled();
+  const before = await loading.boundingBox();
+  await expectEpicTabsOff(page);
+  answer.resolve();
+  await expect(navLink(page, "Canvas")).toHaveAttribute("href", `${EPIC}/canvas`);
+  // The place that was kept is as wide as the button.
+  const after = await page.getByRole("banner").getByRole("button", { name: /^Epic: / }).boundingBox();
+  expect(after).toEqual(before);
+});
+
+test("an epic in the address keeps its tabs while the list loads", async ({ page }) => {
+  await page.route("**/api/epics", () => {});
+  await page.goto(`${EPIC}/summary`);
+  await expect(page.getByRole("main")).toContainText("Offline mode for the example app");
+  await expect(navLink(page, "Canvas")).toHaveAttribute("href", `${EPIC}/canvas`);
+});
+
+test.describe("the dot of the connection", () => {
+  test.use({ allowedProblems: [/Failed to load resource/] });
+  const badge = (page: Page) => page.getByRole("banner").getByRole("status");
+  const dot = (page: Page) => badge(page).locator("[data-connection]");
+  const LOST = "No connection for 30 seconds";
+
+  test("is live, tries again, and is lost after 30 seconds, until it recovers", async ({
+    page,
+  }, testInfo) => {
+    let down = false;
+    await page.clock.install();
+    await page.route("**/api/stream", (route) =>
+      down ? route.fulfill({ status: 502 }) : route.continue(),
+    );
+    const picture = (name: string) =>
+      badge(page).screenshot({ path: `.verify/screenshots/dot-${name}-${testInfo.project.name}.png` });
+    await page.goto("/");
+    await expect(badge(page).getByText("Live", { exact: true })).toBeVisible();
+    await expect(dot(page)).toHaveAttribute("data-connection", "live");
+    const live = await dot(page).evaluate((element) => getComputedStyle(element).backgroundColor);
+    await picture("live");
+
+    down = true;
+    await page.reload();
+    await expect(badge(page).getByText("Reconnecting", { exact: true })).toBeVisible();
+    await expect(dot(page)).toHaveAttribute("data-connection", "trying");
+    await expect(badge(page)).not.toContainText(LOST);
+    const trying = await dot(page).evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(trying).not.toBe(live);
+    await picture("trying");
+
+    // The attempts in between do not start the count again.
+    for (let seconds = 0; seconds < 25; seconds += 5) await page.clock.runFor(5_000);
+    await expect(dot(page)).toHaveAttribute("data-connection", "trying");
+    await page.clock.runFor(6_000);
+    await expect(dot(page)).toHaveAttribute("data-connection", "lost");
+    await expect(badge(page).getByText("Reconnecting", { exact: true })).toBeVisible();
+    await expect(badge(page)).toContainText(LOST);
+    await expect(badge(page)).toHaveAttribute("title", LOST);
+    // A ring and no longer a disc, as red and orange look the same to some.
+    await expect(dot(page)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(dot(page)).toHaveCSS("border-top-style", "solid");
+    await picture("lost");
+
+    down = false;
+    await page.clock.runFor(45_000);
+    await expect(badge(page).getByText("Live", { exact: true })).toBeVisible();
+    await expect(dot(page)).toHaveAttribute("data-connection", "live");
+    await expect(badge(page)).not.toContainText(LOST);
+  });
+
+  test("is lost, too, when the first connection never comes", async ({ page }) => {
+    await page.clock.install();
+    await page.route("**/api/stream", () => {});
+    await page.goto("/");
+    await expect(badge(page).getByText("Connecting", { exact: true })).toBeVisible();
+    await expect(dot(page)).toHaveAttribute("data-connection", "trying");
+    await page.clock.runFor(31_000);
+    await expect(dot(page)).toHaveAttribute("data-connection", "lost");
+    await expect(badge(page).getByText("Connecting", { exact: true })).toBeVisible();
+    await expect(badge(page)).toContainText(LOST);
+  });
+});
 
 test("the theme switcher changes to light and dark, and a reload keeps it", async ({ page }) => {
   await page.goto("/");
@@ -202,7 +345,8 @@ test("the fixture server follows the contract", async ({ request }) => {
       expect((await request.fetch(path, { method })).status(), `${method} ${path}`).toBe(405);
     }
   }
-  for (const path of ["/", "/resources", "/api/epics", "/api/stream", "/api/system", "/api/system/stream"]) {
+  const pages = ["/", "/world", "/resources"];
+  for (const path of [...pages, "/api/epics", "/api/stream", "/api/system", "/api/system/stream"]) {
     expect((await request.fetch(path, { method: "HEAD" })).status(), path).toBe(200);
   }
 });

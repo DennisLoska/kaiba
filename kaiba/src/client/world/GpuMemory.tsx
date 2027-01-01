@@ -14,22 +14,22 @@ import {
   unclaimedState,
   usedShare,
   workloadSize,
-} from "./gpu.ts";
+} from "../dashboard/gpu.ts";
 
 /** What holds the memory of each card, and who has a claim on it. */
 export const GpuMemory = (props: { gpus: readonly WorldGpu[] | null }) => (
   <Show when={props.gpus} fallback={<Quiet>Unavailable</Quiet>}>
     {(gpus) => (
       <Show when={gpus().length > 0} fallback={<Quiet>No GPU found.</Quiet>}>
-        <ul class="space-y-2">
-          <Index each={gpus()}>{(gpu) => <Card gpu={gpu()} />}</Index>
+        <ul class="gap-2 space-y-2 md:columns-2">
+          <Index each={gpus()}>{(gpu) => <Gpu gpu={gpu()} />}</Index>
         </ul>
       </Show>
     )}
   </Show>
 );
 
-function Card(props: { gpu: WorldGpu }) {
+function Gpu(props: { gpu: WorldGpu }) {
   const used = () => usedShare(props.gpu.used_bytes, props.gpu.total_bytes);
   const reserved = () =>
     Math.min(1 - (used() ?? 0), usedShare(props.gpu.reserved_bytes, props.gpu.total_bytes) ?? 0);
@@ -40,7 +40,7 @@ function Card(props: { gpu: WorldGpu }) {
   return (
     <li
       data-gpu={props.gpu.id}
-      class="rounded-lg border border-border bg-background/60 px-3 py-2.5"
+      class="break-inside-avoid rounded-lg border border-border bg-background/60 px-3 py-2.5"
     >
       <p class="text-sm leading-5 font-medium [overflow-wrap:anywhere]" title={props.gpu.id}>
         {props.gpu.name}
