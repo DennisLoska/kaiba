@@ -9,7 +9,7 @@ import { VoiceSetup } from "./VoiceSetup.tsx";
 
 /** The button of the chat and its sidebar, on every page that is no chat itself. */
 export default function ChatHost() {
-  const { chat, isReady, voice, isOpen, open, close, page } = useAssistant();
+  const { newChat, isReady, voice, canSpeak, isOpen, open, close, page } = useAssistant();
   const isPhone = createMediaQuery("(width < 48rem)");
   // Next to a narrower page there is no room for the chat, so it covers a part of it.
   const isWide = createMediaQuery("(width >= 80rem)");
@@ -20,7 +20,7 @@ export default function ChatHost() {
       <Show when={page() === undefined}>
         <ChatLauncher open={isOpen()} onOpen={open} storageKey="kaiba:chat:button" class="chat-button" />
       </Show>
-      <Show when={page() !== undefined || (canListen() && voice.plan().kind === "ready")}>
+      <Show when={page() !== undefined || (canListen() && canSpeak() && voice.plan().kind === "ready")}>
         {/* A chat page has a button in its composer. Hidden, this one is still there for its shortcut. */}
         <FloatingVadButton
           state={voice.state()}
@@ -36,7 +36,7 @@ export default function ChatHost() {
         isOpen={isShown()}
         isCovering={!isWide()}
         onClose={close}
-        onNewChat={isReady() ? chat.reset : undefined}
+        onNewChat={isReady() ? newChat : undefined}
       >
         <AssistantChat
           variant="drawer"

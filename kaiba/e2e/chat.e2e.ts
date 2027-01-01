@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { fakeMicrophone } from "./microphone.ts";
+import { fakeMicrophone, fakeSpeech, speech, speechStarts } from "./microphone.ts";
 import { isMobile, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -370,37 +370,13 @@ test.describe("voice", () => {
   });
 
   test.describe("of the browser", () => {
-    /** Speech recognition that a test drives: `speech(name, detail)` sends an event to the latest one. */
-    test.beforeEach(({ page }) =>
-      page.addInitScript(() => {
+    test.beforeEach(async ({ page }) => {
+      await fakeSpeech(page);
+      await page.addInitScript(() => {
         localStorage.setItem("kaiba:chat:listen", "on");
         localStorage.setItem("kaiba:chat:speech", "browser");
-        let latest: Record<string, ((event: unknown) => void) | null> = {};
-        let starts = 0;
-        class Recognition {
-          start() {
-            latest = this as unknown as typeof latest;
-            starts++;
-          }
-          stop() {
-            latest.onend?.({});
-          }
-          abort() {}
-        }
-        Object.assign(window, {
-          SpeechRecognition: Recognition,
-          webkitSpeechRecognition: Recognition,
-          speech: (name: string, detail: object) => latest[name]?.(detail),
-          speechStarts: () => starts,
-        });
-      }),
-    );
-    const speech = (page: Page, name: string, detail: object) =>
-      page.evaluate(([name, detail]) => {
-        (window as unknown as { speech: (name: string, detail: object) => void }).speech(name, detail);
-      }, [name, detail] as const);
-    const starts = (page: Page) =>
-      page.evaluate(() => (window as unknown as { speechStarts: () => number }).speechStarts());
+      });
+    });
     const listen = (page: Page) => page.locator("[data-floating-vad-button]");
 
     test("goes on listening when the chat is closed", async ({ page }) => {
@@ -429,7 +405,7 @@ test.describe("voice", () => {
       await listen(page).click();
       await speech(page, "onerror", { error: "no-speech" });
       // It listens again by itself.
-      await expect.poll(() => starts(page)).toBe(2);
+      await expect.poll(() => speechStarts(page)).toBe(2);
       await expect(page.getByText("Voice input failed")).toHaveCount(0);
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
 

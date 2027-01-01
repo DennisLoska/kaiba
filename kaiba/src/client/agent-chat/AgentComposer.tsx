@@ -9,7 +9,7 @@ import {
 } from "@pelen/kit/ui";
 import Lock from "lucide-solid/icons/lock";
 import Square from "lucide-solid/icons/square";
-import { createEffect, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show, untrack } from "solid-js";
 import { type AgentSession, MAX_MESSAGE_CHARS, type SessionDelivery, type SessionState } from "../../shared/sessions.ts";
 import type { ThreadQuestion } from "../../shared/truth.ts";
 import { useAssistant } from "../chat/ChatProvider.tsx";
@@ -38,6 +38,8 @@ import { SteerMenu } from "./SteerMenu.tsx";
 /** Talks to exactly one session. The draft lives outside, so it is still there after a change of node. */
 export function AgentComposer(props: {
   session: AgentSession;
+  /** Whether the user can see it. Nothing listens for a composer that is hidden. */
+  isActive: boolean;
   /** Undefined until the stream has sent it. */
   state: SessionState | undefined;
   /** A session that only mentions the node gets nothing before the user says so. */
@@ -83,15 +85,20 @@ export function AgentComposer(props: {
 
   // Without a `send`, as only the user decides when an agent gets something.
   const target = `session:${id}`;
-  onCleanup(
-    voice.add({
+  const canSpeak = createMemo(() => props.isActive && !isForbidden());
+  createEffect(() => {
+    if (!canSpeak()) return;
+    const remove = voice.add({
       id: target,
       write: (words) => composer.update((s) => edit(s, insertWords(s.draft, words))),
-    }),
-  );
-  onCleanup(() => voice.leave(target));
-  // The shortcut is for the chat that the page is about, also before somebody has touched its field.
-  if (page() === "node-chat") voice.prefer(target);
+    });
+    // The shortcut is for the chat that the page is about, also before somebody has touched its field.
+    if (untrack(page) === "node-chat") voice.prefer(target);
+    onCleanup(() => {
+      voice.leave(target);
+      remove();
+    });
+  });
   void checkAccess();
   // Somebody who may not write gets no answer about the providers.
   createEffect(() => writeAccess()?.can_write && voice.prepare());
@@ -126,6 +133,7 @@ export function AgentComposer(props: {
       <Show when={props.question} keyed>
         {(question) => (
           <QuestionCard
+            id={`${id}/${question.id}`}
             question={question}
             canAnswer={isOpen()}
             onAnswer={(before, next) => write((draft) => withAnswer(draft, before, next))}

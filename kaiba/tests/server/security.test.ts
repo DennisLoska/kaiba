@@ -9,6 +9,7 @@ import {
   operatorAccess,
   originGuard,
   securityHeaders,
+  SPEECH_WORKER_CSP,
   writeGuard,
 } from "../../server/security.ts";
 
@@ -278,6 +279,14 @@ test("only Kaiba itself may use the microphone", async () => {
   // Only the speech models come from elsewhere, and only as data: no script, style, image or frame.
   const elsewhere = csp.split("; ").filter((rule) => rule.includes("https:"));
   expect(elsewhere.map((rule) => rule.split(" ")[0])).toEqual(["connect-src"]);
+
+  // Only the worker of the speech models can run WebAssembly, and it reaches nothing but Kaiba.
+  const policyOf = async (path: string) => (await app.request(path)).headers.get("Content-Security-Policy");
+  expect(await policyOf("/assets/ort.worker-D4x_z-1.js")).toBe(SPEECH_WORKER_CSP);
+  expect(SPEECH_WORKER_CSP).not.toContain("https:");
+  for (const path of ["/", "/assets/index-a.js", "/assets/ort.worker-a.js/x", "/x/assets/ort.worker-a.js"]) {
+    expect(await policyOf(path)).toBe(csp);
+  }
 });
 
 describe("loadConfig", () => {

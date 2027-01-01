@@ -46,7 +46,9 @@ export function voicePlan(facts: VoiceFacts): VoicePlan {
   if (facts.choice === "local") {
     return offersModel ? { kind: "setup", local: true, browser: false } : { kind: "off", reason: NO_MODEL };
   }
-  const mode = (["provider", "local", "browser"] as const).find((each) => canUse[each]);
+  // Who wants a provider has not chosen the vendor of the browser, also when they agreed to it before.
+  const order = facts.choice === "provider" ? (["local"] as const) : (["provider", "local", "browser"] as const);
+  const mode = order.find((each) => canUse[each]);
   if (mode) return { kind: "ready", mode };
   if (!offersModel && !facts.hasBrowserSpeech) return { kind: "off", reason: NOTHING_THERE };
   return { kind: "setup", local: offersModel, browser: facts.hasBrowserSpeech };

@@ -158,9 +158,8 @@ describe("security middleware: headers, Host 421, Origin 403, read-only 405", ()
         expect(csp).toBe(PAGE_CSP);
         expect(csp).toContain("style-src 'self'");
         expect(csp).toContain("style-src-attr 'unsafe-inline'");
-        // For speech on the device: WebAssembly, a worker of Kaiba itself, and the two owners of the models.
-        expect(csp).toContain("'wasm-unsafe-eval'");
-        expect(csp).not.toContain("'unsafe-eval'");
+        // For speech on the device: a worker of Kaiba itself, and the two owners of the models.
+        expect(csp).not.toContain("unsafe-eval");
         expect(csp).toContain("worker-src 'self';");
         expect(csp).toContain(
           "connect-src 'self' https://huggingface.co/istupakov/ https://huggingface.co/onnx-community/ https://*.hf.co;",

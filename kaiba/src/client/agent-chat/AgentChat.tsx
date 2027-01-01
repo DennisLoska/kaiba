@@ -264,6 +264,7 @@ export function AgentChat(props: {
               <AgentComposer
                 ref={props.ref}
                 session={chosen()!}
+                isActive={props.isActive ?? true}
                 state={state()}
                 needsConsent={node.needsConsent()}
                 question={question()}

@@ -5,17 +5,22 @@ import { createSignal, For, Show } from "solid-js";
 import type { ThreadQuestion } from "../../shared/truth.ts";
 import { answerText, noPicks, type Picks, togglePick } from "./questions.ts";
 
+/** What was picked, by question. It outlives the card, as the draft with the answer does too. */
+const picked = new Map<string, Picks>();
+
 /** What the agent asks, right above the field that its answer goes into. A click sends nothing. */
 export function QuestionCard(props: {
+  /** Unique over all sessions. */
+  id: string;
   question: ThreadQuestion;
   canAnswer: boolean;
   /** Puts `next` into the field, in place of `before`. */
   onAnswer: (before: string, next: string) => void;
 }) {
-  const [picks, setPicks] = createSignal<Picks>(noPicks(props.question));
+  const [picks, setPicks] = createSignal<Picks>(picked.get(props.id) ?? noPicks(props.question));
   const pick = (index: number, label: string) => {
     const before = answerText(props.question, picks());
-    setPicks((all) => togglePick(props.question, all, index, label));
+    picked.set(props.id, setPicks((all) => togglePick(props.question, all, index, label)));
     props.onAnswer(before, answerText(props.question, picks()));
   };
   return (

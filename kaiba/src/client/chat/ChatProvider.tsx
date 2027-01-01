@@ -6,6 +6,7 @@ import {
   createMemo,
   createSignal,
   on,
+  onCleanup,
   type ParentProps,
   type Setter,
   untrack,
@@ -19,6 +20,7 @@ import { canListen } from "./preferences.ts";
 import { type ChatSummary, listChats, loadChat, loadLatestChat } from "./sessions.ts";
 import { createKaibaTransport } from "./transport.ts";
 import { createVoice, type Voice } from "./voice/controller.ts";
+import type { VoiceTarget } from "./voice/targets.ts";
 import "./chat.css";
 
 /** The name of its composer for `Voice`. */
@@ -37,8 +39,12 @@ export interface Assistant {
   /** The saved conversations, the latest first. */
   saved: Accessor<readonly ChatSummary[]>;
   openChat: (id: string) => Promise<void>;
+  /** Begins another conversation. */
+  newChat: () => void;
   /** The microphone of the page, also for the chats with agents. */
   voice: Voice;
+  /** Whether something on the page can listen for the assistant. */
+  canSpeak: Accessor<boolean>;
   /** Whether the sidebar is open. It is hidden on the chat pages, and comes back after them. */
   isOpen: Accessor<boolean>;
   open: () => void;
@@ -102,9 +108,18 @@ export function ChatProvider(props: ParentProps) {
   createEffect(on(isListWanted, (wanted) => wanted && void loadSaved()));
 
   let opening = 0;
+  // A chat that is still on its way must not replace what the user has gone on with.
+  createEffect(on(chat.status, (status) => status === "streaming" && opening++));
+  const newChat = () => {
+    opening++;
+    // What was said is for the conversation before. Words that were not sent yet wait in the draft.
+    voice.leave(ASSISTANT);
+    chat.reset();
+  };
   const openChat = async (id: string) => {
     if (id === untrack(chat.sessionId)) return;
     const turn = ++opening;
+    voice.leave(ASSISTANT);
     try {
       const found = await loadChat(id);
       if (turn !== opening) return;
@@ -124,10 +139,11 @@ export function ChatProvider(props: ParentProps) {
     const current = access();
     return "settings" in current ? canTranscribe(current.settings) : current.kind === "loading" && before;
   }, false);
+  const isUnknown = () => ["loading", "error"].includes(untrack(access).kind);
   const voice = createVoice({
     canTranscribe: transcribes,
     // The chat with an agent needs the settings of the voice, and not the assistant.
-    prepare: () => (access().kind === "ready" ? Promise.resolve() : prepare()),
+    prepare: () => (isUnknown() ? prepare() : Promise.resolve()),
     onError(message, target) {
       // A composer in sight says it itself.
       if (target?.id !== ASSISTANT || isShown()) return;
@@ -137,7 +153,7 @@ export function ChatProvider(props: ParentProps) {
   const show = () => {
     if (!isShown()) setOpen(true);
   };
-  voice.add({
+  const spoken: VoiceTarget = {
     id: ASSISTANT,
     // It stays closed when somebody closed it before their words arrived.
     write: (words) => void setDraft((before) => insertWords(before, words)),
@@ -147,7 +163,24 @@ export function ChatProvider(props: ParentProps) {
     },
     isIdle: () => isReady() && chat.status() !== "streaming",
     reveal: show,
+  };
+  /** Its composer, or the button that listens for it on the other pages. Nobody sees either of them next to
+   * the chat with an agent. */
+  const canSpeak = createMemo(() => {
+    const { kind } = access();
+    const isOff = kind === "setup" || kind === "no-access";
+    return !isOff && (isShown() || (page() === undefined && canListen()));
   });
+  createEffect(() => {
+    if (!canSpeak()) return;
+    const remove = voice.add(spoken);
+    onCleanup(() => {
+      voice.leave(ASSISTANT);
+      remove();
+    });
+  });
+  // The button needs to know what this browser can do before it can show.
+  createEffect(() => canListen() && voice.prepare());
   /** Nothing shows a recording while no chat does. Listening has a button of its own. */
   createEffect(
     on(isShown, (shown) => !shown && !voice.isListening() && voice.leave(ASSISTANT), { defer: true }),
@@ -166,7 +199,9 @@ export function ChatProvider(props: ParentProps) {
     setDraft,
     saved,
     openChat,
+    newChat,
     voice,
+    canSpeak,
     isOpen,
     open: () => setOpen(true),
     close: () => setOpen(false),

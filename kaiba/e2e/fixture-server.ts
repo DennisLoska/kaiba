@@ -46,7 +46,7 @@ import { createAiRouter, createKaibaAi, type KaibaAi } from "../server/ai/index.
 import type { RunRequest } from "../server/ai/runs.ts";
 import { KaibaDb } from "../server/db.ts";
 import { createLiveIngestor } from "../server/ingestor.ts";
-import { describeAccess, originGuard, PAGE_CSP, writeGuard } from "../server/security.ts";
+import { cspOf, describeAccess, originGuard, writeGuard } from "../server/security.ts";
 import { SessionService } from "../server/sessions/service.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 import { fixtureAutopilot } from "./fixtures/autopilot.ts";
@@ -160,7 +160,7 @@ const app = new Hono<{ Bindings: { server: Bun.Server<undefined> } }>();
 app.use(async (c, next) => {
   await next();
   c.header("X-Content-Type-Options", "nosniff");
-  if (!c.res.headers.has("Content-Security-Policy")) c.header("Content-Security-Policy", PAGE_CSP);
+  if (!c.res.headers.has("Content-Security-Policy")) c.header("Content-Security-Policy", cspOf(c.req.path));
 });
 // The guards of the real server, so a page that could not write there fails here, too.
 app.use(originGuard(), writeGuard([]));

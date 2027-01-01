@@ -97,7 +97,7 @@ export function ChatList(props: { onPick: () => void }) {
 }
 
 function AssistantChats(props: { onPick: () => void }) {
-  const { chat, isReady, saved, openChat } = useAssistant();
+  const { chat, isReady, saved, openChat, newChat } = useAssistant();
   const { now } = useEpics();
   const [showsAll, setShowsAll] = createSignal(false);
   const rows = createReconciledList(saved, "id");
@@ -124,7 +124,7 @@ function AssistantChats(props: { onPick: () => void }) {
           <span class="truncate text-sm font-semibold">Assistant</span>
         </AppLink>
         <Show when={isReady()}>
-          <IconButton label="New chat" title="New chat" variant="ghost" onClick={() => go(chat.reset)}>
+          <IconButton label="New chat" title="New chat" variant="ghost" onClick={() => go(newChat)}>
             <Plus class="size-4" aria-hidden="true" />
           </IconButton>
         </Show>

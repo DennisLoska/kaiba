@@ -24,6 +24,14 @@ describe("who turns speech into text", () => {
     expect(plan({ choice: "provider", canTranscribe: false })).toEqual({ kind: "ready", mode: "local" });
   });
 
+  test("who wants a provider never gets the vendor of the browser without a question", () => {
+    expect(plan({ choice: "provider", canTranscribe: false, model: "missing" })).toEqual({
+      kind: "setup",
+      local: true,
+      browser: true,
+    });
+  });
+
   test("neither a download nor the browser without a yes", () => {
     const facts = { canTranscribe: false, model: "missing", hasConsent: false } as const;
     expect(plan(facts)).toEqual({ kind: "setup", local: true, browser: true });

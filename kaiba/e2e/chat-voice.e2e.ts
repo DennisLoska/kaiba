@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
-import { brokenMicrophone, fakeMicrophone } from "./microphone.ts";
-import { patchJson, shot } from "./pages.ts";
+import { brokenMicrophone, fakeMicrophone, fakeSpeech, speechStarts, understand } from "./microphone.ts";
+import { isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 // Speech in the chats with agents, and the ways without a provider. The assistant has its own in chat.e2e.ts.
@@ -106,6 +106,167 @@ test.describe("in the chat with an agent", () => {
     await expect(listening(page)).toContainText("goes into your draft");
     await page.keyboard.press("Alt+v");
     await expect(listening(page)).toHaveCount(0);
+  });
+});
+
+test.describe("a chat that nobody sees", () => {
+  const CANVAS = `/epics/${EPIC}/canvas`;
+  const inspector = (page: Page) => page.locator(".inspector[data-open]");
+  const inInspector = (page: Page, name: string) => inspector(page).getByRole("button", { name, exact: true });
+  const openAssistant = async (page: Page) => {
+    await page.getByRole("button", { name: "Open assistant" }).click();
+    await expect(assistant(page)).toBeEnabled();
+  };
+  const assistant = (page: Page) => page.getByRole("textbox", { name: "Message", exact: true });
+  const START = "Start voice activity detection";
+
+  test("has no microphone: another tab, a closed inspector, a closed sidebar", async ({ page }) => {
+    await fakeMicrophone(page, []);
+    await noteTracks(page);
+    await page.goto(`${CANVAS}?node=issue:43`);
+    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inInspector(page, START).click();
+    await expect.poll(() => openTracks(page)).toBe(1);
+    await inspector(page).getByRole("tab", { name: "Overview" }).click();
+    await expect.poll(() => openTracks(page)).toBe(0);
+
+    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inInspector(page, "Start voice input").click();
+    await expect.poll(() => openTracks(page)).toBe(1);
+    await inspector(page).getByRole("button", { name: /^Close/ }).click();
+    await expect.poll(() => openTracks(page)).toBe(0);
+
+    await openAssistant(page);
+    await page.getByRole("button", { name: START }).last().click();
+    await expect.poll(() => openTracks(page)).toBe(1);
+    await page.getByRole("button", { name: "Close assistant" }).click();
+    await expect.poll(() => openTracks(page)).toBe(0);
+  });
+
+  test("the assistant does not hear what is said on the page of an agent", async ({ page }) => {
+    await fakeMicrophone(page, []);
+    await noteTracks(page);
+    await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
+    await page.goto("/world");
+    await page.locator("[data-floating-vad-button]").click();
+    await expect.poll(() => openTracks(page)).toBe(1);
+    await go(page, NODE_CHAT);
+    await expect(field(page)).toBeVisible();
+    await expect.poll(() => openTracks(page)).toBe(0);
+
+    // Who may not write has no composer, so the shortcut has nobody to listen for.
+    await page.route("**/api/access", (route) => route.fulfill({ json: { can_write: false, via: "tailnet", reason: "No" } }));
+    await page.goto(NODE_CHAT);
+    await expect(page.getByTestId("no-access")).toBeVisible();
+    await page.keyboard.press("Alt+v");
+    await page.waitForTimeout(500);
+    expect(await openTracks(page)).toBe(0);
+    await expect(setup(page)).toHaveCount(0);
+  });
+
+  test("a start that waited for the settings is over when the chat was left", async ({ page }) => {
+    await fakeMicrophone(page, []);
+    await noteTracks(page);
+    const held = Promise.withResolvers<void>();
+    await page.route("**/api/ai/settings", async (route) => {
+      await held.promise;
+      await route.continue();
+    });
+    await page.goto(NODE_CHAT);
+    await talk(page).click();
+    await go(page, OTHER_CHAT);
+    await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("Add a transactional note store");
+    const answered = page.waitForResponse("**/api/ai/settings");
+    held.resolve();
+    await answered;
+    await page.waitForTimeout(500);
+    expect(await openTracks(page)).toBe(0);
+    await expect(page.getByRole("group", { name: "Voice recording" })).toHaveCount(0);
+  });
+
+  test("a provider comes before the browser, also right after a reload", async ({ page }) => {
+    await fakeMicrophone(page);
+    await fakeSpeech(page);
+    await page.addInitScript(() => {
+      localStorage.setItem("kaiba:chat:listen", "on");
+      localStorage.setItem("kaiba:chat:browser-speech", "yes");
+    });
+    await page.route("**/api/ai/settings", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await route.continue();
+    });
+    const sound = page.waitForRequest("**/api/chat/transcribe");
+    await page.goto("/world");
+    await page.locator("[data-floating-vad-button]").click();
+    await sound;
+    expect(await speechStarts(page)).toBe(0);
+  });
+
+  test("new words go to the next composer, and those on their way to the one before", async ({ page }, testInfo) => {
+    test.skip(isMobile(testInfo), "a phone shows one composer at a time");
+    await fakeMicrophone(page, [1, 4]);
+    const held = Promise.withResolvers<void>();
+    let sounds = 0;
+    await page.route("**/api/chat/transcribe", async (route) => {
+      const text = ++sounds === 1 ? "For the agent" : "For the assistant";
+      const response = await route.fetch();
+      if (text === "For the agent") await held.promise;
+      await route.fulfill({ response, json: { ...(await response.json()), text } });
+    });
+    await page.goto(`${CANVAS}?node=issue:43`);
+    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await openAssistant(page);
+    const first = page.waitForRequest("**/api/chat/transcribe");
+    await inInspector(page, START).click();
+    await first;
+    await assistant(page).click();
+    // The second sound comes and goes while the first one is still being written down.
+    await page.waitForTimeout(4_000);
+    await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("");
+    held.resolve();
+    await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("For the agent");
+    await expect(page.getByText('You said "For the assistant"')).toBeVisible({ timeout: 10_000 });
+    await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("For the agent");
+  });
+
+  test.describe("with the speech of the browser", () => {
+    test.beforeEach(async ({ page }) => {
+      await fakeSpeech(page);
+      await page.addInitScript(() => localStorage.setItem("kaiba:chat:speech", "browser"));
+    });
+
+    test("a sentence ends where it began", async ({ page }, testInfo) => {
+      test.skip(isMobile(testInfo), "a phone shows one composer at a time");
+      await page.goto(`${CANVAS}?node=issue:43`);
+      await inspector(page).getByRole("tab", { name: "Session" }).click();
+      await openAssistant(page);
+      await inInspector(page, START).click();
+      await expect.poll(() => speechStarts(page)).toBe(1);
+      await understand(page, "please", false);
+      await assistant(page).click();
+      await understand(page, "please rebase", true);
+      await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("please rebase");
+      await expect(listening(page)).toContainText("sends after a pause");
+      await expect(assistant(page)).toHaveValue("");
+      await page.waitForTimeout(1_500);
+      await expect(page.getByText("You said")).toHaveCount(0);
+    });
+
+    test("a sentence never moves into another conversation", async ({ page }) => {
+      await page.goto("/chat");
+      await expect(assistant(page)).toBeEnabled();
+      await assistant(page).fill("the first chat");
+      await page.getByRole("button", { name: "Send message" }).click();
+      await expect(page.getByText('You said "the first chat"')).toBeVisible();
+      await listen(page).click();
+      await expect.poll(() => speechStarts(page)).toBe(1);
+      await understand(page, "for the first chat", true);
+      await page.getByRole("button", { name: /^(Start a new|New) chat$/ }).click();
+      await expect(listening(page)).toHaveCount(0);
+      await expect(assistant(page)).toHaveValue("for the first chat");
+      await page.waitForTimeout(1_500);
+      await expect(page.getByText("You said")).toHaveCount(0);
+    });
   });
 });
 

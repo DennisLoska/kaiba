@@ -1,21 +1,56 @@
 import type { Page } from "@playwright/test";
 
-/** A microphone that is quiet, then hears one sound for a second, and is quiet again. */
-export const fakeMicrophone = (page: Page) =>
-  page.addInitScript(() => {
+/** A microphone that is quiet, and hears a sound for one second at each of these seconds. */
+export const fakeMicrophone = (page: Page, sounds: readonly number[] = [1]) =>
+  page.addInitScript((sounds) => {
     const open = () => {
       const context = new AudioContext();
       const target = context.createMediaStreamDestination();
       const tone = new OscillatorNode(context, { frequency: 220 });
       const volume = new GainNode(context, { gain: 0.001 });
-      volume.gain.setValueAtTime(0.5, context.currentTime + 1);
-      volume.gain.setValueAtTime(0.001, context.currentTime + 2);
+      for (const at of sounds) {
+        volume.gain.setValueAtTime(0.5, context.currentTime + at);
+        volume.gain.setValueAtTime(0.001, context.currentTime + at + 1);
+      }
       tone.connect(volume).connect(target);
       tone.start();
       return Promise.resolve(target.stream);
     };
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: open, configurable: true });
+  }, sounds);
+
+/** Speech recognition of a browser that a test drives with `speech`. */
+export const fakeSpeech = (page: Page) =>
+  page.addInitScript(() => {
+    let latest: Record<string, ((event: unknown) => void) | null> = {};
+    let starts = 0;
+    class Recognition {
+      start() {
+        latest = this as unknown as typeof latest;
+        starts++;
+      }
+      stop() {
+        latest.onend?.({});
+      }
+      abort() {}
+    }
+    Object.assign(window, {
+      SpeechRecognition: Recognition,
+      webkitSpeechRecognition: Recognition,
+      speech: (name: string, detail: object) => latest[name]?.(detail),
+      speechStarts: () => starts,
+    });
   });
+/** Sends an event to the latest recognition. */
+export const speech = (page: Page, name: string, detail: object) =>
+  page.evaluate(([name, detail]) => {
+    (window as unknown as { speech: (name: string, detail: object) => void }).speech(name, detail);
+  }, [name, detail] as const);
+export const speechStarts = (page: Page) =>
+  page.evaluate(() => (window as unknown as { speechStarts: () => number }).speechStarts());
+/** The browser has understood `words`, for now or for good. */
+export const understand = (page: Page, words: string, isFinal: boolean) =>
+  speech(page, "onresult", { results: [{ isFinal, 0: { transcript: words }, length: 1 }] });
 
 /** The browser refuses the microphone, or finds none. */
 export const brokenMicrophone = (page: Page, name: "NotAllowedError" | "NotFoundError") =>

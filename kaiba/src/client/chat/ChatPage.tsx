@@ -18,7 +18,7 @@ import { WorldSlot, WorldToggle } from "./WorldSlot.tsx";
 export default function ChatPage(props: { node: { epicId: string; nodeId: string } | undefined }) {
   const isPhone = createMediaQuery("(width < 48rem)");
   const [hasList, setList] = createSignal(false);
-  const { chat, isReady } = useAssistant();
+  const { chat, isReady, newChat } = useAssistant();
 
   const listButton = () => (
     <Show when={isPhone()}>
@@ -56,7 +56,7 @@ export default function ChatPage(props: { node: { epicId: string; nodeId: string
                   <>
                     {/* Next to the list, which has one of its own, a second button would only confuse. */}
                     <Show when={isPhone() && isReady() && chat.messages().length > 0}>
-                      <IconButton label="Start a new chat" variant="ghost" class="rounded-lg" onClick={chat.reset}>
+                      <IconButton label="Start a new chat" variant="ghost" class="rounded-lg" onClick={newChat}>
                         <Plus class="size-4.5" aria-hidden="true" />
                       </IconButton>
                     </Show>
