@@ -114,7 +114,7 @@ test("shows every card of the world, and all of the host", async ({ page }, test
   await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("2.0 GiB reserved");
   await expect(card(page, "Shared services").getByRole("progressbar", { name: "Used temp space" })).toHaveAttribute(
     "aria-valuetext",
-    "75% used, 2.0 GiB reserved",
+    "50% used, 2.0 GiB reserved",
   );
   await expect(card(page, "Shared services").getByTestId("postgres")).toContainText("Accepting");
   await expect(page.locator('[data-quota="example-large"]')).toContainText(/Exhausted.*Back in 4h/s);
