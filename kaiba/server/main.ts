@@ -12,7 +12,7 @@ import { createSessionService, type SessionService } from "./sessions/service.ts
 import { createSessionStreams } from "./sessions/stream.ts";
 import { createStreamHub, type StreamHub } from "./stream.ts";
 import { createKaibaSystemService, type KaibaSystemService } from "./system.ts";
-import { createTruth } from "./truth/index.ts";
+import { createTruth, type Truth } from "./truth/index.ts";
 import { trackWaits } from "./waits/host.ts";
 import type { WaitTracker } from "./waits/tracker.ts";
 import { readWorldSnapshot } from "./world.ts";
@@ -31,7 +31,7 @@ export interface StartKaibaOptions {
   readonly config: Config;
   readonly system?: KaibaSystemService;
   readonly getWorld?: () => Promise<WorldSnapshot>;
-  readonly createSessions?: (config: Config, db: KaibaDb) => SessionService;
+  readonly createSessions?: (config: Config, db: KaibaDb, truth: Truth) => SessionService;
   readonly createAi?: (options: KaibaAiOptions) => KaibaAi;
   readonly heartbeatMs?: number;
   readonly replayBatchSize?: number;
@@ -88,14 +88,14 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     },
   });
 
-  const sessions = (options.createSessions ?? createSessionService)(config, db);
-  const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
   const truth = createTruth({
     config,
     db,
     waits: (state) => waits.view(state).waits,
     publish: (epicId) => streamHub.publishWaitsChanged(epicId),
   });
+  const sessions = (options.createSessions ?? createSessionService)(config, db, truth);
+  const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
   const waits = trackWaits(config, db, sessions, streamHub, truth);
   const autopilot = createAutopilot({ config, db, sessions, truth });
   const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, getWorld, system });
@@ -152,8 +152,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     async stop() {
       await ingestor.stop();
       await autopilot.stop();
-      await waits.stop();
-      await truth.stop();
+      // Both at once, because the waits can be at the same reading of T3 Code that the truth ends.
+      await Promise.all([waits.stop(), truth.stop()]);
       streamHub.closeAll();
       sessionStreams.closeAll();
       await sessions.stop();

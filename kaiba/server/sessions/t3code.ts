@@ -7,14 +7,25 @@ import { type OnUnreadable, readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
 import { findCommand, runCli } from "./processes.ts";
 import { type AdapterOptions, resume, UNREADABLE, unsupported } from "./resume.ts";
+import { type T3Reader, t3ReaderOf } from "./t3-reader.ts";
 
 interface ThreadRow {
   readonly thread_id: string;
-  readonly title: string;
   readonly worktree: string | null;
   readonly branch: string | null;
-  readonly updated_at: string;
 }
+
+/** A node names its threads also as they stand in a URL. */
+function decoded(id: string): string {
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+}
+
+/** How long a list waits for a fresh reading. */
+const PATIENCE_MS = 3_000;
 
 /** What T3 Code knows about the threads of a node, so the sessions of the other providers match, too. */
 export interface ThreadLinks {
@@ -29,12 +40,13 @@ export interface T3CodeAdapter extends SessionAdapter {
 }
 
 /** Only with `KAIBA_T3_SESSIONS`. Everything else works without T3 Code. */
-export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions): T3CodeAdapter {
+export function createT3CodeAdapter(
+  userdataDir: string,
+  options: AdapterOptions,
+  reader: T3Reader = t3ReaderOf(userdataDir),
+): T3CodeAdapter {
   const { env, run = runCli } = options;
   const path = join(userdataDir, T3_DATABASE);
-  const threadColumns = `thread_id, title, updated_at,
-    json_extract(payload_json, '$.worktreePath') AS worktree,
-    json_extract(payload_json, '$.branch') AS branch`;
 
   const exists = (db: Database, id: string) =>
     db
@@ -49,7 +61,9 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
     async resolveThreads(threadIds, onUnreadable) {
       const links = await readDatabase(path, userdataDir, (db) => {
         const thread = db.query<ThreadRow, [string]>(
-          `SELECT ${threadColumns} FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
+          `SELECT json_extract(payload_json, '$.worktreePath') AS worktree,
+             json_extract(payload_json, '$.branch') AS branch
+           FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
         );
         const native = db.query<{ driver: string; native_id: string | null }, [string]>(
           `SELECT driver, json_extract(payload_json, '$.nativeThreadRef.nativeId') AS native_id
@@ -69,27 +83,32 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
       return links ?? { sessions: [], worktrees: [], branches: [] };
     },
     async list(node) {
-      const threads = await readDatabase(path, userdataDir, (db) =>
-        db
-          .query<ThreadRow, [string]>(
-            `SELECT ${threadColumns} FROM orchestration_v2_projection_threads
-             WHERE deleted_at IS NULL AND updated_at >= ?
-               AND json_extract(payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'`,
-          )
-          .all(new Date(node.sinceMs).toISOString())
-          .map(
-            (row): SessionRecord => ({
-              nativeId: row.thread_id,
-              cwd: row.worktree,
-              branch: row.worktree ? row.branch : null,
-              title: row.title,
-              prompt: row.title,
-              updatedMs: Date.parse(row.updated_at),
-            }),
-          ),
-        node.onUnreadable,
+      // Never here: a search through all threads would stop the server for too long.
+      const reading = await reader.readSoon(node.sinceMs, new Set([...node.threadIds].map(decoded)), PATIENCE_MS).then(
+        ({ reading, isLate }) => {
+          if (isLate) node.onUnreadable?.(new Error("The threads of T3 Code are old"));
+          return reading;
+        },
+        (error) => {
+          node.onUnreadable?.(error);
+          return null;
+        },
       );
-      return matchSessions("t3code", threads ?? [], node);
+      const threads = (reading?.threads ?? [])
+        .filter(({ id, isSubagent }) => !isSubagent || node.threadIds.has(id))
+        .map(
+          ({ id, title, worktree, branch, updatedAt, natives, question }): SessionRecord => ({
+            nativeId: id,
+            cwd: worktree,
+            branch: worktree ? branch : null,
+            title,
+            prompt: title,
+            updatedMs: Date.parse(updatedAt),
+            natives,
+            question: question && { id: question.askedAt, ts: question.askedAt },
+          }),
+        );
+      return matchSessions("t3code", threads, node);
     },
     async tail(sessionId, cursor, onlyLast) {
       const entries = await readDatabase(path, userdataDir, (db) => {

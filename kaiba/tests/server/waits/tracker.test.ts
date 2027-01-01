@@ -34,6 +34,8 @@ interface FakeSession {
   /** Minutes after the start of the epic. */
   min: number;
   sendMode?: SendMode;
+  /** Since when its provider says that it waits for an answer. */
+  asks?: number;
 }
 
 /** An epic in which `issue:43` waits since minute 1, and its only session has been quiet since minute 2. */
@@ -75,9 +77,9 @@ async function setup({
       host.calls.push(`list ${query.nodeId}`);
       await host.onList();
       if (host.broken) throw new Error("The adapter is broken");
-      return Object.entries(host.sessions).flatMap(([n, { node, matchType, min }]): MatchedSession[] =>
+      return Object.entries(host.sessions).flatMap(([n, { node, matchType, min, asks }]): MatchedSession[] =>
         node === query.nodeId
-          ? [{ ...sessionRecord({ nativeId: uuid(Number(n)), updatedMs: at(min), title: `Session ${n}` }), matchType }]
+          ? [{ ...sessionRecord({ nativeId: uuid(Number(n)), updatedMs: at(min), title: `Session ${n}` }), matchType, question: asks === undefined ? null : { id: iso(asks), ts: iso(asks) } }]
           : [],
       );
     },
@@ -251,6 +253,35 @@ describe("automatic messages", () => {
     expect(host.sent).toEqual([]);
   });
 
+  test("do not go out while the provider of a session says that it asks", async () => {
+    const { host, passTo, wait } = await setup({
+      autoMessage: true,
+      sessions: { 1: { node: "issue:43", matchType: "worktree", min: 2, asks: 2 } },
+    });
+    // Its log shows no question, for example because it is one for a permission.
+    await passTo(200);
+    await Bun.sleep(20);
+    expect(wait()).toMatchObject({ on: "user", since: iso(2), offer: null });
+    expect(host.sent).toEqual([]);
+    // Without a change of the session, its log says again what it waits for.
+    delete (host.sessions[1] as FakeSession).asks;
+    await passTo(201);
+    expect(wait()?.on).toBe("unknown");
+  });
+
+  test("are withdrawn when the agent asks before they are sent", async () => {
+    const { host, passTo, wait, view } = await setup({ autoMessage: true });
+    host.held = true;
+    await passTo(63);
+    expect(view().wait_messages).toMatchObject([{ status: "queued" }]);
+    (host.sessions[1] as FakeSession).asks = 63;
+    host.held = false;
+    await until(() => view().wait_messages[0]?.status !== "queued", "the end of the message");
+    expect(view().wait_messages[0]?.status).not.toBe("delivered");
+    expect(host.sent).toEqual([]);
+    expect(wait()?.on).toBe("user");
+  });
+
   test("go only out in an active epic", async () => {
     const { host, ingest, passTo, wait } = await setup({ autoMessage: true });
     ingest("blocked");
@@ -286,7 +317,7 @@ describe("automatic messages", () => {
     const waits = (min: number): Draft => ({ min, actor: "child:43", summary: "Waiting for #44" });
     const { host, passTo, add, view, wait } = await setup({
       autoMessage: true,
-      drafts: [waits(1), { min: 2, patch: { nodes: { "issue:44": { status: "merged" } } } }],
+      drafts: [waits(1), { min: 2, patch: { nodes: { "issue:44": { status: "failed" } } } }],
     });
     await passTo(63);
     await until(() => host.sent.length === 1, "the message");
@@ -725,7 +756,7 @@ describe("reading the host", () => {
     expect(probes()).toBe(1);
   });
 
-  test("a session that mentions the node is activity, but it gets no message and asks nobody", async () => {
+  test("a session that only mentions the node is no activity, gets no message and asks nobody", async () => {
     const { host, passTo, wait } = await setup({
       sessions: {
         1: { node: "issue:43", matchType: "mention", min: 9 },
@@ -735,18 +766,14 @@ describe("reading the host", () => {
     host.lastText = "AskUserQuestion";
     await passTo(11);
     // The question is that of the other session.
-    expect(wait()).toMatchObject({ on: "user", agents: 1 });
+    expect(wait()).toMatchObject({ on: "user", agents: 0 });
     expect(host.calls.filter((call) => call === "tail")).toHaveLength(1);
 
     delete host.sessions[2];
-    await passTo(40);
-    expect(wait()).toMatchObject({ on: "unknown", last_activity_at: iso(9), level: "warning", agents: 0 });
-    (host.sessions[1] as FakeSession).min = 40;
-    await passTo(41);
-    expect(wait()).toMatchObject({ last_activity_at: iso(40), level: "waiting", agents: 1 });
+    (host.sessions[1] as FakeSession).min = 61;
+    await passTo(61);
+    expect(wait()).toMatchObject({ on: "unknown", last_activity_at: iso(1), level: "stuck", agents: 0, offer: { targets: [] } });
     expect(host.calls.filter((call) => call === "tail")).toHaveLength(1);
-    await passTo(101);
-    expect(wait()).toMatchObject({ last_activity_at: iso(40), level: "stuck", offer: { targets: [] } });
   });
 
   test("a last entry that cannot be read keeps the question, and is read again", async () => {

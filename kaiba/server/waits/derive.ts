@@ -10,9 +10,10 @@ import {
   type WorldWait,
 } from "../../src/shared/contracts.ts";
 import type { NodeWait, WaitKind, WaitLevel } from "../../src/shared/waits.ts";
+import type { NodeThread } from "../../src/shared/truth.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
 import { type GpuWait, isLive, isOwn } from "./gpu.ts";
-import { type EpicLog, eventId, type EventWait, type NodeLog } from "./log.ts";
+import { type EpicLog, eventId, type EventWait, isDone, isWaitOver, type NodeLog, type WaitSource } from "./log.ts";
 
 /** No event reports the progress of checks, so they count as running for this long. */
 const CI_MS = 2 * 60 * 60 * 1000;
@@ -23,8 +24,11 @@ export interface NodeReading {
   /** False until all of it could be read once. No level is raised before. */
   readonly isRead: boolean;
   readonly sessions: readonly SessionActivity[];
-  /** The question to the user that is the last entry of its session. */
-  readonly question: { readonly id: string; readonly ts: string } | null;
+  /**
+   * The question to the user that is the last entry of its session. `isOpen` is set when the provider says
+   * that it still waits for the answer.
+   */
+  readonly question: { readonly id: string; readonly ts: string; readonly isOpen?: boolean } | null;
 }
 
 export interface WaitLimits {
@@ -33,10 +37,13 @@ export interface WaitLimits {
 }
 
 export interface DeriveInput {
+  /** With the observed status of each node. */
   readonly state: EpicState;
   readonly log: EpicLog;
   /** Without an entry, the sessions of the node have not been read yet. */
   readonly readings: ReadonlyMap<string, NodeReading>;
+  /** The thread of each node whose thread is known. */
+  readonly threads?: ReadonlyMap<string, NodeThread>;
   readonly leases: readonly WorldLease[];
   readonly claims: readonly GpuClaim[];
   /** Those at the gate that are not over. */
@@ -109,7 +116,7 @@ export function deriveWaits(input: DeriveInput): DerivedWait[] {
         target: found.target ?? null,
         last_activity_at: lastActivityAt,
         level,
-        agents: (reading?.sessions ?? []).filter(({ updatedMs }) => now - updatedMs < AGENT_ACTIVE_MS).length,
+        agents: ownSessions(reading).filter(({ updatedMs }) => now - updatedMs < AGENT_ACTIVE_MS).length,
         isWait: cause !== null || level !== "waiting",
       },
     ];
@@ -124,7 +131,8 @@ function levelOf(on: WaitKind, quietMs: number, { warnMs, stuckMs }: WaitLimits)
 
 /** The first reason that fits, or null for a node that works. */
 function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): Cause | null {
-  const question = input.readings.get(id)?.question;
+  const thread = input.threads?.get(id);
+  const question = openQuestion(input.readings.get(id)?.question ?? null, thread);
   if (question) return { on: "user", id: `question:${question.id}`, since: question.ts };
 
   const gpu = input.gpu.get(id);
@@ -139,7 +147,7 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
   const leases = input.waits.filter((wait) => isOwn(wait, id, input.state)).flatMap(leaseAtGate);
   /** The wait at the gate that an event means. It does not have to say the class. */
   const atGate = ({ kind, about }: EventWait) =>
-    kind === "lease" ? leases.find(({ leaseClass }) => about === null || about === leaseClass) : undefined;
+    kind === "lease" ? leases.find(({ leaseClass }) => about.length === 0 || about.includes(leaseClass)) : undefined;
   const ofLease = ({ wait, leaseClass, device }: LeaseAtGate) => ({
     leaseClass,
     detail: device ?? leaseClass,
@@ -147,16 +155,19 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
     isAsking: true,
   });
   const ofEvent = (wait: EventWait): Cause => {
-    const { kind, about, first } = wait;
+    const { kind, first } = wait;
     if (kind === "gpu" && gpu) return ofGpu(gpu);
     const lease = atGate(wait);
-    const more = lease ? ofLease(lease) : details(kind, about, node, input.state);
+    const more = lease ? ofLease(lease) : details(wait, node, input.state);
     return { on: kind, id: eventId(first), since: first.ts, ...more };
   };
-  const strong = log.causes.find(({ source }) => source === "named" || source === "council" || source === "ci");
+  const causes = log.causes.filter(
+    ({ source, wait }) => !isWaitOver(wait, input.state) && !isOvertaken(source, wait, log, thread),
+  );
+  const strong = causes.find(({ source }) => source === "named" || source === "council" || source === "ci");
   if (strong) return ofEvent(strong.wait);
   if (gpu?.program) return ofGpu(gpu);
-  const said = log.causes.find(({ wait }) => atGate(wait));
+  const said = causes.find(({ wait }) => atGate(wait));
   if (said) return ofEvent(said.wait);
   const [lease] = leases;
   if (lease) {
@@ -164,8 +175,29 @@ function causeOf(input: DeriveInput, id: string, node: EpicNode, log: NodeLog): 
     const name = scope === null ? leaseClass : `${leaseClass}:${scope}`;
     return { on: "lease", id: `lease:${name}:${wait.since}`, since: wait.since, ...ofLease(lease) };
   }
-  const [weak] = log.causes;
-  return weak ? ofEvent(weak.wait) : null;
+  const [weak] = causes;
+  if (weak) return ofEvent(weak.wait);
+  // Its log says that it works, and its thread does not.
+  return node.status === "waiting" && thread
+    ? { on: "unknown", id: `thread:${thread.since}`, since: thread.since }
+    : null;
+}
+
+/** The question of the thread, or else the one that its session ends with. */
+function openQuestion(said: NodeReading["question"], thread: NodeThread | undefined): NodeReading["question"] {
+  if (thread?.question) return { id: thread.question.asked_at, ts: thread.question.asked_at };
+  if (!said || said.isOpen || !thread) return said;
+  // Nobody can answer it any more when its run has ended.
+  const hasEnded = thread.state !== "running" && Date.parse(thread.since) >= Date.parse(said.ts);
+  return hasEnded ? null : said;
+}
+
+/** Whether the agent has started to work again after it said that. A council and checks go on. */
+function isOvertaken(source: WaitSource, wait: EventWait, log: NodeLog, thread: NodeThread | undefined): boolean {
+  if (thread?.state !== "running" || source === "council" || source === "ci") return false;
+  const isStated = source === "named" || source === "text";
+  const said = (isStated && log.stated?.latest) || wait.first;
+  return Date.parse(thread.since) > Date.parse(said.ts);
 }
 
 interface LeaseAtGate {
@@ -190,11 +222,11 @@ function blockingNode(holders: WorldWait["blocked_by"], own: string, state: Epic
 
 /** Only numbers, IDs and classes that were checked, as `messageText` repeats it to an agent. */
 function details(
-  on: WaitKind,
-  about: string | null,
+  { kind: on, about: all }: EventWait,
   node: EpicNode,
   state: EpicState,
 ): Pick<Cause, "detail" | "target" | "leaseClass"> {
+  const about = all.find((name) => !isDone(state.nodes[name])) ?? null;
   if (on === "ci") return { detail: node.pr ? `PR #${node.pr.number}` : null };
   if (on === "lease") return { leaseClass: LEASE_CLASSES.find((known) => known === about) ?? null, detail: about };
   if (on !== "child" || about === null) return {};
@@ -204,7 +236,7 @@ function details(
 }
 
 /** `#554` for the node of an issue with that number. */
-const nodeRef = (id: string): string => (/^issue:\d+$/.test(id) ? `#${id.slice("issue:".length)}` : id);
+export const nodeRef = (id: string): string => (/^issue:\d+$/.test(id) ? `#${id.slice("issue:".length)}` : id);
 
 /** The last sign of life of what the node waits for. */
 function lastActivity(input: DeriveInput, id: string, node: EpicNode, log: NodeLog, cause: Cause): number {
@@ -252,8 +284,17 @@ function lastActivity(input: DeriveInput, id: string, node: EpicNode, log: NodeL
   return Math.max(...times);
 }
 
+/** One that only mentions the node can be that of any other agent. */
+const ownSessions = (reading: NodeReading | undefined): readonly SessionActivity[] =>
+  (reading?.sessions ?? []).filter(({ matchType }) => matchType !== "mention");
+
 const lastEvent = ({ last }: NodeLog): number => (last ? Date.parse(last.ts) : Number.NEGATIVE_INFINITY);
 
-function lastSession({ readings }: DeriveInput, id: string): number {
-  return Math.max(...(readings.get(id)?.sessions ?? []).map(({ updatedMs }) => updatedMs));
+/** The start and the end of a run count like a change of the session. */
+function lastSession({ readings, threads }: DeriveInput, id: string): number {
+  const thread = threads?.get(id);
+  return Math.max(
+    ...ownSessions(readings.get(id)).map(({ updatedMs }) => updatedMs),
+    thread ? Date.parse(thread.since) : Number.NEGATIVE_INFINITY,
+  );
 }

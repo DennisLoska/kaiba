@@ -44,19 +44,31 @@ export interface SessionRecord {
   /** The start of the first message of the user. */
   readonly prompt: string;
   readonly updatedMs: number;
+  /** The sessions of other providers that are this one, as `<provider>:<native ID>`, the latest first. */
+  readonly natives?: readonly string[];
+  /** When its provider knows that it waits for an answer of the user. Not every provider does. */
+  readonly question?: OpenQuestion | null;
+}
+
+/** A question or a permission that nobody has answered yet. */
+export interface OpenQuestion {
+  readonly id: string;
+  readonly ts: string;
 }
 
 export interface MatchedSession extends SessionRecord {
   readonly matchType: MatchType;
 }
 
-/** When a session of a node last changed. One that only mentions the node is in here, too. */
+/** When a session of a node last changed. */
 export interface SessionActivity {
   /** The opaque ID. */
   readonly id: string;
   readonly provider: SessionProvider;
   readonly matchType: MatchType;
   readonly updatedMs: number;
+  /** As in `SessionRecord`. */
+  readonly question?: OpenQuestion | null;
 }
 
 export interface SessionTail {

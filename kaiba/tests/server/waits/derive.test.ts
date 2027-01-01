@@ -184,6 +184,62 @@ describe("what it waits for", () => {
     }
   });
 
+  describe("several nodes", () => {
+    const nodes = (statuses: Record<number, string>): Draft => ({
+      min: 1,
+      patch: {
+        nodes: Object.fromEntries(
+          Object.entries(statuses).map(([key, status]) => [`issue:${key}`, { type: "issue", label: key, status }]),
+        ),
+      },
+    });
+    const wait = (statuses: Record<number, string>, said: Draft) =>
+      wait43(history(nodes({ 45: "running", 46: "running", 47: "running", ...statuses }), waiting, said), { min: 5 });
+    const text: Draft = { min: 2, actor: "child:43", summary: "Waiting for #45, #46 and #47" };
+    const data = (waits_on: unknown): Draft => ({ min: 2, actor: "child:43", data: { waits_on } });
+
+    test.each<[string, Draft]>([
+      ["in a text", text],
+      ["as a list", data({ kind: "child", node: ["issue:45", "issue:46", "issue:47"] })],
+      ["as `nodes`", data({ kind: "child", nodes: ["issue:45", "issue:43", "issue:46", "issue:47", "issue:45"] })],
+    ])("%s: the first that has not ended", (_how, said) => {
+      expect(wait({}, said)).toMatchObject({ on: "child", target: "issue:45", detail: "#45", id: "event:4" });
+      expect(wait({ 45: "merged" }, said)).toMatchObject({ target: "issue:46", detail: "#46", id: "event:4" });
+      expect(wait({ 45: "passed", 46: "skipped" }, said)).toMatchObject({ target: "issue:47", id: "event:4" });
+      // One that failed can still go on.
+      expect(wait({ 45: "merged", 46: "failed" }, said)).toMatchObject({ target: "issue:46" });
+      expect(wait({ 45: "merged", 46: "merged", 47: "merged" }, said)).toMatchObject({ on: "unknown", target: null });
+    });
+
+    test.each<[string, Draft]>([
+      ["in a text", { min: 2, actor: "child:43", summary: "Waiting for #45 and #999" }],
+      ["as a list", data({ kind: "child", node: ["issue:45", "issue:999"] })],
+      ["as something else", data({ kind: "child", nodes: ["issue:45", 7] })],
+    ])("does not end while one of them is unknown: %s", (_how, said) => {
+      expect(wait({}, said)).toMatchObject({ on: "child", target: "issue:45" });
+      expect(wait({ 45: "merged" }, said)).toMatchObject({ on: "child", target: null, detail: null, id: "event:4" });
+    });
+
+    test("is the same wait when the agent names fewer of them, and another one for other nodes", () => {
+      const later = (summary: string) => wait43(history(nodes({ 45: "merged", 46: "running", 47: "running" }), waiting, text, { min: 3, actor: "child:43", summary }), { min: 5 });
+      expect(later("Still waiting for #46")).toMatchObject({ id: "event:4", since: iso(2), target: "issue:46" });
+      expect(later("Waiting for #47 and #45")).toMatchObject({ id: "event:4", target: "issue:47" });
+      expect(later("Waiting for #44")).toMatchObject({ id: "event:5", target: "issue:44" });
+    });
+
+    test("by the number of a pull request", () => {
+      const withPr = (key: number, number: number, repo = "app") => ({
+        patch: { nodes: { [`issue:${key}`]: { pr: { ...PR, number, url: `https://github.com/example/${repo}/pull/${number}` } } } },
+      });
+      const said: Draft = { min: 2, actor: "child:43", summary: "Waiting for #51 to merge" };
+      const of = (...drafts: Draft[]) => wait43(history(nodes({ 45: "running", 46: "running" }), waiting, ...drafts, said), { min: 5 });
+      expect(of(withPr(45, 51))).toMatchObject({ target: "issue:45", detail: "#45" });
+      // Two repos can both have one with that number.
+      expect(of(withPr(45, 51), withPr(46, 51, "site"))).toMatchObject({ on: "unknown", target: null });
+      expect(of(withPr(43, 51))).toMatchObject({ on: "unknown", target: null });
+    });
+  });
+
   test("a graphics card, by its own pending claim", () => {
     expect(wait43(history(waiting), { min: 5, claims: [claim()] })).toMatchObject({
       on: "gpu",
@@ -248,6 +304,11 @@ describe("the last activity", () => {
       level: "waiting",
       agents: 1,
     });
+  });
+
+  test("a session that only mentions the node does not count, neither here nor as an agent", () => {
+    const readings = { "issue:43": { sessions: [session(30), session(89, { id: "b".repeat(32), matchType: "mention" })] } };
+    expect(wait({ min: 90, readings })).toMatchObject({ last_activity_at: iso(30), level: "stuck", agents: 0 });
   });
 
   test("the level goes by the quiet time", () => {

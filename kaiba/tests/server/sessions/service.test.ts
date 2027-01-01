@@ -5,6 +5,7 @@ import type { KaibaDb } from "../../../server/db.ts";
 import type { MatchedSession, NodeQuery, SessionAdapter, SessionTail } from "../../../server/sessions/adapter.ts";
 import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
+import { T3Reader } from "../../../server/sessions/t3-reader.ts";
 import { createT3CodeAdapter, type T3CodeAdapter } from "../../../server/sessions/t3code.ts";
 import type { EpicState } from "../../../src/shared/contracts.ts";
 import { GOLDEN, readJson } from "../../fixtures.ts";
@@ -17,6 +18,7 @@ import {
   uuid,
   writeDatabase,
 } from "./helpers.ts";
+import { T3Database } from "./t3-database.ts";
 
 const dbOf = (state: EpicState, source_dir = "/epic") =>
   ({
@@ -94,7 +96,7 @@ describe("what the waits need", () => {
     return { service, probes };
   }
 
-  test("activity reads no process, and asks only for recent mentions", async () => {
+  test("activity reads no process, and asks for no mention", async () => {
     const queries: NodeQuery[] = [];
     const { service, probes } = await setup([
       {
@@ -104,15 +106,14 @@ describe("what the waits need", () => {
         },
       },
     ]);
-    const found = await service.activity("example-app-42", "issue:43", 7);
+    const found = await service.activity("example-app-42", "issue:43");
     expect(found?.sessions.map(({ matchType, updatedMs }) => [matchType, updatedMs])).toEqual([
       ["branch", 5],
-      ["mention", 9],
     ]);
     expect(found?.failed).toEqual([]);
     expect(probes).toEqual([]);
-    expect(queries[0]?.mentionsSinceMs).toBe(7);
-    expect(await service.activity("example-app-42", "issue:99", 7)).toBeNull();
+    expect(queries[0]?.mentionsSinceMs).toBe(Number.POSITIVE_INFINITY);
+    expect(await service.activity("example-app-42", "issue:99")).toBeNull();
   });
 
   test("one provider that fails does not hide the others", async () => {
@@ -120,7 +121,7 @@ describe("what the waits need", () => {
       { list: async () => Promise.reject(new Error("broken")) },
       { provider: "opencode", list: async () => [record(1, "thread", 5)] },
     ]);
-    const found = await service.activity("example-app-42", "issue:43", 0);
+    const found = await service.activity("example-app-42", "issue:43");
     expect(found).toMatchObject({ failed: ["codex"], sessions: [{ provider: "opencode" }] });
   });
 
@@ -145,7 +146,7 @@ describe("what the waits need", () => {
         },
       },
     ]);
-    const found = await service.activity("example-app-42", "issue:43", 0);
+    const found = await service.activity("example-app-42", "issue:43");
     expect(await service.lastEntry(found?.sessions[0]?.id ?? "")).toEqual(entry);
     expect(asked).toEqual([[uuid(1), null, true]]);
   });
@@ -153,7 +154,7 @@ describe("what the waits need", () => {
   test("a transcript that cannot be read is no empty one", async () => {
     const answer: { tail: SessionTail | null } = { tail: { entries: [], reset: true, cursor: null } };
     const { service } = await setup([{ list: async () => [record(1, "thread", 5)], tail: async () => answer.tail }]);
-    const found = await service.activity("example-app-42", "issue:43", 0);
+    const found = await service.activity("example-app-42", "issue:43");
     const id = found?.sessions[0]?.id ?? "";
     expect(await service.lastEntry(id)).toBeNull();
     answer.tail = null;
@@ -181,13 +182,7 @@ describe("what cannot be read is not missing", () => {
       ["INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?)", thread, null, repo, "Store", Date.now(), 10, 20],
     ]);
     const t3Path = join(root, "t3", "statev2.sqlite");
-    writeDatabase(
-      t3Path,
-      `CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, updated_at TEXT,
-         deleted_at TEXT, payload_json TEXT);
-       CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, payload_json TEXT);`,
-      [],
-    );
+    new T3Database(join(root, "t3")).close();
     const codex: SessionAdapter = {
       provider: "codex",
       list: async () => [{ ...sessionRecord({ updatedMs: 5 }), matchType: "branch" }],
@@ -196,7 +191,7 @@ describe("what cannot be read is not missing", () => {
       isHeld: async () => false,
       send: async () => {},
     };
-    const t3 = createT3CodeAdapter(join(root, "t3"), host.options);
+    const t3 = createT3CodeAdapter(join(root, "t3"), host.options, new T3Reader(join(root, "t3"), { ttlMs: 0 }));
     const git = async (script: string) => {
       await writeFile(join(host.bin, "git"), `#!/bin/sh\n${script}\n`);
       await chmod(join(host.bin, "git"), 0o755);
@@ -211,9 +206,9 @@ describe("what cannot be read is not missing", () => {
       gitTimeoutMs: 300,
       now: () => clock.now,
     });
-    const failed = async () => (await service.activity(EPIC, NODE, 0))?.failed;
+    const failed = async () => (await service.activity(EPIC, NODE))?.failed;
     const providers = async () =>
-      (await service.activity(EPIC, NODE, 0))?.sessions.map(({ provider }) => provider);
+      (await service.activity(EPIC, NODE))?.sessions.map(({ provider }) => provider);
     return { service, openCode, t3Path, git, clock, failed, providers };
   }
 
