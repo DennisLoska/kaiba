@@ -1,32 +1,13 @@
-import { Button, IconButton, Sheet, SheetContent, SheetTitle } from "@pelen/kit/ui";
+import { IconButton, Sheet, SheetContent, SheetTitle } from "@pelen/kit/ui";
 import Gauge from "lucide-solid/icons/gauge";
-import { createSignal, Show } from "solid-js";
-import { browserStore } from "../canvas/storage.ts";
+import { createSignal, onCleanup, Show } from "solid-js";
+import { Portal } from "solid-js/web";
 import { createMediaQuery } from "../inspector/motion.ts";
-import { navigate } from "../lib/navigation.ts";
-import { WORLD_PATH } from "../lib/route.ts";
+import { isWorldPanelOpen, setWorldPanelOpen, WorldPanel } from "../world-panel/index.tsx";
 
-const KEY = "kaiba:chat:world";
-const store = browserStore();
-const [isOpen, setOpen] = createSignal(readOpen());
 /** A sheet covers the chat, so it opens only for a click and nothing remembers it. */
 const [hasSheet, setSheet] = createSignal(false);
-
-function readOpen(): boolean {
-  try {
-    return store?.getItem(KEY) === "open";
-  } catch {
-    return false;
-  }
-}
-function remember(open: boolean): void {
-  setOpen(open);
-  try {
-    store?.setItem(KEY, open ? "open" : "closed");
-  } catch {
-    // A full storage only costs the memory of this.
-  }
-}
+let toggle: HTMLButtonElement | undefined;
 
 /** Three columns need the room of a desktop. */
 const WORLD_AS_SHEET = "(width < 72rem)";
@@ -34,15 +15,16 @@ const WORLD_AS_SHEET = "(width < 72rem)";
 /** Shows and hides the state of this computer next to the chat. */
 export function WorldToggle() {
   const isSheet = createMediaQuery(WORLD_AS_SHEET);
-  const isShown = () => (isSheet() ? hasSheet() : isOpen());
+  const isShown = () => (isSheet() ? hasSheet() : isWorldPanelOpen());
   return (
     <IconButton
+      ref={toggle}
       label={isShown() ? "Hide the world panel" : "Show the world panel"}
       title="World panel"
       variant="ghost"
       aria-pressed={isShown()}
       class="rounded-lg text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
-      onClick={() => (isSheet() ? setSheet(true) : remember(!isOpen()))}
+      onClick={() => (isSheet() ? setSheet(true) : setWorldPanelOpen(!isWorldPanelOpen()))}
     >
       <Gauge class="size-4.5" aria-hidden="true" />
     </IconButton>
@@ -52,34 +34,33 @@ export function WorldToggle() {
 /** The place of the panel: next to the chat, or a sheet where there is no room for that. */
 export function WorldSlot() {
   const isSheet = createMediaQuery(WORLD_AS_SHEET);
+  // A row leads to another page, and the way back is to the chat.
+  onCleanup(() => setSheet(false));
+  const close = () => {
+    setWorldPanelOpen(false);
+    toggle?.focus();
+  };
   return (
     <Show
       when={isSheet()}
       fallback={
-        <Show when={isOpen()}>
-          <aside class="chat-world" aria-label="World">
-            <WorldContent onClose={() => remember(false)} />
-          </aside>
-        </Show>
+        <div class="chat-world" classList={{ hidden: !isWorldPanelOpen() }}>
+          <WorldPanel open={isWorldPanelOpen()} onClose={close} class="w-full shadow-none" />
+        </div>
       }
     >
-      <Sheet open={hasSheet()} onOpenChange={setSheet}>
+      {/* A modal one would hide the list of rows from a screen reader, as that is next to it on the page. */}
+      <Sheet open={hasSheet()} onOpenChange={setSheet} modal={false}>
+        <Show when={hasSheet()}>
+          <Portal>
+            <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
+          </Portal>
+        </Show>
         <SheetContent side="right" hideCloseButton class="w-[min(20rem,88vw)] p-3">
           <SheetTitle class="sr-only">World</SheetTitle>
-          <WorldContent onClose={() => setSheet(false)} />
+          <WorldPanel open onClose={() => setSheet(false)} class="max-h-full w-full shadow-none" />
         </SheetContent>
       </Sheet>
     </Show>
-  );
-}
-
-function WorldContent(props: { onClose: () => void }) {
-  return (
-    <div class="rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
-      <p>The state of this computer.</p>
-      <Button variant="outline" size="sm" class="mt-3" onClick={() => (props.onClose(), navigate(WORLD_PATH))}>
-        Open World
-      </Button>
-    </div>
   );
 }
