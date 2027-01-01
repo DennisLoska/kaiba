@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { T3_DATABASE } from "../config.ts";
 import { isMissing, verifyRegularFileInside } from "../fs-util.ts";
 import type { T3Thread } from "./t3-read-process.ts";
@@ -11,7 +10,7 @@ export type { T3Pr, T3Question, T3Run, T3Thread } from "./t3-read-process.ts";
 /** Callers within this time share a reading, as the waits ask for each node. */
 const TTL_MS = 5_000;
 /** The database can have many gigabytes, and the first reading after a start finds nothing in memory. */
-const TIMEOUT_MS = 60_000;
+const TIMEOUT_MS = 120_000;
 const ENVIRONMENT = /^[\w-]{1,64}$/;
 
 export interface T3Reading {
@@ -27,6 +26,20 @@ export interface T3ReaderOptions {
   readonly now?: () => number;
   readonly ttlMs?: number;
   readonly timeoutMs?: number;
+}
+
+/** How long a step through all threads may take before the server answers others. */
+const TURN_MS = 8;
+
+/** Calls `step` for each item, and lets the server do something else from time to time. */
+export async function inTurns<T>(items: Iterable<T>, step: (item: T) => void): Promise<void> {
+  let end = performance.now() + TURN_MS;
+  for (const item of items) {
+    step(item);
+    if (performance.now() < end) continue;
+    await new Promise((resolve) => setImmediate(resolve));
+    end = performance.now() + TURN_MS;
+  }
 }
 
 interface Call {
@@ -48,6 +61,8 @@ export class T3Reader {
   readonly #timeoutMs: number;
   readonly #running = new Set<AbortController>();
   #last: Call | null = null;
+  /** The last one that could be read. */
+  #good: { readonly sinceMs: number; readonly ids: ReadonlySet<string>; readonly reading: T3Reading } | null = null;
 
   constructor(userdataDir: string, { now = Date.now, ttlMs = TTL_MS, timeoutMs = TIMEOUT_MS }: T3ReaderOptions = {}) {
     this.#userdataDir = userdataDir;
@@ -78,8 +93,40 @@ export class T3Reader {
       // The next caller tries again after an error.
       if (!isRead && this.#last === call) this.#last = null;
     };
-    result.then(() => end(true), () => end(false));
+    result.then(
+      (reading) => {
+        end(true);
+        if (reading) this.#good = { sinceMs, ids: wanted, reading };
+      },
+      () => end(false),
+    );
     return result;
+  }
+
+  /**
+   * The same for somebody who cannot wait: after `patienceMs`, it is the last reading, if that has all of
+   * them. `isLate` says so. Rejects without one.
+   */
+  async readSoon(
+    sinceMs: number,
+    ids: Iterable<string>,
+    patienceMs: number,
+  ): Promise<{ reading: T3Reading | null; isLate: boolean }> {
+    const wanted = [...ids];
+    const before = this.#good;
+    const isEnough = before !== null && before.sinceMs <= sinceMs && wanted.every((id) => before.ids.has(id));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The reading of T3 Code takes long")), patienceMs);
+    });
+    try {
+      return { reading: await Promise.race([this.read(sinceMs, wanted), late]), isLate: false };
+    } catch (error) {
+      if (!isEnough) throw error;
+      return { reading: before.reading, isLate: true };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Ends the readings that go on. */
@@ -100,7 +147,9 @@ export class T3Reader {
     const threads = await runProcess(verified, sinceMs, ids, AbortSignal.any([signal, AbortSignal.timeout(this.#timeoutMs)]));
     const named = (await readFile(join(this.#userdataDir, "environment-id"), "utf8").catch(() => "")).trim();
     const environment = ENVIRONMENT.test(named) ? named : "local";
-    return { threads, byId: new Map(threads.map((thread) => [thread.id, thread])), environment, at };
+    const byId = new Map<string, T3Thread>();
+    await inTurns(threads, (thread) => byId.set(thread.id, thread));
+    return { threads, byId, environment, at };
   }
 }
 
@@ -120,33 +169,42 @@ function runProcess(
       signal,
       killSignal: "SIGKILL",
     });
-    const threads: T3Thread[] = [];
+    const chunks: string[] = [];
     let stderr = "";
-    let broken: unknown = null;
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-1_000);
     });
-    // Line by line, so that a long answer does not stop the server either.
-    const lines = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY });
-    lines.on("line", (line) => {
-      try {
-        threads.push(JSON.parse(line) as T3Thread);
-      } catch (error) {
-        broken = error;
-      }
-    });
-    const linesEnd = new Promise<void>((done) => lines.on("close", done));
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => chunks.push(chunk));
     child.on("error", reject);
-    child.on("close", async (code) => {
-      await linesEnd;
-      if (code !== 0) reject(new Error(stderr.trim() || "The reading of T3 Code was stopped"));
-      else if (broken) reject(broken);
-      else resolve(threads);
+    child.on("close", (code) => {
+      if (code === 0) resolve(parseLines(chunks));
+      else reject(new Error(stderr.trim() || "The reading of T3 Code was stopped"));
     });
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify({ path, since: new Date(sinceMs).toISOString(), ids: [...ids] }));
   });
+}
+
+/** Not all at once, as JSON of many megabytes would stop the server. */
+async function parseLines(chunks: readonly string[]): Promise<T3Thread[]> {
+  const threads: T3Thread[] = [];
+  await inTurns(linesOf(chunks), (line) => threads.push(JSON.parse(line) as T3Thread));
+  return threads;
+}
+
+function* linesOf(chunks: readonly string[]): Generator<string> {
+  let rest = "";
+  for (const chunk of chunks) {
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      yield rest + chunk.slice(start, end);
+      rest = "";
+      start = end + 1;
+    }
+    rest += chunk.slice(start);
+  }
 }
 
 const readers = new Map<string, T3Reader>();

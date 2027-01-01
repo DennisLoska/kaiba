@@ -4,8 +4,8 @@ import type { EpicNode, EpicState, Handoff } from "../../src/shared/contracts.ts
 import type { ThreadLink } from "../../src/shared/truth.ts";
 import { listDir, regularDirStat, regularFileStat } from "../fs-util.ts";
 import { isInsideAny } from "../sessions/match.ts";
-import type { T3Reading, T3Thread } from "../sessions/t3-reader.ts";
-import { parsePrUrl } from "./pr.ts";
+import { inTurns, type T3Reading, type T3Thread } from "../sessions/t3-reader.ts";
+import { parsePrUrl, prKey } from "./pr.ts";
 
 /** Far more than a coordinator writes. Its records stand near the start. */
 const MAX_RECORD_BYTES = 512 * 1024;
@@ -95,15 +95,49 @@ function isTicketOf(ticket: string, { repo, issue }: Pick<EpicState["epic"], "re
   return number === `${issue}` && (named === undefined || named.toLowerCase() === repo);
 }
 
+/** Every key that stands as `/<key>-` in a branch. A key such as `abc-12` can have a dash itself. */
+function keysIn(branch: string): Set<string> {
+  const keys = new Set<string>();
+  for (const part of branch.toLowerCase().split("/").slice(1)) {
+    for (let dash = part.indexOf("-"); dash !== -1; dash = part.indexOf("-", dash + 1)) keys.add(part.slice(0, dash));
+  }
+  return keys;
+}
+
+/** The threads by what ties them to a node. All but `byId` leave out the subagents. */
+export interface ThreadIndex {
+  readonly byId: T3Reading["byId"];
+  /** By `prKey`. */
+  readonly byPr: ReadonlyMap<string, readonly T3Thread[]>;
+  /** Those with a worktree, by each key that their branch can mean. */
+  readonly byKey: ReadonlyMap<string, readonly T3Thread[]>;
+}
+
+/** Once for each reading, as there can be many thousand threads. */
+export async function indexThreads({ threads, byId }: Pick<T3Reading, "threads" | "byId">): Promise<ThreadIndex> {
+  const byPr = new Map<string, T3Thread[]>();
+  const byKey = new Map<string, T3Thread[]>();
+  const add = (map: Map<string, T3Thread[]>, name: string, thread: T3Thread) => {
+    const same = map.get(name);
+    if (same) same.push(thread);
+    else map.set(name, [thread]);
+  };
+  await inTurns(threads, (thread) => {
+    if (thread.isSubagent) return;
+    for (const pr of thread.prs) add(byPr, prKey(pr), thread);
+    // Without a worktree, the branch is that of a checkout that other threads use, too.
+    if (thread.branch && thread.worktree) for (const key of keysIn(thread.branch)) add(byKey, key, thread);
+  });
+  return { byId, byPr, byKey };
+}
+
 /** The thread of each node whose thread is certain. */
 export function linkThreads(
   state: EpicState,
   handoffs: readonly Pick<Handoff, "issue" | "thread_url">[],
   { records, checkouts }: GitFacts,
-  { threads, byId }: Pick<T3Reading, "threads" | "byId">,
+  { byId, byPr, byKey }: ThreadIndex,
 ): Map<string, FoundLink> {
-  const top = threads.filter(({ isSubagent }) => !isSubagent);
-  const inRepo = top.filter(({ worktree, branch }) => branch && worktree && isInsideAny(worktree, checkouts));
   const byUrl = (urls: readonly (string | null | undefined)[], by: ThreadLink): FoundLink[] =>
     urls.flatMap((url) => {
       const threadId = url ? threadIdOf(url) : null;
@@ -119,11 +153,11 @@ export function linkThreads(
       () => byUrl([node.thread?.url], "event"),
       () => byUrl(handoffs.filter(({ issue }) => issue === key).map(({ thread_url }) => thread_url), "handoff"),
       () => byThread([...(records.get(key ?? "") ?? [])].flatMap((thread) => byId.get(thread) ?? []), "record"),
-      () => (pr ? byThread(top.filter(({ prs }) => prs.some((own) => own.repo === pr.repo && own.number === pr.number)), "pr") : []),
+      () => byThread((pr && byPr.get(prKey(pr))) ?? [], "pr"),
       // The worktrees are those of the repo of the epic, and another repo can have the same number.
       () =>
         key !== null && (node.repo ?? state.epic.repo) === state.epic.repo
-          ? byThread(inRepo.filter(({ branch }) => branch?.toLowerCase().includes(`/${key}-`)), "branch")
+          ? byThread((byKey.get(key) ?? []).filter(({ worktree }) => worktree && isInsideAny(worktree, checkouts)), "branch")
           : [],
     ];
     for (const source of sources) {

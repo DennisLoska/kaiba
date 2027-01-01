@@ -140,7 +140,7 @@ def fold(events):
 | `lease.*` of a GPU claim | `type`, `pool`, `target`, `owner` |
 | `hazard.*` | `hazard_id` |
 | `handoff.written` | `status` |
-| Any, by `child:<issue-key>` | `waits_on`: what the agent waits for, until its next event. `{kind, node?, class?}`, where `kind` is one of `child ci lease gpu user coordinator unknown`, `node` another node of the epic and `class` a lease class |
+| Any, by `child:<issue-key>` | `waits_on`: what the agent waits for, until its next event. `{kind, node?, class?}`, where `kind` is one of `child ci lease gpu user coordinator unknown`, `node` another node of the epic, or a list of them, and `class` a lease class. A wait for several nodes ends when all of them are passed, merged or skipped |
 
 ### 2.2 State
 

@@ -54,6 +54,17 @@ describe("EpicLog", () => {
     expect(logOf(history({ min: 1, target: "child:43" }))?.last?.seq).toBe(1);
   });
 
+  test("a status has the event since which it is that one, and the last that says so", () => {
+    const blocked = (min: number, more: Draft = {}): Draft => ({ min, patch: patch43({ status: "blocked" }), ...more });
+    const status = (...drafts: Draft[]) => logOf(history(...drafts))?.status;
+    expect(status(blocked(1), blocked(2, { actor: "child:43", summary: "Still" }), { min: 3, node: "issue:43" })).toEqual({
+      status: "blocked",
+      first: { seq: 2, ts: iso(1) },
+      last: { seq: 3, ts: iso(2), by: "child:43", summary: "Still" },
+    });
+    expect(status(blocked(1), { min: 2, patch: patch43({ status: "running" }) }, blocked(3))?.first.seq).toBe(4);
+  });
+
   test("a stall and a hazard are no sign of life", () => {
     const events = history(
       { min: 1, kind: "child.stalled", node: "issue:43" },

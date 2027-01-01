@@ -3,12 +3,12 @@ import type { EpicTruth, NodeThread, NodeTruth } from "../../src/shared/truth.ts
 import type { NodeWait } from "../../src/shared/waits.ts";
 import type { Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
-import { type T3Reader, type T3Reading, t3ReaderOf } from "../sessions/t3-reader.ts";
+import { inTurns, type T3Reader, type T3Reading, t3ReaderOf } from "../sessions/t3-reader.ts";
 import { isOpenEpic } from "../waits/derive.ts";
 import { EpicLog, isDone, syncLog } from "../waits/log.ts";
 import { GitHub, type RepoQuestion, type RunGh } from "./github.ts";
 import { healthOf } from "./health.ts";
-import { findCoordinator, type FoundLink, type GitFacts, issueKey, linkThreads, readGitFacts, threadIdOf } from "./links.ts";
+import { findCoordinator, type FoundLink, type GitFacts, indexThreads, issueKey, linkThreads, readGitFacts, type ThreadIndex, threadIdOf } from "./links.ts";
 import { latestPr, parsePrUrl, type PrName, prKey, type SeenPr, toChecks, toPrState } from "./pr.ts";
 import { type SeenThread, statusOf, toThread } from "./status.ts";
 
@@ -53,6 +53,14 @@ interface EpicMemory {
   coordinator: FoundLink | null;
 }
 
+/** What the last reading of T3 Code says. */
+interface SeenThreads extends ThreadIndex {
+  /** The latest that any thread knows about each pull request, by `prKey`. */
+  readonly prs: ReadonlyMap<string, SeenPr>;
+  readonly environment: string;
+  readonly at: number;
+}
+
 interface SeenNode {
   readonly truth: NodeTruth;
   readonly endedAt: string | null;
@@ -70,8 +78,7 @@ class LiveTruth implements Truth {
   /** What was last published for each epic. */
   readonly #published = new Map<string, string>();
   readonly #stop = new AbortController();
-  #reading: T3Reading | null = null;
-  #prs: ReadonlyMap<string, SeenPr> = new Map();
+  #reading: SeenThreads | null = null;
   #isT3Unread = false;
   #running: Promise<void> | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -132,6 +139,7 @@ class LiveTruth implements Truth {
         return [readGitFacts(meta.source_dir, meta.state).then((git) => ({ id, state: meta.state, handoffs, git }))];
       }),
     );
+    const onGitHub = this.#github?.refresh(questionsFor(open.map(({ state }) => state)), this.#stop.signal);
     if (this.#reader && open.length > 0) {
       const sinceMs = Math.min(
         ...open.map(({ state: { epic } }) =>
@@ -147,7 +155,7 @@ class LiveTruth implements Truth {
     }
     for (const id of this.#epics.keys()) if (!ids.includes(id)) this.#epics.delete(id);
     for (const id of this.#logs.keys()) if (!ids.includes(id)) this.#logs.delete(id);
-    await this.#github?.refresh(questionsFor(open.map(({ state }) => state)), this.#stop.signal);
+    await onGitHub;
     if (this.#stop.signal.aborted) return;
     for (const { id } of open) this.#check(id);
   }
@@ -156,8 +164,8 @@ class LiveTruth implements Truth {
     try {
       const reading = await reader.read(sinceMs, ids);
       if (!reading) throw new Error("There is no database");
-      this.#reading = reading;
-      this.#prs = prsOf(reading);
+      const { environment, at } = reading;
+      this.#reading = { ...(await indexThreads(reading)), prs: await prsOf(reading), environment, at };
       this.#isT3Unread = false;
     } catch (error) {
       if (this.#stop.signal.aborted) return;
@@ -168,7 +176,7 @@ class LiveTruth implements Truth {
   }
 
   /** The last reading of T3 Code, as long as it counts. */
-  #threadsNow(): T3Reading | null {
+  #threadsNow(): SeenThreads | null {
     const reading = this.#reading;
     return reading && this.#now() - reading.at <= KEEP_MS ? reading : null;
   }
@@ -302,7 +310,7 @@ class LiveTruth implements Truth {
   }
 
   #pr(name: PrName): SeenPr | null {
-    const inThreads = this.#threadsNow() ? this.#prs.get(prKey(name)) : undefined;
+    const inThreads = this.#threadsNow()?.prs.get(prKey(name));
     const onGitHub = this.#github?.pr(name);
     return latestPr([inThreads, onGitHub].filter((pr) => pr != null));
   }
@@ -358,17 +366,18 @@ function questionsFor(states: readonly EpicState[]): Map<string, RepoQuestion> {
 }
 
 /** The latest that any thread knows about each pull request. */
-function prsOf({ threads }: T3Reading): Map<string, SeenPr> {
+async function prsOf({ threads }: T3Reading): Promise<Map<string, SeenPr>> {
   const seen = new Map<string, SeenPr>();
-  for (const { prs } of threads) {
+  await inTurns(threads, ({ prs }) => {
     for (const pr of prs) {
       const state = toPrState(pr.state);
       if (!state || !pr.syncedAt) continue;
-      const before = seen.get(prKey(pr));
+      const key = prKey(pr);
+      const before = seen.get(key);
       const found: SeenPr = { state, checks: toChecks(pr.checks), mergedAt: pr.mergedAt, syncedAt: pr.syncedAt };
-      seen.set(prKey(pr), latestPr(before ? [before, found] : [found]) ?? found);
+      seen.set(key, (before && latestPr([before, found])) ?? found);
     }
-  }
+  });
   return seen;
 }
 

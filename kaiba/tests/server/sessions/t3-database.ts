@@ -6,8 +6,9 @@ import { join } from "node:path";
 const SCHEMA = `
   CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT PRIMARY KEY, schema_version INTEGER NOT NULL);
   INSERT INTO orchestration_v2_projection_metadata VALUES ('thread-projections', 2);
-  CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT NOT NULL,
+  CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, payload_json TEXT NOT NULL);
+  CREATE INDEX threads_project_updated ON orchestration_v2_projection_threads(project_id, updated_at);
   CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL,
     ordinal INTEGER NOT NULL, status TEXT NOT NULL, requested_at TEXT NOT NULL, completed_at TEXT,
     payload_json TEXT NOT NULL);
@@ -87,7 +88,7 @@ export class T3Database {
       lineage: { parentThreadId: subagentOf ?? null, relationshipToParent: subagentOf ? "subagent" : null },
       pullRequests: fields.prs ?? [],
     };
-    this.#insert("threads", id, title, createdAt, updatedAt, null, JSON.stringify(payload));
+    this.#insert("threads", id, "project", title, createdAt, updatedAt, null, JSON.stringify(payload));
     if (subagentOf) this.#insert("subagents", `sub:${id}`, subagentOf, id);
     for (const [index, native] of (fields.natives ?? []).entries()) {
       const [driver = "", nativeId] = native.split(":");

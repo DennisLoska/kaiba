@@ -118,7 +118,11 @@ export function* readThreads(db: Database, since: string, ids: readonly string[]
        json_extract(payload_json, '$.worktreePath', '$.branch', '$.launchedFrom.threadId',
          '$.lineage.parentThreadId', '$.lineage.relationshipToParent', '$.pullRequests') AS fields
      FROM orchestration_v2_projection_threads
-     WHERE deleted_at IS NULL AND (updated_at >= ? OR thread_id IN (SELECT value FROM json_each(?)))`,
+     WHERE deleted_at IS NULL AND thread_id IN (
+       -- Through the only index with the time, as the rows themselves are spread over the whole file.
+       SELECT thread_id FROM orchestration_v2_projection_threads
+       WHERE updated_at >= ? AND project_id IN (SELECT DISTINCT project_id FROM orchestration_v2_projection_threads)
+       UNION SELECT value FROM json_each(?))`,
   );
   for (const row of threads.iterate(since, JSON.stringify(ids))) {
     const [worktree, branch, launchedFrom, parent, relation, prs] = JSON.parse(row.fields) as unknown[];

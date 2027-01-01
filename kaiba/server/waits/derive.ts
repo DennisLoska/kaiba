@@ -287,6 +287,11 @@ const ownSessions = (reading: NodeReading | undefined): readonly SessionActivity
 
 const lastEvent = ({ last }: NodeLog): number => (last ? Date.parse(last.ts) : Number.NEGATIVE_INFINITY);
 
-function lastSession({ readings }: DeriveInput, id: string): number {
-  return Math.max(...ownSessions(readings.get(id)).map(({ updatedMs }) => updatedMs));
+/** The start and the end of a run count like a change of the session. */
+function lastSession({ readings, threads }: DeriveInput, id: string): number {
+  const thread = threads?.get(id);
+  return Math.max(
+    ...ownSessions(readings.get(id)).map(({ updatedMs }) => updatedMs),
+    thread ? Date.parse(thread.since) : Number.NEGATIVE_INFINITY,
+  );
 }

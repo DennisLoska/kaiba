@@ -15,6 +15,9 @@ interface ThreadRow {
   readonly branch: string | null;
 }
 
+/** How long a list waits for a fresh reading. */
+const PATIENCE_MS = 3_000;
+
 /** What T3 Code knows about the threads of a node, so the sessions of the other providers match, too. */
 export interface ThreadLinks {
   /** As `<provider>:<native ID>`. */
@@ -72,10 +75,16 @@ export function createT3CodeAdapter(
     },
     async list(node) {
       // Never here: a search through all threads would stop the server for too long.
-      const reading = await reader.read(node.sinceMs, node.threadIds).catch((error) => {
-        node.onUnreadable?.(error);
-        return null;
-      });
+      const reading = await reader.readSoon(node.sinceMs, node.threadIds, PATIENCE_MS).then(
+        ({ reading, isLate }) => {
+          if (isLate) node.onUnreadable?.(new Error("The threads of T3 Code are old"));
+          return reading;
+        },
+        (error) => {
+          node.onUnreadable?.(error);
+          return null;
+        },
+      );
       const threads = (reading?.threads ?? [])
         .filter(({ id, isSubagent }) => !isSubagent || node.threadIds.has(id))
         .map(
