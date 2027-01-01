@@ -158,6 +158,8 @@ ASSET_NAME_RE = re.compile(
 TIME_RE = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\Z")
 UUID_RE = re.compile(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 THREAD_URL_RE = re.compile(r"\A[a-z][a-z0-9+.-]*://[^\s\x00-\x1f\x7f]+\Z")
+# Without the brackets of a Markdown link, so that a pasted `[title](url)` or its tail is refused.
+T3_THREAD_URL_RE = re.compile(r"\At3-thread://v2/[^\s\x00-\x1f\x7f/?#()\[\]<>]+/[^\s\x00-\x1f\x7f/?#()\[\]<>]+\Z")
 SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 DEVICE_RE = re.compile(r"\Aemulator-[0-9]{4,5}\Z")
@@ -621,6 +623,7 @@ EPIC_ID = pat(EPIC_ID_RE, "epic ID")
 ISSUE_KEY = pat(EPIC_ID_RE, "issue key")
 NODE_ID = pat(NODE_ID_RE, "node ID")
 REPO = pat(REPO_RE, "lowercase owner/repo")
+T3_THREAD_URL = pat(T3_THREAD_URL_RE, "t3-thread://v2/<environment>/<thread>")
 SHA = pat(SHA_RE, "40-hex SHA")
 ASSET_NAME = pat(ASSET_NAME_RE, "asset name")
 SEVERITY = one_of(*SEVERITIES)
@@ -671,6 +674,7 @@ STATE_EPIC_RULE = rec({
     "phase": pat(EPIC_ID_RE, "phase slug"),
     "risk_tier": opt(one_of(*RISK_TIERS)),
     "default_branch": opt(TEXT),
+    "orchestrator_url": opt(T3_THREAD_URL),
     "safety_tag": opt(TEXT),
     "final_sha": opt(SHA),
     "started_at": opt(TIME),
