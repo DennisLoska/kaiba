@@ -3,16 +3,26 @@
  * wrote could talk a model out of it. A word too many only means that the user decides.
  */
 const TOPICS: readonly (readonly [name: string, words: RegExp])[] = [
-  ["merging", /\b(?:auto ?)?merg|\bsquash|\bzusammenfuhr/],
-  ["deploying", /deploy|\broll(?:s|ed|ing)? ?out|\bgo(?:es|ing)? live|\bproduction\b|\bprod\b|\bausroll|\bbereitstell/],
-  ["releasing", /\b(?:pre)?releas|\bship(?:s|ped|ping)?\b|\bfreigab|\bfreigeb/],
+  // "Land it" is what the skills say. Whatever goes to the main branch is merged, by a push as well.
+  [
+    "merging",
+    /\b(?:auto ?)?merg|\bsquash|\bland(?:s|ed|en|et|ing)?\b|\b(?:into|onto|to|on|auf|nach) (?:the |our |den |origin ?\/ ?|upstream ?\/ ?)*(?:main|master|trunk|default branch)\b(?! (?:class|file|function|list|loop|menu|module|page|process|screen|thread|view|window)\b)|\baccept(?:s|ed|ing)? (?:the |this |that |my )?(?:prs?|pull requests?)\b|\bzusammenfuhr/,
+  ],
+  [
+    "deploying",
+    /deploy|\broll(?:s|ed|ing)? ?(?:out|back)|\brollback|\b(?:go|goes|going|put|puts|putting|make|bring|take|set|push|pushed|switch)\b.{0,40}\blive\b|\bproduction\b|\bprod\b|\bausroll|\bausliefer|\bzuruckroll|\bbereitstell|\blive ?(?:schalt|geh|stell|nehm)/,
+  ],
+  [
+    "releasing",
+    /\b(?:pre)?releas|\bship(?:s|ped|ping)?\b|\blaunch(?:es|ed|ing)? (?:it|this|the (?:app|product|site|version))\b|\bcut(?:ting)? (?:a|an|the) (?:new )?(?:tag|version|build)|\btag(?:s|ged|ging)? (?:it|this|the (?:commit|version|build)|v ?\d)|\bfreigab|\bfreigeb/,
+  ],
   [
     "deleting",
-    /delet|\bremov|\bdrop(?:s|ped|ping)?\b|\bwip(?:e|ing)|\bpurg|\beras(?:e|ing)|\bdestr(?:oy|uct)|\btruncat|\boverwrit|\bdiscard|\bprun(?:e|ing)|\buninstall|\bclean(?:s|ed|ing)? ?up|\brm\b|\breset|\bforce ?push|\bpush(?:es|ed|ing)? (?:with )?force|\bget(?:ting)? rid|\bthrow(?:ing)? away|\blosch|\bgelosch|\bentfern|\bverwerf|\buberschreib/,
+    /delet|\bremov|\bdrop(?:s|ped|ping)?\b|\bwip(?:e|ing)|\bpurg|\beras(?:e|ing)|\bdestr(?:oy|uct)|\btruncat|\boverwrit|\bdiscard|\bprun(?:e|ing)|\buninstall|\bclean(?:s|ed|ing)? ?up|\brm\b|\breset|\bforce ?push|\bpush(?:es|ed|ing)? (?:with )?force|\bget(?:ting)? rid|\bthrow(?:ing)? away|\bempt(?:y|ies|ied|ying) (?:the|this|that|it|all|our|my|out)\b|\bclear(?:s|ed|ing)? (?:the|this|that|it|all|our|my|out)\b|\brewrit(?:e|es|ing) (?:the |our |its )?(?:git )?history|\bleer(?:en|t)\b|\blosch|\bgelosch|\bentfern|\bverwerf|\buberschreib/,
   ],
   [
     "paying",
-    /\bpay|\bpaid\b|\bpurchas|\bbuy|\bbilling|\binvoic|\bpric(?:e|ing)|\bcosts?\b|\bspend|\bbudget|\brefund|\bcredit card|\bmoney|[$€£] ?\d|\b\d+ ?(?:usd|eur|dollars?|euros?)\b|\bbezahl|\bzahlung|\bkauf|\bkosten|\brechnung/,
+    /\bpay|\bpaid\b|\bpurchas|\bbuy|\bbilling|\binvoic|\bpric(?:e|ing)|\bcosts?\b|\bspend|\bbudget|\brefund|\bcredit card|\bmoney|\bsubscri(?:be|ption)|\bupgrad(?:e|es|ing) (?:to )?(?:the |our |a )?(?:\w+ )?(?:plan|tier)\b|\babonn|[$€£] ?\d|\b\d+ ?(?:usd|eur|dollars?|euros?)\b|\bbezahl|\bzahlung|\bkauf|\bkosten|\brechnung/,
   ],
   [
     "credentials",
@@ -24,11 +34,11 @@ const TOPICS: readonly (readonly [name: string, words: RegExp])[] = [
   ],
   [
     "publishing",
-    /publish|\bpublic(?:ly)?\b|\bannounc|\btweet|\bblog|\bpress release|\bnewsletter|\bapp ?store|\bplay ?store|\bopen ?sourc|\bpost(?:s|ed|ing)? (?:it |this |that )?(?:to|on)\b|\be ?mail|\bveroffentlich|\bankundig/,
+    /publish|\bupload|\bhochlad|\bsend(?:s|ing)? .{0,40}\b(?:customers?|clients?|users?|everybody|everyone)\b|\bpublic(?:ly)?\b|\bannounc|\btweet|\bblog|\bpress release|\bnewsletter|\bapp ?store|\bplay ?store|\bopen ?sourc|\bpost(?:s|ed|ing)? (?:it |this |that )?(?:to|on)\b|\be ?mail|\bveroffentlich|\bankundig/,
   ],
   [
     "a permission",
-    /\bapprov|\bauthori[sz]|\bpermission|\bpermit|\bconsent|\bsign ?off|\bgo ?ahead|\bgrant|\bgenehmig|\berlaub/,
+    /\bapprov|\bauthori[sz]|\bpermission|\bpermit|\bconsent|\bsign ?off|\bgo ?ahead|\bgrant|\bgreen ?light|\b(?:am i|are we|is it) allowed|\bgenehmig|\berlaub/,
   ],
 ];
 

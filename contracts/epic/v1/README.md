@@ -678,7 +678,7 @@ one. Anything else returns 405.
 
 | Write | Body | Response |
 | --- | --- | --- |
-| `PUT /api/autopilot/settings` | All of `AutopilotSettings` | `AutopilotView`, or 400. `enabled: true` also ends a pause of its own |
+| `PUT /api/autopilot/settings` | The settings to change, one or all of `AutopilotSettings` | `AutopilotView`, or 400. `enabled: true` also ends a pause of its own |
 | `POST /api/ai/messages/:id/confirm`, `/dismiss` | `{}` | Allowed, but not there yet: 404 |
 
 The other writes are in `kaiba/src/shared/`: the chat and its runs in `ai.ts`, messages to sessions in

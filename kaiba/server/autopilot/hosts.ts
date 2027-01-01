@@ -30,6 +30,8 @@ export interface Expected {
 export interface HostAdapter {
   readonly id: SessionProvider;
   readonly capabilities: ReadonlySet<Capability>;
+  /** Why no message gets to an agent, as long as nobody changes that. Null when one does. */
+  unreachable(id: string): Promise<string | null>;
   /**
    * Reads the agents again, right before something is sent. Null when all are as expected, and otherwise
    * what is different. Rejects when they cannot be read.
@@ -50,8 +52,8 @@ export interface HostAdapter {
 /** What makes the thread the same as before, also the words of its question. */
 export const stateKey = ({ state, since, question }: NodeThread): string => JSON.stringify([state, since, question]);
 
-/** An ID that can never be an option of a program. */
-const THREAD_ID = /^[A-Za-z0-9][\w:.@/+=-]{0,199}$/;
+/** An ID that can never be an option of a program. That of a delegated task is long, and has `%3A` in it. */
+const THREAD_ID = /^[A-Za-z0-9][\w:.@/+=%-]{0,499}$/;
 export const isThreadId = (id: string | null): id is string => id !== null && THREAD_ID.test(id);
 
 export interface T3HostOptions {
@@ -74,8 +76,8 @@ export function createT3Host({ userdataDir, env, run, now }: T3HostOptions): Hos
   return {
     id: "t3code",
     capabilities: new Set(["send", "answer", "resume", "switchModel"]),
+    unreachable: async () => (findCommand("t3", env) ? null : "`t3` is not on the PATH of Kaiba"),
     async check(agents) {
-      if (!findCommand("t3", env)) return "`t3` is not on the PATH of Kaiba";
       // Not through the reader of the others: they share a reading for some seconds, its process takes
       // seconds to start on a busy host, and a question can be new by then. Nothing changes after now, so
       // this reads only these threads, which takes some milliseconds.
@@ -171,15 +173,20 @@ export function createSessionHost(
       });
       if (!delivery) finish("The session takes no more messages now");
     });
+  const unreachable = async (session: string): Promise<string | null> => {
+    const state = await sessions.state(session);
+    if (!state) return "The session no longer exists";
+    if (state.sendMode === "unsupported") return state.sendReason ?? "The session takes no messages";
+    return state.sendMode === "when-idle" && state.held !== false ? "Another program has the session" : null;
+  };
   return {
     id,
     capabilities: new Set(["send", "resume"]),
+    unreachable,
     async check(agents) {
-      for (const { id: session } of agents) {
-        const state = await sessions.state(session);
-        if (!state) return "The session no longer exists";
-        if (state.sendMode === "unsupported") return state.sendReason ?? "The session takes no messages";
-        if (state.sendMode === "when-idle" && state.held !== false) return "Another program has the session";
+      for (const agent of agents) {
+        const reason = await unreachable(agent.id);
+        if (reason !== null) return reason;
       }
       return null;
     },

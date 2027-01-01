@@ -52,11 +52,12 @@ export function fixtureAutopilot(): Autopilot {
   const view = () => ({ settings, paused_reason: null, actions: ACTIONS });
   return {
     view,
-    setSettings(next) {
-      settings = next;
+    setSettings(change) {
+      settings = { ...settings, ...change };
       return view();
     },
     isInCharge: () => settings.enabled,
+    messagedAt: () => null,
     tick: () => Promise.resolve(),
     start() {},
     stop: () => Promise.resolve(),

@@ -44,6 +44,9 @@ describe("T3 Code", () => {
       await expect(host.switchModel(id, { provider: "codex", model: "m" }, signal)).rejects.toThrow("an ID");
     }
     expect(calls).toHaveLength(3);
+    const delegated = "thread:delegated-task:command%3Amcp%3A1f0e%3Adelegate-task%3Areview";
+    await host.send(delegated, "Hello", signal);
+    expect(calls[3]?.args.at(-2)).toBe(delegated);
   });
 
   test("is read again at once, and another question is another state", async () => {
@@ -105,7 +108,9 @@ describe("a session", () => {
     expect(await setup({ held: true }).host.check(agents)).toBe("Another program has the session");
     expect(await setup({ held: null }).host.check(agents)).toBe("Another program has the session");
     expect(await setup({ sendMode: "unsupported", sendReason: "No folder" }).host.check(agents)).toBe("No folder");
+    expect(await setup({ held: true }).host.unreachable("s")).toBe("Another program has the session");
     const { host } = setup();
+    expect(await host.unreachable("s")).toBeNull();
     expect([...host.capabilities]).toEqual(["send", "resume"]);
     await expect(host.answer("s", "Yes", signal)).rejects.toThrow("cannot do this");
   });

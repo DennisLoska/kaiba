@@ -319,6 +319,7 @@ describe("who can write, and the autopilot", () => {
       expect(answer.status).toBe(200);
       expect(await answer.json()).toEqual({ settings, paused_reason: null, actions: [] });
       expect(await (await request("/api/autopilot")).json()).toMatchObject({ settings });
+      expect(await (await put({ enabled: false })).json()).toMatchObject({ settings: { ...settings, enabled: false } });
       for (const bad of ["", "[]", "{}", { ...settings, limit_minutes: 9 }]) expect((await put(bad)).status).toBe(400);
       expect((await put(settings, { Origin: "https://evil.example" })).status).toBe(403);
       const stranger = { ...over("mallory@example.com"), Origin: `https://${TAILNET}` };

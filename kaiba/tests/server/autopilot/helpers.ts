@@ -82,6 +82,8 @@ export async function setup({
     onCheck: () => {},
     model: null as { provider: string; model: string } | null,
     isUnread: false,
+    /** Why no message gets to an agent, by its ID. */
+    lost: {} as Record<string, string>,
   };
   const all = () => Object.entries(host.threads).map(([id, fields]) => t3Thread({ id, title: id, ...fields }));
   const reader = {
@@ -125,6 +127,7 @@ export async function setup({
     return {
       id,
       capabilities: new Set(id === "t3code" ? ["send", "answer", "resume", "switchModel"] : ["send", "resume"]),
+      unreachable: async (agent) => host.lost[agent] ?? null,
       async check(agents) {
         host.onCheck();
         for (const { id: agent, thread, isHelper } of id === "t3code" ? agents : []) {

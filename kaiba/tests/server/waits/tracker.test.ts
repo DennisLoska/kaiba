@@ -224,6 +224,23 @@ describe("automatic messages", () => {
     expect(host.sent).toEqual([]);
   });
 
+  test("are not sent for a while after one of the autopilot about the same agent", async () => {
+    const { host, passTo, track } = await setup({ autoMessage: true });
+    const asked: [string, string][] = [];
+    const { tracker } = track({
+      hasAutopilot: () => false,
+      autopilotSentAt: (epicId, node) => {
+        asked.push([epicId, node]);
+        return at(60);
+      },
+    });
+    await passTo(110, tracker);
+    expect(host.sent).toEqual([]);
+    expect(asked[0]).toEqual([EPIC, "issue:43"]);
+    await passTo(130, tracker);
+    await until(() => host.sent.length > 0, "a message");
+  });
+
   test("are not repeated after a restart, nor by a second server", async () => {
     const { host, passTo, track, connect, clock } = await setup({ autoMessage: true });
     const other = track({ db: connect() });

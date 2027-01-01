@@ -427,6 +427,213 @@ describe("the limits", () => {
   });
 });
 
+describe("a standstill that gets a new ID", () => {
+  const crashed = (start: number, end: number) => ({
+    ...boss,
+    ...ended(start, end, { status: "failed", failure: { class: "crash", resetAt: null } }),
+  });
+
+  test("goes on with the next step, as an agent that only answers has made no progress", async () => {
+    const { passTo, log, host, clock, autopilot } = await setup({ threads: { a: idle } });
+    host.onSend = async () => {
+      host.threads.a = { ...boss, ...ended(clock.min, clock.min + 1) };
+    };
+    await passTo(900);
+    expect(log()).toEqual(["1 message a sent", "2 message boss sent", "3 alert user sent"]);
+    expect(new Set(autopilot.view().actions.map(({ blocker_id }) => blocker_id)).size).toBe(3);
+  }, 30_000);
+
+  test("ends with the alert when each message makes a run that fails at once", async () => {
+    const { passTo, log, host, clock } = await setup({
+      threads: { a: crashed(1, 2) },
+      script: () => decision({ text: "Try the same turn once more." }),
+    });
+    host.onSend = async () => {
+      host.threads.a = crashed(clock.min, clock.min + 1);
+    };
+    await passTo(900);
+    expect(log()).toEqual(["1 message boss sent", "2 message a sent", "3 alert user sent"]);
+  }, 30_000);
+
+  test("starts from the first step after hours of work", async () => {
+    const { passTo, log, host, clock } = await setup({ threads: { a: idle } });
+    host.onSend = async () => {
+      host.onSend = async () => {};
+      host.threads.a = { ...boss, ...ended(clock.min, clock.min + 180) };
+    };
+    await passTo(70);
+    expect(log()).toEqual(["1 message a sent"]);
+    await passTo(320);
+    expect(log().slice(0, 2)).toEqual(["1 message a sent", "1 message a sent"]);
+  }, 30_000);
+
+  test("gets a resume for each reset, and none for a reset that is over", async () => {
+    const { passTo, log, host, clock } = await setup({ threads: { a: { ...boss, ...limited(2, iso(100)) } } });
+    let reset = 200;
+    host.onSend = async ({ id }) => {
+      if (id === "a") host.threads.a = { ...boss, ...limited(clock.min + 1, iso(reset)) };
+    };
+    await passTo(195);
+    expect(log()).toEqual(["1 resume a sent"]);
+    reset = 150;
+    await passTo(600);
+    expect(log()).toEqual(["1 resume a sent", "1 resume a sent", "2 message boss sent", "3 alert user sent"]);
+  }, 30_000);
+
+  test("asks a model again only for another question", async () => {
+    for (const [next, expected] of [
+      ["Which name fits better?", "3 alert user sent"],
+      ["Which color fits better?", "1 message boss sent"],
+    ] as const) {
+      const { passTo, log, host, clock } = await setup({
+        threads: { a: question("A", "B") },
+        script: () => decision({ choice: "A" }),
+      });
+      host.onSend = async ({ how }) => {
+        if (how === "answer") host.threads.a = { ...boss, ...asking(clock.min + 1, next, "A", "B") };
+      };
+      await passTo(150);
+      expect(log()).toEqual(["1 message boss sent", "2 answer a sent", expected]);
+    }
+  }, 30_000);
+});
+
+describe("an agent that no message gets to", () => {
+  test("is no reason to wait: the coordinator, and then the user with the reason", async () => {
+    const { passTo, log, host, autopilot } = await setup({ drafts: RELEASED, threads: { a: idle } });
+    host.lost = { a: "Another program has the session" };
+    await passTo(90);
+    expect(log()).toEqual(["2 message boss sent", "3 alert user sent"]);
+    expect(autopilot.view().actions[0]?.text).toContain("No message gets through: Another program has the session.");
+  });
+
+  test("also when nobody gets one", async () => {
+    const { passTo, log, host } = await setup({ drafts: RELEASED, threads: { a: idle } });
+    host.lost = { a: "`t3` is not on the PATH", boss: "`t3` is not on the PATH" };
+    await passTo(70);
+    expect(log()).toEqual(["3 alert user sent"]);
+  });
+});
+
+describe("the fallback", () => {
+  const first = { provider: "codex", model: "x" };
+  const second = { provider: "claudeAgent", model: "y" };
+
+  test("is the first allowed one, also for a thread that began with a later one", async () => {
+    const { passTo, host } = await setup({
+      threads: { a: { ...boss, ...limited(2, iso(600)) } },
+      settings: { ...ON, fallbacks: [first, second] },
+    });
+    host.model = second;
+    await passTo(70);
+    expect(host.sent[0]).toMatchObject({ how: "switch", text: "codex/x" });
+  });
+
+  test("is never one that the thread has just used up", async () => {
+    const { passTo, host, log, clock } = await setup({
+      threads: { a: { ...boss, ...limited(2, iso(900)) } },
+      settings: { ...ON, fallbacks: [first, second] },
+    });
+    host.model = { provider: "codex", model: "start" };
+    host.onSend = async ({ how, text }) => {
+      if (how !== "switch") return;
+      const [provider = "", model = ""] = text.split("/");
+      host.model = { provider, model };
+      host.threads.a = { ...boss, ...limited(clock.min + 1, iso(900)) };
+    };
+    await passTo(300);
+    expect(host.sent.filter(({ how }) => how === "switch").map(({ text }) => text)).toEqual(["codex/x", "claudeAgent/y"]);
+    expect(log()).toEqual(["2 switch_model a sent", "2 switch_model a sent", "2 message boss sent"]);
+  }, 30_000);
+});
+
+describe("a text that is cut", () => {
+  const blocked = (summary: string): Draft[] => [ALONE, { min: 2, actor: "child:43", summary, patch: patch43({ status: "blocked" }) }];
+  const status = "The fixture of the store is not complete. ".repeat(5);
+
+  test("is checked as a whole", async () => {
+    const { passTo, log, provider, autopilot } = await setup({
+      drafts: blocked(`${status}It waits for approval to merge.`),
+      threads: { a: ended(1, 3) },
+      script: [decision({ text: "Write a small fixture." })],
+    });
+    await passTo(66);
+    expect(log()).toEqual(["3 alert user sent"]);
+    expect(provider.calls).toHaveLength(0);
+    expect(autopilot.view().actions[0]?.text).toContain("it is about merging");
+    const long = await setup({
+      drafts: blocked(`${status}It needs a name.`),
+      threads: { a: ended(1, 3) },
+      script: [decision({ text: "Write a small fixture." })],
+    });
+    await long.passTo(66);
+    expect(long.log()).toEqual(["2 message a sent"]);
+    expect(String(long.provider.calls[0]?.request.messages[1]?.content)).toContain("It needs a name.");
+  });
+
+  test("is not answered when the agent says something else meanwhile", async () => {
+    let isFirst = true;
+    const { passTo, host, provider, add } = await setup({
+      drafts: blocked(`${status}It needs a name.`),
+      threads: { a: ended(1, 3) },
+      script: () => {
+        if (isFirst) add({ min: 3, actor: "child:43", summary: `${status}It needs a color.`, patch: patch43({ status: "blocked" }) });
+        isFirst = false;
+        return decision({ text: "Take the shorter one." });
+      },
+    });
+    await passTo(64);
+    expect(provider.calls).toHaveLength(1);
+    expect(host.sent).toEqual([]);
+    await passTo(70);
+    expect(provider.calls).toHaveLength(2);
+    expect(host.sent).toHaveLength(1);
+  });
+
+  test("is refused when it has more options than Kaiba reads", async () => {
+    const labels = Array.from({ length: 25 }, (_, n) => `Name ${String.fromCharCode(65 + n)}`);
+    const { passTo, log, provider } = await setup({ threads: { a: asking(2, "Which name?", ...labels) } });
+    await passTo(66);
+    expect(log()).toEqual(["3 alert user sent"]);
+    expect(provider.calls).toHaveLength(0);
+  });
+});
+
+describe("turning it off", () => {
+  test.each([
+    ["off", { enabled: false }],
+    ["to a dry run", { dry_run: true }],
+    ["off for the epic", { paused_epics: [EPIC] }],
+  ])("%s ends a change of the model before its message", async (_what, change) => {
+    const { tickAt, host, autopilot } = await setup({
+      threads: { a: { ...boss, ...limited(2, iso(600)) } },
+      settings: { ...ON, fallbacks: [{ provider: "codex", model: "x" }] },
+    });
+    host.onSend = async () => {
+      autopilot.setSettings(change);
+    };
+    await tickAt(63);
+    await Bun.sleep(5);
+    expect(host.sent.map(({ how }) => how)).toEqual(["switch"]);
+    expect(autopilot.view().actions[0]).toMatchObject({ status: "failed", error: expect.stringContaining("nobody knows") });
+  });
+
+  test("counts for every server with the same files, and so does turning it on", async () => {
+    const { tickAt, host, autopilot, start, connect } = await setup({ drafts: BLOCKED, threads: { a: idle } });
+    const other = start(connect());
+    autopilot.setSettings({ enabled: false });
+    expect(other.isInCharge()).toBe(false);
+    await tickAt(70, other);
+    expect(host.sent).toEqual([]);
+    autopilot.setSettings({ enabled: true });
+    expect(other.isInCharge()).toBe(true);
+    await tickAt(71, other);
+    expect(host.sent).toHaveLength(1);
+    expect(other.messagedAt(EPIC, "issue:43")).toBe(Date.parse(iso(71)));
+    expect(other.messagedAt(EPIC, "issue:44")).toBeNull();
+  });
+});
+
 describe("a restart", () => {
   test("never sends an action twice", async () => {
     const { tickAt, host, start, connect, log } = await setup({ drafts: BLOCKED, threads: { a: idle } });

@@ -1,8 +1,11 @@
-import type { AutopilotAction, AutopilotStatus } from "../../src/shared/autopilot.ts";
+import type { AutopilotAction, AutopilotFallback, AutopilotStatus } from "../../src/shared/autopilot.ts";
 import type { KaibaDb } from "../db.ts";
+import { type Act, ACTS } from "./plan.ts";
 
 const HOUR_MS = 60 * 60_000;
 const KEEP_MS = 30 * 24 * HOUR_MS;
+/** For so long, a model whose limit was used up is not tried again in the same thread. */
+const MODEL_REST_MS = 24 * HOUR_MS;
 const MAX_SHOWN = 1_000;
 export const MAX_PER_EPIC_AND_HOUR = 6;
 export const MAX_PER_DAY = 20;
@@ -25,9 +28,12 @@ CREATE TABLE IF NOT EXISTS autopilot_actions (
   error TEXT,
   created_at TEXT NOT NULL,
   is_dry INTEGER NOT NULL,
+  acts TEXT NOT NULL,
+  models TEXT NOT NULL,
   UNIQUE (epic_id, blocker_id, step, is_dry)
 );
 CREATE INDEX IF NOT EXISTS idx_autopilot_actions_created_at ON autopilot_actions (created_at);
+CREATE INDEX IF NOT EXISTS idx_autopilot_actions_node ON autopilot_actions (epic_id, node);
 `;
 
 const COLUMNS = "id, epic_id, node, blocker_id, step, kind, target, text, reason, status, error, created_at";
@@ -37,6 +43,19 @@ export interface Taken {
   readonly steps: ReadonlySet<number>;
   /** When the last step was, in milliseconds, or null. */
   readonly lastAt: number | null;
+}
+
+/** The last thing that was done for a node. */
+export interface LastAction extends Pick<AutopilotAction, "blocker_id" | "kind" | "reason" | "created_at"> {
+  /** What was done about that standstill until then, with this one. */
+  readonly acts: ReadonlySet<Act>;
+}
+
+/** What only the next plan needs. */
+export interface ActionMemory {
+  readonly acts: ReadonlySet<Act>;
+  /** With a change of the model: the one before and the one after it. */
+  readonly models: readonly AutopilotFallback[];
 }
 
 /**
@@ -65,6 +84,39 @@ export class ActionStore {
     };
   }
 
+  /** What was done last for a node, or for the coordinator when it is null. */
+  lastOf(epicId: string, node: string | null, isDry: boolean): LastAction | null {
+    const row = this.#db
+      .query<Omit<LastAction, "acts"> & { acts: string }, [string, string | null, number]>(
+        `SELECT blocker_id, kind, reason, created_at, acts FROM autopilot_actions
+         WHERE epic_id = ? AND node IS ? AND is_dry <= ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(epicId, node, Number(isDry));
+    return row && { ...row, acts: new Set(ACTS.filter((act) => row.acts.split(" ").includes(act))) };
+  }
+
+  /** When an agent or its coordinator last got a message about a node, in milliseconds, or null. */
+  messagedAt(epicId: string, node: string): number | null {
+    const row = this.#db
+      .query<{ at: string | null }, [string, string]>(
+        `SELECT max(created_at) AS at FROM autopilot_actions
+         WHERE epic_id = ? AND node = ? AND is_dry = 0 AND kind != 'alert'`,
+      )
+      .get(epicId, node);
+    return row?.at ? Date.parse(row.at) : null;
+  }
+
+  /** The models that a thread had lately, and whose limit was used up. */
+  modelsOf(target: string, isDry: boolean): AutopilotFallback[] {
+    return this.#db
+      .query<{ models: string }, [string, number, string]>(
+        `SELECT models FROM autopilot_actions
+         WHERE target = ? AND is_dry <= ? AND created_at > ? AND kind = 'switch_model'`,
+      )
+      .all(target, Number(isDry), new Date(this.#now() - MODEL_REST_MS).toISOString())
+      .flatMap(({ models }) => JSON.parse(models) as AutopilotFallback[]);
+  }
+
   /** Whether the epic or the day has had enough. An alert does not count, as it reaches only the user. */
   isFull(epicId: string, isDry: boolean): boolean {
     const count = (ms: number, ofEpic: string | null) =>
@@ -78,15 +130,18 @@ export class ActionStore {
   }
 
   /** Stores an action, or says why there can be none now. */
-  claim(action: AutopilotAction): "full" | "taken" | null {
+  claim(action: AutopilotAction, { acts, models }: ActionMemory): "full" | "taken" | null {
     const { id, epic_id, node, blocker_id, step, kind, target, text, reason, status, error, created_at } = action;
     const isDry = status === "dry_run";
     const store = this.#db.transaction((): "full" | "taken" | null => {
       if (kind !== "alert" && this.isFull(epic_id, isDry)) return "full";
       if (this.taken(epic_id, blocker_id, isDry).steps.has(step)) return "taken";
       this.#db
-        .query(`INSERT INTO autopilot_actions (${COLUMNS}, is_dry) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, epic_id, node, blocker_id, step, kind, target, text, reason, status, error, created_at, Number(isDry));
+        .query(`INSERT INTO autopilot_actions (${COLUMNS}, is_dry, acts, models) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(
+          ...[id, epic_id, node, blocker_id, step, kind, target, text, reason, status, error, created_at],
+          ...[Number(isDry), [...acts].join(" "), JSON.stringify(models)],
+        );
       return null;
     });
     // On the disk before it is sent: the usual setting can lose the last rows when the host loses its power.

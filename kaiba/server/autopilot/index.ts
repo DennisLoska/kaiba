@@ -19,7 +19,9 @@ import { type RunCli, runCli } from "../sessions/processes.ts";
 import { redactSecrets } from "../sessions/redact.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { Truth } from "../truth/index.ts";
+import { MAX_SUMMARY_CHARS } from "../truth/health.ts";
 import { threadIdOf } from "../truth/links.ts";
+import { MAX_OPTIONS } from "../truth/status.ts";
 import { nodeRef } from "../waits/derive.ts";
 import type { WaitTracker } from "../waits/tracker.ts";
 import { type Ask, createDecide, type Decide } from "./decide.ts";
@@ -49,6 +51,10 @@ const RETRY_MS = 5 * MINUTE;
 /** A tick that is this late means that the host was suspended, and its agents with it. */
 const SUSPENDED_MS = 2 * MINUTE;
 const SEND_TIMEOUT_MS = 2 * MINUTE;
+/** How often a message on its way looks whether it is still allowed. */
+const ALLOWED_MS = 1_000;
+/** An agent that worked for so long after a message has made progress, so the next standstill is a new one. */
+const PROGRESS_MS = 2 * 60 * MINUTE;
 const MAX_REASON_CHARS = 1_000;
 
 export interface AutopilotOptions {
@@ -70,13 +76,15 @@ export interface AutopilotOptions {
 
 export interface Autopilot {
   view(): AutopilotView;
-  /** Takes settings that `parseSettings` has checked, and answers with what is true from then on. */
-  setSettings(settings: AutopilotSettings): AutopilotView;
+  /** Changes the settings that `parseChange` has checked, and answers with what is true from then on. */
+  setSettings(change: Partial<AutopilotSettings>): AutopilotView;
   /**
    * Whether it looks after the blockers, so that nobody else sends a message by itself. Also when it has
    * stopped itself, as an agent could have got one of its messages already.
    */
   isInCharge(): boolean;
+  /** When it last sent a message about a node, in milliseconds, or null. */
+  messagedAt(epicId: string, node: string): number | null;
   /** One look at all blockers, with what follows from it. Callers during a look get that one. */
   tick(): Promise<void>;
   start(): void;
@@ -108,7 +116,15 @@ interface Draft {
   readonly agent: Agent | null;
   readonly text: string;
   readonly why: string;
+  /** With a change of the model: the one before and the one after it. */
+  readonly models?: readonly AutopilotFallback[];
   readonly send: (agent: Agent, text: string, signal: AbortSignal) => Promise<void>;
+}
+
+/** What an agent without quota goes on with. */
+interface ModelChange {
+  readonly to: AutopilotFallback;
+  readonly models: readonly AutopilotFallback[];
 }
 
 class LiveAutopilot implements Autopilot {
@@ -122,6 +138,8 @@ class LiveAutopilot implements Autopilot {
   readonly #stop = new AbortController();
   /** When a blocker that could not be handled is looked at again, by epic and ID. */
   readonly #later = new Map<string, number>();
+  /** Ends the message that is on its way when it is no longer allowed. */
+  #checkSending: () => void = () => {};
   #running: Promise<void> | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #isStarted = false;
@@ -155,8 +173,9 @@ class LiveAutopilot implements Autopilot {
     return { settings, paused_reason, actions: this.#store.list() };
   }
 
-  setSettings(settings: AutopilotSettings): AutopilotView {
+  setSettings(change: Partial<AutopilotSettings>): AutopilotView {
     const before = this.#memory.get();
+    const settings = { ...before.settings, ...change };
     const isTurnedOn = settings.enabled && !before.settings.enabled;
     this.#memory.set({
       settings,
@@ -167,6 +186,7 @@ class LiveAutopilot implements Autopilot {
       this.#later.clear();
       this.#tickedAt = null;
     }
+    this.#checkSending();
     this.#schedule(0);
     return this.view();
   }
@@ -174,6 +194,10 @@ class LiveAutopilot implements Autopilot {
   isInCharge(): boolean {
     const { settings, paused_reason } = this.#memory.get();
     return settings.enabled || paused_reason !== null;
+  }
+
+  messagedAt(epicId: string, node: string): number | null {
+    return this.#store.messagedAt(epicId, node);
   }
 
   start(): void {
@@ -189,11 +213,11 @@ class LiveAutopilot implements Autopilot {
     await this.#running;
   }
 
-  /** There is no timer while it is off. */
+  /** While it is off, a look only reads the settings, as another server can turn it on. */
   #schedule(ms: number): void {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
-    if (!this.#isStarted || this.#stop.signal.aborted || !this.#settings.enabled) return;
+    if (!this.#isStarted || this.#stop.signal.aborted) return;
     this.#timer = setTimeout(() => {
       this.#timer = null;
       void this.tick().finally(() => this.#schedule(this.#options.tickMs ?? TICK_MS));
@@ -212,7 +236,10 @@ class LiveAutopilot implements Autopilot {
   }
 
   async #look(): Promise<void> {
-    if (!this.#isOn) return;
+    if (!this.#isOn) {
+      this.#tickedAt = null;
+      return;
+    }
     const now = this.#now();
     const isLate = this.#tickedAt !== null && now - this.#tickedAt > (this.#options.tickMs ?? TICK_MS) + SUSPENDED_MS;
     // Agents that slept as well look quiet, and they go on by themselves.
@@ -242,6 +269,12 @@ class LiveAutopilot implements Autopilot {
 
   get #isOn(): boolean {
     return this.#settings.enabled && !this.#stop.signal.aborted;
+  }
+
+  /** Whether a real message about an epic may go out. */
+  #isAllowed(epicId: string): boolean {
+    const { dry_run, paused_epics } = this.#settings;
+    return this.#isOn && !dry_run && !paused_epics.includes(epicId);
   }
 
   /** The blockers of an epic that are old enough, from what was read last. */
@@ -274,16 +307,38 @@ class LiveAutopilot implements Autopilot {
 
   /** What was done about a blocker, also by a message about the same wait from elsewhere. */
   #taken(epicId: string, blocker: Blocker): { steps: Set<number>; lastAt: number | null } {
-    const { steps, lastAt } = this.#store.taken(epicId, blocker.id, this.#settings.dry_run);
+    const isDry = this.#settings.dry_run;
+    const { steps } = this.#store.taken(epicId, blocker.id, isDry);
+    const last = this.#store.lastOf(epicId, blocker.node, isDry);
     const sent = this.#options.db
       .waitMessages(epicId)
       .filter(({ node, status }) => node === blocker.node && status !== "failed" && status !== "stopped");
     const isAsked = sent.some(({ node, wait_id }) => blocker.kind === "quiet" && blocker.id === `quiet:${node}:${wait_id}`);
-    const times = [...sent.map(({ sent_at }) => Date.parse(sent_at)), ...(lastAt === null ? [] : [lastAt])];
+    const times = [...sent.map(({ sent_at }) => Date.parse(sent_at)), ...(last ? [Date.parse(last.created_at)] : [])];
     return {
       steps: new Set([...steps, ...(isAsked ? [1] : [])]),
       lastAt: times.length > 0 ? Math.max(...times) : null,
     };
+  }
+
+  /**
+   * What was done about the same standstill when it had another ID. A message starts a run, and when that
+   * ends without progress there is a new blocker, which would start from the first step without end.
+   */
+  #spent(epicId: string, { id, node, kind, since, summary }: Blocker, thread: NodeThread | null): ReadonlySet<Act> {
+    const last = this.#store.lastOf(epicId, node, this.#settings.dry_run);
+    // An alert starts no run, so somebody else has made the agent go on.
+    if (!last || (last.kind === "alert" && last.blocker_id !== id)) return new Set();
+    if (last.blocker_id === id) return last.acts;
+    if (Date.parse(since) - Date.parse(last.created_at) >= PROGRESS_MS) return new Set();
+    // What it waited for then has ended only now.
+    if (kind === "released") return new Set();
+    // Another question is progress.
+    if (kind === "question" && !last.reason.endsWith(redactSecrets(summary))) return new Set();
+    const acts = new Set(last.acts);
+    // The quota was back, and it is used up again.
+    if (kind === "limit" && thread?.reset_at && thread.reset_at > last.created_at) acts.delete("resume");
+    return acts;
   }
 
   /** Takes the next step for a blocker. Gives the time before which there is nothing to do, or null. */
@@ -295,20 +350,25 @@ class LiveAutopilot implements Autopilot {
     // Without it, a coordinator or an answer could be missing.
     if (this.#t3 && found.truth.unread.includes("T3 Code")) return retry();
 
-    const agent = await this.#agentOf(found);
-    const coordinator = this.#coordinatorOf(found, agent);
+    const seen = this.#seen(found);
+    // Nobody waits for one that gets no message, for example as its session is open in a terminal.
+    const [agent, lost] = await reached(await this.#agentOf(found));
+    const [coordinator, lostCoordinator] = await reached(this.#coordinatorOf(found, agent));
     const isDry = this.#settings.dry_run;
     const ask = this.#askOf(found, agent);
+    const spent = this.#spent(epicId, found.blocker, found.thread);
+    const change = found.blocker.kind === "limit" && agent ? await this.#fallbackOf(agent) : null;
     const plan = planStep({
       kind: found.blocker.kind,
       used: this.#taken(epicId, found.blocker).steps,
+      spent,
       now: this.#now(),
       limitMs: this.#settings.limit_minutes * MINUTE,
       resetAt: found.thread?.reset_at ?? null,
       hasAgent: agent !== null,
       hasCoordinator: coordinator !== null,
       canDecide: "question" in ask,
-      fallback: found.blocker.kind === "limit" && agent ? await this.#fallbackOf(agent) : null,
+      fallback: change?.to ?? null,
     });
     if (plan === null) return null;
     // Not much longer than usual, as a provider can change the time of a reset.
@@ -317,13 +377,16 @@ class LiveAutopilot implements Autopilot {
     // Before a model is asked for nothing. An alert has no limit.
     if (plan.act !== "alert" && this.#store.isFull(epicId, isDry)) return retry();
 
-    let { step } = plan;
-    let draft = await this.#draft(plan.act, found, agent, coordinator, "refusal" in ask ? ask.refusal : null);
+    let { step, act } = plan;
+    const isRefused = lost === null && "refusal" in ask && ask.refusal !== "";
+    const reason = lost ?? lostCoordinator;
+    const refusal = isRefused ? ask.refusal : reason && `No message gets through: ${reason}.`;
+    let draft = this.#draft(act, found, agent, coordinator, change, refusal);
     if (plan.act === "decide" && agent && "question" in ask) {
       const decision = await this.#decide(ask, this.#stop.signal);
       if ("refusal" in decision) {
-        step = 3;
-        draft = await this.#draft("alert", found, agent, coordinator, decision.refusal);
+        [step, act] = [3, "alert"];
+        draft = this.#draft(act, found, agent, coordinator, change, decision.refusal);
       } else {
         draft = this.#decided(found, agent, decision.answer, decision.reason);
       }
@@ -332,21 +395,26 @@ class LiveAutopilot implements Autopilot {
     }
     if (!draft) return retry();
 
-    const seen = found.thread && stateKey(found.thread);
     if (draft.agent) {
       const problem = await this.#check(draft.agent, agent);
       if (problem) return retry();
     }
     // From here to the claim nothing waits, so what is checked is what is stored.
     found = this.#find(epicId, blockerId);
-    const isSame = found && (found.thread && stateKey(found.thread)) === seen && this.#isDue(epicId, found.blocker);
+    const isSame = found && this.#seen(found) === seen && this.#isDue(epicId, found.blocker);
     if (!found || !isSame || !this.#isOn || this.#settings.dry_run !== isDry) return retry();
     if (plan.act === "decide" && step === 2 && !this.#settings.decide) return retry();
-    return this.#act(found, step, draft, isDry);
+    return this.#act(found, step, draft, new Set([...spent, act]), isDry);
   }
 
-  async #act({ epicId, blocker }: Case, step: number, draft: Draft, isDry: boolean): Promise<number | null> {
-    const { kind, agent, text, why, send } = draft;
+  async #act(
+    { epicId, blocker }: Case,
+    step: number,
+    draft: Draft,
+    acts: ReadonlySet<Act>,
+    isDry: boolean,
+  ): Promise<number | null> {
+    const { kind, agent, text, why, models = [], send } = draft;
     const action: AutopilotAction = {
       id: randomUUID().replaceAll("-", ""),
       epic_id: epicId,
@@ -361,13 +429,19 @@ class LiveAutopilot implements Autopilot {
       error: null,
       created_at: new Date(this.#now()).toISOString(),
     };
-    const refusal = this.#store.claim(action);
+    const refusal = this.#store.claim(action, { acts, models });
     if (refusal === "full") return this.#now() + RETRY_MS;
     if (refusal === "taken") return null;
     this.#publish(epicId);
     if (!agent || isDry) return null;
+    const cancel = new AbortController();
+    this.#checkSending = () => {
+      if (!this.#isAllowed(epicId)) cancel.abort();
+    };
+    // Another server can take the change of the settings.
+    const watch = setInterval(this.#checkSending, ALLOWED_MS);
     try {
-      const signal = AbortSignal.any([this.#stop.signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]);
+      const signal = AbortSignal.any([this.#stop.signal, cancel.signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]);
       await Promise.race([send(agent, text, signal), failOn(signal)]);
       this.#store.settle(action.id, "sent", null);
     } catch (error) {
@@ -375,6 +449,9 @@ class LiveAutopilot implements Autopilot {
       const said = error instanceof SendError ? error.message : "Sending failed";
       this.#store.settle(action.id, "failed", redactSecrets(said).slice(0, MAX_REASON_CHARS));
       this.#pauseIfFailing();
+    } finally {
+      clearInterval(watch);
+      this.#checkSending = () => {};
     }
     this.#publish(epicId);
     return null;
@@ -388,6 +465,18 @@ class LiveAutopilot implements Autopilot {
       settings: { ...memory.settings, enabled: false },
       paused_reason: `${MAX_FAILURES} messages in a row could not be sent. Turn it on again when the reason is gone.`,
     });
+  }
+
+  /** What has to be as before when something is sent. */
+  #seen(found: Case): string {
+    return JSON.stringify([found.thread && stateKey(found.thread), this.#textOf(found)]);
+  }
+
+  /** All that an agent said about why it stands still, or null when a part of it is missing. */
+  #textOf({ state, blocker: { node, summary } }: Case): string | null {
+    const said = redactSecrets((node !== null && this.#options.truth.statusText(state, node)) || "");
+    if (said.startsWith(summary)) return said;
+    return summary.length < MAX_SUMMARY_CHARS ? summary : null;
   }
 
   async #readAgain(): Promise<void> {
@@ -435,29 +524,35 @@ class LiveAutopilot implements Autopilot {
     return agent && agent.id !== blocked?.id ? agent : null;
   }
 
-  /** The first one that the user allows, and that is not what the agent has used up already. */
-  async #fallbackOf(agent: Agent): Promise<AutopilotFallback | null> {
-    const { fallbacks } = this.#settings;
+  /** The first one that the user allows, and that the agent has not used up already. */
+  async #fallbackOf(agent: Agent): Promise<ModelChange | null> {
+    const { fallbacks, dry_run } = this.#settings;
     if (fallbacks.length === 0 || !agent.host.capabilities.has("switchModel")) return null;
     const current = await agent.host.modelOf(agent.id);
-    // Those before it were used up before it.
-    const at = fallbacks.findIndex(({ provider, model }) => provider === current?.provider && model === current.model);
-    return fallbacks[at + 1] ?? null;
+    const used = [...(current ? [current] : []), ...this.#store.modelsOf(agent.target, dry_run)];
+    const to = fallbacks.find(({ provider, model }) => !used.some((one) => one.provider === provider && one.model === model));
+    return to ? { to, models: current ? [current, to] : [to] } : null;
   }
 
   /** What a model would be asked, or why it is not. */
-  #askOf({ state, blocker, thread }: Case, agent: Agent | null): Ask | { readonly refusal: string } {
-    const { node, kind, summary } = blocker;
+  #askOf(found: Case, agent: Agent | null): Ask | { readonly refusal: string } {
+    const { state, blocker, thread } = found;
+    const { node, kind } = blocker;
     if (kind !== "question" && kind !== "blocked" && kind !== "failed") return { refusal: "" };
     if (!this.#settings.decide) return { refusal: "No model decides this, as the settings do not allow it." };
     if (!agent) return { refusal: "Kaiba does not know for sure which session it is." };
     const shown = node === null ? null : state.nodes[node];
     const context = { epic: state.epic.title, node, task: shown?.label ?? null, thread: thread?.title ?? null };
-    if (kind !== "question") return { goal: "step", question: summary, options: [], context };
+    if (kind !== "question") {
+      const question = this.#textOf(found);
+      if (question === null) return { refusal: "No model decides this, as the text is too long." };
+      return { goal: "step", question, options: [], context };
+    }
     const questions = thread?.question?.questions ?? [];
     const [asked] = questions;
     if (!asked || !agent.host.capabilities.has("answer")) return { refusal: "Kaiba cannot read its question." };
     if (questions.length > 1) return { refusal: "No model decides this, as these are several questions at once." };
+    if (asked.options.length >= MAX_OPTIONS) return { refusal: "No model decides this, as it has too many options." };
     return { goal: "answer", question: `${asked.header}\n${asked.question}`, options: asked.options, context };
   }
 
@@ -472,13 +567,14 @@ class LiveAutopilot implements Autopilot {
   }
 
   /** Everything but what a model decides. Null when somebody is missing. */
-  async #draft(
+  #draft(
     act: Act,
     found: Case,
     agent: Agent | null,
     coordinator: Agent | null,
+    change: ModelChange | null,
     refusal: string | null,
-  ): Promise<Draft | null> {
+  ): Draft | null {
     const facts = this.#factsOf(found, agent);
     const why = whyOf(facts);
     switch (act) {
@@ -501,15 +597,17 @@ class LiveAutopilot implements Autopilot {
           }
         );
       case "switch": {
-        const to = agent && (await this.#fallbackOf(agent));
-        if (!agent || !to) return null;
+        if (!agent || !change) return null;
+        const { to, models } = change;
         return {
           kind: "switch_model",
           agent,
           text: switchText(facts, to),
           why,
+          models,
           async send({ host, id }, text, signal) {
             await host.switchModel(id, to, signal);
+            signal.throwIfAborted();
             await host.resume(id, text, signal);
           },
         };
@@ -535,12 +633,18 @@ class LiveAutopilot implements Autopilot {
   }
 }
 
+/** The agent, if a message gets to it, and otherwise why none does. */
+async function reached(agent: Agent | null): Promise<[Agent | null, string | null]> {
+  const reason = agent && (await agent.host.unreachable(agent.id));
+  return reason ? [null, reason] : [agent, null];
+}
+
 const sendMessage: Draft["send"] = ({ host, id }, text, signal) => host.send(id, text, signal);
 
 /** Also ends the wait for a host that does not listen to the signal. */
 const failOn = (signal: AbortSignal): Promise<never> =>
   new Promise((_, reject) => {
-    const fail = () => reject(new SendError("It took too long or Kaiba stopped, so nobody knows whether it arrived"));
+    const fail = () => reject(new SendError("It was stopped or took too long, so nobody knows whether it arrived"));
     if (signal.aborted) fail();
     else signal.addEventListener("abort", fail, { once: true });
   });

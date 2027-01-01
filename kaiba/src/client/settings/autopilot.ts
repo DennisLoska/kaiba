@@ -24,20 +24,45 @@ export async function loadAutopilot(fetcher: Fetcher = fetch): Promise<Autopilot
   }
 }
 
+export type Change = (now: AutopilotSettings) => Partial<AutopilotSettings>;
+
 /**
- * Changes some settings. The server takes only all of them, so this reads them first: what an open page
- * knows can be old, and it must not turn on what was turned off elsewhere.
+ * Changes some settings. `change` gets those that the server has now, as what an open page knows can be
+ * old. Only what it returns is sent, so nothing turns on again that was turned off meanwhile.
  */
-export async function changeAutopilot(
-  change: (now: AutopilotSettings) => Partial<AutopilotSettings>,
-  fetcher: Fetcher = fetch,
-): Promise<AutopilotView> {
+export async function changeAutopilot(change: Change, fetcher: Fetcher = fetch): Promise<AutopilotView> {
   const { settings } = await ask(fetcher, "/api/autopilot");
   return ask(fetcher, "/api/autopilot/settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...settings, ...change(settings) }),
+    body: JSON.stringify(change(settings)),
   });
+}
+
+/**
+ * The requests of one page. Changes run one after the other in the order of the clicks, and a load that
+ * was on its way during a change gives the answer to that change, as its own can be from before.
+ */
+export function createAutopilotClient(fetcher: Fetcher = fetch) {
+  let queue: Promise<unknown> = Promise.resolve();
+  let changes = 0;
+  let latest: AutopilotView | null = null;
+  return {
+    async load(): Promise<AutopilotView | null> {
+      const before = changes;
+      const view = await loadAutopilot(fetcher);
+      return view && changes !== before && latest ? latest : view;
+    },
+    change(change: Change): Promise<AutopilotView> {
+      const answer = queue.then(async () => {
+        latest = await changeAutopilot(change, fetcher);
+        changes += 1;
+        return latest;
+      });
+      queue = answer.catch(() => {});
+      return answer;
+    },
+  };
 }
 
 /** What an action did, in words. */

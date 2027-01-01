@@ -4,8 +4,8 @@
  *
  * - `GET /api/autopilot` answers with an `AutopilotView`. It is for the operator, as the log quotes
  *   messages: 401 without a login, and 403 for a login that is not listed.
- * - `PUT /api/autopilot/settings` takes all of `AutopilotSettings` and answers with an `AutopilotView`.
- *   Settings that are not valid get 400.
+ * - `PUT /api/autopilot/settings` takes the settings to change, one or all of `AutopilotSettings`, and
+ *   answers with an `AutopilotView`. Settings that are not valid get 400, and then nothing changes.
  * - A `waits.changed` of `/api/stream` also says that there is a new action for that epic, or a new status.
  */
 
@@ -27,7 +27,7 @@ export interface AutopilotSettings {
   limit_minutes: number;
   /** Whether a model may decide what can be undone. */
   decide: boolean;
-  /** What an agent without quota may go on with, the first choice first. */
+  /** What an agent without quota may go on with, the first choice first. Each one once a day in a thread. */
   fallbacks: AutopilotFallback[];
   /** The IDs of the epics that it leaves alone. */
   paused_epics: string[];

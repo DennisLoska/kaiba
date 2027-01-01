@@ -31,31 +31,27 @@ import { useEpics } from "../lib/epics.tsx";
 import { createLiveQuery, createReconciledList } from "../lib/live.tsx";
 import { epicPath } from "../lib/route.ts";
 import { LoadAlert, Moment, PanelGroup, Quiet } from "../ui.tsx";
-import { actionStatus, actionTitle, changeAutopilot, loadAutopilot } from "./autopilot.ts";
+import { actionStatus, actionTitle, type Change, createAutopilotClient } from "./autopilot.ts";
 
 const SHOWN = 10;
-type Change = (now: AutopilotSettings) => Partial<AutopilotSettings>;
 
 /** The settings of the autopilot and all that it did. Nothing for somebody who may not see them. */
 export function AutopilotCard() {
-  const query = createLiveQuery(loadAutopilot, (message) => message.type === "waits.changed");
+  const client = createAutopilotClient();
+  const query = createLiveQuery(client.load, (message) => message.type === "waits.changed");
   const [saved, setSaved] = createSignal<AutopilotView>();
   const [error, setError] = createSignal<string>();
-  const [isSaving, setIsSaving] = createSignal(false);
   // The latest of both, as an answer to a change is newer than what was loaded before.
   createEffect(on(query.data, (data) => setSaved(data ?? undefined)));
 
   const save = async (change: Change): Promise<boolean> => {
-    setIsSaving(true);
     try {
-      setSaved(await changeAutopilot(change));
+      setSaved(await client.change(change));
       setError(undefined);
       return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       return false;
-    } finally {
-      setIsSaving(false);
     }
   };
 
@@ -69,7 +65,7 @@ export function AutopilotCard() {
           </Show>
         }
       >
-        {(view) => <Loaded view={view()} error={error()} isSaving={isSaving()} save={save} />}
+        {(view) => <Loaded view={view()} error={error()} save={save} />}
       </Show>
     </Show>
   );
@@ -78,7 +74,6 @@ export function AutopilotCard() {
 function Loaded(props: {
   view: AutopilotView;
   error: string | undefined;
-  isSaving: boolean;
   save: (change: Change) => Promise<boolean>;
 }) {
   const settings = () => props.view.settings;
@@ -105,7 +100,6 @@ function Loaded(props: {
               variant="outline"
               size="sm"
               touchTarget="auto"
-              disabled={props.isSaving}
               onClick={() => void props.save(() => ({ enabled: false }))}
             >
               <Pause class="size-4" aria-hidden="true" />
@@ -251,7 +245,7 @@ function Fallbacks(props: { fallbacks: AutopilotSettings["fallbacks"]; save: (ch
   return (
     <PanelGroup title="Models for an agent without quota" labeled>
       <p class="mb-3 text-sm text-muted-foreground">
-        When a usage limit ends too late, the thread goes on with the first of these that it has not used yet. Only in
+        When a usage limit ends too late, the thread goes on with the first of these that it has not used up in the last day. Only in
         T3 Code, with the names that it uses.
       </p>
       <Show when={props.fallbacks.length > 0} fallback={<Quiet>None, so the coordinator decides.</Quiet>}>

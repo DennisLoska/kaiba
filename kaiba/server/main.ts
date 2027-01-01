@@ -96,7 +96,10 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
   });
   const sessions = (options.createSessions ?? createSessionService)(config, db, truth);
   const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
-  const waits = trackWaits(config, db, sessions, streamHub, truth, () => autopilot.isInCharge());
+  const waits = trackWaits(config, db, sessions, streamHub, truth, {
+    hasAutopilot: () => autopilot.isInCharge(),
+    autopilotSentAt: (epicId, node) => autopilot.messagedAt(epicId, node),
+  });
   // One for both, so they know about the same limits of the providers.
   const router = createAiRouter(config.ai);
   const autopilot = createAutopilot({
