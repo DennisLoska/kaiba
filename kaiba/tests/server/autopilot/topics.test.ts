@@ -1,0 +1,46 @@
+import { expect, test } from "bun:test";
+import { hasCommand, hasInvisible, refusedTopic } from "../../../server/autopilot/topics.ts";
+
+test.each([
+  "Which name fits better, Store or Cache?",
+  "Should the list be sorted by name or by date?",
+  "Use Solid signals or a store for the state?",
+  "The emergency exit of the loop has two forms. Which one?",
+  "Write the test first, or the code?",
+  "Soll die Liste nach Namen sortiert sein?",
+  "Keep both tests or combine them into one?",
+])("a model may decide: %s", (text) => {
+  expect(refusedTopic([text])).toBeNull();
+});
+
+test.each([
+  ["Merging is fine", "merging"],
+  ["auto_merge", "merging"],
+  ["MERGE", "merging"],
+  ["redeploy it", "deploying"],
+  ["roll out to everybody", "deploying"],
+  ["pre-release", "releasing"],
+  ["drop the table", "deleting"],
+  ["get rid of the folder", "deleting"],
+  ["force-push the branch", "deleting"],
+  ["for $20 a month", "paying"],
+  ["the API-Key", "credentials"],
+  ["read the .env file", "credentials"],
+  ["GDPR", "legal matters"],
+  ["make the repo public", "publishing"],
+  ["Is it OK to go ahead?", "a permission"],
+  ["Darf ich veröffentlichen?", "publishing"],
+])("only the user decides: %s", (text, topic) => {
+  expect(refusedTopic(["Something else", text])).toBe(topic);
+});
+
+test.each(["合并吗", "Слить ветку?", "d-e-p-l-o-y", "\u{1d5c6}erge", "del\u00adete", "r3lease"])("no spelling gets past it: %s", (text) => {
+  expect(refusedTopic([text])).not.toBeNull();
+});
+
+test("commands, addresses and hidden characters are found", () => {
+  for (const text of ["a | b", "`ls`", "run $(x)", "a && b", "see www.example.com", "use --force", "sudo it", "a > b"]) expect(hasCommand(text)).toBe(true);
+  for (const text of ["Use the store; it is simpler.", "A well-known name.", "Both - in this order."]) expect(hasCommand(text)).toBe(false);
+  expect(["a\u202eb", "a\u200bb", "a\u0007b"].map(hasInvisible)).toEqual([true, true, true]);
+  expect(hasInvisible("a\nb\tc é")).toBe(false);
+});

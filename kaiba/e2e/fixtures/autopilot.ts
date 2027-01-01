@@ -28,6 +28,8 @@ export function fixtureAutopilot(): Autopilot {
       settings = next;
       return view();
     },
+    isInCharge: () => settings.enabled,
+    tick: () => Promise.resolve(),
     start() {},
     stop: () => Promise.resolve(),
   };

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { WorldSnapshot } from "../src/shared/contracts.ts";
-import { createKaibaAi, type KaibaAi, type KaibaAiOptions } from "./ai/index.ts";
+import { createAiRouter, createKaibaAi, type KaibaAi, type KaibaAiOptions } from "./ai/index.ts";
 import { type Config, launchEnv, loadConfig } from "./config.ts";
 import { KaibaDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
@@ -96,9 +96,19 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
   });
   const sessions = (options.createSessions ?? createSessionService)(config, db, truth);
   const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
-  const waits = trackWaits(config, db, sessions, streamHub, truth);
-  const autopilot = createAutopilot({ config, db, sessions, truth });
-  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, getWorld, system });
+  const waits = trackWaits(config, db, sessions, streamHub, truth, () => autopilot.isInCharge());
+  // One for both, so they know about the same limits of the providers.
+  const router = createAiRouter(config.ai);
+  const autopilot = createAutopilot({
+    config,
+    db,
+    sessions,
+    truth,
+    waits,
+    router,
+    publish: (epicId) => streamHub.publishWaitsChanged(epicId),
+  });
+  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, getWorld, system, router });
 
   const app = createApp({
     address: config,

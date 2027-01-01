@@ -208,6 +208,22 @@ describe("automatic messages", () => {
     expect(host.sent).toHaveLength(1);
   });
 
+  test("are not sent while the autopilot looks after the agents, also not those in the queue", async () => {
+    const { host, passTo, track, view } = await setup({ autoMessage: true });
+    let hasAutopilot = true;
+    const { tracker } = track({ hasAutopilot: () => hasAutopilot });
+    await passTo(70, tracker);
+    expect(view(tracker).wait_messages).toEqual([]);
+    host.held = true;
+    hasAutopilot = false;
+    await passTo(72, tracker);
+    expect(view(tracker).wait_messages).toMatchObject([{ status: "queued" }]);
+    hasAutopilot = true;
+    host.held = false;
+    await until(() => view(tracker).wait_messages[0]?.status === "stopped", "the withdrawal");
+    expect(host.sent).toEqual([]);
+  });
+
   test("are not repeated after a restart, nor by a second server", async () => {
     const { host, passTo, track, connect, clock } = await setup({ autoMessage: true });
     const other = track({ db: connect() });

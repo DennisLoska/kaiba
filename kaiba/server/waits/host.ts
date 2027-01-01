@@ -15,6 +15,7 @@ export function trackWaits(
   sessions: SessionService,
   streamHub: StreamHub,
   truth: Pick<Truth, "apply" | "threads">,
+  hasAutopilot: () => boolean,
 ): WaitTracker {
   return createWaitTracker({
     db,
@@ -26,5 +27,6 @@ export function trackWaits(
     readWaits: () => readGateWaits(config.waitsDir),
     publish: (epicId) => streamHub.publishWaitsChanged(epicId),
     settings: config.waits,
+    hasAutopilot,
   });
 }

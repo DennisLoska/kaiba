@@ -48,6 +48,8 @@ export interface WaitTrackerOptions {
   /** Called when the waits or the messages of an epic have changed. */
   readonly publish: (epicId: string) => void;
   readonly settings: WaitConfig;
+  /** Whether the autopilot looks after stuck agents. Nothing is sent by itself then. */
+  readonly hasAutopilot?: () => boolean;
   readonly now?: () => number;
 }
 
@@ -388,11 +390,15 @@ export class WaitTracker {
     this.#send(epicId, node, id, targets.sole, true);
   }
 
+  get #isAutomatic(): boolean {
+    return this.#options.settings.autoMessage && !this.#options.hasAutopilot?.();
+  }
+
   /** The only way to a message that no user asked for. */
   #canAutomate(state: EpicState, wait: DerivedWait): boolean {
     const { db, settings } = this.#options;
-    const { autoMessage, stuckMs } = settings;
-    if (!autoMessage || state.epic.status !== "active") return false;
+    const { stuckMs } = settings;
+    if (!this.#isAutomatic || state.epic.status !== "active") return false;
     if (Date.parse(wait.last_activity_at) + stuckMs <= this.#watchingSince) return false;
     const node = this.#epics.get(state.epic_id)?.nodes.get(wait.node);
     if (!node?.isComplete) return false;
@@ -412,7 +418,7 @@ export class WaitTracker {
     const textNow = (): string | null => {
       const current = this.#state(epicId);
       const wait = current && this.#wait(current, nodeId, waitId);
-      if (!wait || wait.level !== "stuck" || (automatic && current.epic.status !== "active")) return null;
+      if (!wait || wait.level !== "stuck" || (automatic && !(this.#isAutomatic && current.epic.status === "active"))) return null;
       return messageText(epicId, wait);
     };
     const text = textNow();
