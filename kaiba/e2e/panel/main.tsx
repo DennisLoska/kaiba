@@ -17,14 +17,18 @@ const WorldView = lazy(() => import("../../src/client/world/WorldView.tsx"));
 function Stage() {
   return (
     <main class="relative min-h-dvh p-4">
-      <button
-        type="button"
-        aria-pressed={isWorldPanelOpen()}
-        onClick={() => setWorldPanelOpen(!isWorldPanelOpen())}
-        class="press h-11 rounded-md border border-border bg-card px-4 text-sm font-medium"
-      >
-        World panel
-      </button>
+      <div class="flex gap-3">
+        <button
+          type="button"
+          aria-pressed={isWorldPanelOpen()}
+          onClick={() => setWorldPanelOpen(!isWorldPanelOpen())}
+          class="press shrink-0 h-11 rounded-md border border-border bg-card px-4 text-sm font-medium"
+        >
+          World panel
+        </button>
+        {/* Above the panel, so it is free on a phone, too. */}
+        <input aria-label="Message" class="h-11 w-48 min-w-0 rounded-md border border-border bg-card px-3 text-base" />
+      </div>
       <p class="mt-4 max-w-prose text-sm text-muted-foreground">
         The page below the panel, which neither moves nor gets wider while the panel opens and closes.
       </p>

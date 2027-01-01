@@ -55,6 +55,17 @@ async function settled(page: Page) {
   return places(page);
 }
 
+/** Waits until the element neither moves nor grows. */
+async function settledBox(locator: Locator): Promise<void> {
+  let last = "";
+  await expect(async () => {
+    const next = JSON.stringify(await boxOf(locator));
+    const same = next === last;
+    last = next;
+    expect(same).toBe(true);
+  }).toPass({ intervals: [100] });
+}
+
 const picture = (page: Page, project: string, name: string) =>
   page.screenshot({ path: `.verify/screenshots/panel-${name}-${project}.png`, animations: "disabled" });
 
@@ -143,9 +154,34 @@ test.describe("the list of rows opens", () => {
     expect(Math.abs(box.y - (at.y + 10))).toBeLessThan(12);
     await choice(page, "Agents").click();
     await expect(row(page, "agents")).toContainText("3 running");
+    // A right click in the list is not one on the panel.
+    await settledBox(menu(page));
+    const before = await boxOf(menu(page));
+    await choice(page, "Postgres").click({ button: "right" });
+    await page.waitForTimeout(300);
+    expect(await boxOf(menu(page))).toEqual(before);
     // A click next to it closes it.
     await page.mouse.click(20, 500);
     await expect(menu(page)).toHaveCount(0);
+  });
+
+  test("and who goes on in a text field keeps the focus there", async ({ page }, testInfo) => {
+    await open(page);
+    const field = page.getByRole("textbox", { name: "Message" });
+    for (const way of ["key", "button"]) {
+      if (way === "key") {
+        await row(page, "ram").focus();
+        await page.keyboard.press("Shift+F10");
+      } else await button(page).click();
+      await expect(menu(page)).toBeVisible();
+      if (isMobile(testInfo)) await field.tap();
+      else await field.click();
+      await expect(menu(page)).toHaveCount(0);
+      await page.waitForTimeout(200);
+      await expect(field).toBeFocused();
+    }
+    await page.keyboard.type("Hello");
+    await expect(field).toHaveValue("Hello");
   });
 
   test("with a long press, which is no tap on the row", async ({ page, context }, testInfo) => {
@@ -163,6 +199,32 @@ test.describe("the list of rows opens", () => {
     await expect(page).toHaveURL(PAGE);
     await choice(page, "Leases").tap();
     await expect(row(page, "leases")).toContainText("4 held, 1 stale");
+
+    // A finger that rests in the list does not move the list.
+    await settledBox(menu(page));
+    const before = await boxOf(menu(page));
+    const item = await boxOf(choice(page, "RAM"));
+    const inList = { x: item.x + 60, y: item.y + 20 };
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [inList] });
+    await page.waitForTimeout(800);
+    expect(await boxOf(menu(page))).toEqual(before);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  });
+
+  test("with a long press, and Enter opens a row right after it", async ({ page, context }, testInfo) => {
+    test.skip(!isMobile(testInfo));
+    await open(page);
+    await settled(page);
+    const { x, y } = await boxOf(row(page, "ram"));
+    const touch = await context.newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x + 60, y: y + 20 }] });
+    await expect(menu(page)).toBeVisible();
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toHaveCount(0);
+    await row(page, "disk").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL("/world#world-disk");
   });
 
   for (const key of ["Shift+F10", "ContextMenu"]) {
@@ -192,6 +254,22 @@ test("without any row it says how to get one", async ({ page }) => {
   await panel(page).getByText("Choose rows", { exact: true }).click();
   await choice(page, "RAM").click();
   await expect(row(page, "ram")).toContainText("63%");
+});
+
+test("a full storage only costs the memory", async ({ page }) => {
+  await page.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Full", "QuotaExceededError");
+    };
+  });
+  await page.goto(PAGE);
+  await page.getByRole("button", { name: "World panel", exact: true }).click();
+  await expect(row(page, "gpu:1")).toContainText("60%");
+  await button(page).click();
+  await choice(page, "Agents").click();
+  await choice(page, "Postgres").click();
+  await expect(row(page, "agents")).toContainText("3 running");
+  await expect(row(page, "postgres")).toContainText("Accepting");
 });
 
 test("two tabs show the same", async ({ page, context }) => {
@@ -373,6 +451,10 @@ test.describe("without the server", () => {
     await expect(row(page, "cpu")).toContainText("Unknown");
     expect(await rowIds(page)).toEqual(["cpu", "ram", "disk"]);
     await expect(panel(page)).not.toContainText("%");
+    // The World page has no card for it then, but it says why.
+    await row(page, "cpu").click();
+    await expect(page.locator("#world-host")).toBeFocused();
+    await expect(page.getByText("Host readings are unavailable")).toBeInViewport();
   });
 });
 

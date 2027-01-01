@@ -14,6 +14,10 @@ export const WORLD_PARTS = [
 ] as const;
 export type WorldPart = (typeof WORLD_PARTS)[number];
 
+/** They are in the section of the host, which has none of them while nobody can read the host. */
+export const HOST_PARTS: readonly WorldPart[] = ["cpu", "ram", "disk", "gpu"];
+export const HOST_ID = "world-host";
+
 /** The ID of the element, and what follows the "#" in an address. */
 export const partId = (part: WorldPart): string => `world-${part}`;
 

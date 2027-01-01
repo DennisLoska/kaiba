@@ -71,6 +71,30 @@ describe("the memory of the panel", () => {
     expect(tab.choice()).toEqual({ cpu: false });
   });
 
+  test("works with a storage that can be read but is full", () => {
+    const map = new Map([[KEY, '{"open":false,"rows":{"cpu":false}}']]);
+    let isFull = true;
+    const store: Store = {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => {
+        if (isFull) throw new Error("Quota exceeded");
+        map.set(key, value);
+      },
+      removeItem: () => {},
+    };
+    const tab = createPanelState(store, undefined);
+    tab.setOpen(true);
+    tab.rememberGpus(["A"]);
+    tab.choose("tmp", true);
+    tab.choose("quota", true);
+    expect(tab.isOpen()).toBe(true);
+    expect(tab.choice()).toEqual({ cpu: false, tmp: true, quota: true });
+    isFull = false;
+    tab.choose("ram", false);
+    expect(createPanelState(store, undefined).choice()).toEqual({ cpu: false, tmp: true, quota: true, ram: false });
+    expect(createPanelState(store, undefined).isOpen()).toBe(true);
+  });
+
   test("works for the page without a storage that can be read or written", () => {
     const fail = () => {
       throw new Error("Denied");

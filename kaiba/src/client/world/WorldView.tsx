@@ -23,12 +23,10 @@ import { createArrival } from "./arrival.ts";
 import { Capacity } from "./Capacity.tsx";
 import { Card } from "./Card.tsx";
 import { Leases } from "./Leases.tsx";
-import type { WorldPart } from "./parts.ts";
+import { HOST_PARTS } from "./parts.ts";
 import { Quota } from "./Quota.tsx";
 import { Services } from "./Services.tsx";
 import { Waiting } from "./Waiting.tsx";
-
-const HOST_PARTS: readonly WorldPart[] = ["cpu", "ram", "disk", "gpu"];
 
 /** Three columns from 2xl on: capacity, leases with the services, and agents with the quota. */
 const COLUMNS =

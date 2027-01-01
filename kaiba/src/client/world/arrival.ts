@@ -1,5 +1,5 @@
 import { createEffect, onCleanup } from "solid-js";
-import { partId, partOfHash, type WorldPart } from "./parts.ts";
+import { HOST_ID, HOST_PARTS, partId, partOfHash, type WorldPart } from "./parts.ts";
 
 /**
  * Brings the part that the address names into view, once and as soon as nothing above it can still grow.
@@ -10,7 +10,9 @@ export function createArrival(isReady: (part: WorldPart) => boolean): void {
   let frame = 0;
   createEffect(() => {
     if (part === undefined || !isReady(part)) return;
-    const element = document.getElementById(partId(part));
+    const element =
+      document.getElementById(partId(part)) ??
+      (HOST_PARTS.includes(part) ? document.getElementById(HOST_ID) : null);
     part = undefined;
     if (!element) return;
     frame = requestAnimationFrame(() => {

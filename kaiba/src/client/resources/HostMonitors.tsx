@@ -3,7 +3,7 @@ import Unplug from "lucide-solid/icons/unplug";
 import { type ParentProps, Show } from "solid-js";
 import { Pill, TINTS } from "../inspector/looks.tsx";
 import { PART } from "../world/arrival.ts";
-import { partId, type WorldPart } from "../world/parts.ts";
+import { HOST_ID, partId, type WorldPart } from "../world/parts.ts";
 import { useHost } from "./host.tsx";
 
 /** `class` holds the place of the readings until they are there. */
@@ -17,7 +17,7 @@ export function HostMonitors() {
   const { telemetry, status, lastReading } = useHost();
   const lost = () => status() === "lost";
   return (
-    <section aria-labelledby="host-title">
+    <section id={HOST_ID} aria-labelledby="host-title" class={cn("rounded-xl", PART)}>
       <div class="mb-3 flex min-h-6 flex-wrap items-center gap-2">
         <h2 id="host-title" class="text-base font-semibold tracking-tight">
           Host

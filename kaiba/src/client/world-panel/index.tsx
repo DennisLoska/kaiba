@@ -140,7 +140,10 @@ export function WorldPanel(props: { open: boolean; onClose: () => void; class?: 
     setChoosing(true);
   };
   const press = createLongPress(choose);
+  /** Solid also hands over the events of the list, which is somewhere else on the page. */
+  const isOnPanel = (event: Event) => event.target instanceof Node && panel?.contains(event.target) === true;
   const onKeyDown = (event: KeyboardEvent) => {
+    if (!isOnPanel(event)) return;
     // A Mac has no key for this, and its browsers do not know this one.
     if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
     event.preventDefault();
@@ -157,11 +160,12 @@ export function WorldPanel(props: { open: boolean; onClose: () => void; class?: 
       inert={!props.open}
       onKeyDown={onKeyDown}
       onContextMenu={(event) => {
+        if (!isOnPanel(event)) return;
         event.preventDefault();
         press.cancel();
         choose({ x: event.clientX, y: event.clientY });
       }}
-      onPointerDown={press.start}
+      onPointerDown={(event) => isOnPanel(event) && press.start(event)}
       onPointerMove={press.move}
       onPointerUp={press.cancel}
       onPointerCancel={press.cancel}
@@ -213,6 +217,9 @@ export function WorldPanel(props: { open: boolean; onClose: () => void; class?: 
             <DropdownMenuContent
               class="pelen-scrollbar max-h-[min(30rem,var(--kb-popper-content-available-height))] w-60 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain"
               onCloseAutoFocus={() => {
+                // The list is gone, and the focus with it. Who went on elsewhere, for example in a text
+                // field, keeps it there.
+                if (document.activeElement && document.activeElement !== document.body) return;
                 const target = origin;
                 // After the menu has given the focus to its button.
                 queueMicrotask(() => target?.isConnected && target.focus({ preventScroll: true }));
@@ -374,12 +381,16 @@ function createLongPress(onPress: (at: Spot) => void) {
     },
     /** The browser follows a touch with the events of a mouse. They would take the focus from the list. */
     onLift(event: Event) {
-      if (wasLong && event.cancelable) event.preventDefault();
-    },
-    /** With a pen, too, lifting it is no click on the link below it. */
-    onClick(event: Event) {
-      if (!wasLong) return;
+      if (!wasLong || !event.cancelable) return;
+      event.preventDefault();
+      // So no click follows that would have to be ignored.
       wasLong = false;
+    },
+    /** With a pen, too, lifting it is no click on the link below it. The Enter key is always one. */
+    onClick(event: MouseEvent) {
+      const isLift = wasLong && event.detail > 0;
+      wasLong = false;
+      if (!isLift) return;
       event.preventDefault();
       event.stopPropagation();
     },

@@ -5,9 +5,9 @@ import { formatElapsed } from "./time.ts";
 export const EPIC_FILTERS = ["all", "active", "closed", "imported"] as const;
 export type EpicFilter = (typeof EPIC_FILTERS)[number];
 
-/** Also when only GitHub knows that it is done. */
+/** Also when only the server knows it, for example from GitHub. */
 const isOver = ({ status, health }: EpicListItem) =>
-  status === "closed" || status === "failed" || health.state === "done";
+  status === "closed" || status === "failed" || health.state === "done" || health.state === "failed";
 
 /** An imported epic is also active or closed, so it can match two filters. */
 export function matchesFilter(epic: EpicListItem, filter: EpicFilter): boolean {
@@ -98,7 +98,11 @@ function blockersOf({ health }: EpicListItem, now: number, kind: BlockerKind) {
  */
 export function epicAttention(epic: EpicListItem, now: number): Attention {
   if (isOver(epic)) return { level: "none", reasons: [] };
-  const { failed, blocked } = epic.nodes;
+  const { blockers, state } = epic.health;
+  /** A node can be in the log, in what the server sees, or in both. */
+  const nodesThat = (kind: "failed" | "blocked") =>
+    Math.max(epic.nodes[kind], blockers.filter((blocker) => blocker.kind === kind && blocker.node !== null).length);
+  const [failed, blocked] = [nodesThat("failed"), nodesThat("blocked")];
   const { warning: long, stuck, quiet_since: since } = epic.waits;
   // The longest time of all of them, so it comes once.
   const quiet =
@@ -109,10 +113,11 @@ export function epicAttention(epic: EpicListItem, now: number): Attention {
   const questions = blockersOf(epic, now, "question");
   if (questions) errors.push(`${counted(questions.count, "open question")}${questions.age}`);
   // Something else that only the user can solve.
-  else if (epic.health.state === "needs_you") errors.push(epic.health.blockers[0]?.summary ?? "Waits for you");
+  else if (state === "needs_you") errors.push(blockers[0]?.summary ?? "Waits for you");
   if (failed > 0) errors.push(`${counted(failed, "node")} failed`);
   if (blocked > 0) errors.push(`${counted(blocked, "node")} blocked`);
-  if (epic.status === "blocked") errors.push("Epic blocked");
+  if (blockers.some(({ kind, node }) => kind === "failed" && node === null)) errors.push("The coordinator failed");
+  if (epic.status === "blocked" || state === "blocked") errors.push("Epic blocked");
   if (stuck > 0) errors.push(`${counted(stuck, "node")} stuck${long > 0 ? "" : quiet}`);
 
   const warnings: string[] = [];

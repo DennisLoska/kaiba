@@ -115,6 +115,32 @@ describe("attention", () => {
     expect(epicAttention(withHealth("needs_you"), NOW)).toEqual({ level: "error", reasons: ["Waits for you"] });
   });
 
+  test("an epic that the server sees as blocked says so, also when its log knows nothing of it", () => {
+    for (const kind of ["quiet", "blocked", "released"] as const) {
+      const { level, reasons } = epicAttention(withHealth("blocked", [kind, 5]), NOW);
+      expect(level).toBe("error");
+      expect(reasons).toContain("Epic blocked");
+    }
+    const hazard = { ...withHealth("running"), open_hazards: 1 };
+    const quiet = withHealth("blocked", ["quiet", 5]);
+    expect(byAttention([hazard, quiet])).toEqual([quiet, hazard]);
+  });
+
+  test("a run that failed counts once, and the coordinator has a name", () => {
+    const failed = withHealth("running", ["failed", 5]);
+    expect(epicAttention(failed, NOW)).toEqual({ level: "error", reasons: ["1 node failed"] });
+    const both = { ...failed, nodes: { ...golden.nodes, failed: 1 } };
+    expect(epicAttention(both, NOW).reasons).toEqual(["1 node failed"]);
+    const { health } = failed;
+    const coordinator = { ...failed, health: { ...health, blockers: health.blockers.map((each) => ({ ...each, node: null })) } };
+    expect(epicAttention(coordinator, NOW).reasons).toEqual(["The coordinator failed"]);
+  });
+
+  test("an epic that the server sees as failed is over", () => {
+    expect(matchesFilter(withHealth("failed"), "closed")).toBe(true);
+    expect(epicAttention(withHealth("failed"), NOW).level).toBe("none");
+  });
+
   test("an epic that is done on GitHub is over, whatever its log says", () => {
     const done = { ...withHealth("done"), nodes: { ...golden.nodes, failed: 1 } };
     expect(epicAttention(done, NOW).level).toBe("none");

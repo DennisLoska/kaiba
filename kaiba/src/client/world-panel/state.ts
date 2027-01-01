@@ -25,19 +25,25 @@ export function createPanelState(store: Store | undefined, tabs: Tabs | undefine
     }
   };
   const [saved, setSaved] = createSignal<Saved>(read() ?? parseSaved(null));
+  /** Whether the storage has what this page shows. It can be full, and then it only has what was before. */
+  let isStored = store !== undefined;
   tabs?.addEventListener("storage", (event) => {
     // Without a key, all of the storage was cleared.
-    if (event.key === KEY || event.key === null) setSaved(read() ?? saved());
+    if (event.key !== KEY && event.key !== null) return;
+    setSaved(read() ?? saved());
+    isStored = true;
   });
   const change = (part: (before: Saved) => Partial<Saved>) => {
     // From the storage, as another tab may have changed it a moment ago.
-    const before = (store && read()) ?? saved();
+    const before = (isStored ? read() : undefined) ?? saved();
     const next = { ...before, ...part(before) };
     setSaved(next);
     try {
       store?.setItem(KEY, JSON.stringify(next));
+      isStored = store !== undefined;
     } catch {
-      // A full storage only costs the memory of this choice.
+      // A full storage only costs the memory of this choice, not the choice itself.
+      isStored = false;
     }
   };
   return {

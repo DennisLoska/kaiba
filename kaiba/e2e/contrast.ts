@@ -25,12 +25,18 @@ export function lowContrast(root: Locator): Promise<string[]> {
         .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
-    const groundOf = (start: Element) => {
-      const layers: string[] = [];
-      for (let part: Element | null = start; part; part = part.parentElement) {
-        layers.push(getComputedStyle(part).backgroundColor);
-      }
-      return layers.reverse().reduce<number[]>((below, color) => paint(color, below), [255, 255, 255]);
+    /** What is on the screen at `start`: its background, and `ink` on top. Each part fades with its `opacity`. */
+    const seen = (start: Element, ink?: string) => {
+      const parts: CSSStyleDeclaration[] = [];
+      for (let part: Element | null = start; part; part = part.parentElement) parts.push(getComputedStyle(part));
+      const draw = (index: number, below: number[]): number[] => {
+        const style = parts[index];
+        if (!style) return ink === undefined ? below : paint(ink, below);
+        const full = draw(index - 1, paint(style.backgroundColor, below));
+        const opacity = Number(style.opacity);
+        return full.map((value, channel) => value * opacity + (below[channel] ?? 0) * (1 - opacity));
+      };
+      return draw(parts.length - 1, [255, 255, 255]);
     };
     const low: string[] = [];
     const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -40,8 +46,7 @@ export function lowContrast(root: Locator): Promise<string[]> {
       if (!parent || !text || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
       if (parent.closest("svg, .sr-only, .kaiba-brand-ai, [aria-disabled=true], :disabled")) continue;
       const style = getComputedStyle(parent);
-      const ground = groundOf(parent);
-      const [a, b] = [luminance(paint(style.color, ground)), luminance(ground)];
+      const [a, b] = [luminance(seen(parent, style.color)), luminance(seen(parent))];
       const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
       const size = Number.parseFloat(style.fontSize);
       const isLarge = size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700);
