@@ -8,51 +8,137 @@
   }
 }
 
-@media (width < 48rem) {
-  .inspector {
-    --slide-off: 0 calc(100% + 1.5rem);
-    inset: auto 0.5rem 0.5rem;
-    width: auto;
-    /* A short screen shows less of the canvas, but always a few lines of what was chosen. */
-    height: min(max(46%, 16.5rem), 100% - 1rem);
+/* The overview and the chat have the same place, so going from one to the other moves nothing else. */
+.node-view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+  opacity: 0;
+  &[data-shown] {
+    visibility: inherit;
+    opacity: 1;
   }
 }
 
+.node-header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.875rem 0.875rem 0.625rem 1rem;
+}
 .inspector-title {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
-.inspector-full-title {
-  display: none;
+.node-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0.125rem 1rem 1rem;
+  overflow: hidden auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  /* The panel itself keeps an event in its place, and the browser must not do it once more. */
+  overflow-anchor: none;
+}
+.node-above {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 0.875rem;
 }
 
-/* A short phone has one line for the title, and all of it is in the overview. */
-@media (width < 48rem) and (height < 45rem) {
-  .inspector-title {
-    -webkit-line-clamp: 1;
+/* What happens now. Its ground says how bad that is, and its icon and words do so, too. */
+.node-now {
+  display: grid;
+  gap: 0.375rem;
+  &[data-level="warning"],
+  &[data-level="stuck"] {
+    --tone: var(--warning);
+    margin-inline: -0.25rem;
+    padding: 0.625rem 0.75rem;
+    border-radius: 0.75rem;
+    background: color-mix(in oklab, var(--tone) 11%, transparent);
   }
-  .inspector-full-title {
-    display: block;
+  &[data-level="stuck"] {
+    --tone: var(--destructive);
   }
 }
 
-/* Gives way before the tabs do. */
-.wait-strip {
-  flex: 0 1 auto;
-  max-height: 50%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+.node-chat {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.75rem 0.375rem 0.875rem;
+  border-radius: 0.75rem;
+  outline: none;
+  background: var(--primary);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, white 16%, transparent), var(--elevation-sm);
+  color: var(--primary-foreground);
+  font-size: 0.875rem;
+  text-align: left;
+  cursor: pointer;
+  &:hover {
+    background: color-mix(in oklab, var(--primary) 90%, var(--foreground));
+  }
+  &:focus-visible {
+    box-shadow: 0 0 0 2px var(--popover), 0 0 0 4px var(--ring);
+  }
 }
-.wait-text {
-  max-height: 9rem;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+
+.node-back {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.125rem;
+  height: 2.25rem;
+  margin-left: -0.625rem;
+  padding-inline: 0.25rem 0.5rem;
+  border-radius: 0.5rem;
+  outline: none;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  &:hover {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+  &:focus-visible {
+    box-shadow: 0 0 0 2px var(--ring);
+  }
 }
-@media (width < 48rem) or (height < 45rem) {
-  /* Ends within a line, so it looks like it goes on. */
-  .wait-text { max-height: 4rem; }
+
+/* Lines between the parts would be one more thing to look at. */
+.node-folds,
+.node-fold {
+  margin-inline: -0.5rem;
+}
+.node-folds > .node-fold {
+  margin-inline: 0;
+}
+.node-fold-body {
+  padding: 0.375rem 0.5rem 0.75rem 2rem;
+}
+.node-fold[data-fold="events"] > .node-fold-body {
+  padding-left: 0.25rem;
+  padding-right: 0.25rem;
+}
+
+/* Just above the field that it can go into. */
+.wait-suggestion {
+  margin-bottom: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid color-mix(in oklab, var(--warning) 35%, var(--border));
+  border-radius: 1.25rem;
+  background: color-mix(in oklab, var(--warning) 6%, var(--card));
 }
 
 .facts {
@@ -61,6 +147,9 @@
   gap: 0.375rem 0.75rem;
   font-size: 0.8125rem;
   line-height: 1.25rem;
+}
+.key-facts {
+  grid-template-columns: 4rem minmax(0, 1fr);
 }
 
 /* The gap has room for the line of the replay, so that one never moves an event. */
@@ -89,4 +178,88 @@
     content: "";
     opacity: 0.6;
   }
+}
+
+/* A sheet, always as high, so that the camera places the card only once. */
+@media (width < 48rem) {
+  .inspector {
+    --slide-off: 0 calc(100% + 1.5rem);
+    inset: auto 0.5rem 0.5rem;
+    width: auto;
+    height: max(16.5rem, min(70%, 100% - 11.5rem));
+    &[data-tall] {
+      height: calc(100% - 4.5rem);
+    }
+  }
+  /* The finger that moves the sheet must not scroll anything. */
+  .inspector .node-header,
+  .inspector .chat-header {
+    position: relative;
+    touch-action: none;
+    &::before {
+      position: absolute;
+      top: 0.3125rem;
+      left: 50%;
+      width: 2.25rem;
+      height: 0.25rem;
+      border-radius: 9999px;
+      background: color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+      content: "";
+      translate: -50% 0;
+    }
+  }
+  .inspector .chat-header {
+    height: 3.5rem;
+    padding-top: 0.625rem;
+  }
+  .node-back {
+    height: 2.75rem;
+  }
+}
+@media (width < 48rem) and (height < 45rem) {
+  .inspector {
+    height: calc(100% - 4.5rem);
+  }
+  .inspector-title {
+    -webkit-line-clamp: 2;
+  }
+}
+/* Too low for all of it, for example a phone on its side: the chat scrolls as a whole. */
+@media (height < 36rem) {
+  [data-panel="chat"][data-shown] { overflow-y: auto; }
+  [data-panel="chat"] .agent-chat { flex: 1 0 auto; }
+  [data-panel="chat"] .agent-log { flex: 1 0 5rem; max-height: 9rem; }
+}
+
+/* All of it follows the finger. */
+.inspector[data-dragging] {
+  transition: none;
+  cursor: grabbing;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The next view arrives, and the one before is gone at once, so the two never mix. */
+  .node-view[data-shown] {
+    animation: node-view-in 180ms var(--ease-out-expo);
+  }
+  .node-view[data-panel="chat"][data-shown] {
+    --from: 0.75rem;
+  }
+  .node-fold-body {
+    animation: node-fold-in 160ms var(--ease-out-expo);
+  }
+  .wait-suggestion {
+    animation: kaiba-spring-in 320ms var(--ease-spring) backwards;
+  }
+  @media (width < 48rem) {
+    .inspector[data-open]:not([data-dragging]) {
+      transition: translate 460ms var(--ease-spring), opacity 160ms ease-out, height 320ms var(--ease-spring);
+    }
+  }
+}
+@keyframes node-view-in {
+  from { opacity: 0.4; translate: var(--from, -0.75rem) 0; }
+}
+@keyframes node-fold-in {
+  from { opacity: 0; translate: 0 -0.375rem; }
 }

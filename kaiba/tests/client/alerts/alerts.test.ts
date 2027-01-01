@@ -4,8 +4,10 @@ import {
   epicAlerts,
   hostAlerts,
   sortAlerts,
+  questionAlerts,
   waitAlerts,
 } from "../../../src/client/alerts/alerts.ts";
+import type { Blocker } from "../../../src/shared/health.ts";
 import type { Hazard, WorldQuota, WorldSnapshot } from "../../../src/shared/contracts.ts";
 import { aLease, circleWorld, gateWait, hostWorld, minutesAgo } from "../gate.ts";
 import { later, wait } from "../waits.ts";
@@ -350,5 +352,40 @@ describe("sorting", () => {
       alert("newer", { ts: "2026-01-05T11:00:00.000Z" }),
     ]);
     expect(ids(sorted)).toEqual(["newer", "older"]);
+  });
+});
+
+describe("questions", () => {
+  const ask = (node: string | null, kind: Blocker["kind"] = "question"): Blocker => ({
+    id: `${kind}:${node ?? "coordinator"}:1`,
+    node,
+    kind,
+    since: "2026-01-05T10:00:00.000Z",
+    summary: "Which store?",
+  });
+  const names = (id: string) => (id === "issue:45" ? "#45" : undefined);
+
+  test("are alerts that lead to an answer, and nothing else that stands in the way is", () => {
+    const alerts = questionAlerts("example-app-42", [ask("issue:45"), ask("issue:44", "blocked")], names, undefined);
+    expect(alerts).toEqual([
+      {
+        id: "epic:example-app-42:question:issue:45",
+        source: "epic",
+        severity: "warn",
+        title: "#45 has a question",
+        detail: "Which store?",
+        node: "issue:45",
+        question: { url: undefined },
+        ts: "2026-01-05T10:00:00.000Z",
+        signature: "question:issue:45:1",
+      },
+    ]);
+  });
+
+  test("of the coordinator lead to its thread", () => {
+    const [alert] = questionAlerts("example-app-42", [ask(null)], names, "t3-thread://v2/example/1");
+    expect(alert?.title).toBe("The coordinator has a question");
+    expect(alert?.node).toBeUndefined();
+    expect(alert?.question).toEqual({ url: "t3-thread://v2/example/1" });
   });
 });

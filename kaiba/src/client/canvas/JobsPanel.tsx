@@ -1,10 +1,14 @@
 import { cn } from "@pelen/kit/ui";
+import MessageCircle from "lucide-solid/icons/message-circle";
+import MessageCircleQuestion from "lucide-solid/icons/message-circle-question-mark";
 import { createMemo, For, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { STATUS_LOOKS, StatusBadge, TYPE_LOOKS, WAIT_LOOKS } from "../inspector/looks.tsx";
-import { issueNumber } from "../lib/nodes.ts";
-import { agentsAtWork, elapsedSince, type NameOf, waitedOn } from "../lib/waits.ts";
-import { Moment, Quiet } from "../ui.tsx";
+import { STATUS_LOOKS, WAIT_LOOKS } from "../inspector/looks.tsx";
+import type { Now } from "../inspector/now.ts";
+import { sameItems } from "../lib/live.tsx";
+import { issueNumber, shortName } from "../lib/nodes.ts";
+import { elapsedSince } from "../lib/waits.ts";
+import { Quiet } from "../ui.tsx";
 import type { Job } from "./jobs.ts";
 import { SidePanel } from "./SidePanel.tsx";
 
@@ -16,8 +20,12 @@ export function JobsPanel(props: {
   replaying: boolean;
   /** The time that the page shows, on the clock of the server. */
   now: number;
-  nameOf: NameOf;
+  /** What happens at the node of a job. */
+  nowOf: (job: Job) => Now;
+  /** Whether a job has an agent to talk to, and whether that one asks something. */
+  chatOf: (job: Job) => "chat" | "question" | undefined;
   onPick: (id: string, byKeyboard: boolean) => void;
+  onChat: (id: string) => void;
   onClose: () => void;
   ref: (element: HTMLElement) => void;
 }) {
@@ -25,9 +33,7 @@ export function JobsPanel(props: {
   const jobs = createMemo<readonly Job[]>((before) => (props.open ? props.jobs : before), []);
   const byId = createMemo(() => new Map(jobs().map((job) => [job.id, job])));
   // By name, so a row keeps the focus when an event arrives.
-  const ids = createMemo(() => jobs().map(({ id }) => id), undefined, {
-    equals: (a, b) => a.length === b.length && a.every((id, index) => id === b[index]),
-  });
+  const ids = createMemo(() => jobs().map(({ id }) => id), undefined, { equals: sameItems });
   return (
     <SidePanel
       id="canvas-jobs"
@@ -57,8 +63,10 @@ export function JobsPanel(props: {
                     <JobRow
                       job={job()}
                       now={props.now}
-                      nameOf={props.nameOf}
+                      what={props.nowOf(job())}
+                      chat={props.chatOf(job())}
                       onPick={(byKeyboard) => props.onPick(id, byKeyboard)}
+                      onChat={() => props.onChat(id)}
                     />
                   )}
                 </Show>
@@ -71,101 +79,78 @@ export function JobsPanel(props: {
   );
 }
 
+/** Its name and for how long, and what happens now. Everything else is behind a click. */
 function JobRow(props: {
   job: Job;
   now: number;
-  nameOf: NameOf;
+  what: Now;
+  chat: "chat" | "question" | undefined;
   onPick: (byKeyboard: boolean) => void;
+  onChat: () => void;
 }) {
   const node = () => props.job.node;
   const status = () => STATUS_LOOKS[node().status];
-  const running = () => {
-    const { since } = props.job;
-    return since === undefined ? undefined : elapsedSince(since, props.now);
-  };
-  const wait = () => props.job.wait;
+  const since = () => props.job.wait?.since ?? props.job.since;
+  const level = () => (props.what.level === "waiting" ? undefined : props.what.level);
+  const name = () => shortName({ [props.job.id]: node() }, props.job.id) ?? node().label;
   return (
-    <button
-      type="button"
-      data-job={props.job.id}
-      onClick={(event) => props.onPick(event.detail === 0)}
-      class="press grid w-full grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-    >
-      <Dynamic
-        component={status().icon}
-        class={cn("mt-0.5 size-4", status().text, node().status === "running" && "node-spin")}
-        aria-label={status().label}
-      />
-      <span class="min-w-0 text-xs leading-4 text-muted-foreground">
-        <span class="flex items-start gap-3 text-foreground">
-          <span class="line-clamp-2 min-w-0 flex-1 text-sm leading-5 font-medium [overflow-wrap:anywhere]">
-            <Show when={issueNumber(props.job.id, node())}>
-              {(number) => <span class="text-muted-foreground tabular-nums">{number()} </span>}
-            </Show>
-            {node().label}
-          </span>
-          <Show when={!wait() && running()}>
-            {(time) => (
-              <span class="shrink-0 leading-5 font-medium tabular-nums" title={`Since ${props.job.since}`}>
-                <span class="sr-only">Working for </span>
-                {time()}
-              </span>
-            )}
-          </Show>
-          <Show when={wait()}>
-            {(wait) => (
-              <span class="shrink-0 leading-5 font-medium tabular-nums" title={`Since ${wait().since}`}>
-                <span class="sr-only">Waiting for </span>
-                {elapsedSince(wait().since, props.now)}
-              </span>
-            )}
-          </Show>
-        </span>
-        <span class="mt-0.5 block truncate">
-          {node().role ?? TYPE_LOOKS[node().type].label}
-          <Show when={node().model}>
-            {(model) => (
-              <>
-                {" · "}
-                <span class="font-mono text-[11px]">{model()}</span>
-              </>
-            )}
-          </Show>
-        </span>
-        <Show when={wait()}>
-          {(wait) => (
-            <span class={cn("mt-1 flex items-start gap-1.5", WAIT_LOOKS[wait().level].text)} data-wait={wait().level}>
-              <Dynamic
-                component={WAIT_LOOKS[wait().level].icon}
-                class="mt-px size-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span class="min-w-0 [overflow-wrap:anywhere]">
-                <Show when={wait().level !== "waiting"}>
-                  <span class="font-semibold">{WAIT_LOOKS[wait().level].label}: </span>
-                </Show>
-                Waits for {waitedOn(wait(), props.nameOf)}
-                <Show when={agentsAtWork(wait().agents)}>{(text) => <> · {text()}</>}</Show>
-              </span>
+    <div class="job-row group/job">
+      <button
+        type="button"
+        data-job={props.job.id}
+        onClick={(event) => props.onPick(event.detail === 0)}
+        class="job-main press"
+      >
+        <Dynamic
+          component={status().icon}
+          class={cn("mt-0.5 size-4 shrink-0", status().text, node().status === "running" && "node-spin")}
+          aria-label={status().label}
+        />
+        <span class="min-w-0 flex-1">
+          <span class="flex items-baseline gap-2">
+            <span class="min-w-0 flex-1 truncate text-sm leading-5 font-medium" title={node().label}>
+              <Show when={issueNumber(props.job.id, node())}>
+                {(number) => <span class="text-muted-foreground tabular-nums">{number()} </span>}
+              </Show>
+              {node().label}
             </span>
-          )}
-        </Show>
-        <span class="mt-1 flex items-start gap-2">
-          <Show when={props.job.event}>
-            {(event) => (
-              <span class="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">
-                <span class="text-foreground">{event().summary}</span>
-                {" · "}
-                <Moment ts={event().ts} relativeTo={props.now} class="whitespace-nowrap" />
-              </span>
-            )}
-          </Show>
-          {/* The line of the wait has said it already. */}
-          <Show when={node().status !== "running" && !(wait() && node().status === "waiting")}>
-            <StatusBadge status={node().status} class="-my-0.5" />
-          </Show>
+            <Show when={since()}>
+              {(ts) => (
+                <span class="shrink-0 text-xs text-muted-foreground tabular-nums" title={`Since ${ts()}`}>
+                  <span class="sr-only">{props.job.wait ? "Waiting for " : "Working for "}</span>
+                  {elapsedSince(ts(), props.now)}
+                </span>
+              )}
+            </Show>
+          </span>
+          <span
+            class={cn("block truncate text-xs leading-4", level() ? WAIT_LOOKS[level()!].text : "text-muted-foreground")}
+            data-level={props.what.level}
+            title={props.what.text}
+          >
+            {props.what.text}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      <Show when={props.chat}>
+        {(kind) => (
+          <button
+            type="button"
+            data-chat={props.job.id}
+            data-asking={kind() === "question" ? "" : undefined}
+            aria-label={`${kind() === "question" ? "Answer" : "Chat with"} ${name()}`}
+            title={kind() === "question" ? "Answer its question" : "Chat"}
+            onClick={() => props.onChat()}
+            class="job-chat press"
+          >
+            <Dynamic
+              component={kind() === "question" ? MessageCircleQuestion : MessageCircle}
+              class="size-4.5"
+              aria-hidden="true"
+            />
+          </button>
+        )}
+      </Show>
+    </div>
   );
 }

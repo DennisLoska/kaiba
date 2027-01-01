@@ -7,6 +7,7 @@ import { ExternalLink } from "../inspector/ExternalLink.tsx";
 import { formatDay } from "../inspector/format.ts";
 import { createWorld } from "../canvas/use-world.ts";
 import { createInspectorFocus, Inspector, type Selection } from "../inspector/Inspector.tsx";
+import type { NodeView } from "../inspector/view.ts";
 import { actorIcon, kindLook, ProvenanceBadge, SEVERITY_LOOKS } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
 import type { EpicData } from "../replay/epic-data.ts";
@@ -99,6 +100,7 @@ function Sequence(props: {
   const isPhone = createMediaQuery("(width < 48rem)");
   const [filter, setFilter] = createSignal<EventFilter>(NO_FILTER);
   const [selection, setSelection] = createSignal<Selection>();
+  const [nodeView, setNodeView] = createSignal<NodeView>("overview");
   let root: HTMLDivElement | undefined;
   let scroller: HTMLDivElement | undefined;
   let inspector: HTMLElement | undefined;
@@ -167,6 +169,7 @@ function Sequence(props: {
     scroller.scrollTo({ top: target, behavior: reduced() ? "auto" : "smooth" });
   };
   const select = (event: EpicEvent, byKeyboard: boolean) => {
+    setNodeView("overview");
     setSelection({ node: event.node, seq: event.seq });
     // The drawer covers the lower half of a phone, and with it maybe this row.
     if (isPhone()) scrollTo(event.seq);
@@ -175,7 +178,9 @@ function Sequence(props: {
   const close = () => {
     const seq = selection()?.seq;
     if (seq !== undefined) drawer.returnFocus(buttonOf(seq));
+    // In this order, so the chat stays in sight while the panel leaves.
     setSelection(undefined);
+    setNodeView("overview");
   };
   const goTo = (event: EpicEvent) => {
     // The event may be hidden, and then there is nothing to scroll to.
@@ -186,7 +191,8 @@ function Sequence(props: {
   const drawer = createInspectorFocus({
     root: () => root,
     inspector: () => inspector,
-    onEscape: close,
+    // A chat goes back to its node first.
+    onEscape: () => (nodeView() === "chat" && selection() ? setNodeView("overview") : close()),
   });
   const onArrow = (event: KeyboardEvent) => {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -356,6 +362,8 @@ function Sequence(props: {
         epicId={props.epicId}
         ref={(el) => { inspector = el; }}
         selection={selection()}
+        view={nodeView()}
+        onView={setNodeView}
         timeline={props.timeline}
         seq={props.timeline.lastSeq}
         hazards={props.hazards}

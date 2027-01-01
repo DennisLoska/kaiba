@@ -192,8 +192,11 @@ const running = (id: string, ...more: SessionDelivery[]): SessionState => ({
 
 const card = (page: Page, id: string) => page.locator(`[data-node="${id}"]`);
 const inspector = (page: Page) => page.locator(".inspector[data-open]");
-const panel = (page: Page) => page.locator('[data-panel="session"]');
-const tab = (page: Page, name: string | RegExp) => inspector(page).getByRole("tab", { name });
+const panel = (page: Page) => page.locator('[data-panel="chat"]');
+/** From the overview to the chat. */
+const chatButton = (page: Page) => page.locator(".inspector[data-open] .node-chat");
+const isView = (page: Page, view: "overview" | "chat") =>
+  expect(inspector(page)).toHaveAttribute("data-view", view);
 const log = (page: Page) => page.getByRole("region", { name: "Session log" });
 const row = (page: Page, id: string) => log(page).locator(`[data-entry="${id}"]`);
 const field = (page: Page) => page.getByRole("textbox", { name: /^Message to/ });
@@ -210,7 +213,13 @@ const threadItem = (page: Page) => page.getByRole("menuitem", { name: "Open thre
 async function choose(page: Page, id: string) {
   await card(page, id).focus();
   await page.keyboard.press("Enter");
-  await expect(inspector(page)).toContainText(id);
+  await expect(inspector(page)).toHaveAttribute("data-about", id);
+}
+async function chooseChat(page: Page, id: string) {
+  await choose(page, id);
+  // The same node again keeps its view.
+  if ((await inspector(page).getAttribute("data-view")) !== "chat") await chatButton(page).click();
+  await isView(page, "chat");
 }
 async function openCanvas(page: Page) {
   await page.goto(CANVAS);
@@ -223,7 +232,7 @@ async function start(page: Page, setup: Partial<Setup> = {}) {
   const logs = { [AGENT]: talk, ...setup.logs };
   await page.addInitScript(install, { lists, logs, states: setup.states ?? {}, free: FREE });
   await openCanvas(page);
-  await choose(page, "issue:43");
+  await chooseChat(page, "issue:43");
   await expect(field(page)).toBeVisible();
   // A click with `force` does not wait for the sheet, and would hit what is behind it.
   await inspector(page).evaluate((element) =>
@@ -315,35 +324,44 @@ async function resting(page: Page): Promise<string> {
 const isBlocked = (locator: Locator) => expect(locator).toHaveAttribute("aria-disabled", "true");
 const isReady = (locator: Locator) => expect(locator).toHaveAttribute("aria-disabled", "false");
 
-test("a card of an agent opens its session, and another one its overview", async ({ page }) => {
+test("a card opens its overview, and the chat is one click further and in the address", async ({ page }) => {
   await openCanvas(page);
   await card(page, "issue:43").focus();
   await resting(page);
   await card(page, "issue:43").click();
-  await expect(tab(page, "Session")).toHaveAttribute("aria-selected", "true");
+  await isView(page, "overview");
+  await expect(log(page)).toBeHidden();
+  await chatButton(page).click();
   await expect(log(page)).toContainText("I start with a failing test");
-  // The second click on a card keeps the tab that the user chose.
-  await tab(page, "Overview").click();
-  await resting(page);
-  await card(page, "issue:43").click();
-  await expect(tab(page, "Overview")).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(`${CANVAS}?node=issue:43&view=chat`);
+  // Never both.
+  await expect(chatButton(page)).toBeHidden();
 
-  await choose(page, "issue:44");
-  await expect(tab(page, "Session")).toHaveAttribute("aria-selected", "true");
-  await choose(page, "phase:charter");
-  await expect(tab(page, "Overview")).toHaveAttribute("aria-selected", "true");
-
-  // A link chooses the card before the user does anything.
-  await page.goto(`${CANVAS}?node=issue:43`);
+  // A reload and a link keep the view.
+  await page.reload();
   await expect(log(page)).toContainText("I start with a failing test", { timeout: 15_000 });
-  await expect(tab(page, "Session")).toHaveAttribute("aria-selected", "true");
+  await isView(page, "chat");
+  await button(page, "Back to #43").click();
+  await isView(page, "overview");
+  await expect(page).toHaveURL(`${CANVAS}?node=issue:43`);
+  await expect(chatButton(page)).toBeFocused();
+
+  // Another card starts with its overview, and one without an agent has no chat.
+  await chatButton(page).click();
+  await choose(page, "issue:44");
+  await isView(page, "overview");
+  await choose(page, "phase:charter");
+  await expect(chatButton(page)).toHaveCount(0);
+  await page.goto(`${CANVAS}?node=phase:charter&view=chat`);
+  await expect(inspector(page)).toBeVisible({ timeout: 15_000 });
+  await isView(page, "overview");
 });
 
 test("a message goes over HTTP to the agent and shows up in its log", async ({
   page,
 }, testInfo) => {
   await openCanvas(page);
-  await choose(page, "issue:43");
+  await chooseChat(page, "issue:43");
   await expect(log(page)).toContainText("I start with a failing test");
   // The tests of all projects share this session, so only the own text counts.
   const text = `Hello from ${testInfo.project.name}`;
@@ -397,10 +415,10 @@ test("the agent of the node comes first, and each session keeps its own draft", 
   await expect(row(page, "2")).toBeVisible();
 });
 
-test("a node without a session says so, and a failed list can be tried again", async ({ page }) => {
+test("a node without a session says so, and a failed list can be tried again", async ({ page }, testInfo) => {
   await page.addInitScript(install, { lists: {}, logs: {}, states: {}, free: FREE });
   await openCanvas(page);
-  await choose(page, "issue:43");
+  await chooseChat(page, "issue:43");
   await expect(panel(page)).toContainText("No agent session found for this node.");
   await expect(details(page)).toContainText("Merged");
   // The node knows its agent also without a session.
@@ -410,7 +428,7 @@ test("a node without a session says so, and a failed list can be tried again", a
   await expect(field(page)).toHaveCount(0);
 
   await page.evaluate(() => void (window.fake.listStatus = 500));
-  await choose(page, "issue:44");
+  await chooseChat(page, "issue:44");
   await expect(panel(page)).toContainText("The sessions could not be loaded.");
   await page.evaluate((found) => {
     window.fake.listStatus = 200;
@@ -419,7 +437,8 @@ test("a node without a session says so, and a failed list can be tried again", a
   await button(page, "Try again").click();
   await expect(field(page)).toBeVisible();
   await expect(panel(page)).not.toContainText("could not be loaded");
-  await expect(inspector(page)).toBeFocused();
+  // Who opened a chat wants to write, but on a phone the keyboard would hide the log.
+  await expect(isMobile(testInfo) ? inspector(page) : field(page)).toBeFocused();
 });
 
 test("new entries arrive, a known one is replaced, and the others stay", async ({ page }) => {
@@ -736,10 +755,10 @@ test("a session that only mentions the node gets nothing before the user agrees"
   await expect.poll(() => sent(page)).toEqual(["Hello"]);
 
   // It only holds for the node where the user said so. There, a choice in the menu says it too.
-  await choose(page, "issue:44");
+  await chooseChat(page, "issue:44");
   await pick(page, /Antigravity/);
   await expect(hint(page)).toHaveText("Kaiba resumes the session with this message.");
-  await choose(page, "issue:43");
+  await chooseChat(page, "issue:43");
   await field(page).fill("Hello again");
   await needsConsent();
 });
@@ -894,7 +913,7 @@ test("a control that the server takes away leaves the focus in the inspector", a
   await expect(page.locator("body")).toBeFocused();
 });
 
-test("Escape leaves the dialog, the field and the inspector one by one", async ({ page }) => {
+test("Escape leaves the dialog, the chat and the inspector one by one", async ({ page }) => {
   await start(page, { states: { [AGENT]: running("turn") } });
   await button(page, "Stop turn").click();
   const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
@@ -908,7 +927,8 @@ test("Escape leaves the dialog, the field and the inspector one by one", async (
   await field(page).click();
   await expect(field(page)).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(inspector(page)).toBeFocused();
+  await isView(page, "overview");
+  await expect(chatButton(page)).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(inspector(page)).toHaveCount(0);
   await expect(card(page, "issue:43")).toBeFocused();
@@ -928,7 +948,7 @@ test("writing a message never moves the canvas", async ({ page }) => {
   await button(page, "Send").click({ force: true });
   await page.keyboard.type("jlgf+0");
   expect(await resting(page)).toBe(before);
-  await expect(inspector(page)).toContainText("issue:43");
+  await expect(inspector(page)).toHaveAttribute("data-about", "issue:43");
   await page.getByTestId("stage").focus();
   await page.keyboard.press("l");
   await expect.poll(() => resting(page)).not.toBe(before);
@@ -970,9 +990,9 @@ test("only the session in sight has a stream", async ({ page }) => {
   await expectOpen(AGENT);
   await pick(page, /Codex/);
   await expectOpen(REVIEWER);
-  await tab(page, "Overview").click();
+  await button(page, "Back to #43").click();
   await expectOpen();
-  await tab(page, "Session").click();
+  await chatButton(page).click();
   await expectOpen(REVIEWER);
 
   const show = (visibility: DocumentVisibilityState) =>
@@ -985,20 +1005,23 @@ test("only the session in sight has a stream", async ({ page }) => {
   await show("visible");
   await expectOpen(REVIEWER);
 
-  await choose(page, "issue:44");
+  await chooseChat(page, "issue:44");
   await expectOpen(OTHER);
+  await page.keyboard.press("Escape");
+  await isView(page, "overview");
+  await expectOpen();
   await page.keyboard.press("Escape");
   await expect(inspector(page)).toHaveCount(0);
   await expectOpen();
   await choose(page, "phase:charter");
-  await expect(tab(page, "Overview")).toHaveAttribute("aria-selected", "true");
+  await isView(page, "overview");
   await expectOpen();
-  await choose(page, "issue:43");
+  await chooseChat(page, "issue:43");
   await expectOpen(AGENT);
   expect(await page.evaluate(() => window.fake.peak)).toBe(1);
 });
 
-test("a session that left the list stays chosen", async ({ page }) => {
+test("a session that left the list stays chosen", async ({ page }, testInfo) => {
   await start(page);
   await field(page).fill("For the agent");
   // Kaiba has restarted: it no longer knows the session, and the node has another one by now.
@@ -1020,7 +1043,7 @@ test("a session that left the list stays chosen", async ({ page }) => {
   await expect(page.getByLabel("Message to Codex")).toHaveValue("");
   await expect.poll(() => openIds(page)).toEqual([REVIEWER]);
   await expect(panel(page)).not.toContainText("no longer listed");
-  await expect(inspector(page)).toBeFocused();
+  await expect(isMobile(testInfo) ? inspector(page) : field(page)).toBeFocused();
 });
 
 test("a session that left the list while the menu was open can still be picked", async ({
@@ -1110,7 +1133,7 @@ test("during a replay the session still shows the present", async ({ page }) => 
   await page.getByLabel("Position in the history").fill("22");
   await settings.click();
   // A phone closed the inspector for the settings.
-  await choose(page, "issue:43");
+  await chooseChat(page, "issue:43");
   await expect(chips).toContainText("Waiting");
   await expect(live).toBeVisible();
   await openDetails(page);

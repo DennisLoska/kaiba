@@ -1,10 +1,10 @@
-import type { EpicDetail, EpicState } from "../../src/shared/contracts.ts";
+import { type EpicDetail, type EpicState, TERMINAL_NODE_STATUSES } from "../../src/shared/contracts.ts";
 import { eventHealth } from "../../src/shared/epic-list.ts";
 import type { NodeTruth } from "../../src/shared/truth.ts";
 
 /**
  * What the fixture server observes about the golden epic: the threads and the pull requests of its event
- * log, which all have ended. Every status is that of the log.
+ * log. Everything is as the log says it. At its end, all of them have ended.
  */
 export function fixtureTruth(state: EpicState): Pick<EpicDetail, "truth" | "health"> {
   const { updated_at } = state;
@@ -18,7 +18,7 @@ export function fixtureTruth(state: EpicState): Pick<EpicDetail, "truth" | "heal
             host: "t3code",
             url: thread.url,
             title: label,
-            state: "idle",
+            state: thread.status === "running" && !TERMINAL_NODE_STATUSES.includes(status) ? "running" : "idle",
             since: updated_at,
             updated_at,
             question: null,

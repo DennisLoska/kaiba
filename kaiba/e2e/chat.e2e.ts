@@ -685,11 +685,11 @@ test.describe("the button of the chat", () => {
   /** The events scroll below the buttons here, and none has to be at the end. */
   const IN_SESSION = ".inspector, a[href], button:not(.node-card, .step-button), input";
   const inspector = (page: Page) => page.locator(".inspector[data-open]");
-  /** The session of a node, which has more controls than the other tabs and is the tallest on a phone. */
+  /** The session of a node, which has more controls than the overview and is the tallest on a phone. */
   async function openSession(page: Page, view: "canvas" | "sequence"): Promise<void> {
     await page.goto(view === "canvas" ? `${CANVAS}?node=issue:43` : `${EPIC}/sequence`);
     if (view === "sequence") await page.locator('[data-seq="26"] .step-button').click();
-    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inspector(page).locator(".node-chat").click();
     await expect(inspector(page).getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
   }
   /** The controls of the inspector that something else is in front of, each one scrolled into view. */

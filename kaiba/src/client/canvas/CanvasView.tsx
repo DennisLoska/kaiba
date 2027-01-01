@@ -1,5 +1,6 @@
 import { Button, EmptyState, Skeleton } from "@pelen/kit/ui";
 import Bot from "lucide-solid/icons/bot";
+import Globe from "lucide-solid/icons/globe";
 import Maximize from "lucide-solid/icons/maximize";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
@@ -19,16 +20,21 @@ import { formatClock } from "../inspector/format.ts";
 import { createInspectorFocus, Inspector } from "../inspector/Inspector.tsx";
 import { ProvenanceBadge } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
+import { nowInWords, startsAfter } from "../inspector/now.ts";
+import { canHaveAgent } from "../inspector/session-model.ts";
+import { type NodeView, viewIn, withNode } from "../inspector/view.ts";
 import { useLive } from "../lib/live.tsx";
-import { currentPath, currentSearch, navigate, withParam } from "../lib/navigation.ts";
+import { currentPath, currentSearch, navigate } from "../lib/navigation.ts";
 import { issueNumber, shortName } from "../lib/nodes.ts";
 import { parseRoute } from "../lib/route.ts";
 import { toggleSet } from "../lib/util.ts";
 import type { EpicData } from "../replay/epic-data.ts";
+import { healthAt, observedNodes } from "../replay/observed.ts";
 import { ReplayChip, ReplayControls } from "../replay/ReplayControls.tsx";
 import { createReplay } from "../replay/replay.ts";
 import { hazardsAt, type Timeline } from "../replay/timeline.ts";
 import { EpicLoader } from "../ui.tsx";
+import { isWorldPanelOpen, setWorldPanelOpen, WorldPanel } from "../world-panel/index.tsx";
 import "./canvas.css";
 import {
   type Camera,
@@ -45,8 +51,9 @@ import {
 } from "./camera.ts";
 import { EdgeLine } from "./EdgeLine.tsx";
 import { edgeTone } from "./edge-tone.ts";
+import { EpicStatus } from "./EpicStatus.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
-import { liveJobs } from "./jobs.ts";
+import { type Job, liveJobs } from "./jobs.ts";
 import { type Arrow, arrowOfPress, isBehindModal, takesKeys } from "./keys.ts";
 import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
 import { NodeCard } from "./NodeCard.tsx";
@@ -110,7 +117,10 @@ function Canvas(props: {
   // The history
 
   const replay = createReplay(() => props.timeline);
-  const nodes = createMemo(() => replay.state()?.nodes ?? {});
+  /** What is observed now. A replay goes by the events alone. */
+  const truth = () => (replay.live() ? props.data.truth() : undefined);
+  /** As they are really doing. Everything on this page is about these. */
+  const nodes = createMemo(() => observedNodes(replay.state()?.nodes ?? {}, truth()));
   const hazards = createMemo(() => hazardsAt(props.timeline, props.hazards, replay.seq()));
   const openHazards = createMemo(() => {
     const counts = new Map<string, number>();
@@ -124,6 +134,12 @@ function Canvas(props: {
   const waitOf = createMemo(() => new Map(waits().map((wait) => [wait.node, wait])));
   const shortNameOf = (id: string) => shortName(props.timeline.nodes, id);
   const epic = () => (replay.state() ?? props.timeline.latest)?.epic;
+  const health = createMemo(() => {
+    if (replay.live()) return props.data.health();
+    const state = replay.state();
+    return state && healthAt(state, props.timeline.events);
+  });
+  const blockers = () => (replay.live() ? (props.data.health()?.blockers ?? []) : []);
 
   // The layout, of everything that ever existed, so a replay does not move anything
 
@@ -192,12 +208,31 @@ function Canvas(props: {
 
   const world = createWorld();
   const jobs = createMemo(() =>
-    liveJobs(nodes(), layout().order, props.timeline.events, replay.seq(), waits()),
+    liveJobs(nodes(), layout().order, props.timeline.events, replay.seq(), waits(), (id) =>
+      truth()?.nodes[id]?.thread?.state === "asking",
+    ),
   );
   /** The time that the page shows: that of the server, or of the event in a replay. */
   const shownTime = () => {
     const event = replay.live() ? undefined : replay.event();
     return event ? Date.parse(event.ts) : world.now();
+  };
+  const nowOfJob = ({ id, node, event, wait }: Job) =>
+    nowInWords({
+      node,
+      event,
+      wait,
+      truth: truth()?.nodes[id],
+      blocker: blockers().find((blocker) => blocker.node === id),
+      after: startsAfter(id, nodes(), replay.state()?.edges ?? {}, shortNameOf),
+      now: shownTime(),
+      nameOf: shortNameOf,
+    });
+  /** A chat is always that of now. */
+  const chatOf = (id: string) => {
+    const thread = props.data.truth()?.nodes[id]?.thread;
+    if (!canHaveAgent(props.timeline.latest?.nodes[id]) && !thread) return undefined;
+    return thread?.state === "asking" ? "question" : "chat";
   };
 
   // What is wrong
@@ -208,6 +243,8 @@ function Canvas(props: {
     hazards,
     waits,
     waitsReady: props.data.waitsReady,
+    blockers,
+    coordinatorUrl: () => props.data.truth()?.coordinator?.url,
     nameOf: shortNameOf,
     live: replay.live,
     world: () => world.latest()?.snapshot,
@@ -262,11 +299,13 @@ function Canvas(props: {
     const isKnown = id !== undefined && untrack(() => Object.hasOwn(props.timeline.nodes, id));
     return isKnown ? id : undefined;
   });
-  const setSelected = (id: string | undefined) => {
+  /** Also in the address, so a reload and a link keep it. */
+  const view = createMemo(() => (selected() === undefined ? "overview" : viewIn(currentSearch())));
+  const setSelected = (id: string | undefined, view: NodeView = "overview") => {
     const route = parseRoute(currentPath());
     // On the way to another page the address is no longer about this canvas.
     if (route.name !== "epic" || route.view !== "canvas" || route.epicId !== props.epicId) return;
-    navigate(`${currentPath()}${withParam(currentSearch(), "node", id)}`, { replace: true });
+    navigate(`${currentPath()}${withNode(currentSearch(), id, view)}`, { replace: true });
   };
   /** The choice of the user for the live jobs, or while there is none, whether they are of use. */
   const [jobsOpen, setJobsOpen] = createSignal(
@@ -282,6 +321,17 @@ function Canvas(props: {
     if (alertsOpen()) return "alerts";
     return jobsOpen() ? "jobs" : undefined;
   });
+  /** Every page shares this choice, but the sheet of a phone covers a lot, so there nothing remembers it. */
+  const [worldSheet, setWorldSheet] = createSignal(false);
+  /** The settings took its place in a narrow window. */
+  const [worldAway, setWorldAway] = createSignal(false);
+  /** Next to the panel of a node there is only room for it in a wide window. */
+  const hasRoomBeside = () => viewport().width >= 1400;
+  const shownWorld = createMemo(() => {
+    if (isPhone()) return worldSheet() && selected() === undefined;
+    return isWorldPanelOpen() && !worldAway() && (selected() === undefined || hasRoomBeside());
+  });
+  const [worldHeight, setWorldHeight] = createSignal(0);
   const [jobsHeight, setJobsHeight] = createSignal(0);
   const [alertsHeight, setAlertsHeight] = createSignal(0);
   const [ready, setReady] = createSignal(false);
@@ -303,14 +353,14 @@ function Canvas(props: {
   const coverRight = () => (selected() !== undefined && !isPhone() ? 388 : 0);
   /** Next to the inspector of a narrow window, the buttons at the right take a row of their own. */
   const isCramped = createMemo(
-    () => !isPhone() && coverRight() > 0 && viewport().width - coverRight() < 620,
+    () => !isPhone() && coverRight() > 0 && viewport().width - coverRight() < 800,
   );
   /** The side panel hangs below the title bar, so only the camera makes room for it. */
-  const sideWidth = createMemo(() => (shownSide() && !isPhone() ? 332 : 0));
+  const sideWidth = createMemo(() => ((shownSide() || shownWorld()) && !isPhone() ? 332 : 0));
   const sheetHeight = createMemo(() => {
-    const side = shownSide();
+    const side = shownSide() ?? (shownWorld() ? "world" : undefined);
     if (!side || !isPhone()) return 0;
-    return (side === "jobs" ? jobsHeight() : alertsHeight()) + 8;
+    return { jobs: jobsHeight, alerts: alertsHeight, world: worldHeight }[side]() + 8;
   });
   /** Without the inspector and the panels at its place. */
   const bareInsets = (): Insets => {
@@ -320,7 +370,8 @@ function Canvas(props: {
       ? Number(epic()?.provenance === "imported-github") + Number(isReplayHidden())
       : 0;
     // The buttons for the zoom are at the bottom.
-    const top = 68 + 24 * lines + (isCramped() ? 44 : 0);
+    // There, the status of the epic is below its title, and the buttons are below both.
+    const top = (isPhone() ? 80 : 68) + 24 * lines + (isCramped() ? 68 : 0);
     return { top, right: side, bottom: 64, left: coverLeft() + side };
   };
   /** On a short phone a sheet leaves nothing, so everything goes behind it. */
@@ -339,7 +390,7 @@ function Canvas(props: {
     const bare = bareInsets();
     // The drawer of a phone covers the buttons too.
     if (isPhone()) return { ...bare, bottom: drawerHeight() + 28 };
-    return { ...bare, right: bare.right + coverRight() };
+    return { ...bare, right: bare.right + coverRight() + sideWidth() };
   };
   const fit = () => fitCamera(content(), viewport(), orBare(insets()));
   /** Everything if it can be read then, and otherwise where the work is. */
@@ -407,7 +458,7 @@ function Canvas(props: {
   // Also when the window gets narrower while both are open.
   createEffect(() => {
     if (!isTight() || !settingsOpen()) return;
-    if (selected() !== undefined || shownSide()) setSettingsOpen(false);
+    if (selected() !== undefined || shownSide() || shownWorld()) setSettingsOpen(false);
   });
   // The choice of the user stays for the next wide window.
   createEffect(() => {
@@ -464,10 +515,14 @@ function Canvas(props: {
   let jobsPanel: HTMLElement | undefined;
   let alertsButton: HTMLButtonElement | undefined;
   let alertsPanel: HTMLElement | undefined;
+  let worldButton: HTMLButtonElement | undefined;
+  let worldPlace: HTMLElement | undefined;
   const closeSides = () => {
     batch(() => {
       setJobsOpen(false);
       setAlertsOpen(false);
+      setWorldSheet(false);
+      setWorldAway(true);
     });
   };
   /** Only a click of the user counts as a choice, and none on a phone does. */
@@ -477,6 +532,7 @@ function Canvas(props: {
       if (open) {
         setSelected(undefined);
         setAlertsOpen(false);
+        setWorldSheet(false);
       }
       setJobsOpen(open);
     });
@@ -489,8 +545,25 @@ function Canvas(props: {
         setSelected(undefined);
         // On a wide screen the jobs return after that.
         if (isPhone()) setJobsOpen(false);
+        setWorldSheet(false);
       }
       setAlertsOpen(open);
+    });
+  };
+  const showWorld = (open: boolean) => {
+    if (!open && worldPlace?.contains(document.activeElement)) worldButton?.focus();
+    batch(() => {
+      if (isPhone()) {
+        if (open) {
+          setSelected(undefined);
+          closeSides();
+        }
+        setWorldSheet(open);
+        return;
+      }
+      if (open && !hasRoomBeside()) setSelected(undefined);
+      setWorldAway(false);
+      setWorldPanelOpen(open);
     });
   };
   const cardOf = (id: string) =>
@@ -519,6 +592,14 @@ function Canvas(props: {
     }
     // The drawer is far from the card in the order of the Tab key.
     if (byKeyboard) drawer.focusInspector();
+  };
+  /** One click from a job or an alert, and what the user types goes to the agent. */
+  const openChat = (id: string) => {
+    if (id === selected()) show(id);
+    setSelected(id, "chat");
+    setChoice();
+    // Until the field of the chat is there, which then takes it.
+    drawer.focusInspector();
   };
   const deselect = () => {
     const id = selected();
@@ -606,9 +687,11 @@ function Canvas(props: {
     inspector: () => inspector,
     onEscape: () => {
       if (isBehindModal(root)) return;
-      if (selected() !== undefined) deselect();
+      if (view() === "chat") setSelected(selected(), "overview");
+      else if (selected() !== undefined) deselect();
       else if (alertsOpen()) showAlerts(false);
       else if (isPhone() && jobsOpen()) chooseJobs(false);
+      else if (isPhone() && worldSheet()) showWorld(false);
       else if (isPhone() && settingsOpen()) {
         setSettingsOpen(false);
         settingsButton?.focus();
@@ -646,6 +729,7 @@ function Canvas(props: {
       ref={root}
       class="canvas"
       data-calm={calm() ? "" : undefined}
+      data-replay={isReplayHidden() ? "" : undefined}
       style={{ "--cover-right": `${coverRight()}px` }}
     >
       <div
@@ -808,7 +892,7 @@ function Canvas(props: {
             <SlidersHorizontal class="size-4" aria-hidden="true" />
             <span class="max-md:hidden">Settings</span>
           </Button>
-          <div class="pointer-events-auto flex min-h-9 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-border bg-popover px-3 py-1.5 shadow-md max-md:min-h-11">
+          <div class="canvas-head">
             <h1 class="min-w-0 truncate text-sm font-semibold" title={epic()?.title}>
               {epic()?.title ?? props.epicId}
             </h1>
@@ -820,6 +904,23 @@ function Canvas(props: {
                   </span>
                   <ProvenanceBadge provenance={info().provenance} />
                 </>
+              )}
+            </Show>
+            <Show when={health()}>
+              {(health) => (
+                <EpicStatus
+                  health={health()}
+                  seq={replay.live() ? undefined : replay.seq()}
+                  now={shownTime()}
+                  shortNameOf={shortNameOf}
+                  nameOf={nameOf}
+                  coordinatorUrl={props.data.truth()?.coordinator?.url}
+                  unread={truth()?.unread ?? []}
+                  onPick={({ node, kind }, byKeyboard) => {
+                    if (kind === "question" && chatOf(node)) openChat(node);
+                    else select(node, byKeyboard);
+                  }}
+                />
               )}
             </Show>
             <Show when={isReplayHidden()}>
@@ -849,6 +950,19 @@ function Canvas(props: {
             open={shownSide() === "alerts"}
             onToggle={() => showAlerts(shownSide() !== "alerts")}
           />
+          <Button
+            variant="outline"
+            class="press bg-popover px-3 shadow-md aria-expanded:border-primary/50 max-md:w-11 max-md:px-0"
+            ref={worldButton}
+            aria-label="World"
+            title="The state of this computer"
+            aria-expanded={shownWorld()}
+            aria-controls="canvas-host"
+            onClick={() => showWorld(!shownWorld())}
+          >
+            <Globe class="size-4" aria-hidden="true" />
+            <span class="max-md:hidden">World</span>
+          </Button>
         </div>
       </div>
 
@@ -893,35 +1007,50 @@ function Canvas(props: {
         </Button>
       </div>
 
-      <JobsPanel
-        ref={(element) => {
-          jobsPanel = element;
-          observe(element, ({ height }) => setJobsHeight(height));
-        }}
-        open={shownSide() === "jobs"}
-        jobs={jobs()}
-        replaying={!replay.live()}
-        now={shownTime()}
-        nameOf={shortNameOf}
-        onPick={select}
-        onClose={() => chooseJobs(false)}
-      />
-      <AlertDrawer
-        ref={(element) => {
-          alertsPanel = element;
-          observe(element, ({ height }) => setAlertsHeight(height));
-        }}
-        id="canvas-alerts"
-        open={shownSide() === "alerts"}
-        alerts={alerts.shown()}
-        seq={replay.live() ? undefined : replay.seq()}
-        now={world.now()}
-        staleSince={staleSince()}
-        nameOf={nameOf}
-        onPick={select}
-        onDismiss={alerts.dismiss}
-        onClose={() => showAlerts(false)}
-      />
+      <div class="canvas-rail" style={{ "--world-height": `${shownWorld() ? worldHeight() : 0}px` }}>
+        <div
+          ref={(element) => {
+            worldPlace = element;
+            observe(element, ({ height }) => setWorldHeight(height));
+          }}
+          id="canvas-host"
+          class="canvas-world-place"
+        >
+          <WorldPanel open={shownWorld()} onClose={() => showWorld(false)} class="w-full" />
+        </div>
+        <JobsPanel
+          ref={(element) => {
+            jobsPanel = element;
+            observe(element, ({ height }) => setJobsHeight(height));
+          }}
+          open={shownSide() === "jobs"}
+          jobs={jobs()}
+          replaying={!replay.live()}
+          now={shownTime()}
+          nowOf={nowOfJob}
+          chatOf={({ id }) => chatOf(id)}
+          onPick={select}
+          onChat={openChat}
+          onClose={() => chooseJobs(false)}
+        />
+        <AlertDrawer
+          ref={(element) => {
+            alertsPanel = element;
+            observe(element, ({ height }) => setAlertsHeight(height));
+          }}
+          id="canvas-alerts"
+          open={shownSide() === "alerts"}
+          alerts={alerts.shown()}
+          seq={replay.live() ? undefined : replay.seq()}
+          now={world.now()}
+          staleSince={staleSince()}
+          nameOf={nameOf}
+          onPick={select}
+          onAnswer={openChat}
+          onDismiss={alerts.dismiss}
+          onClose={() => showAlerts(false)}
+        />
+      </div>
 
       <Inspector
         epicId={props.epicId}
@@ -930,12 +1059,14 @@ function Canvas(props: {
           observe(element, ({ height }) => setDrawerHeight(height));
         }}
         selection={selected() === undefined ? undefined : { node: selected() }}
+        view={view()}
+        onView={(next) => setSelected(selected(), next)}
         timeline={props.timeline}
         seq={replay.seq()}
         hazards={hazards()}
         latestHazards={props.hazards}
         data={props.data}
-        now={world.now()}
+        now={shownTime()}
         onClose={deselect}
         onPickEvent={pickEvent}
       />

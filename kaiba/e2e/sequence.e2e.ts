@@ -159,15 +159,12 @@ test("a click on an event opens the inspector", async ({ page }, testInfo) => {
   await shot(page, testInfo, "sequence-inspector");
 
   // It is open in the list of its node, and in sight.
-  await expect(drawer.getByRole("tab", { name: /^Events/ })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(drawer.getByRole("button", { name: /^Events/ })).toHaveAttribute("aria-expanded", "true");
   const event = (seq: number) => drawer.locator(`[data-event="${seq}"]`);
   await expect(event(26).locator("button").first()).toBeInViewport({ ratio: 1 });
   await expect(event(26).getByTestId("event-details")).toBeVisible();
   await expect(event(26)).toContainText("Selected");
-  const panel = drawer.locator('[data-panel="events"]');
+  const panel = drawer.locator('[data-panel="overview"]');
   expect(await panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 
   // The events of the node lead through the diagram, and stay where they are.
@@ -184,8 +181,7 @@ test("a click on an event opens the inspector", async ({ page }, testInfo) => {
   await page.keyboard.press("Enter");
   await expect(event(12).getByTestId("event-details")).toBeVisible();
   await expect(event(12).locator("button").first()).toBeInViewport({ ratio: 1 });
-  await drawer.getByRole("tab", { name: "Overview" }).click();
-  await expect(drawer.getByRole("heading", { name: "Pull request" })).toBeVisible();
+  await expect(drawer.getByTestId("key-facts").getByText("PR #51")).toBeAttached();
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);
 });
@@ -198,11 +194,12 @@ test("an event without a node has its own details", async ({ page }) => {
   );
   await expect(inspector(page)).toContainText("user");
   await expect(inspector(page)).toContainText("Event 2");
-  await expect(inspector(page).getByRole("tab")).toHaveCount(0);
-  // A node after it has its tabs again.
+  await expect(inspector(page).getByTestId("node-now")).toHaveCount(0);
+  // A node after it has its overview again.
   await button(page, 12).focus();
   await page.keyboard.press("Enter");
-  await expect(inspector(page).getByRole("tab")).toHaveCount(3);
+  await expect(inspector(page).getByTestId("node-now")).toBeVisible();
+  await expect(inspector(page).getByRole("button", { name: /^Events/ })).toBeVisible();
 });
 
 test("the keyboard walks through the events", async ({ page }) => {

@@ -2,7 +2,7 @@ import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, Skeleton } fr
 import { createEffect, createMemo, createSignal, createUniqueId, type JSX, on, onMount, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Hazard } from "../../shared/contracts.ts";
-import type { SessionDelivery } from "../../shared/sessions.ts";
+import type { AgentSession, SessionDelivery } from "../../shared/sessions.ts";
 import type { NodeThread } from "../../shared/truth.ts";
 import { AgentDot, PHASE_LOOKS } from "../chat/AgentDot.tsx";
 import type { AgentPhase } from "../chat/conversations.ts";
@@ -42,6 +42,8 @@ export function AgentChat(props: {
   /** At both ends of the header. */
   start?: JSX.Element;
   end?: JSX.Element;
+  /** Just above the field, for the session that gets what is written there. */
+  aboveField?: (session: AgentSession) => JSX.Element;
   /** Where the focus goes with Escape, and when the server takes its element away. */
   onLeave?: () => void;
   ref?: (field: HTMLTextAreaElement) => void;
@@ -261,6 +263,7 @@ export function AgentChat(props: {
               onDiscard={(deliveryId) => composerOf(id).update((s) => discard(s, deliveryId))}
             />
             <div class="agent-column shrink-0">
+              {props.aboveField?.(chosen()!)}
               <AgentComposer
                 ref={props.ref}
                 session={chosen()!}

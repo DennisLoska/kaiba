@@ -82,8 +82,15 @@ const alertOf = (page: Page, node: string) =>
 /** All of it, but for what the browser rounds. */
 const WHOLE = { ratio: 0.99 };
 const inspector = (page: Page) => page.locator(".inspector[data-open]");
-const strip = (page: Page) => inspector(page).getByTestId("wait");
-const message = (page: Page) => strip(page).getByTestId("wait-message");
+/** What happens at the node, in one sentence. */
+const sentence = (page: Page) => inspector(page).getByTestId("node-now");
+const message = (page: Page) => inspector(page).getByTestId("wait-message");
+/** What the chat offers to send. */
+const suggestion = (page: Page) => inspector(page).getByTestId("wait-suggestion");
+const openChat = async (page: Page) => {
+  await inspector(page).locator(".node-chat").click();
+  await expect(inspector(page)).toHaveAttribute("data-view", "chat");
+};
 
 /** Opens the panel, which can be open already. */
 async function openSide(page: Page, button: RegExp, name: string) {
@@ -96,7 +103,7 @@ const openAlerts = (page: Page) => openSide(page, /^(Alerts:|No alerts)/, "Alert
 async function choose(page: Page, id: string) {
   await card(page, id).focus();
   await page.keyboard.press("Enter");
-  await expect(inspector(page)).toContainText(id);
+  await expect(inspector(page)).toHaveAttribute("data-about", id);
 }
 
 /** The canvas at a moment in which three issues are in work. */
@@ -168,12 +175,12 @@ test("a wait shows on its card, in the jobs and as an alert, and returns when it
   await test.step("the jobs", async () => {
     await openJobs(page);
     for (const [id, level, time, words] of [
-      [WAITING, "waiting", "12m", "Waits for CI: #52 · 2 agents working"],
-      [LONG, "warning", "45m", "Long wait: Waits for #44"],
-      [STUCK, "stuck", "1h 40m", "Stuck: Waits for a lease: Android emulators"],
+      [WAITING, "waiting", "12m", "Waits for CI: #52, 2 agents working"],
+      [LONG, "warning", "45m", "Long wait: waits for #44, quiet for 25m"],
+      [STUCK, "stuck", "1h 40m", "Stuck: waits for a lease: Android emulators, quiet for 1h 15m"],
     ] as const) {
-      await expect(jobOf(page, id).locator("[data-wait]")).toHaveAttribute("data-wait", level);
-      await expect(jobOf(page, id).locator("[data-wait]")).toHaveText(words);
+      await expect(jobOf(page, id).locator("[data-level]")).toHaveAttribute("data-level", level);
+      await expect(jobOf(page, id).locator("[data-level]")).toHaveText(words);
       await expect(jobOf(page, id)).toContainText(`Waiting for ${time}`);
     }
     await expectUncut(side(page, "Live jobs"));
@@ -255,91 +262,85 @@ test.describe("the message to a stuck agent", () => {
       await answer;
       return route.fulfill({ status: 202, json: { message: sentTo(STUCK) } });
     });
-    const offer = strip(page).getByRole("button", { name: "Message to get it going" });
-    const send = strip(page).getByRole("button", { name: "Send message" });
-    const target = strip(page).getByRole("combobox", { name: /^Send to/ });
+    const send = suggestion(page).getByRole("button", { name: "Send message" });
 
     await test.step("the offer", async () => {
       await choose(page, STUCK);
-      await expect(strip(page)).toHaveAttribute("data-level", "stuck");
-      await expect(strip(page)).toContainText("Waits for a lease: Android emulators");
-      await expect(strip(page)).toContainText("For 1h 40m, since");
-      await expect(strip(page).locator("time").first()).toHaveAttribute("datetime", stuck.since);
-      await expect(strip(page)).toContainText("Quiet for 1h 15m");
-      await expect(strip(page)).toContainText("No agent working");
-      await expect(offer).toHaveAttribute("aria-expanded", "false");
-      await offer.click();
+      await expect(sentence(page)).toHaveAttribute("data-level", "stuck");
+      await expect(sentence(page)).toHaveText("Stuck: waits for a lease: Android emulators, quiet for 1h 15m");
+      await expect(inspector(page).locator(".node-chat")).toContainText("A message is ready");
+      await openChat(page);
       // To the letter, as the agent gets exactly this.
-      expect(await strip(page).getByTestId("wait-text").textContent()).toBe(TEXT);
-      await expect(target).toContainText("Claude Code · Queue edits while offline");
-      await target.click();
-      await page.getByRole("option", { name: "Antigravity · Offline queue review" }).click();
-      await expect(target).toContainText("Antigravity · Offline queue review");
+      expect(await suggestion(page).getByTestId("wait-text").textContent()).toBe(TEXT);
+      await inspector(page).getByRole("button", { name: "More about this chat" }).click();
+      await page.getByRole("menuitemradio", { name: /Offline queue review/ }).click();
+      await expect(inspector(page).getByRole("heading", { level: 3 })).toHaveText("Antigravity · Offline queue review");
     });
 
     await test.step("a refusal in words, and another try", async () => {
       await send.click();
-      await expect(strip(page).getByTestId("wait-refusal")).toHaveText("This session cannot take the message");
+      await expect(inspector(page).getByTestId("wait-refusal")).toHaveText("This session cannot take the message");
       await expect(send).toBeFocused();
-      await expect(target).toContainText("Antigravity · Offline queue review");
-      await expectUncut(inspector(page));
+      await expectUncut(suggestion(page));
       await send.dblclick();
       await page.keyboard.press("Enter");
-      await expect(strip(page).getByRole("button", { name: "Sending" })).toHaveAttribute("aria-busy", "true");
-      await expect(strip(page).getByTestId("wait-refusal")).toHaveText("");
+      await expect(suggestion(page).getByRole("button", { name: "Sending" })).toHaveAttribute("aria-busy", "true");
+      await expect(inspector(page).getByTestId("wait-refusal")).toHaveText("");
       live.setWaits([{ ...stuck, offer: null }, waiting, long], [sentTo(STUCK)]);
       finish();
     });
 
     await test.step("the message", async () => {
-      await expect(message(page)).toHaveAttribute("data-status", "queued");
-      await expect(offer).toHaveCount(0);
+      await expect(suggestion(page)).toHaveCount(0);
       // The button with the focus is gone.
       await expect(inspector(page)).toBeFocused();
       const body = { waitId: stuck.id, sessionId: SECOND };
       const path = `/api/epics/${EPIC}/nodes/issue%3A44/nudge`;
       expect(posts).toEqual([{ path, body }, { path, body }]);
-      await expect(message(page)).toContainText("Waiting · Sent by you to Antigravity 3 minutes ago");
+      await inspector(page).getByRole("button", { name: "Back to #44" }).click();
+      await expect(message(page)).toHaveAttribute("data-status", "queued");
+      await expect(message(page)).toContainText("Waiting · sent by you to Antigravity 3 minutes ago");
       await expect(message(page).locator("time")).toHaveAttribute("datetime", sentTo(STUCK).sent_at);
-      await message(page).getByRole("button").click();
-      expect(await message(page).getByRole("button").textContent()).toBe(TEXT);
-      await expectUncut(inspector(page));
+      await expect(message(page)).toHaveAttribute("title", TEXT);
+      await expectUncut(inspector(page).locator('[data-panel="overview"]'));
       await shot(page, testInfo, "waits-message");
 
       // The wait is over, and the message says what became of it.
       live.setWaits([waiting, long], [sentTo(STUCK, { status: "delivered" }), sentTo(LONG, AUTOMATIC)]);
       await live.waitsChanged();
       await expect(message(page)).toHaveAttribute("data-status", "delivered");
-      await expect(message(page)).toContainText("Delivered · Sent by you");
-      await expect(strip(page)).not.toContainText("Waits for");
+      await expect(message(page)).toContainText("Delivered · sent by you");
+      await expect(sentence(page)).not.toContainText("waits for");
       await expect(badge(page, STUCK)).toHaveCount(0);
       await choose(page, LONG);
-      await expect(strip(page)).toContainText("Waits for #44");
-      await expect(message(page)).toContainText("Failed: Kaiba restarted · Sent automatically to Claude Code");
+      await expect(sentence(page)).toContainText("waits for #44");
+      await expect(message(page)).toContainText("Failed: Kaiba restarted · sent automatically to Claude Code");
     });
   });
 });
 
-test("the offer leaves room for the session below it", async ({ page }, testInfo) => {
+test("the suggestion leaves room for the chat, and can be edited first", async ({ page }, testInfo) => {
   await start(page, [stuck]);
   await choose(page, STUCK);
+  await openChat(page);
   await expectNoOverflow(page);
-  await strip(page).getByRole("button", { name: "Message to get it going" }).click();
-  await expectUncut(inspector(page));
-  await strip(page).getByRole("button", { name: "Send message" }).scrollIntoViewIfNeeded();
-  await expect(strip(page).getByRole("button", { name: "Send message" })).toBeInViewport(WHOLE);
-  await expect(inspector(page).getByRole("tab", { name: "Session" })).toBeInViewport(WHOLE);
+  await expectUncut(suggestion(page));
+  await expect(suggestion(page).getByRole("button", { name: "Send message" })).toBeInViewport(WHOLE);
+  await expect(inspector(page).getByRole("region", { name: "Session log" })).toBeInViewport();
+  await shot(page, testInfo, "waits-offer");
 
   const composer = inspector(page).getByRole("textbox", { name: /^Message to/ });
-  await composer.click();
-  await page.keyboard.type("Go on");
-  await expect(composer).toHaveValue("Go on");
+  await suggestion(page).getByRole("button", { name: "Edit first" }).click();
+  await expect(suggestion(page)).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(TEXT);
+  await page.keyboard.type(" Go on");
+  await expect(composer).toHaveValue(`${TEXT} Go on`);
   await expect(composer).toBeInViewport(WHOLE);
   const post = inspector(page).getByRole("button", { name: "Send", exact: true });
   await post.scrollIntoViewIfNeeded();
   await expect(post).toBeInViewport(WHOLE);
   await expectNoOverflow(page);
-  await shot(page, testInfo, "waits-offer");
   if (!isMobile(testInfo)) return;
   // A card in sight above the sheet keeps its badge.
   await expect(badge(page, STUCK)).toBeInViewport(WHOLE);
@@ -356,13 +357,13 @@ test("the past shows no waits", async ({ page }) => {
   await expect(page.locator("[data-node][data-wait]")).toHaveCount(0);
   await openJobs(page);
   await expect(jobOf(page, STUCK)).toBeVisible();
-  await expect(side(page, "Live jobs").locator("[data-wait]")).toHaveCount(0);
+  await expect(side(page, "Live jobs").locator("[data-level]")).toHaveCount(0);
   await openAlerts(page);
   await expect(alertOf(page, STUCK)).toHaveCount(0);
   await choose(page, STUCK);
-  await expect(strip(page)).toHaveCount(0);
+  await expect(sentence(page)).not.toHaveAttribute("data-level");
   await page.getByRole("button", { name: "Jump to live" }).first().click();
-  await expect(strip(page)).toHaveAttribute("data-level", "stuck");
+  await expect(sentence(page)).toHaveAttribute("data-level", "stuck");
   await expect(badge(page, STUCK)).toBeVisible();
 });
 
