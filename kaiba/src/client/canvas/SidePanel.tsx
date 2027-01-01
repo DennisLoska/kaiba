@@ -4,8 +4,8 @@ import type { ParentProps } from "solid-js";
 import { PanelGroup } from "../ui.tsx";
 
 /**
- * On the right, below the buttons of the title bar, or a sheet above them on a phone. It always has its
- * size, also while closed.
+ * On the right, in the rail of the canvas, or a sheet above the buttons on a phone. It always has its size,
+ * also while closed.
  */
 export function SidePanel(
   props: ParentProps<{
@@ -26,7 +26,7 @@ export function SidePanel(
       data-open={props.open ? "" : undefined}
       inert={!props.open}
       tabindex="-1"
-      class="canvas-side slide-panel pelen-scrollbar z-20 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
+      class="canvas-side slide-panel pelen-scrollbar overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
     >
       <PanelGroup
         title={props.title}

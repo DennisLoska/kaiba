@@ -9,33 +9,3 @@
 .session-card-alone {
   flex: 1 1 auto;
 }
-
-/* Too low for all of it, for example a phone on its side: the panel scrolls as a whole. */
-@media (height < 36rem) {
-  [data-panel="session"] { overflow-y: auto; }
-  [data-panel="session"] .agent-chat { flex: 1 0 auto; }
-  [data-panel="session"] .agent-log { flex: 1 0 5rem; max-height: 9rem; }
-}
-/* The same where the wait above it takes the room. */
-.inspector-tabs { container: inspector-tabs / size; }
-@container inspector-tabs (height < 16rem) {
-  .wait-strip:has(section) ~ * {
-    [data-panel="session"] { overflow-y: auto; }
-    .agent-chat { flex: 1 0 auto; }
-    .agent-log { flex: 1 0 5rem; max-height: 9rem; }
-  }
-}
-/* On the canvas all tabs have this height, because the camera places the card before a changed one is
-   measured. */
-@media (width < 48rem) {
-  .canvas > .inspector,
-  .inspector[data-tab="session"] {
-    height: max(16.5rem, min(70%, 100% - 11.5rem));
-  }
-}
-@media (width < 48rem) and (height < 45rem) {
-  .canvas > .inspector,
-  .inspector[data-tab="session"] {
-    height: calc(100% - 4.5rem);
-  }
-}

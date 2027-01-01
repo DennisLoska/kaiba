@@ -1,9 +1,11 @@
-import { IconButton } from "@pelen/kit/ui";
+import { Button, IconButton } from "@pelen/kit/ui";
+import MessageCircleQuestion from "lucide-solid/icons/message-circle-question-mark";
 import X from "lucide-solid/icons/x";
 import { For, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { SidePanel } from "../canvas/SidePanel.tsx";
 import { SEVERITY_LOOKS } from "../inspector/looks.tsx";
+import { ExternalLink } from "../inspector/ExternalLink.tsx";
 import { createReconciledList } from "../lib/live.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { Moment, Quiet } from "../ui.tsx";
@@ -27,6 +29,8 @@ export function AlertDrawer(props: {
   /** What a node is called, `undefined` when the page does not have it. */
   nameOf: (node: string) => string | undefined;
   onPick: (node: string, byKeyboard: boolean) => void;
+  /** Opens the chat of a node, where its question is. */
+  onAnswer: (node: string) => void;
   onDismiss: (alert: Alert) => void;
   onClose: () => void;
   ref: (element: HTMLElement) => void;
@@ -101,7 +105,25 @@ export function AlertDrawer(props: {
                       </Show>
                     </Show>
                   </p>
-                  <Show when={alert.node !== undefined && props.nameOf(alert.node)}>
+                  <Show when={alert.question !== undefined && alert.node !== undefined}>
+                    <Button
+                      size="sm"
+                      class="press mt-2 mb-0.5 max-md:min-h-11"
+                      aria-label={`Answer ${alert.title.replace(/ has a question$/, "")}`}
+                      onClick={() => alert.node !== undefined && props.onAnswer(alert.node)}
+                    >
+                      <MessageCircleQuestion class="size-4" aria-hidden="true" />
+                      Answer
+                    </Button>
+                  </Show>
+                  <Show when={alert.question?.url}>
+                    {(url) => (
+                      <ExternalLink href={url()} class={LINK}>
+                        Open its thread
+                      </ExternalLink>
+                    )}
+                  </Show>
+                  <Show when={alert.question === undefined && alert.node !== undefined && props.nameOf(alert.node)}>
                     {(name) => (
                       <button
                         type="button"

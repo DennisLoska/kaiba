@@ -428,22 +428,23 @@ test("a stuck agent gets exactly the message that the page shows, and only once"
   test.setTimeout(60_000);
   const { url, received } = stuck;
   await page.goto(`${url}/epics/${OLD_EPIC}/canvas?node=issue:43`);
-  const strip = page.locator(".inspector[data-open]").getByTestId("wait");
-  await expect(strip).toHaveAttribute("data-level", "stuck", { timeout: 15_000 });
+  const panel = page.locator(".inspector[data-open]");
+  await expect(panel.getByTestId("node-now")).toHaveAttribute("data-level", "stuck", { timeout: 15_000 });
   await expect(page.locator('[data-node="issue:43"]')).toHaveAttribute("data-wait", "stuck");
 
   const detail = (await (await page.request.get(`${url}/api/epics/${OLD_EPIC}`)).json()) as EpicDetail;
   const wait = detail.waits.find(({ node }) => node === "issue:43");
   const data = { waitId: wait?.id, sessionId: wait?.offer?.targets[0]?.sessionId };
-  await strip.getByRole("button", { name: "Message to get it going" }).click();
-  await expect(strip.getByTestId("wait-target")).toContainText("Claude Code");
-  const text = await strip.getByTestId("wait-text").textContent();
+  await panel.locator(".node-chat").click();
+  const suggestion = panel.getByTestId("wait-suggestion");
+  const text = await suggestion.getByTestId("wait-text").textContent();
   expect(text).toContain("The agent of issue:43 in the epic");
-  await strip.getByRole("button", { name: "Send message" }).click();
-  const message = strip.getByTestId("wait-message");
+  await suggestion.getByRole("button", { name: "Send message" }).click();
+  await expect(suggestion).toHaveCount(0);
+  await panel.getByRole("button", { name: /^Back to/ }).click();
+  const message = panel.getByTestId("wait-message");
   await expect(message).toHaveAttribute("data-status", "delivered");
-  await expect(message).toContainText("Sent by you to Claude Code");
-  await expect(strip.getByRole("button", { name: "Send message" })).toHaveCount(0);
+  await expect(message).toContainText("sent by you to Claude Code");
   expect(await received()).toBe(text);
 
   const again = await page.request.post(`${url}/api/epics/${OLD_EPIC}/nodes/issue%3A43/nudge`, {

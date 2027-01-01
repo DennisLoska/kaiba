@@ -1,9 +1,10 @@
 import { type Accessor, createEffect, createMemo, createSignal, on } from "solid-js";
 import type { Hazard, WorldSnapshot } from "../../shared/contracts.ts";
+import type { Blocker } from "../../shared/health.ts";
 import type { NodeWait } from "../../shared/waits.ts";
 import type { Store } from "../canvas/storage.ts";
 import type { NameOf } from "../lib/waits.ts";
-import { type Alert, epicAlerts, hostAlerts, sortAlerts, waitAlerts } from "./alerts.ts";
+import { type Alert, epicAlerts, hostAlerts, questionAlerts, sortAlerts, waitAlerts } from "./alerts.ts";
 import { announcement, type Heard, hear, NOTHING_HEARD } from "./announce.ts";
 import {
   type Dismissals,
@@ -35,8 +36,13 @@ export function createAlerts(options: {
   hazards: Accessor<readonly Hazard[]>;
   /** None while the page shows the past. */
   waits: Accessor<readonly NodeWait[]>;
+  /** What stands in the way of the epic, and the thread of its coordinator. None in the past, too. */
+  blockers: Accessor<readonly Blocker[]>;
+  coordinatorUrl: Accessor<string | undefined>;
   /** False while the server does not know all of them. */
   waitsReady: Accessor<boolean>;
+  /** False while the server has not read the threads, which have the questions. */
+  threadsReady: Accessor<boolean>;
   nameOf: NameOf;
   /** False while the page shows the past. */
   live: Accessor<boolean>;
@@ -49,13 +55,20 @@ export function createAlerts(options: {
       epicId: options.epicId,
       live: options.live(),
       waitsReady: options.waitsReady(),
+      threadsReady: options.threadsReady(),
       world: options.world(),
     }),
   );
   const ofEpic = createMemo(() => epicAlerts(options.epicId, options.hazards()));
-  const ofWaits = createMemo(() =>
-    waitAlerts(options.epicId, options.waits(), options.nameOf, options.now()),
+  const ofQuestions = createMemo(() =>
+    questionAlerts(options.epicId, options.blockers(), options.nameOf, options.coordinatorUrl()),
   );
+  const ofWaits = createMemo(() => {
+    // The question of a node says the same as its wait, and more.
+    const asking = new Set(ofQuestions().map(({ node }) => node));
+    const waits = options.waits().filter(({ node }) => !asking.has(node));
+    return waitAlerts(options.epicId, waits, options.nameOf, options.now());
+  });
   const record = openDismissals(options.store);
   const [dismissals, setDismissals] = createSignal(loadDismissals(options.store));
   const update = (change: (all: Dismissals) => Dismissals) => setDismissals(record.update(change));
@@ -72,12 +85,12 @@ export function createAlerts(options: {
     },
     { raised: [], standing: [] },
   );
-  const present = createMemo(() => sortAlerts([...ofEpic(), ...ofWaits(), ...ofHost().raised]));
+  const present = createMemo(() => sortAlerts([...ofEpic(), ...ofQuestions(), ...ofWaits(), ...ofHost().raised]));
 
   // Only when something new is known. What another tab dismissed can be ahead of this one, so it
   // must not be judged by what this one knew before.
   createEffect(
-    on([options.world, options.hazards, options.waits, options.waitsReady, options.live], () => {
+    on([options.world, options.hazards, options.waits, options.blockers, options.waitsReady, options.threadsReady, options.live], () => {
       const before = dismissals();
       const left = pruneDismissals(before, present(), isKnown());
       if (left === before) return;

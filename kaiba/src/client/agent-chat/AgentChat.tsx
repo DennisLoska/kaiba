@@ -1,8 +1,8 @@
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, Skeleton } from "@pelen/kit/ui";
-import { createEffect, createMemo, createSignal, createUniqueId, type JSX, on, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, type Accessor, type JSX, on, onMount, Show, untrack } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Hazard } from "../../shared/contracts.ts";
-import type { SessionDelivery } from "../../shared/sessions.ts";
+import type { AgentSession, SessionDelivery } from "../../shared/sessions.ts";
 import type { NodeThread } from "../../shared/truth.ts";
 import { AgentDot, PHASE_LOOKS } from "../chat/AgentDot.tsx";
 import type { AgentPhase } from "../chat/conversations.ts";
@@ -42,6 +42,10 @@ export function AgentChat(props: {
   /** At both ends of the header. */
   start?: JSX.Element;
   end?: JSX.Element;
+  /** Just above the field, for the session that gets what is written there. */
+  aboveField?: (session: Accessor<AgentSession>) => JSX.Element;
+  /** Which session the user wants each time the chat comes into sight. Without one, the chosen one stays. */
+  prefer?: (session: AgentSession) => boolean;
   /** Where the focus goes with Escape, and when the server takes its element away. */
   onLeave?: () => void;
   ref?: (field: HTMLTextAreaElement) => void;
@@ -59,6 +63,16 @@ export function AgentChat(props: {
   onMount(() => onFocusRemoved(root, () => props.onLeave?.()));
   createEffect(on([state, chosenId], () => setAccepted(), { defer: true }));
   createEffect(on(chosenId, () => setProblem(), { defer: true }));
+  const isReady = createMemo(() => props.isActive !== false && node.query.data() !== undefined);
+  createEffect(
+    on(isReady, (ready) => {
+      const { prefer } = props;
+      const session = chosen();
+      if (!ready || !prefer || (session && prefer(session))) return;
+      const wanted = node.sessions().find(prefer);
+      if (wanted) node.choose(wanted);
+    }),
+  );
 
   /** Only the agent of the node is the one that Kaiba has observed. */
   const thread = () => (node.isNodeAgent() ? (props.thread ?? undefined) : undefined);
@@ -261,6 +275,8 @@ export function AgentChat(props: {
               onDiscard={(deliveryId) => composerOf(id).update((s) => discard(s, deliveryId))}
             />
             <div class="agent-column shrink-0">
+              {/* Made once for each session. Every new list has new objects, which must not take away its state. */}
+              {untrack(() => props.aboveField?.(() => chosen()!))}
               <AgentComposer
                 ref={props.ref}
                 session={chosen()!}

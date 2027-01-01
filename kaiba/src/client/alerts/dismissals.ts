@@ -6,6 +6,7 @@ import {
   type Alert,
   epicAlertId,
   POSTGRES_ID,
+  questionAlertId,
   STARVED_ID,
   TMP_ID,
   waitAlertId,
@@ -93,13 +94,16 @@ export function knownIds(options: {
   epicId: string;
   live: boolean;
   waitsReady: boolean;
+  /** Whether the server has read the threads, where the questions are. */
+  threadsReady: boolean;
   world: WorldSnapshot | undefined;
 }): (id: string) => boolean {
-  const { epicId, live, waitsReady, world } = options;
+  const { epicId, live, waitsReady, threadsReady, world } = options;
   // A wait that is part of a circle has an alert of the circle, and is no shorter for that.
   const inCircle = waitsInCircles(world?.waits ?? []);
   return (id) => {
     if (id.startsWith(waitAlertId(epicId, ""))) return live && waitsReady;
+    if (id.startsWith(questionAlertId(epicId, null))) return live && threadsReady;
     if (id.startsWith(epicAlertId(epicId, ""))) return live;
     if (!world || !id.startsWith("host:")) return false;
     if (id === TMP_ID) return world.tmp !== null;

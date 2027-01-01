@@ -142,7 +142,7 @@ export function ReplayControls(props: { replay: Replay; timeline: Timeline }) {
 /** For the title bar while the controls are out of sight, so nobody is stuck in the past. */
 export function ReplayChip(props: { replay: Replay }) {
   return (
-    <div class="flex shrink-0 items-center gap-2" data-testid="replay-chip">
+    <div class="replay-chip flex shrink-0 items-center gap-2" data-testid="replay-chip">
       <ReplayBadge live={false} position={positionOf(props.replay)} />
       <JumpToLive replay={props.replay} />
     </div>

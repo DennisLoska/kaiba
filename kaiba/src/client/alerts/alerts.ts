@@ -5,6 +5,7 @@ import {
   type Severity,
   type WorldSnapshot,
 } from "../../shared/contracts.ts";
+import type { Blocker } from "../../shared/health.ts";
 import type { NodeWait } from "../../shared/waits.ts";
 import { holderLabel } from "../dashboard/gpu.ts";
 import { formatCountdown } from "../dashboard/time.ts";
@@ -30,6 +31,8 @@ export interface Alert {
   detail: string;
   /** The node that it is about. */
   node?: string;
+  /** Somebody has to answer, so it leads to the chat of the node, or to this thread without one. */
+  question?: { url: string | undefined };
   /** The page that shows more. */
   path?: typeof WORLD_PATH;
   ts?: string;
@@ -39,6 +42,8 @@ export interface Alert {
 
 export const epicAlertId = (epicId: string, hazardId: string) => `epic:${epicId}:${hazardId}`;
 export const waitAlertId = (epicId: string, node: string) => epicAlertId(epicId, `wait:${node}`);
+export const questionAlertId = (epicId: string, node: string | null) =>
+  epicAlertId(epicId, `question:${node ?? ""}`);
 export const TMP_ID = "host:tmp";
 export const POSTGRES_ID = "host:postgres";
 /** In front of the id of a wait at `epic-gate`. */
@@ -57,6 +62,28 @@ export function epicAlerts(epicId: string, hazards: readonly Hazard[]): Alert[] 
       ...(node === null ? {} : { node }),
       ts,
       signature: `${severity}:${summary}`,
+    }));
+}
+
+/** One for each agent that waits for an answer. `coordinatorUrl` is the thread of the one without a node. */
+export function questionAlerts(
+  epicId: string,
+  blockers: readonly Blocker[],
+  nameOf: NameOf,
+  coordinatorUrl: string | undefined,
+): Alert[] {
+  return blockers
+    .filter(({ kind }) => kind === "question")
+    .map(({ id, node, since, summary }) => ({
+      id: questionAlertId(epicId, node),
+      source: "epic",
+      severity: "warn",
+      title: `${node === null ? "The coordinator" : (nameOf(node) ?? node)} has a question`,
+      detail: summary,
+      ...(node === null ? {} : { node }),
+      question: { url: node === null ? coordinatorUrl : undefined },
+      ts: since,
+      signature: id,
     }));
 }
 

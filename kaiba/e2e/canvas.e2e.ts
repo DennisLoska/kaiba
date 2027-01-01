@@ -77,6 +77,15 @@ async function choose(page: Page, id: string) {
   await page.keyboard.press("Enter");
   await expect(inspector(page)).toBeVisible();
 }
+/** A part of the overview that is closed at first. */
+const foldOf = (page: Page, name: "details" | "hazards" | "events") =>
+  inspector(page).locator(`[data-fold="${name}"]`);
+async function openFold(page: Page, name: "details" | "hazards" | "events") {
+  const button = foldOf(page, name).getByRole("heading", { level: 3 }).getByRole("button").first();
+  if ((await button.getAttribute("aria-expanded")) === "false") await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+}
+const chatButton = (page: Page) => page.locator(".inspector[data-open] .node-chat");
 /** A free spot of the canvas, near its left edge. */
 async function ground(page: Page) {
   const stage = await box(page.getByTestId("stage"));
@@ -733,20 +742,18 @@ test("the inspector has room for its content on a short phone", async ({ page },
     await page.keyboard.press("Enter");
     const drawer = inspector(page);
     await expect(drawer).toBeVisible();
-    await drawer.getByRole("tab", { name: "Overview" }).click();
     await page.waitForTimeout(600);
     const sheet = await box(drawer);
     const stage = await box(page.getByTestId("stage"));
     expect(sheet.y).toBeGreaterThanOrEqual(stage.y);
     expect(sheet.y + sheet.height).toBeLessThanOrEqual(stage.y + stage.height);
     expect((await box(drawer.locator('[data-panel="overview"]'))).height).toBeGreaterThan(least);
-    // Every chip fits, and the whole title can be read.
+    // The status and the whole title can be read, and the way to the chat is in sight.
     const strip = drawer.getByTestId("chips");
     expect(await strip.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
-    await expect(
-      drawer.locator('[data-panel="overview"]').getByText("Add a transactional note store"),
-    ).toBeVisible();
-    await drawer.getByRole("tab", { name: /^Events/ }).click();
+    await expect(drawer.getByRole("heading", { level: 2 })).toHaveText("Add a transactional note store");
+    await expect(chatButton(page)).toBeInViewport({ ratio: 1 });
+    await openFold(page, "events");
     const row = drawer.locator("[data-event]").nth(4);
     await row.locator("button").first().click();
     await expect(row.getByTestId("event-details")).toBeInViewport();
@@ -808,29 +815,26 @@ test("a node that was renamed shows its title of that moment", async ({ page }) 
   await page.keyboard.press("Enter");
   const drawer = inspector(page);
   await expect(drawer).toContainText("Wave 2");
+  await openFold(page, "details");
   await expect(drawer).not.toContainText("Title then");
   await scrub(page, 22);
   // A phone closed it for the panel.
   await choose(page, "issue:43");
   await expect(drawer).toContainText("Wave 1");
   await expect(drawer).toContainText("Title then");
-  await expect(drawer.locator("dl").first()).toContainText("Add a transactional note store");
+  await expect(foldOf(page, "details").locator("dl")).toContainText("Add a transactional note store");
   await expect(drawer.getByRole("heading", { level: 2 })).toHaveText("A new title");
 });
 
-/** Where an event of the drawer is, and how far its list has scrolled. */
-const placeOf = (row: Locator) =>
-  row.evaluate((element) => ({
-    top: element.getBoundingClientRect().top,
-    scrolled: element.closest("[data-panel]")?.scrollTop,
-  }));
+/** Where an event of the drawer is. */
+const placeOf = (row: Locator) => row.evaluate((element) => element.getBoundingClientRect().top);
 
 test("a click on an event never moves it", async ({ page }, testInfo) => {
   await open(page);
   await card(page, "issue:43").focus();
   await page.keyboard.press("Enter");
   const drawer = inspector(page);
-  await drawer.getByRole("tab", { name: /^Events/ }).click();
+  await openFold(page, "events");
   await settled(page);
   await page.waitForTimeout(500);
   const rows = drawer.locator("[data-event]");
@@ -849,9 +853,8 @@ test("a click on an event never moves it", async ({ page }, testInfo) => {
     await expect(page.getByTestId("caption")).toHaveText(
       (await button.locator("span span").first().textContent()) ?? "",
     );
-    const after = await placeOf(row);
-    expect(after.top).toBeCloseTo(before.top, 0);
-    expect(after.scrolled).toBe(before.scrolled);
+    // Although everything above it is about another moment now.
+    expect(await placeOf(row)).toBeCloseTo(before, 0);
   }
   await expect(drawer.getByTestId("event-details")).toHaveCount(7);
   // The arrow closes the details of any event, and leaves the replay where it is.
@@ -875,32 +878,37 @@ test("a click on an event never moves it", async ({ page }, testInfo) => {
   expect(await placeOf(first)).toEqual(before);
   await shot(page, testInfo, "inspector-events");
 
-  // The overview keeps its own place, and another card starts with its session and every tab at its top.
-  await drawer.getByRole("tab", { name: "Overview" }).click();
-  await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
+  // Another card starts at its top, with the same parts open and no event.
   await page.getByRole("button", { name: "Jump to live" }).click();
   await card(page, "issue:44").focus();
   await page.keyboard.press("Enter");
-  await expect(drawer.getByRole("tab", { name: "Session" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(drawer.getByRole("list", { name: "Events" })).toBeVisible();
   await expect(drawer.getByTestId("event-details")).toHaveCount(0);
-  expect(
-    await drawer.locator("[data-panel]").evaluateAll((all) => all.map((panel) => panel.scrollTop)),
-  ).toEqual([0, 0, 0]);
+  expect(await drawer.locator('[data-panel="overview"]').evaluate((panel) => panel.scrollTop)).toBe(0);
 });
 
-test("the Tab key goes from the tabs straight to the events", async ({ page }) => {
+test("the Tab key goes from the title of the events straight to them", async ({ page }) => {
   await open(page);
   await card(page, "issue:43").focus();
   await page.keyboard.press("Enter");
-  const drawer = inspector(page);
-  await drawer.getByRole("tab", { name: "Overview" }).focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(drawer.getByRole("tab", { name: /^Events/ })).toBeFocused();
+  await openFold(page, "events");
   await page.keyboard.press("Tab");
-  await expect(drawer.locator("[data-event] button").first()).toBeFocused();
+  await expect(inspector(page).locator("[data-event] button").first()).toBeFocused();
+});
+
+test("what is open in the panel stays so for every node and after a reload", async ({ page }) => {
+  await open(page);
+  await choose(page, "issue:43");
+  for (const name of ["details", "hazards", "events"] as const) {
+    await expect(foldOf(page, name).getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
+  }
+  await openFold(page, "details");
+  await choose(page, "issue:44");
+  await expect(foldOf(page, "details")).toContainText("issue:44");
+  await page.reload();
+  await appears(page, "issue:44");
+  await expect(foldOf(page, "details")).toContainText("issue:44");
+  await expect(foldOf(page, "events").getByRole("button").first()).toHaveAttribute("aria-expanded", "false");
 });
 
 test("later events stay readable behind a line that says why", async ({ page }, testInfo) => {
@@ -908,12 +916,11 @@ test("later events stay readable behind a line that says why", async ({ page }, 
   await card(page, "issue:43").focus();
   await page.keyboard.press("Enter");
   const drawer = inspector(page);
-  await drawer.getByRole("tab", { name: /^Events/ }).click();
+  await openFold(page, "events");
   const line = drawer.getByText(/^After replay point/);
   await expect(line).toHaveCount(0);
   await scrub(page, 22);
   await choose(page, "issue:43");
-  await drawer.getByRole("tab", { name: /^Events/ }).click();
   await expect(line).toHaveText("After replay point · seq 22");
   const rows = await drawer.locator("[data-event]").evaluateAll((all) =>
     all.map((row) => ({
@@ -988,14 +995,15 @@ test("nothing makes the inspector scroll sideways", async ({ page }, testInfo) =
     });
     expect(wide).toEqual([]);
   };
-  await drawer.getByRole("tab", { name: "Overview" }).click();
-  await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
+  await openFold(page, "details");
+  await openFold(page, "hazards");
   await page.waitForTimeout(600);
   await expectNarrow();
-  await drawer.getByRole("tab", { name: "Session" }).click();
+  await chatButton(page).click();
   await expect(drawer.getByRole("region", { name: "Session log" })).toBeVisible();
   await expectNarrow();
-  await drawer.getByRole("tab", { name: /^Events/ }).click();
+  await drawer.getByRole("button", { name: "Back to #43" }).click();
+  await openFold(page, "events");
   for (const index of [2, 6]) {
     await drawer.locator("[data-event]").nth(index).locator("button").first().click();
     await expect(drawer.getByTestId("event-details").first()).toBeVisible();
@@ -1013,7 +1021,12 @@ test("a click on a card opens everything about it", async ({ page }, testInfo) =
   await expect(drawer.getByRole("heading", { level: 2 })).toHaveText(
     "Add a transactional note store",
   );
-  await drawer.getByRole("tab", { name: "Overview" }).click();
+  // The facts that one looks for first, and the rest behind a click.
+  await expect(drawer.getByTestId("key-facts")).toContainText("Checks passed");
+  await expect(drawer.getByTestId("key-facts")).toContainText("PASS");
+  await expect(drawer).not.toContainText("src/store/**");
+  await openFold(page, "details");
+  await openFold(page, "hazards");
   await expect(drawer).toContainText("implementer");
   await expect(drawer).toContainText("example/builder-1");
   await expect(drawer).toContainText("src/store/**");
@@ -1043,16 +1056,15 @@ test("a click on a card opens everything about it", async ({ page }, testInfo) =
   await shot(page, testInfo, "canvas-inspector");
 
   // An event of the node leads to its moment, for the canvas and the drawer.
-  await drawer.getByRole("tab", { name: "Events (20)" }).click();
-  await expect(drawer.getByRole("heading", { name: "Work" })).toBeHidden();
+  await expect(foldOf(page, "events").getByRole("button").first()).toHaveText(/Events\s*20/);
+  await openFold(page, "events");
   await drawer.getByRole("button", { name: /No progress for 10 minutes/ }).click();
   await expect(drawer).toContainText("Blocked");
   await expect(drawer.getByTestId("event-details")).toBeVisible();
-  await drawer.getByRole("tab", { name: "Overview" }).click();
-  await expect(drawer.getByRole("heading", { name: "Work" })).toBeVisible();
   await expect(card(page, "issue:43")).toHaveAttribute("data-status", "blocked");
+  await expect(drawer.getByTestId("node-now")).toHaveText("No progress for 10 minutes");
   // The hazard was opened one event later.
-  await expect(drawer.getByRole("heading", { name: "Hazards" })).toHaveCount(0);
+  await expect(foldOf(page, "hazards")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);
 });
@@ -1128,7 +1140,7 @@ test("the keyboard pans, zooms, selects and closes", async ({ page }) => {
     0, 0,
   ]);
   await page.keyboard.press("Enter");
-  await expect(inspector(page)).toContainText("phase:charter");
+  await expect(inspector(page)).toHaveAttribute("data-about", "phase:charter");
   await expect(inspector(page)).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(inspector(page)).toHaveCount(0);
@@ -1166,7 +1178,7 @@ test.describe("on a touch screen", () => {
   test("a tap opens a card", async ({ page }) => {
     await open(page);
     await card(page, "phase:charter").tap();
-    await expect(inspector(page)).toContainText("phase:charter");
+    await expect(inspector(page)).toHaveAttribute("data-about", "phase:charter");
   });
 
   test("a card revealed above the sheet stays there when it is tapped again", async ({ page }) => {
@@ -1175,7 +1187,7 @@ test.describe("on a touch screen", () => {
     await last.focus();
     await settled(page);
     await last.tap();
-    await expect(inspector(page)).toContainText("acceptance:app");
+    await expect(inspector(page)).toHaveAttribute("data-about", "acceptance:app");
     await settled(page);
     const before = await box(last);
     await last.tap();
@@ -1356,14 +1368,21 @@ test("an imported epic says so, and an unsafe address is no link", async ({ page
       .replaceAll("t3-thread://v2/example/43", "file:///etc/hostname");
     await route.fulfill({ response, body: text });
   });
+  // What is observed names the same addresses.
+  await page.route("**/api/epics/example-app-42", async (route) => {
+    const response = await route.fetch();
+    const text = (await response.text())
+      .replaceAll("https://github.com/example/app/pull/51", "javascript:alert(1)")
+      .replaceAll("t3-thread://v2/example/43", "file:///etc/hostname");
+    await route.fulfill({ response, body: text });
+  });
   await open(page);
   await expect(page.getByText("Reconstructed from GitHub")).toBeVisible();
   await shot(page, testInfo, "canvas-imported");
   await card(page, "issue:43").focus();
   await settled(page);
   await card(page, "issue:43").click();
-  // Roles only count in the tab that shows.
-  await inspector(page).getByRole("tab", { name: "Overview" }).click();
+  await openFold(page, "details");
   await expect(inspector(page)).toContainText("PR #51");
   await expect(inspector(page).getByRole("link", { name: "PR #51" })).toHaveCount(0);
   await expect(inspector(page).getByRole("link", { name: "Open thread" })).toHaveCount(0);
@@ -1500,7 +1519,7 @@ test("the links of the inspector keep the focus when the history is loaded again
   // The keyboard also reaches a card that a phone does not show at first.
   await card(page, "issue:43").focus();
   await page.keyboard.press("Enter");
-  await inspector(page).getByRole("tab", { name: "Overview" }).click();
+  await openFold(page, "details");
   const links = inspector(page).locator('[data-panel="overview"] dd a');
   await expect(links).toHaveCount(4);
   const before = await links.elementHandles();
@@ -1600,7 +1619,7 @@ test("two open panels become one when the window gets narrower", async ({ page }
   await expect(inspector(page)).toBeVisible();
 });
 
-test("closing the settings by choosing a card does not move the view", async ({
+test("closing the settings by choosing a card moves the view no further than needed", async ({
   page,
 }, testInfo) => {
   test.skip(isMobile(testInfo), "a phone has no room for a card next to the settings");
@@ -1611,7 +1630,10 @@ test("closing the settings by choosing a card does not move the view", async ({
   const before = await readView(page);
   await card(page, "phase:charter").click();
   await expect(inspector(page)).toBeVisible();
-  expect(await settled(page)).toEqual(before);
+  const after = await settled(page);
+  expect({ x: after.x, zoom: after.zoom }).toEqual({ x: before.x, zoom: before.zoom });
+  // The title and the buttons get rows of their own next to the panel, and the cards make room for that at most.
+  expect(Math.abs(after.y - before.y)).toBeLessThan(68);
 });
 
 test("the replay stays in reach next to the inspector of a narrow window", async ({
@@ -1746,7 +1768,7 @@ async function expectInSight(page: Page, id: string, isPhone: boolean) {
 }
 async function expectChosen(page: Page, id: string, testInfo: TestInfo) {
   await expect(card(page, id)).toHaveAttribute("aria-expanded", "true");
-  await expect(inspector(page)).toContainText(id);
+  await expect(inspector(page)).toHaveAttribute("data-about", id);
   await appears(page, id);
   await page.waitForTimeout(600);
   await settled(page);
@@ -1860,7 +1882,7 @@ test("an address with two slashes at its start still leads to its card", async (
   await appears(page, "phase:charter");
   await settled(page);
   await choose(page, "issue:43");
-  await expect(inspector(page)).toContainText("issue:43");
+  await expect(inspector(page)).toHaveAttribute("data-about", "issue:43");
   await expect(page).toHaveURL(linkTo("issue:43"));
 });
 
@@ -1892,7 +1914,7 @@ test("a card that its link came too early for can still be chosen", async ({ pag
     if (how === "click") await card(page, "deploy:app").click();
     else await choose(page, "deploy:app");
     await expect(card(page, "deploy:app")).toHaveAttribute("aria-expanded", "true");
-    await expect(inspector(page)).toContainText("deploy:app");
+    await expect(inspector(page)).toHaveAttribute("data-about", "deploy:app");
     await expect(page).toHaveURL(linkTo("deploy:app"));
   }
 });
@@ -1965,14 +1987,12 @@ test("the live jobs say who works on what, and since when", async ({ page }, tes
   const waiting = jobOf(page, "issue:45");
   await expect(waiting).toContainText("#45");
   await expect(waiting).toContainText("Show the sync state");
-  await expect(waiting).toContainText("implementer");
-  await expect(waiting).toContainText("example/builder-2");
-  await expect(waiting).toContainText("Waiting");
+  await expect(waiting.getByLabel("Waiting", { exact: true })).toBeVisible();
   await expect(waiting).toContainText("PR #52 opened");
-  await expect(waiting).toContainText("9 minutes ago");
   await expect(waiting).toContainText("36m");
-  await expect(jobOf(page, "issue:44")).not.toContainText("Running");
-  await expect(jobOf(page, "phase:execution")).toContainText("Phase");
+  // Two lines each. The rest is in the overview.
+  await expect(waiting).not.toContainText("example/builder-2");
+  for (const id of await jobIds(page)) expect((await box(jobOf(page, id as string))).height).toBeLessThan(56);
   await expectNoOverflow(page);
   await page.waitForTimeout(600);
   await shot(page, testInfo, "jobs");
@@ -1998,7 +2018,7 @@ test("a job opens its card, and the inspector takes the place of the jobs", asyn
   await openJobs(page);
   await jobOf(page, "issue:45").focus();
   await page.keyboard.press("Enter");
-  await expect(inspector(page)).toContainText("issue:45");
+  await expect(inspector(page)).toHaveAttribute("data-about", "issue:45");
   await expect(inspector(page)).toBeFocused();
   await expect(page).toHaveURL(linkTo("issue:45"));
   await expect(jobs(page)).toBeHidden();
@@ -2016,7 +2036,7 @@ test("a job opens its card, and the inspector takes the place of the jobs", asyn
   // They were open before, and come back.
   await expect(jobs(page)).toBeVisible();
   await jobOf(page, "issue:44").click();
-  await expect(inspector(page)).toContainText("issue:44");
+  await expect(inspector(page)).toHaveAttribute("data-about", "issue:44");
   // The button of a panel that the inspector covers brings the panel back.
   await jobsButton(page).click();
   await expect(inspector(page)).toHaveCount(0);
@@ -2033,10 +2053,10 @@ test("a focused job keeps the focus when events arrive", async ({ page }) => {
   const row = jobOf(page, "issue:45");
   await row.focus();
   const element = await row.elementHandle();
-  await expect(row).toContainText("Thread launched for 45");
+  await expect(row).toContainText("Reading the issue");
   await live.grow(39);
   await expect(row).toContainText("Round 1 started");
-  await expect(row).toContainText("Waiting");
+  await expect(row.getByLabel("Waiting", { exact: true })).toBeVisible();
   await expect(row).toBeFocused();
   expect(await element?.evaluate((node) => node.isConnected)).toBe(true);
   // Other jobs come and go around it.
@@ -2051,8 +2071,8 @@ test("a replay shows the jobs of its moment", async ({ page }, testInfo) => {
   await openJobs(page);
   expect(await jobIds(page)).toEqual(["issue:44", "issue:45", "phase:execution"]);
   // Against the time of the event, and not of today.
-  await expect(jobOf(page, "issue:44")).toContainText("27 minutes ago");
-  await expect(jobOf(page, "issue:45")).toContainText("just now");
+  await expect(jobOf(page, "issue:44")).toContainText("27m");
+  await expect(jobOf(page, "issue:45")).toContainText("26m");
   await page.waitForTimeout(600);
   await shot(page, testInfo, "jobs-replay");
   await scrub(page, 0);
@@ -2198,7 +2218,7 @@ test("the jobs of a phone are a sheet above the buttons", async ({ page }, testI
     await expect(jobsButton(page)).toBeFocused();
     await jobsButton(page).click();
     await jobOf(page, "issue:44").click();
-    await expect(inspector(page)).toContainText("issue:44");
+    await expect(inspector(page)).toHaveAttribute("data-about", "issue:44");
     await page.keyboard.press("Escape");
     await expect(inspector(page)).toHaveCount(0);
     await expect(jobs(page)).toBeHidden();
@@ -2316,7 +2336,7 @@ test("open hazards and troubles of the host are alerts", async ({ page }, testIn
 
   await hazard.getByRole("button", { name: "Show #43 Add a transactional note store" }).focus();
   await page.keyboard.press("Enter");
-  await expect(inspector(page)).toContainText("issue:43");
+  await expect(inspector(page)).toHaveAttribute("data-about", "issue:43");
   await expect(inspector(page)).toBeFocused();
   await expect(alerts(page)).toBeHidden();
   await page.keyboard.press("Escape");

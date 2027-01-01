@@ -40,13 +40,15 @@ export function liveJobs(
   events: readonly EpicEvent[],
   seq: number,
   waits: readonly NodeWait[] = [],
+  /** Whether the agent of a node has a question. */
+  isAsking: (id: string) => boolean = () => false,
 ): Job[] {
   const waitOf = new Map(waits.map((wait) => [wait.node, wait]));
   const jobs = new Map<string, Job>();
   for (const id of order) {
     const node = nodes[id];
     const wait = waitOf.get(id);
-    if (!node || !(isActive(node) || isJob(wait))) continue;
+    if (!node || !(isActive(node) || isJob(wait) || isAsking(id))) continue;
     jobs.set(id, { id, node, event: undefined, since: node.started_at, wait });
   }
   if (jobs.size > 0) {

@@ -129,17 +129,17 @@ test.describe("a chat that nobody sees", () => {
   const assistant = (page: Page) => page.getByRole("textbox", { name: "Message", exact: true });
   const START = "Start voice activity detection";
 
-  test("has no microphone: another tab, a closed inspector, a closed sidebar", async ({ page }) => {
+  test("has no microphone: another view, a closed inspector, a closed sidebar", async ({ page }) => {
     await fakeMicrophone(page, []);
     await noteTracks(page);
     await page.goto(`${CANVAS}?node=issue:43`);
-    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inspector(page).locator(".node-chat").click();
     await inInspector(page, START).click();
     await expect.poll(() => openTracks(page)).toBe(1);
-    await inspector(page).getByRole("tab", { name: "Overview" }).click();
+    await inspector(page).getByRole("button", { name: /^Back to/ }).click();
     await expect.poll(() => openTracks(page)).toBe(0);
 
-    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inspector(page).locator(".node-chat").click();
     await inInspector(page, "Start voice input").click();
     await expect.poll(() => openTracks(page)).toBe(1);
     await inspector(page).getByRole("button", { name: /^Close/ }).click();
@@ -224,7 +224,7 @@ test.describe("a chat that nobody sees", () => {
       await route.fulfill({ response, json: { ...(await response.json()), text } });
     });
     await page.goto(`${CANVAS}?node=issue:43`);
-    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inspector(page).locator(".node-chat").click();
     await openAssistant(page);
     const first = page.waitForRequest("**/api/chat/transcribe");
     await inInspector(page, START).click();
@@ -329,7 +329,7 @@ test.describe("a chat that nobody sees", () => {
     await fakeMicrophone(page, []);
     await noteTracks(page);
     await page.goto(`${CANVAS}?node=issue:43`);
-    await inspector(page).getByRole("tab", { name: "Session" }).click();
+    await inspector(page).locator(".node-chat").click();
     await inInspector(page, START).click();
     await expect.poll(() => openTracks(page)).toBe(1);
     await openAssistant(page);
@@ -345,7 +345,7 @@ test.describe("a chat that nobody sees", () => {
     test("a sentence ends where it began", async ({ page }, testInfo) => {
       test.skip(isMobile(testInfo), "a phone shows one composer at a time");
       await page.goto(`${CANVAS}?node=issue:43`);
-      await inspector(page).getByRole("tab", { name: "Session" }).click();
+      await inspector(page).locator(".node-chat").click();
       await openAssistant(page);
       await inInspector(page, START).click();
       await expect.poll(() => speechStarts(page)).toBe(1);

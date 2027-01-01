@@ -183,6 +183,11 @@ describe("liveJobs with waits", () => {
     expect(ids([{ ...handedOver, agents: 1 }])).toContain("issue:43");
   });
 
+  test("a node whose agent has a question is listed, also without a wait", () => {
+    const jobs = liveJobs(nodes, order, [], 0, [], (id) => id === "issue:43");
+    expect(jobs.map(({ id }) => id)).toEqual(["issue:43", "issue:44", "phase:execution"]);
+  });
+
   test("each job knows its wait", () => {
     const council = wait({ node: "issue:44" });
     const jobs = liveJobs(nodes, order, [], 0, [council]);

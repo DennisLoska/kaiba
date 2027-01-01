@@ -299,15 +299,72 @@
   max-height: calc(100% - 4.5rem);
 }
 
-/* Below its button, and above those for the zoom. */
+/*
+ * The place of all panels at the right: below their buttons, above those for the zoom, and next to the panel of a
+ * node. The world is at its top, and the jobs or the alerts come below it, so none of them covers another one.
+ */
+.canvas-rail {
+  position: absolute;
+  z-index: 20;
+  top: 3.75rem;
+  right: calc(var(--cover-right, 0px) + 0.75rem);
+  bottom: 3.5rem;
+  width: 20rem;
+  pointer-events: none;
+}
+.canvas-world-place {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  > .world-panel { pointer-events: auto; }
+}
+.canvas-rail:has(> .canvas-side[data-open]) > .canvas-world-place { max-height: 55%; }
 .canvas-side {
   --slide-off: calc(100% + 1.5rem) 0;
+  --above: calc(var(--world-height, 0px) + min(var(--world-height, 0px), 0.5rem));
   position: absolute;
-  top: 3.75rem;
-  right: 0.75rem;
-  width: 20rem;
-  max-height: calc(100% - 7.25rem);
+  top: 0;
+  right: 0;
+  width: 100%;
+  max-height: calc(100% - var(--above));
+  /* Moves below the world without a new layout in every frame. */
+  transform: translateY(var(--above));
+  pointer-events: auto;
   &:focus { outline: none; }
+}
+
+/* A job: what it is about, and next to that the way to its chat. */
+.job-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.125rem;
+  border-radius: 0.625rem;
+  &:hover { background: color-mix(in oklab, var(--accent) 55%, transparent); }
+}
+.job-main {
+  display: flex;
+  flex: 1;
+  gap: 0.625rem;
+  min-width: 0;
+  padding: 0.5rem 0.25rem 0.5rem 0.625rem;
+  border-radius: inherit;
+  outline: none;
+  text-align: left;
+  cursor: pointer;
+  &:focus-visible { box-shadow: inset 0 0 0 2px var(--ring); }
+}
+.job-chat {
+  display: grid;
+  flex: none;
+  width: 2.5rem;
+  place-items: center;
+  border-radius: inherit;
+  outline: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  &:hover { background: var(--accent); color: var(--primary); }
+  &:focus-visible { box-shadow: inset 0 0 0 2px var(--ring); }
+  &[data-asking] { color: color-mix(in oklab, var(--warning) 78%, var(--foreground)); }
 }
 
 /* Both end where the inspector begins. */
@@ -324,10 +381,127 @@
   &[data-cramped] {
     flex-wrap: wrap;
     .canvas-title { flex-basis: 100%; }
-    .canvas-repo { display: none; }
   }
 }
-.canvas-title { min-width: 0; flex: 1; }
+.canvas-title { min-width: 0; flex: 1; container: canvas-title / inline-size; }
+
+/* What the epic is, and how it does. */
+.canvas-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.625rem;
+  min-width: 0;
+  min-height: 2.25rem;
+  padding: 0.1875rem 0.25rem 0.1875rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--popover);
+  box-shadow: var(--elevation-md);
+  pointer-events: auto;
+  > h1 { flex: 0 1 auto; }
+}
+.epic-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  height: 1.75rem;
+  padding-right: 0.375rem;
+  border-radius: 0.5rem;
+  outline: none;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1rem;
+  white-space: nowrap;
+  cursor: pointer;
+  &:hover { background: var(--accent); }
+  &:focus-visible { box-shadow: 0 0 0 2px var(--ring); }
+}
+.epic-status-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  height: 100%;
+  padding-inline: 0.5rem 0.5625rem;
+  border-width: 1px;
+  border-radius: inherit;
+}
+.epic-status-age { flex: none; }
+.epic-status-count { position: relative; padding-block: 0.125rem; }
+.epic-status-bar {
+  position: absolute;
+  right: 0;
+  bottom: -0.125rem;
+  left: 0;
+  height: 0.125rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--muted-foreground) 25%, transparent);
+  > span {
+    display: block;
+    height: 100%;
+    background: var(--success);
+    transform-origin: 0 0;
+  }
+}
+.epic-status-blocker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  min-width: 0;
+  max-width: 13rem;
+  padding-left: 0.5rem;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+}
+/* Where it is tight, the title keeps some of its room. */
+@container canvas-title (width < 40rem) {
+  .canvas-repo { display: none; }
+}
+@container canvas-title (width < 18rem) {
+  .epic-status > svg { display: none; }
+}
+@container canvas-title (width < 15.5rem) {
+  .epic-status-blocker > span:first-of-type { display: none; }
+}
+@media (width >= 48rem) {
+  .canvas-head { flex-wrap: nowrap; }
+  .canvas[data-replay] .canvas-head,
+  .canvas-bar[data-cramped] .canvas-head { flex-wrap: wrap; }
+}
+
+.epic-blockers {
+  z-index: 50;
+  width: min(23rem, calc(100vw - 1.5rem));
+  max-height: min(28rem, var(--kb-popper-content-available-height));
+  padding: 0.375rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  outline: none;
+  background: var(--popover);
+  box-shadow: var(--elevation-lg);
+  color: var(--popover-foreground);
+  transform-origin: var(--kb-popper-content-transform-origin);
+}
+.epic-blocker {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: 0.5rem;
+  outline: none;
+  text-align: left;
+  &:not(.is-plain) { cursor: pointer; }
+  &:not(.is-plain):hover { background: var(--accent); }
+  &:focus-visible { box-shadow: inset 0 0 0 2px var(--ring); }
+}
+
 .canvas-sides { flex-shrink: 0; pointer-events: auto; }
 .canvas-zoom {
   position: absolute;
@@ -348,17 +522,74 @@
   .canvas-bar { display: contents; }
   .canvas-title { position: absolute; top: 0.75rem; right: 0.75rem; left: 0.75rem; }
   .canvas-sides { position: absolute; bottom: 0.75rem; left: 0.75rem; }
-  .canvas-side {
-    --slide-off: 0 calc(100% + 5rem);
+  /* Each of them is a sheet of its own, and one shows at a time. */
+  .canvas-rail { display: contents; }
+  .canvas-side,
+  .canvas-world-place {
+    position: absolute;
+    z-index: 20;
     inset: auto 0.75rem 4rem;
     width: auto;
     max-height: min(46%, 100% - 9rem);
   }
+  .canvas-side {
+    --slide-off: 0 calc(100% + 5rem);
+    transform: none;
+  }
+  .job-chat { width: 2.75rem; }
+  /* All of them and the button of the chat fit on one line. */
+  .canvas-sides {
+    gap: 0.375rem;
+    > button { gap: 0.375rem; padding-inline: 0.625rem; }
+    > button[aria-controls="canvas-jobs"] > svg { display: none; }
+  }
+
+  /* One card with two lines, and all of it opens the list of what stands in the way. */
+  .canvas-head {
+    position: relative;
+    flex: 1;
+    row-gap: 0;
+    min-height: 3.25rem;
+    padding: 0.3125rem 0.75rem;
+    > h1 { flex-basis: 100%; line-height: 1.125rem; }
+  }
+  .epic-status {
+    flex: 0 1 auto;
+    gap: 0.5rem;
+    height: 1.25rem;
+    padding: 0;
+    &::after { position: absolute; inset: 0; border-radius: 0.625rem; content: ""; }
+    &:hover { background: none; }
+    &:focus-visible { box-shadow: none; }
+    &:focus-visible::after { box-shadow: 0 0 0 2px var(--ring); }
+  }
+  .epic-status-word { padding: 0; border: 0; background: none; }
+  .epic-status-bar,
+  .epic-status-others { display: none; }
+  /* Without room for all of an age, its minutes go to a second line that nobody sees. */
+  .epic-status-blocker {
+    align-items: flex-start;
+    height: 1.25rem;
+    line-height: 1.25rem;
+    > svg { margin-top: 0.1875rem; }
+    > span:first-of-type { flex: none; max-width: 5rem; }
+  }
+  .epic-status-age { flex: 0 1 auto; min-width: min-content; white-space: normal; }
+  .replay-chip { position: relative; z-index: 1; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .canvas-bar,
+  .canvas-rail,
   .canvas-zoom { transition: right 420ms var(--ease-spring); }
+  .canvas-side {
+    transition: translate 200ms ease-in, opacity 160ms ease-in, visibility 0s 200ms, transform 320ms var(--ease-spring);
+    &[data-open] {
+      transition: translate 460ms var(--ease-spring), opacity 160ms ease-out, visibility 0s, transform 320ms var(--ease-spring);
+    }
+  }
+  .epic-status-bar > span { transition: scale 500ms var(--ease-out-expo); }
+  .epic-blockers[data-expanded] { animation: kaiba-spring-in 260ms var(--ease-spring); }
 
   .node-face {
     transition: scale 320ms var(--ease-spring), border-color 240ms, box-shadow 240ms;
