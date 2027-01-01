@@ -704,6 +704,48 @@ const worldCpu = object({
   jobs: array(worldCpuJob),
 });
 
+export type WorldProcess = Infer<typeof worldProcess>;
+const worldProcess = object({
+  id: matching("12 hex digits", /^[0-9a-f]{12}$/),
+  /** What was started with `epic-gate start`, or a job of `epic-gate run`. */
+  kind: oneOf(["proc", "job"]),
+  name: shortText,
+  folder: shortText,
+  owner: nullable(shortText),
+  epic_id: nullable(slug),
+  /** Null when its record cannot be read. So is `started_at`. */
+  pid: nullable(positive),
+  started_at: nullable(time),
+  ended_at: nullable(time),
+  /** What was over, so that it had to end: its session, its command, its time or its node. */
+  reason: nullable(oneOf(["session", "command", "time", "cleanup", "stopped"])),
+  /** The names of the processes that were ended. */
+  processes: array(shortText),
+  /** Whether it had to be killed. */
+  forced: boolean,
+  /** Why it is left alone, for what is only reported. */
+  problem: nullable(string),
+});
+/** What `epic-gate procs sweep` prints as `data`. */
+export const sweepSchema = object({
+  dry_run: boolean,
+  running: array(worldProcess),
+  ended: array(worldProcess),
+  reported: array(worldProcess),
+  recent: array(worldProcess),
+});
+export type WorldProcesses = Infer<typeof worldProcesses>;
+const worldProcesses = object({
+  dry_run: boolean,
+  running: array(worldProcess),
+  /** What a sweep would end now. Always empty without the dry run. */
+  orphans: array(worldProcess),
+  /** Of the last 24 hours, the last one first. */
+  ended: array(worldProcess),
+  /** What may be left over, and nobody can prove it. */
+  reported: array(worldProcess),
+});
+
 /** Unavailable readings are `null` or `unknown`, never zero. */
 export type WorldSnapshot = Infer<typeof worldSnapshotSchema>;
 export const worldSnapshotSchema = object({
@@ -731,4 +773,6 @@ export const worldSnapshotSchema = object({
   agents: array(worldAgents),
   /** Left out on a host where no job was ever started through the queue. */
   cpu: optional(worldCpu),
+  /** Left out until the first sweep, and on a host where processes cannot be followed. */
+  processes: optional(worldProcesses),
 });

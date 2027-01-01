@@ -28,7 +28,8 @@ EnvironmentFile=-%h/.config/kaiba/kaiba.env
 ExecStart={{BUN_BIN}} --no-env-file server/main.ts
 Restart=on-failure
 RestartSec=3
-# A run that the chat started is a child of Kaiba and outlives a restart. Kaiba itself ends the rest.
+# A run that the chat started is a child of Kaiba and outlives a restart. Kaiba itself ends the rest, and
+# `epic-gate` does so when Kaiba was killed. KAIBA_SWEEP=dry-run in the file above only reports what is left over.
 KillMode=process
 # A run that needs too much memory must not stop Kaiba.
 OOMPolicy=continue

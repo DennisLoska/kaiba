@@ -38,6 +38,12 @@ export interface Config extends TailnetAddress {
   readonly sessionRoots: SessionRoots;
   readonly ai: AiConfig;
   readonly waits: WaitConfig;
+  /**
+   * The `epic-gate` of this checkout, which follows what Kaiba starts and ends what is left of it. Null where
+   * it cannot do that, or looks at another `agent-world` than Kaiba.
+   */
+  readonly epicGate: string | null;
+  readonly sweep: SweepConfig;
   /** Whether Kaiba asks GitHub, through `gh`, about the pull requests and issues of its epics. */
   readonly github: boolean;
 }
@@ -71,6 +77,13 @@ export interface WaitConfig {
   readonly pollMs: number;
   /** Whether Kaiba sends messages to stuck agents by itself. */
   readonly autoMessage: boolean;
+}
+
+export interface SweepConfig {
+  /** Between the end of a sweep and the start of the next one. */
+  readonly intervalMs: number;
+  /** Only says what it would end. */
+  readonly dryRun: boolean;
 }
 
 /** The data folder of each provider. Kaiba reads sessions from nowhere else. */
@@ -196,6 +209,13 @@ export function loadConfig(env: Env = process.env): Config {
     throw new Error("KAIBA_WAIT_WARN_MINUTES must be less than KAIBA_WAIT_STUCK_MINUTES");
   }
 
+  const sweepMode = read("KAIBA_SWEEP") ?? "on";
+  if (!["on", "dry-run"].includes(sweepMode)) throw new Error("KAIBA_SWEEP must be on or dry-run");
+  const sweep: SweepConfig = {
+    intervalMs: readInt("KAIBA_SWEEP_SECONDS", 60, 1, 86_400) * 1_000,
+    dryRun: sweepMode === "dry-run",
+  };
+
   const readSwitch = (name: string): boolean => {
     const value = read(name) ?? "0";
     if (value !== "0" && value !== "1") throw new Error(`${name} must be 0 or 1`);
@@ -238,6 +258,8 @@ export function loadConfig(env: Env = process.env): Config {
     ai,
     waits,
     github: readSwitch("KAIBA_GITHUB"),
+    epicGate: findEpicGate(env, procDir, agentWorldDir === join(stateBase, "agent-world")),
+    sweep,
     hostname,
     port,
     tailnetHost,
@@ -261,6 +283,13 @@ export function loadConfig(env: Env = process.env): Config {
     homeDir,
     env: Object.fromEntries(Object.entries(env).filter(([name]) => !AI_KEY_NAMES.includes(name))),
   };
+}
+
+/** `epic-gate` works out its folder by itself, so it must come to the same one. */
+function findEpicGate(env: Env, procDir: string, hasSameFolder: boolean): string | null {
+  const path = resolve(import.meta.dirname, "../../bin/epic-gate");
+  const canRun = process.platform === "linux" && Bun.which("python3", { PATH: env.PATH ?? "" }) !== null;
+  return canRun && procDir === "/proc" && hasSameFolder && existsSync(path) ? path : null;
 }
 
 function resolvePath(raw: string | null, fallback: string): string {

@@ -39,7 +39,7 @@ const MAX_TOOL_STEPS = 12;
 const OPERATOR = "operator";
 
 export interface KaibaAiOptions {
-  readonly config: Pick<Config, "ai" | "env" | "dbPath" | "operators" | "procDir">;
+  readonly config: Pick<Config, "ai" | "env" | "dbPath" | "operators" | "procDir"> & Partial<Pick<Config, "epicGate">>;
   readonly db: Pick<KaibaDb, "listEpics" | "getEpicMeta" | "getEpicDetail" | "getEpicEvents">;
   readonly sessions: Pick<SessionService, "list" | "tail" | "strongMatches" | "send">;
   readonly waits: Pick<WaitTracker, "counts" | "view">;
@@ -71,12 +71,12 @@ interface Turn extends ToolTurn {
 
 export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
   const { config, db, sessions, starter, principalOf = () => OPERATOR, now, maxRuns } = options;
-  const { env, operators, procDir } = config;
+  const { env, operators, procDir, epicGate } = config;
   const dataDir = config.dbPath === ":memory:" ? null : dirname(config.dbPath);
   const router = options.router ?? createAiRouter(config.ai);
   const settings = createSettingsStore(dataDir && join(dataDir, "ai-settings.json"));
   const runsDir = dataDir && join(dataDir, "runs");
-  const actions = createActionStore({ db, env, runsDir, procDir, starter, now, maxRuns });
+  const actions = createActionStore({ db, env, runsDir, procDir, epicGate, starter, now, maxRuns });
   const onError = (error: unknown) => logError("tool", error);
   const messages = createMessageStore({ db, sessions, now });
   const tools = createTools({ ...options, actions, messages, onError });

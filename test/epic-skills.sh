@@ -118,7 +118,7 @@ def t_contract_parsed():
     require({"event emit", "hazard emit", "handoff write", "pre-council", "pre-merge", "closeout",
              "lease acquire", "lease release", "lease list", "lease reap", "summary publish",
              "tmp init", "tmp cleanup", "gpu status", "gpu use", "gpu change", "gpu release",
-             "run", "cpu status", "cpu set", "cpu guard"}
+             "run", "cpu status", "cpu set", "cpu guard", "start", "procs list", "procs stop", "procs sweep"}
             <= set(flags), f"commands: {sorted(flags)}")
     require("--allow-zero-ci" in flags["pre-merge"] and "--ttl-min" in flags["lease acquire"], "flags")
     target = {"--pool", "--target", "--owner", "--epic"}
@@ -151,8 +151,8 @@ def t_commands():
     for name, text in callers.items():
         for words in commands(text):
             command = command_name(words)
-            if command == "run":  # what follows is the command of the job
-                require("--" in words[1:-1], f"{name}: run without a command: {words}")
+            if command in ("run", "start"):  # what follows is the command of the job
+                require("--" in words[1:-1], f"{name}: {command} without a command: {words}")
                 words = words[: words.index("--")]
             require(command in flags, f"{name}: unknown command {words[:2]}")
             seen.add(command)

@@ -25,6 +25,7 @@ import { Card } from "./Card.tsx";
 import { CpuQueue } from "./CpuQueue.tsx";
 import { Leases } from "./Leases.tsx";
 import { HOST_PARTS } from "./parts.ts";
+import { Processes } from "./Processes.tsx";
 import { Quota } from "./Quota.tsx";
 import { Services } from "./Services.tsx";
 import { Waiting } from "./Waiting.tsx";
@@ -81,6 +82,9 @@ export default function WorldView() {
               <Waiting world={snapshot()} now={serverNow()} epicIds={epicIds()} />
               <Show when={snapshot().cpu}>
                 {(cpu) => <CpuQueue cpu={cpu()} now={serverNow()} epicIds={epicIds()} />}
+              </Show>
+              <Show when={snapshot().processes}>
+                {(processes) => <Processes processes={processes()} now={serverNow()} epicIds={epicIds()} />}
               </Show>
               <Columns
                 services={() => <Services tmp={snapshot().tmp} postgres={snapshot().postgres} />}

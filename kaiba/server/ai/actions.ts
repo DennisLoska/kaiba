@@ -44,6 +44,7 @@ export interface ActionStoreOptions {
   /** Where the records of the runs are, or null to keep them in memory. */
   readonly runsDir: string | null;
   readonly procDir: string;
+  readonly epicGate?: string | null;
   readonly starter?: RunStarter;
   readonly now?: () => number;
   /** How many runs of Kaiba can be active at once. */
@@ -52,7 +53,7 @@ export interface ActionStoreOptions {
 
 export function createActionStore(options: ActionStoreOptions): ActionStore {
   const { db, env, runsDir, procDir, now = Date.now, maxRuns = DEFAULT_MAX_RUNS } = options;
-  const starter = options.starter ?? createClaudeStarter(env);
+  const starter = options.starter ?? createClaudeStarter(env, options.epicGate);
   /** In the order in which they were proposed. */
   const actions = new Map<string, ActionRecord>();
   /** The runs that this process has started. It learns their end from the process itself. */
