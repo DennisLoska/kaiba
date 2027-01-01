@@ -6,7 +6,7 @@ import { expect, test } from "./problems.ts";
 const EPIC = "/epics/example-app-42";
 /** Each overview page, and what is there once its data is. */
 const PAGES = [
-  ["/", "[data-epic]"],
+  ["/epics", "[data-epic]"],
   ["/world", "[data-lease]"],
   [`${EPIC}/sequence`, "[data-seq]"],
   [`${EPIC}/summary`, ".summary-hero"],
@@ -37,7 +37,7 @@ for (const [path, ready] of PAGES) {
 test.describe("nothing moves when the data arrives", () => {
   /** The first place on the page that the data fills, before and after. */
   const CASES = [
-    ["/", "**/api/{epics,stream}", '[aria-label="Loading the epics"] > :first-child', "[data-epic]"],
+    ["/epics", "**/api/{epics,stream}", '[aria-label="Loading the epics"] > :first-child', "[data-epic]"],
     [`${EPIC}/sequence`, "**/api/epics/*/events*", ".sequence-bar", ".sequence-bar"],
     [`${EPIC}/sequence`, "**/api/epics/*/events*", ".phase-band", ".phase-band"],
   ] as const;
@@ -65,11 +65,11 @@ test.describe("nothing moves when the data arrives", () => {
 
 test("a button on a card moves alone when it is pressed", async ({ page }, testInfo) => {
   test.skip(isMobile(testInfo));
-  await open(page, "/", "[data-epic]");
+  await open(page, "/epics", "[data-epic]");
   const scaleOf = (selector: string) => page.locator(selector).first().evaluate((element) => getComputedStyle(element).scale);
-  await page.getByRole("link", { name: "Canvas of example-app-42" }).hover();
+  await page.getByRole("link", { name: "Graph of example-app-42" }).hover();
   await page.mouse.down();
-  await expect.poll(() => scaleOf('[aria-label="Canvas of example-app-42"]')).toBe("0.97");
+  await expect.poll(() => scaleOf('[aria-label="Graph of example-app-42"]')).toBe("0.97");
   expect(await scaleOf("[data-epic]")).toBe("none");
   await page.mouse.move(0, 0);
   await page.mouse.up();

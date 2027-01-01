@@ -138,20 +138,3 @@ export function byAttention(epics: readonly EpicListItem[]): EpicListItem[] {
   );
   return [...epics].sort((a, b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0));
 }
-
-/** The epic that the switcher shows and that the tabs of the epic views lead to. */
-export function selectedEpic({
-  inAddress,
-  last,
-  epics,
-}: {
-  /** The list may not know it yet, or not any more. */
-  inAddress: string | undefined;
-  /** The one that was chosen or visited last. */
-  last: string | undefined;
-  /** In the order of the page. */
-  epics: readonly EpicListItem[];
-}): string | undefined {
-  if (inAddress !== undefined) return inAddress;
-  return epics.find(({ epic_id }) => epic_id === last)?.epic_id ?? epics[0]?.epic_id;
-}

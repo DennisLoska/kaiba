@@ -1,5 +1,5 @@
 import { type ChatTool, toolCustomResult } from "@pelen/kit/chat/server";
-import { CHAT_PATH, nodeChatPath, SETTINGS_PATH, WORLD_PATH } from "../../src/client/lib/route.ts";
+import { CHAT_PATH, EPICS_PATH, KAIBA_PATH, nodeChatPath, SETTINGS_PATH, WORLD_PATH } from "../../src/client/lib/route.ts";
 import { MESSAGE_PART } from "../../src/shared/ai.ts";
 import type { EpicState } from "../../src/shared/contracts.ts";
 import { MAX_MESSAGE_CHARS } from "../../src/shared/sessions.ts";
@@ -17,9 +17,16 @@ const MAX_FOUND = 20;
 const MAX_CHAT_ENTRIES = 20;
 const MAX_AUTOPILOT_ACTIONS = 20;
 
-const PAGES = { dashboard: "/", world: WORLD_PATH, chat: CHAT_PATH, settings: SETTINGS_PATH } as const;
+const PAGES = {
+  kaiba: KAIBA_PATH,
+  epics: EPICS_PATH,
+  world: WORLD_PATH,
+  chat: CHAT_PATH,
+  settings: SETTINGS_PATH,
+} as const;
 const PAGE_LABELS: Record<keyof typeof PAGES, string> = {
-  dashboard: "Dashboard",
+  kaiba: "Kaiba",
+  epics: "Epics",
   world: "World",
   chat: "Chat",
   settings: "Settings",
@@ -229,8 +236,9 @@ export function createAgentTools(options: ToolOptions, kit: Toolkit): ChatTool<T
     tool(
       "open_page",
       "Opening the page",
-      "Shows a page of Kaiba that is not about one epic: the dashboard with all epics, the world with the resources " +
-        "of the computer, the chat, or the settings.",
+      "Shows a page of Kaiba: `kaiba` has the graph of the epic that the user looked at last, `epics` the list of all " +
+        "epics, `world` the resources of the computer, `chat` this chat with the agents of the epic next to it, and " +
+        "`settings` the settings.",
       parameters({ page: text("The page", { enum: PAGE_NAMES }) }),
       (args) => {
         const page = readOption(args, "page", PAGE_NAMES);

@@ -49,3 +49,30 @@ test("a call after a run starts a new one at once", async () => {
   run();
   expect(finish).toHaveLength(2);
 });
+
+test("a call settles after a run that began after it", async () => {
+  const { finish, run, settle } = setup();
+  const settled: string[] = [];
+  void run().then(() => settled.push("first"));
+  void run().then(() => settled.push("second"));
+  await settle(0);
+  expect(settled).toEqual(["first"]);
+  expect(finish).toHaveLength(2);
+  // Also one that comes while the second run is under way.
+  void run().then(() => settled.push("third"));
+  await settle(1);
+  expect(settled).toEqual(["first", "second"]);
+  expect(finish).toHaveLength(3);
+  await settle(2);
+  expect(settled).toEqual(["first", "second", "third"]);
+});
+
+test("a call between two runs joins the one that is about to begin", async () => {
+  const { finish, run, settle } = setup();
+  void run().then(() => void run());
+  void run();
+  await settle(0);
+  expect(finish).toHaveLength(2);
+  await settle(1);
+  expect(finish).toHaveLength(2);
+});

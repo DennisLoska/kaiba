@@ -374,8 +374,9 @@ function Canvas(props: {
       ? Number(epic()?.provenance === "imported-github") + Number(isReplayHidden())
       : 0;
     // The buttons for the zoom are at the bottom.
-    // There, the status of the epic is below its title, and the buttons are below both.
-    const top = (isPhone() ? 80 : 68) + 24 * lines + (isCramped() ? 68 : 0);
+    // There, the status of the epic is below its title, and the buttons are below both. When it is cramped, all of
+    // them are below the toggle of the page, see kaiba.css.
+    const top = (isPhone() ? 80 : 68) + 24 * lines + (isCramped() ? 112 : 0);
     return { top, right: side, bottom: 64, left: coverLeft() + side };
   };
   /** On a short phone a sheet leaves nothing, so everything goes behind it. */

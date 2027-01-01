@@ -6,14 +6,13 @@ import {
   EmptyState,
   IconAlert,
   type NavItem,
-  type ShellLinkProps,
   Skeleton,
   ThemeSwitcher,
 } from "@pelen/kit/ui";
 import Globe from "lucide-solid/icons/globe";
-import LayoutDashboard from "lucide-solid/icons/layout-dashboard";
-import MessageCircle from "lucide-solid/icons/message-circle";
+import ListChecks from "lucide-solid/icons/list-checks";
 import Settings from "lucide-solid/icons/settings";
+import Workflow from "lucide-solid/icons/workflow";
 import {
   createComputed,
   createEffect,
@@ -23,19 +22,26 @@ import {
   Match,
   on,
   type ParentProps,
-  Show,
-  splitProps,
   Suspense,
   Switch,
 } from "solid-js";
-import { Dynamic } from "solid-js/web";
 import { ChatProvider } from "./chat/ChatProvider.tsx";
-import { EpicSwitcher } from "./EpicSwitcher.tsx";
+import { KaibaPage, kaibaRoute } from "./kaiba/KaibaPage.tsx";
+import { RefreshButton } from "./kaiba/RefreshButton.tsx";
 import { LiveBadge } from "./LiveBadge.tsx";
 import { EpicsProvider, useEpics } from "./lib/epics.tsx";
 import { LiveProvider } from "./lib/live.tsx";
 import { AppLink, currentPath, currentSearch, navigate } from "./lib/navigation.ts";
-import { CHAT_PATH, epicPath, movedTo, parseRoute, type Route, SETTINGS_PATH, WORLD_PATH } from "./lib/route.ts";
+import {
+  EPICS_PATH,
+  KAIBA_PATH,
+  movedTo,
+  parseRoute,
+  type Route,
+  sameView,
+  SETTINGS_PATH,
+  WORLD_PATH,
+} from "./lib/route.ts";
 import { HostStrip } from "./resources/HostStrip.tsx";
 import { HostProvider } from "./resources/host.tsx";
 import { EPIC_VIEW_TABS } from "./ui.tsx";
@@ -43,20 +49,14 @@ import { EPIC_VIEW_TABS } from "./ui.tsx";
 const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
 const WorldView = lazy(() => import("./world/WorldView.tsx"));
 const SettingsView = lazy(() => import("./settings/SettingsView.tsx"));
-const ChatPage = lazy(() => import("./chat/ChatPage.tsx"));
 const ChatHost = lazy(() => import("./chat/ChatHost.tsx"));
-/** Each view gets a new instance per epic, so `epicId` never changes while it is mounted. */
-const EPIC_VIEW_COMPONENTS = {
-  canvas: lazy(() => import("./canvas/CanvasView.tsx")),
-  sequence: lazy(() => import("./sequence/SequenceView.tsx")),
-  summary: lazy(() => import("./summary/SummaryView.tsx")),
-};
-/**
- * The address of a tab that has no epic to lead to. No link gets it, see `TabLink`. It has no slash, so it
- * is never the path of the page. The kit reads "#" as "/", and drops an item with an empty address.
- */
-const NOWHERE = "no-epic";
+const NAV: NavItem[] = [
+  { href: KAIBA_PATH, label: "Kaiba", icon: Workflow },
+  { href: EPICS_PATH, label: "Epics", icon: ListChecks, match: "exact" },
+  { href: WORLD_PATH, label: "World", icon: Globe, match: "exact" },
+];
 const PAGE_TITLES: Partial<Record<Route["name"], string>> = {
+  epics: "Epics · Kaiba",
   world: "World · Kaiba",
   settings: "Settings · Kaiba",
   chat: "Chat · Kaiba",
@@ -83,44 +83,23 @@ export function App() {
 }
 
 function Shell() {
+  const { selected } = useEpics();
   // First, so nothing below ever sees the old address.
   createComputed(() => {
     const target = movedTo(currentPath());
     if (target) navigate(`${target}${currentSearch()}`, { replace: true });
   });
   const route = createMemo(() => parseRoute(currentPath()));
-  const epic = () => {
-    const current = route();
-    return current.name === "epic" ? current : undefined;
-  };
-  const epicId = createMemo(() => epic()?.epicId);
-  const nodeChat = () => {
-    const current = route();
-    return current.name === "node-chat" ? current : undefined;
-  };
-  const { selected } = useEpics();
-  // The items never change, only what they say, so a tab keeps the focus when the epic changes.
-  const nav: NavItem[] = [
-    { href: "/", label: "Dashboard", icon: LayoutDashboard, match: "exact" },
-    { href: WORLD_PATH, label: "World", icon: Globe, match: "exact" },
-    { href: CHAT_PATH, label: "Chat", icon: MessageCircle },
-    ...EPIC_VIEW_TABS.map(({ view, label, icon }) => ({
-      get href() {
-        const id = selected();
-        return id === undefined ? NOWHERE : epicPath(id, view);
-      },
-      label,
-      icon,
-      match: "exact" as const,
-    })),
-  ];
+  // Both are about the epic at hand, so its address takes their place as soon as somebody knows it.
+  createComputed(() => {
+    const epicId = selected();
+    const { name } = route();
+    if (epicId !== undefined && (name === "kaiba" || name === "chat")) navigate(sameView(route(), epicId), { replace: true });
+  });
+  const kaiba = createMemo(() => kaibaRoute(route()));
 
   createEffect(() => {
-    const tab = EPIC_VIEW_TABS.find(({ view }) => view === epic()?.view);
-    const chat = nodeChat();
-    if (tab) document.title = `${tab.label} · ${epicId()} · Kaiba`;
-    else if (chat) document.title = `Chat · ${chat.nodeId} · ${chat.epicId} · Kaiba`;
-    else document.title = PAGE_TITLES[route().name] ?? "Kaiba";
+    document.title = titleOf(route());
   });
 
   return (
@@ -129,17 +108,13 @@ function Shell() {
       navVariant="tabs"
       mobileNav="bottom-bar"
       class="horizon kaiba-shell"
-      // The canvas and the chats fill the space between the bars. Every other page scrolls.
-      fillViewport={epic()?.view === "canvas" || route().name === "chat" || nodeChat() !== undefined}
-      currentPath={currentPath()}
-      link={TabLink}
-      nav={nav}
-      brand={
-        <div class="flex min-w-0 items-center gap-2 lg:gap-2.5">
-          <Brand />
-          <EpicSwitcher class="w-56 2xl:w-72" />
-        </div>
-      }
+      // Its parts scroll on their own. Every other page scrolls as a whole.
+      fillViewport={kaiba() !== undefined}
+      // All views of an epic are parts of one page.
+      currentPath={kaiba() ? KAIBA_PATH : currentPath()}
+      link={AppLink}
+      nav={NAV}
+      brand={<Brand />}
       statusStrip={
         <div class="@max-[78rem]/header:hidden">
           <HostStrip />
@@ -148,6 +123,7 @@ function Shell() {
       headerActions={
         <>
           <LiveBadge />
+          <RefreshButton />
           <SettingsLink />
           <ThemeSwitcher align="end" />
         </>
@@ -156,7 +132,8 @@ function Shell() {
       <ErrorBoundary fallback={(error, reset) => <ViewCrashed error={error} reset={reset} />}>
         <Suspense fallback={<ViewLoading />}>
           <Switch fallback={<NotFound />}>
-            <Match when={route().name === "dashboard"}>
+            <Match when={kaiba()}>{(here) => <KaibaPage route={here()} />}</Match>
+            <Match when={route().name === "epics"}>
               <DashboardView />
             </Match>
             <Match when={route().name === "world"}>
@@ -165,17 +142,6 @@ function Shell() {
             <Match when={route().name === "settings"}>
               <SettingsView />
             </Match>
-            {/* One page for all chats, so its list stays as it is from one to the next. */}
-            <Match when={route().name === "chat" || nodeChat()}>
-              <ChatPage node={nodeChat()} />
-            </Match>
-            <Match when={epicId()} keyed>
-              {(id) => (
-                <Show when={epic()?.view} keyed>
-                  {(view) => <Dynamic component={EPIC_VIEW_COMPONENTS[view]} epicId={id} />}
-                </Show>
-              )}
-            </Match>
           </Switch>
         </Suspense>
       </ErrorBoundary>
@@ -183,17 +149,17 @@ function Shell() {
   );
 }
 
-/** A tab. Without an epic it stays in its place, but is no link that one could follow or focus. */
-function TabLink(props: ShellLinkProps) {
-  const [own, link] = splitProps(props, ["href", "onClick"]);
-  return (
-    <Show
-      when={own.href !== NOWHERE}
-      fallback={<a {...link} role="link" aria-disabled="true" title="No epic to open" />}
-    >
-      <AppLink {...link} href={own.href} onClick={own.onClick} />
-    </Show>
-  );
+function titleOf(route: Route): string {
+  switch (route.name) {
+    case "epic":
+      return `${EPIC_VIEW_TABS.find(({ view }) => view === route.view)?.label} · ${route.epicId} · Kaiba`;
+    case "epic-chat":
+      return `Chat · ${route.epicId} · Kaiba`;
+    case "node-chat":
+      return `Chat · ${route.nodeId} · ${route.epicId} · Kaiba`;
+    default:
+      return PAGE_TITLES[route.name] ?? "Kaiba";
+  }
 }
 
 function SettingsLink() {
@@ -203,10 +169,9 @@ function SettingsLink() {
       aria-label="Settings"
       title="Settings"
       aria-current={parseRoute(currentPath()).name === "settings" ? "page" : undefined}
-      // Where the header is tight, the room is worth more to the title of the epic.
       class={cn(
         buttonVariants({ variant: "ghost", size: "icon" }),
-        "max-md:size-11 max-[24rem]:-mx-2 max-[24rem]:w-8 md:@max-[93rem]/header:-mx-1 aria-[current=page]:bg-accent",
+        "max-md:size-11 aria-[current=page]:bg-accent",
       )}
     >
       <Settings size={16} aria-hidden="true" />
@@ -222,7 +187,7 @@ function Brand() {
     >
       <img src="/favicon.svg" alt="" width="24" height="24" class="size-6" />
       {/* One flex item, so the gap does not split the word. Where it is tight, the icon stands alone. */}
-      <span class="max-[30rem]:sr-only md:@max-[63rem]/header:sr-only">
+      <span class="max-[24rem]:sr-only md:@max-[47rem]/header:sr-only">
         K<span class="kaiba-brand-ai">ai</span>ba
       </span>
     </AppLink>
@@ -252,7 +217,7 @@ function NotFound() {
       <EmptyState
         title="Page not found"
         description="No page of Kaiba has this address."
-        action={<Button onClick={() => navigate("/")}>Go to the dashboard</Button>}
+        action={<Button onClick={() => navigate("/")}>Go to Kaiba</Button>}
       />
     </Centered>
   );

@@ -68,7 +68,7 @@ export function ChatProvider(props: ParentProps) {
   const { access, load } = createAccess();
   const page = createMemo(() => {
     const { name } = parseRoute(currentPath());
-    return name === "chat" || name === "node-chat" ? name : undefined;
+    return name === "epic-chat" ? "chat" : name === "chat" || name === "node-chat" ? name : undefined;
   });
   // Next to a narrower page there is no room for the sidebar.
   const isWide = createMediaQuery("(width >= 80rem)");

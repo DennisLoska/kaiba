@@ -230,7 +230,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
   page.on("domcontentloaded", () => {
     loads += 1;
   });
-  await page.goto(url);
+  await page.goto(`${url}/epics`);
   await expect(live(page)).toBeVisible();
   await expect(page.getByText("No epics yet")).toBeVisible();
   const card = page.locator(`[data-epic="${EPIC}"]`);
@@ -331,7 +331,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
   });
 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {
-    await navLink(page, "Dashboard").click();
+    await navLink(page, "Epics").click();
     await shot("dashboard");
     await card.getByRole("link", { name: TITLE }).click();
     await expect(page).toHaveURL(`${url}/epics/${EPIC}/canvas`);
@@ -362,7 +362,8 @@ test("the page follows epic-gate from the first event to the summary, without a 
   });
 
   await test.step("the summary replaces its placeholder when it is published", async () => {
-    await navLink(page, "Summary").click();
+    await page.getByRole("button", { name: "More views" }).click();
+    await page.getByRole("menuitem", { name: "Summary" }).click();
     await expect(page.getByText("Executive summary not published yet")).toBeVisible();
 
     const golden: ExecutiveSummary = JSON.parse(
@@ -407,7 +408,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
     await expect(picture).toBeFocused();
   });
 
-  await navLink(page, "Dashboard").click();
+  await navLink(page, "Epics").click();
   await expect(card).toContainText("2 / 3 nodes done");
   await expect(live(page)).toBeVisible();
 

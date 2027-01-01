@@ -4,6 +4,7 @@ import { expect, test } from "./problems.ts";
 
 const EPIC = "/epics/example-app-42";
 const VIEWS = ["canvas", "sequence", "summary"] as const;
+const LABELS = { canvas: "Graph", sequence: "Sequence", summary: "Summary" } as const;
 
 /** The navigation that is visible: tabs in the header, or the bar at the bottom of a phone. */
 const navLink = (page: Page, name: string) =>
@@ -18,9 +19,9 @@ async function expectNoOverflow(page: Page): Promise<void> {
 }
 
 test("the shell renders in the color scheme of the system", async ({ page }, testInfo) => {
-  await page.goto("/");
+  await page.goto("/epics");
   const dark = testInfo.project.name.endsWith("dark");
-  await expect(page).toHaveTitle("Kaiba");
+  await expect(page).toHaveTitle("Epics · Kaiba");
   await expect(page.locator("html")).toHaveAttribute("data-theme", dark ? "matte-black" : "light");
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
   await expect(live(page)).toBeVisible();
@@ -28,17 +29,23 @@ test("the shell renders in the color scheme of the system", async ({ page }, tes
   await page.screenshot({ path: `.verify/screenshots/dashboard-${testInfo.project.name}.png` });
 });
 
-test("a click leads from the dashboard through every view and back", async ({
+test("a click leads from the epics through every view and back", async ({
   page,
 }, testInfo) => {
-  await page.goto("/");
+  await page.goto("/epics");
   await page.getByRole("link", { name: /Offline mode for the example app/ }).click();
   for (const view of VIEWS) {
-    const label = view.charAt(0).toUpperCase() + view.slice(1);
-    await navLink(page, label).click();
+    const label = LABELS[view];
+    if (view === "canvas") await navLink(page, label).click();
+    else {
+      await page.getByRole("button", { name: /ore views$/ }).click();
+      await page.getByRole("menuitem", { name: label }).click();
+    }
     await expect(page).toHaveURL(`${EPIC}/${view}`);
     await expect(page).toHaveTitle(`${label} · example-app-42 · Kaiba`);
-    await expect(navLink(page, label)).toHaveAttribute("aria-current", "page");
+    await expect(navLink(page, "Kaiba")).toHaveAttribute("aria-current", "page");
+    if (view === "canvas") await expect(navLink(page, label)).toHaveAttribute("aria-current", "page");
+    else await expect(page.getByRole("button", { name: `${label}, more views` })).toBeVisible();
     await expect(page.getByRole("main")).toContainText("Offline mode for the example app");
     await expectNoOverflow(page);
     await page.screenshot({ path: `.verify/screenshots/${view}-${testInfo.project.name}.png` });
@@ -47,7 +54,7 @@ test("a click leads from the dashboard through every view and back", async ({
   await expect(page).toHaveURL(`${EPIC}/sequence`);
   await navLink(page, "World").click();
   await expect(page.getByRole("heading", { level: 1, name: "World" })).toBeVisible();
-  await navLink(page, "Dashboard").click();
+  await navLink(page, "Epics").click();
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
 });
 
@@ -59,23 +66,25 @@ for (const view of VIEWS) {
   });
 }
 
-test("every page has the same six tabs, and those of the epic stay with it", async ({ page }) => {
-  const tabs = page.getByRole("navigation").getByRole("link");
-  const names = ["Dashboard", "World", "Chat", "Canvas", "Sequence", "Summary"];
-  for (const path of ["/", "/world", "/settings", "/chat", `${EPIC}/summary`]) {
+test("every page has the same three tabs", async ({ page }) => {
+  const tabs = page.getByRole("navigation", { name: /^(Main|Mobile)/ }).getByRole("link");
+  for (const [path, here] of [
+    [`${EPIC}/canvas`, "Kaiba"],
+    [`${EPIC}/summary`, "Kaiba"],
+    [`${EPIC}/chat`, "Kaiba"],
+    ["/epics", "Epics"],
+    ["/world", "World"],
+    ["/settings", undefined],
+  ] as const) {
     await page.goto(path);
-    await expect(tabs).toHaveText(names);
-    await expect(page.getByRole("navigation").locator("[aria-disabled]")).toHaveCount(0);
-    for (const view of VIEWS) {
-      const label = view.charAt(0).toUpperCase() + view.slice(1);
-      await expect(navLink(page, label)).toHaveAttribute("href", `${EPIC}/${view}`);
+    await expect(tabs).toHaveText(["Kaiba", "Epics", "World"]);
+    await expect(page.getByRole("banner").getByRole("button", { name: /^Epic/ })).toHaveCount(0);
+    for (const name of ["Kaiba", "Epics", "World"]) {
+      const tab = tabs.filter({ hasText: name });
+      if (name === here) await expect(tab, path).toHaveAttribute("aria-current", "page");
+      else await expect(tab, path).not.toHaveAttribute("aria-current");
     }
   }
-  await navLink(page, "World").click();
-  await navLink(page, "Sequence").click();
-  await expect(page).toHaveURL(`${EPIC}/sequence`);
-  await page.goBack();
-  await expect(page).toHaveURL("/world");
 });
 
 test("the settings are behind an icon in the header, on a phone as well", async ({ page }, testInfo) => {
@@ -96,70 +105,6 @@ test("the settings are behind an icon in the header, on a phone as well", async 
   await expectNoOverflow(page);
 });
 
-/** Off for everybody: it goes nowhere, is never the current page, and says so to a screen reader. */
-async function expectEpicTabsOff(page: Page): Promise<void> {
-  const tabs = page.getByRole("navigation").getByRole("link");
-  await expect(tabs).toHaveText(["Dashboard", "World", "Chat", "Canvas", "Sequence", "Summary"]);
-  const address = page.url();
-  if (new URL(address).pathname === "/") {
-    await expect(navLink(page, "Dashboard")).toHaveAttribute("aria-current", "page");
-  }
-  for (const name of ["Canvas", "Sequence", "Summary"]) {
-    const tab = navLink(page, name);
-    await expect(tab).toBeVisible();
-    await expect(tab).toHaveAttribute("aria-disabled", "true");
-    await expect(tab).not.toHaveAttribute("href");
-    await expect(tab).not.toHaveAttribute("aria-current");
-    await tab.click({ force: true });
-    await tab.focus();
-    await expect(tab).not.toBeFocused();
-  }
-  expect(page.url()).toBe(address);
-}
-
-test("without an epic its tabs are off, on the dashboard and on the world", async ({ page }) => {
-  await page.route("**/api/epics", (route) => route.fulfill({ json: { epics: [] } }));
-  for (const path of ["/", "/world"]) {
-    await page.goto(path);
-    const switcher = page.getByRole("banner").getByRole("button", { name: "No epics" });
-    await expect(switcher).toBeDisabled();
-    await expectEpicTabsOff(page);
-    await expectNoOverflow(page);
-  }
-  // The keyboard goes right past the tabs that are off.
-  await navLink(page, "Chat").focus();
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("navigation").getByRole("link")).toHaveCount(6);
-  await expect(page.getByRole("navigation").locator(":focus")).toHaveCount(0);
-  await page.keyboard.press("Shift+Tab");
-  await expect(navLink(page, "Chat")).toBeFocused();
-});
-
-test("before the first answer the epic tabs are off, and then they come on", async ({ page }) => {
-  const answer = Promise.withResolvers<void>();
-  await page.route("**/api/epics", async (route) => {
-    await answer.promise;
-    await route.continue();
-  });
-  await page.goto("/");
-  const loading = page.getByRole("banner").getByRole("button", { name: "Epics loading" });
-  await expect(loading).toBeDisabled();
-  const before = await loading.boundingBox();
-  await expectEpicTabsOff(page);
-  answer.resolve();
-  await expect(navLink(page, "Canvas")).toHaveAttribute("href", `${EPIC}/canvas`);
-  // The place that was kept is as wide as the button.
-  const after = await page.getByRole("banner").getByRole("button", { name: /^Epic: / }).boundingBox();
-  expect(after).toEqual(before);
-});
-
-test("an epic in the address keeps its tabs while the list loads", async ({ page }) => {
-  await page.route("**/api/epics", () => {});
-  await page.goto(`${EPIC}/summary`);
-  await expect(page.getByRole("main")).toContainText("Offline mode for the example app");
-  await expect(navLink(page, "Canvas")).toHaveAttribute("href", `${EPIC}/canvas`);
-});
-
 test.describe("the dot of the connection", () => {
   test.use({ allowedProblems: [/Failed to load resource/] });
   const badge = (page: Page) => page.getByRole("banner").getByRole("status");
@@ -176,7 +121,7 @@ test.describe("the dot of the connection", () => {
     );
     const picture = (name: string) =>
       badge(page).screenshot({ path: `.verify/screenshots/dot-${name}-${testInfo.project.name}.png` });
-    await page.goto("/");
+    await page.goto("/epics");
     await expect(badge(page).getByText("Live", { exact: true })).toBeVisible();
     await expect(dot(page)).toHaveAttribute("data-connection", "live");
     const live = await dot(page).evaluate((element) => getComputedStyle(element).backgroundColor);
@@ -214,7 +159,7 @@ test.describe("the dot of the connection", () => {
   test("is lost, too, when the first connection never comes", async ({ page }) => {
     await page.clock.install();
     await page.route("**/api/stream", () => {});
-    await page.goto("/");
+    await page.goto("/epics");
     await expect(badge(page).getByText("Connecting", { exact: true })).toBeVisible();
     await expect(dot(page)).toHaveAttribute("data-connection", "trying");
     await page.clock.runFor(31_000);
@@ -225,7 +170,7 @@ test.describe("the dot of the connection", () => {
 });
 
 test("the theme switcher changes to light and dark, and a reload keeps it", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/epics");
   const html = page.locator("html");
   for (const [name, theme, scheme] of [
     ["Light", "light", "light"],
@@ -243,8 +188,9 @@ test("the theme switcher changes to light and dark, and a reload keeps it", asyn
 });
 
 test("the brand reads Kaiba, with its ai in blue", async ({ page }, testInfo) => {
-  await page.goto("/");
-  const brand = page.getByRole("banner").getByRole("link", { name: "Kaiba", exact: true });
+  await page.goto("/epics");
+  // The first of two: the tab next to it has the same name.
+  const brand = page.getByRole("banner").getByRole("link", { name: "Kaiba", exact: true }).first();
   await expect(brand).toHaveText("Kaiba");
   await expect(brand.getByText("ai", { exact: true })).toHaveCSS(
     "color",
@@ -253,7 +199,7 @@ test("the brand reads Kaiba, with its ai in blue", async ({ page }, testInfo) =>
 });
 
 test("Kaiba has the icon of the repo", async ({ page, request }) => {
-  await page.goto("/");
+  await page.goto("/epics");
   const favicon = await request.get("/favicon.svg");
   expect(favicon.headers()["content-type"]).toContain("image/svg+xml");
   expect(await favicon.text()).toContain('aria-label="Kaiba logo"');
@@ -266,8 +212,8 @@ test("Kaiba has the icon of the repo", async ({ page, request }) => {
 test("an unknown address says so and leads back", async ({ page }) => {
   await page.goto("/epics/example-app-42/nothing");
   await expect(page.getByText("Page not found")).toBeVisible();
-  await page.getByRole("button", { name: "Go to the dashboard" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
+  await page.getByRole("button", { name: "Go to Kaiba" }).click();
+  await expect(page).toHaveURL(`${EPIC}/canvas`);
 });
 
 test.describe("when something is missing", () => {
@@ -287,7 +233,7 @@ test.describe("when something is missing", () => {
     await page.route("**/api/stream", (route) =>
       down ? route.fulfill({ status: 502 }) : route.continue(),
     );
-    await page.goto("/");
+    await page.goto("/epics");
     await expect(page.getByRole("banner").getByText("Reconnecting")).toBeVisible();
     // Without the stream the page still loads over REST.
     await expect(page.getByRole("link", { name: /Offline mode/ })).toBeVisible();
@@ -314,7 +260,7 @@ test("a message about an epic loads the list again, once for a burst", async ({ 
     const changed = 'event: epic.changed\ndata: {"epic_id":"example-app-42","last_seq":80}\n\n';
     await route.fulfill({ contentType: "text/event-stream", body: changed.repeat(5) });
   });
-  await page.goto("/");
+  await page.goto("/epics");
   await expect(page.getByRole("link", { name: /Offline mode/ })).toBeVisible();
   expect(requests).toBe(1);
   listShown.resolve();
@@ -373,7 +319,7 @@ test("the fixture server follows the contract", async ({ request }) => {
 });
 
 test("the stream resumes after the last event ID", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/epics");
   const read = (lastEventId: string | null) =>
     page.evaluate(async (id) => {
       const response = await fetch("/api/stream", { headers: id ? { "Last-Event-ID": id } : {} });

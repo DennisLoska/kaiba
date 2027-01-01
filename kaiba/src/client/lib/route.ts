@@ -5,33 +5,53 @@ export type EpicView = (typeof EPIC_VIEWS)[number];
 
 export const WORLD_PATH = "/world";
 export const SETTINGS_PATH = "/settings";
-/** The assistant. Below it are the chats with the agent of one node, see `nodeChatPath`. */
+/** The Kaiba page of the epic at hand. It leads to the address of that epic. */
+export const KAIBA_PATH = "/";
+export const EPICS_PATH = "/epics";
+/** The assistant next to the epic at hand. It leads to `epicChatPath`, and stays only while there is no epic. */
 export const CHAT_PATH = "/chat";
+/** In the place of a node, the chat with the agent that runs the epic. No node has this ID. */
+export const ORCHESTRATOR = "orchestrator";
 
 export type Route =
-  | { name: "dashboard" }
+  | { name: "kaiba" }
+  | { name: "epics" }
   | { name: "world" }
   | { name: "settings" }
   | { name: "chat" }
+  | { name: "epic-chat"; epicId: string }
+  /** The node can also be `ORCHESTRATOR`. */
   | { name: "node-chat"; epicId: string; nodeId: string }
   | { name: "epic"; epicId: string; view: EpicView }
   | { name: "not-found" };
 
 export function parseRoute(pathname: string): Route {
-  const [first, epicId, last, ...rest] = pathname.split("/").filter(Boolean);
-  if (first === undefined) return { name: "dashboard" };
-  if (`/${first}` === WORLD_PATH && epicId === undefined) return { name: "world" };
-  if (`/${first}` === SETTINGS_PATH && epicId === undefined) return { name: "settings" };
-  if (`/${first}` === CHAT_PATH && epicId === undefined) return { name: "chat" };
-  if (epicId === undefined || last === undefined || rest.length > 0) return { name: "not-found" };
-  if (!EPIC_ID_PATTERN.test(epicId)) return { name: "not-found" };
-  if (`/${first}` === CHAT_PATH) {
-    // Some programs encode the ":" of a link.
-    const nodeId = last.replace(/%3a/i, ":");
-    return NODE_ID_PATTERN.test(nodeId) ? { name: "node-chat", epicId, nodeId } : { name: "not-found" };
+  const [first, epicId, view, node, ...rest] = pathname.split("/").filter(Boolean);
+  if (first === undefined) return { name: "kaiba" };
+  if (epicId === undefined) {
+    const page = PAGES.find(({ path }) => path === `/${first}`);
+    return { name: page?.name ?? "not-found" };
   }
-  if (first !== "epics" || !isEpicView(last)) return { name: "not-found" };
-  return { name: "epic", epicId, view: last };
+  if (rest.length > 0 || view === undefined || !EPIC_ID_PATTERN.test(epicId)) return { name: "not-found" };
+  // The address of a chat before it was a view of its epic.
+  if (`/${first}` === CHAT_PATH) return node === undefined ? nodeChat(epicId, view) : { name: "not-found" };
+  if (`/${first}` !== EPICS_PATH) return { name: "not-found" };
+  if (view === "chat") return node === undefined ? { name: "epic-chat", epicId } : nodeChat(epicId, node);
+  return node === undefined && isEpicView(view) ? { name: "epic", epicId, view } : { name: "not-found" };
+}
+
+const PAGES = [
+  { path: EPICS_PATH, name: "epics" },
+  { path: WORLD_PATH, name: "world" },
+  { path: SETTINGS_PATH, name: "settings" },
+  { path: CHAT_PATH, name: "chat" },
+] as const;
+
+function nodeChat(epicId: string, node: string): Route {
+  // Some programs encode the ":" of a link.
+  const nodeId = node.replace(/%3a/i, ":");
+  const isKnown = nodeId === ORCHESTRATOR || NODE_ID_PATTERN.test(nodeId);
+  return isKnown ? { name: "node-chat", epicId, nodeId } : { name: "not-found" };
 }
 
 const MAX_ADDRESS_CHARS = 500;
@@ -49,22 +69,38 @@ export function knownAddress(address: unknown): string | undefined {
   if (url.origin !== base || parseRoute(url.pathname).name === "not-found") return undefined;
   const node = url.searchParams.get("node");
   // "/.//world" has two slashes here, and a link would take what follows them for a host.
-  const path = url.pathname.replace(/^\/+/, "/");
+  const clean = url.pathname.replace(/^\/+/, "/");
+  const path = movedTo(clean) ?? clean;
   return path + (node === null ? "" : `?node=${encodeURIComponent(node).replaceAll("%3A", ":")}`);
 }
 
 /** Where a page is now that had another address before. */
 export function movedTo(pathname: string): string | undefined {
-  return /^\/resources\/?$/.test(pathname) ? WORLD_PATH : undefined;
+  if (/^\/resources\/?$/.test(pathname)) return WORLD_PATH;
+  const route = pathname.startsWith(`${CHAT_PATH}/`) ? parseRoute(pathname) : undefined;
+  return route?.name === "node-chat" ? nodeChatPath(route.epicId, route.nodeId) : undefined;
 }
 
 export function epicPath(epicId: string, view: EpicView): string {
   return `/epics/${epicId}/${view}`;
 }
 
+/** The assistant, next to the agents of an epic. */
+export function epicChatPath(epicId: string): string {
+  return `/epics/${epicId}/chat`;
+}
+
 /** The chat with the agent of a node. */
 export function nodeChatPath(epicId: string, nodeId: string): string {
-  return `${CHAT_PATH}/${epicId}/${nodeId}`;
+  return `${epicChatPath(epicId)}/${nodeId}`;
+}
+
+/** The same view as `route`, of another epic. A node of one epic is not in another one, but each has an orchestrator. */
+export function sameView(route: Route, epicId: string): string {
+  if (route.name === "epic") return epicPath(epicId, route.view);
+  if (route.name === "node-chat" && route.nodeId === ORCHESTRATOR) return nodeChatPath(epicId, ORCHESTRATOR);
+  if (route.name === "chat" || route.name === "epic-chat" || route.name === "node-chat") return epicChatPath(epicId);
+  return epicPath(epicId, "canvas");
 }
 
 function isEpicView(view: string): view is EpicView {

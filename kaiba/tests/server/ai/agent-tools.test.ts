@@ -189,7 +189,7 @@ describe("one turn is enough", () => {
       call("message_node", { ...NODE, text: "Please rebase on main" }),
       done(),
     ]);
-    const { events } = await chat.ask("Tell node 12 to rebase", undefined, { [PAGE_HEADER]: "/chat/app-1/issue:12" });
+    const { events } = await chat.ask("Tell node 12 to rebase", undefined, { [PAGE_HEADER]: "/epics/app-1/chat/issue:12" });
     const [card] = cardsOf(events);
     expect(card).toMatchObject({
       epicId: "app-1",
@@ -215,7 +215,7 @@ describe("one turn is enough", () => {
 
 describe("find_node", () => {
   test("asks for the epic when several fit, unless the page shows one of them", async () => {
-    const pages = [undefined, "/world", `/epics/${EPIC}/canvas`, "/epics/web-2/sequence", "/chat/app-1/issue:13"];
+    const pages = [undefined, "/world", `/epics/${EPIC}/canvas`, "/epics/web-2/sequence", "/epics/app-1/chat/issue:13"];
     const { chat } = await setUp(pages.flatMap(() => [call("find_node", { query: "node 12" }), done()]));
     const results = [];
     for (const page of pages) {
@@ -323,8 +323,9 @@ test("read_node_chat gives long answers, the newest first and within the limit",
 
 test("open_chat and open_page show only what Kaiba has", async () => {
   const good: [string, object, string][] = [
-    ["open_chat", { epic_id: "app-1", node_id: "issue:12" }, "/chat/app-1/issue:12"],
-    ["open_page", { page: "dashboard" }, "/"],
+    ["open_chat", { epic_id: "app-1", node_id: "issue:12" }, "/epics/app-1/chat/issue:12"],
+    ["open_page", { page: "kaiba" }, "/"],
+    ["open_page", { page: "epics" }, "/epics"],
     ["open_page", { page: "world" }, "/world"],
     ["open_page", { page: "chat" }, "/chat"],
     ["open_page", { page: "settings" }, "/settings"],

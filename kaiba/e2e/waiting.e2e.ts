@@ -323,7 +323,7 @@ test("the header mentions a circle next to the readings of the host", async ({ p
   test.skip(isMobile(testInfo));
   const live = await serveLive(page, 36);
   const base = (await (await page.request.get("/api/world")).json()) as WorldSnapshot;
-  await page.goto("/");
+  await page.goto("/epics");
   const strip = page.getByRole("banner").getByRole("link", { name: /^World, with the resources/ });
   await expect(strip).toContainText("GPU");
   await live.world({ ...base, ...CIRCLE });

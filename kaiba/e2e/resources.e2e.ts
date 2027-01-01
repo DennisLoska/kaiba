@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import type { SystemSnapshot } from "@pelen/kit/system";
-import type { EpicListResponse, WorldSnapshot } from "../src/shared/contracts.ts";
+import type { WorldSnapshot } from "../src/shared/contracts.ts";
 import { expectNoOverflow, isDark, isMobile, muteStream, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -16,8 +16,6 @@ const tab = (page: Page, name: string) =>
 
 /** The width of the screen from which the header has room for the strip, on every page. */
 const STRIP_FROM = 1280;
-/** An icon, the start of the title and the arrow. */
-const MIN_SWITCHER = 72;
 
 async function boxOf(locator: Locator) {
   const box = await locator.boundingBox();
@@ -35,7 +33,7 @@ test("opens from its address and after a hard reload, with every reading", async
     await expect(page).toHaveTitle("World · Kaiba");
     await expect(page.getByRole("heading", { level: 1, name: "World" })).toBeVisible();
     await expect(tab(page, "World")).toHaveAttribute("aria-current", "page");
-    await expect(tab(page, "Dashboard")).not.toHaveAttribute("aria-current");
+    await expect(tab(page, "Epics")).not.toHaveAttribute("aria-current");
     // Both GPUs, and the readings of the fixture.
     for (const text of ["37.0%", "Example dedicated GPU", "Example integrated GPU", "62.5%"]) {
       await expect(host(page).getByText(text).first()).toBeVisible();
@@ -152,7 +150,7 @@ test("a lease keeps its time while another view is open", async ({ page }) => {
   await page.goto("/world");
   const lease = page.locator('[data-lease="heavy-tmp-db"]');
   await expect(lease.locator("time")).toHaveText(/^(17m 00s|16m \d\ds)$/);
-  await tab(page, "Canvas").click();
+  await tab(page, "Kaiba").click();
   await expect(page.locator('[data-node="issue:43"]')).toBeVisible();
   await page.clock.fastForward("20:00");
   await page.goBack();
@@ -329,8 +327,8 @@ test("long observed and GPU names wrap inside the capacity card without horizont
   expect(clipped).toEqual([]);
 
   // Bottom-nav on mobile (and top-nav on desktop) must stay clickable without <main> intercepting.
-  await page.getByRole("navigation").getByRole("link", { name: "Dashboard", exact: true }).click();
-  await expect(page).toHaveURL("/");
+  await page.getByRole("navigation").getByRole("link", { name: "Epics", exact: true }).click();
+  await expect(page).toHaveURL("/epics");
 });
 
 test("an emulator without a holder says why, and only warns when it is sure", async ({
@@ -516,7 +514,7 @@ test("on every screen nothing overflows and no text is cut", async ({ page }, te
 });
 
 test("the old address is replaced, and back never returns to it", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/epics");
   const entries = () => page.evaluate(() => window.history.length);
   const start = await entries();
   await page.goto("/resources");
@@ -526,7 +524,7 @@ test("the old address is replaced, and back never returns to it", async ({ page 
   await page.reload();
   await expect(page).toHaveURL("/world");
   await page.goBack();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/epics");
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
   await page.goForward();
   await expect(page).toHaveURL("/world");
@@ -537,7 +535,7 @@ test("the old address is replaced, and back never returns to it", async ({ page 
   await expect(page).toHaveTitle("World · Kaiba");
 
   // An entry of the history that is older than the new address.
-  await page.goto("/");
+  await page.goto("/epics");
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
   const before = await entries();
   await page.evaluate(() => {
@@ -548,11 +546,11 @@ test("the old address is replaced, and back never returns to it", async ({ page 
   await expect(host(page)).toBeVisible();
   expect(await entries()).toBe(before + 1);
   await page.goBack();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL("/epics");
 });
 
 test("the tabs lead from the dashboard to the world, to an epic and back", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/epics");
   // The dashboard has no host section any more.
   await expect(host(page)).toHaveCount(0);
   await tab(page, "World").click();
@@ -561,12 +559,12 @@ test("the tabs lead from the dashboard to the world, to an epic and back", async
   await page.goBack();
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
 
-  await page.getByRole("link", { name: "Canvas of example-app-42" }).click();
+  await page.getByRole("link", { name: "Graph of example-app-42" }).click();
   await expectNoOverflow(page);
   await tab(page, "World").click();
   await expect(host(page)).toBeVisible();
-  await tab(page, "Dashboard").click();
-  await expect(page).toHaveTitle("Kaiba");
+  await tab(page, "Epics").click();
+  await expect(page).toHaveTitle("Epics · Kaiba");
 });
 
 test("every page and tab shares one connection for the readings", async ({ page }) => {
@@ -579,7 +577,7 @@ test("every page and tab shares one connection for the readings", async ({ page 
   });
   await page.goto("/world");
   await expect(host(page).getByText("37.0%")).toBeVisible();
-  for (const name of ["Dashboard", "World", "Dashboard", "World"]) {
+  for (const name of ["Epics", "World", "Epics", "World"]) {
     await tab(page, name).click();
     await expect(tab(page, name)).toHaveAttribute("aria-current", "page");
   }
@@ -595,7 +593,7 @@ test.describe("the strip in the header", () => {
     page,
   }, testInfo) => {
     test.skip(isMobile(testInfo));
-    await page.goto("/");
+    await page.goto("/epics");
     await expect(strip(page)).toContainText(/CPU\s*37\.0%.*RAM\s*80\.0 GiB.*GPU\s*40\.0%/s);
     await expect(live(page)).toBeVisible();
     await expect(page.getByRole("main").getByText("37.0%")).toHaveCount(0);
@@ -637,10 +635,7 @@ test.describe("the strip in the header", () => {
     await expect(page).toHaveURL("/world");
   });
 
-  const switcher = (page: Page) =>
-    page.getByRole("banner").getByRole("button", { name: /^Epic: A very long title/ });
-
-  for (const path of ["/", "/world", "/epics/example-app-42/canvas"]) {
+  for (const path of ["/epics", "/world", "/epics/example-app-42/canvas"]) {
     for (const status of ["Live", "Reconnecting"]) {
       test.describe(() => {
         test.use({ allowedProblems: status === "Live" ? [] : [/Failed to load resource/] });
@@ -652,14 +647,6 @@ test.describe("the strip in the header", () => {
           if (status !== "Live") {
             await page.route("**/api/stream", (route) => route.fulfill({ status: 502 }));
           }
-          await patchJson<EpicListResponse>(page, "/api/epics", ({ epics }) => ({
-            epics: epics.map((epic) => ({
-              ...epic,
-              title: "A very long title that no header has room for, not even a very wide one",
-              // With a problem, the switcher has one more icon to fit in.
-              status: "blocked",
-            })),
-          }));
           await page.goto(path);
           await expect(page.getByRole("banner").getByText(status, { exact: true })).toBeVisible();
           // The readings, not their placeholder.
@@ -670,7 +657,7 @@ test.describe("the strip in the header", () => {
             await expectNoOverflow(page);
             expect((await boxOf(page.getByRole("banner"))).height, `${width}`).toBeLessThan(60);
             const cut = await page
-              .getByRole("navigation")
+              .getByRole("navigation", { name: /^(Main|Mobile)/ })
               .getByRole("list")
               .evaluate((list) =>
                 [list, ...list.querySelectorAll("span")]
@@ -679,15 +666,17 @@ test.describe("the strip in the header", () => {
                   .map((element) => element.textContent),
               );
             expect(cut, `${width}`).toEqual([]);
-            // The first to shrink, but never to nothing, and never into its neighbors.
-            const [button, brand, badge] = await Promise.all([
-              boxOf(switcher(page)),
-              boxOf(page.getByRole("banner").getByRole("link", { name: "Kaiba", exact: true })),
-              boxOf(page.getByRole("banner").getByRole("status")),
-            ]);
-            expect(button.width, `${width}`).toBeGreaterThanOrEqual(MIN_SWITCHER);
-            expect(button.x, `${width}`).toBeGreaterThanOrEqual(brand.x + brand.width);
-            expect(button.x + button.width, `${width}`).toBeLessThanOrEqual(badge.x);
+            // Nothing lies on its neighbor.
+            const parts = await page
+              .getByRole("banner")
+              .locator("a, button, [role=status]")
+              .evaluateAll((all) =>
+                all.map((part) => part.getBoundingClientRect()).filter((box) => box.width > 0).map(({ left, right }) => [left, right]),
+              );
+            const ends = parts.toSorted(([a = 0], [b = 0]) => a - b);
+            for (const [index, [left = 0]] of ends.entries()) {
+              expect(left, `${width}`).toBeGreaterThanOrEqual((ends[index - 1]?.[1] ?? 0) - 1);
+            }
           }
         });
       });
@@ -703,7 +692,7 @@ test.describe("the strip in the header", () => {
       await answer.promise;
       await route.continue();
     });
-    await page.goto("/");
+    await page.goto("/epics");
     await expect(live(page)).toBeVisible();
     await strip(page).focus();
     const before = await boxOf(strip(page));
@@ -719,7 +708,7 @@ test.describe("the strip in the header", () => {
     page,
   }, testInfo) => {
     test.skip(!isMobile(testInfo));
-    await page.goto("/");
+    await page.goto("/epics");
     await expect(live(page)).toBeVisible();
     await expect(strip(page)).toBeHidden();
     await tab(page, "World").click();
@@ -743,7 +732,7 @@ test("the strip leaves out the storage, and a GPU that is not there", async ({
   await page.route("**/api/system/stream", (route) =>
     route.fulfill({ contentType: "text/event-stream", body }),
   );
-  await page.goto("/");
+  await page.goto("/epics");
   await expect(strip(page).locator('[data-metric="cpu"]')).toBeVisible();
   await expect(strip(page).locator('[data-metric="gpu"]')).toHaveCount(0);
   await expect(strip(page).locator('[data-metric="disk"]')).toHaveCount(1);

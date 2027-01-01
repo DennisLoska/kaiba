@@ -2,14 +2,14 @@ import { cn, IconButton, Skeleton } from "@pelen/kit/ui";
 import ChevronRight from "lucide-solid/icons/chevron-right";
 import Plus from "lucide-solid/icons/plus";
 import Sparkles from "lucide-solid/icons/sparkles";
-import { type Accessor, createMemo, createSignal, For, type JSX, Show, untrack } from "solid-js";
+import { type Accessor, createMemo, createSignal, For, type JSX, Show } from "solid-js";
 import type { EpicListItem } from "../../shared/contracts.ts";
 import { formatElapsed, timeAgo } from "../dashboard/time.ts";
 import { api } from "../lib/api.ts";
 import { useEpics } from "../lib/epics.tsx";
 import { aboutEpic, createLiveQuery, createReconciledList } from "../lib/live.tsx";
 import { AppLink, currentPath, navigate } from "../lib/navigation.ts";
-import { CHAT_PATH, nodeChatPath } from "../lib/route.ts";
+import { CHAT_PATH, epicChatPath, nodeChatPath } from "../lib/route.ts";
 import { SearchField } from "../ui.tsx";
 import { AgentDot, PHASE_LOOKS } from "./AgentDot.tsx";
 import { useAssistant } from "./ChatProvider.tsx";
@@ -20,13 +20,18 @@ const SHOWN_CHATS = 4;
 const ROW =
   "chat-row press flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
-/** Everybody whom one can talk to: the assistant with its chats, and the agents of every epic. */
+/**
+ * Whom one can talk to: the assistant with its chats, and the agents of the epic that the page shows. The list of
+ * epics is next to this one, so the agents of the others are only here for a search.
+ */
 export function ChatList(props: { onPick: () => void }) {
-  const { epics, query } = useEpics();
+  const { epics, query, selected } = useEpics();
   const [search, setSearch] = createSignal("");
+  const isHere = (epic: EpicListItem) => epic.epic_id === selected();
   const isOver = (epic: EpicListItem) => epic.status === "closed" || epic.status === "failed";
-  const open = createMemo(() => epics().filter((epic) => !isOver(epic)));
-  const over = createMemo(() => epics().filter(isOver));
+  const found = createMemo(() => epics().filter((epic) => search().trim() !== "" || isHere(epic)));
+  const open = createMemo(() => found().filter((epic) => isHere(epic) || !isOver(epic)));
+  const over = createMemo(() => found().filter((epic) => !isHere(epic) && isOver(epic)));
   let root!: HTMLElement;
 
   /** The arrows go from row to row, and from the search into them. */
@@ -79,13 +84,12 @@ export function ChatList(props: { onPick: () => void }) {
           <Show when={over().length > 0}>
             <h2 class="-mb-2 px-2.5 pt-6 text-xs font-medium text-muted-foreground">Finished epics</h2>
             <For each={over()}>
-              {(epic, at) => (
+              {(epic) => (
                 <EpicAgents
                   epic={epic}
                   search={search().trim()}
                   onPick={props.onPick}
-                  // Without any other, the last one is what there is to look at.
-                  isOpen={untrack(() => at() === 0 && open().length === 0)}
+                  isOpen={false}
                 />
               )}
             </For>
@@ -98,22 +102,26 @@ export function ChatList(props: { onPick: () => void }) {
 
 function AssistantChats(props: { onPick: () => void }) {
   const { chat, isReady, saved, openChat, newChat } = useAssistant();
-  const { now } = useEpics();
+  const { now, selected } = useEpics();
+  const home = () => {
+    const epicId = selected();
+    return epicId === undefined ? CHAT_PATH : epicChatPath(epicId);
+  };
   const [showsAll, setShowsAll] = createSignal(false);
   const rows = createReconciledList(saved, "id");
   const shown = () => (showsAll() ? rows() : rows().slice(0, SHOWN_CHATS));
-  const isHere = () => currentPath() === CHAT_PATH;
+  const isHere = () => currentPath() === home();
   /** The chat has no address of its own, as Kaiba has one conversation at a time. */
   const go = (change?: () => void) => {
     change?.();
-    if (!isHere()) navigate(CHAT_PATH);
+    if (!isHere()) navigate(home());
     props.onPick();
   };
   return (
     <section aria-label="Assistant">
       <div class="flex items-center gap-1">
         <AppLink
-          href={CHAT_PATH}
+          href={home()}
           onClick={props.onPick}
           aria-current={isHere() ? "page" : undefined}
           class={cn(ROW, "min-h-11 flex-1")}

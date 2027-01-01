@@ -1,4 +1,4 @@
-import { epicPath, type EpicView, nodeChatPath, parseRoute } from "../../src/client/lib/route.ts";
+import { epicChatPath, epicPath, type EpicView, nodeChatPath, ORCHESTRATOR, parseRoute } from "../../src/client/lib/route.ts";
 import type { KaibaDb } from "../db.ts";
 
 const MAX_ADDRESS_CHARS = 500;
@@ -18,11 +18,12 @@ export function validatePage(header: string | null, db: Pick<KaibaDb, "getEpicMe
   const route = parseRoute(path);
   if (route.name === "not-found") return null;
   // The name of every other page is its path.
-  if (!("epicId" in route)) return route.name === "dashboard" ? "/" : `/${route.name}`;
+  if (!("epicId" in route)) return route.name === "kaiba" ? "/" : `/${route.name}`;
   const nodes = db.getEpicMeta(route.epicId)?.state.nodes;
   if (!nodes) return null;
+  if (route.name === "epic-chat") return epicChatPath(route.epicId);
   if (route.name === "node-chat") {
-    return Object.hasOwn(nodes, route.nodeId) ? nodeChatPath(route.epicId, route.nodeId) : null;
+    return route.nodeId === ORCHESTRATOR || Object.hasOwn(nodes, route.nodeId) ? nodeChatPath(route.epicId, route.nodeId) : null;
   }
   const node = new URLSearchParams(query).get("node");
   return epicAddress(route.epicId, route.view, node !== null && Object.hasOwn(nodes, node) ? node : undefined);
@@ -34,6 +35,7 @@ export function shownOn(page: string | null): { readonly epicId: string; readonl
   const [path = "", query = ""] = page.split("?");
   const route = parseRoute(path);
   if (!("epicId" in route)) return null;
-  const nodeId = route.name === "node-chat" ? route.nodeId : new URLSearchParams(query).get("node");
-  return { epicId: route.epicId, nodeId };
+  if (route.name !== "node-chat") return { epicId: route.epicId, nodeId: new URLSearchParams(query).get("node") };
+  // The orchestrator is no node, so nothing may look for one with its name.
+  return { epicId: route.epicId, nodeId: route.nodeId === ORCHESTRATOR ? null : route.nodeId };
 }

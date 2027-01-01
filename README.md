@@ -182,7 +182,7 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 | [`kaiba`](skills/kaiba/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
 | `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims, in turn, and refuses a request that would make agents wait for each other forever. Its queue starts tests, builds and emulators only when the host has CPU threads for them. Ends what a command leaves behind |
-| [Mission control](#kaiba-mission-control) | A web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, the executive summary, and a chat about all of it |
+| [Mission control](#kaiba-mission-control) | A web app that shows epics from those files while they run: a list of all epics, an interactive graph, a replayable sequence, the executive summary, and a chat about all of it |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
 
@@ -225,15 +225,17 @@ The web app for epics. It follows the files that `epic-gate` writes and updates 
 
 | View | What it shows |
 | --- | --- |
-| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
+| **Kaiba**: [graph](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, from left to right or from top to bottom, with open hazards, live jobs and alerts. Drag it, filter it, or replay it from the first event |
+| **Kaiba**: chat | The assistant with your earlier conversations, and a chat with the agent of every node of the epic. Those that need you come first |
+| **Kaiba**: [sequence](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
+| **Kaiba**: [summary](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
+| **Epics** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
 | [**World**](docs/assets/kaiba-world.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
-| **Chat** | The assistant with your earlier conversations, and a chat with the agent of every node, over all epics. Those that need you come first |
-| [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, from left to right or from top to bottom, with open hazards, live jobs and alerts. Drag it, filter it, or replay it from the first event |
-| [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
-| [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
 | **Settings** | The models of the chat, and how to speak to it |
 
-The header is the same on every page. Its switcher selects the epic that Canvas, Sequence and Summary show, a dot tells whether the page is live, and wide screens also get CPU, memory and GPU.
+Kaiba is the first page. At its left are all epics, each with its own color: those in progress at the top, and those that are done behind a fold. A click changes the epic and keeps the view, and the toggle above the epic changes the view.
+
+The header is the same on every page. A dot tells whether the page is live, a button reads everything again and says how old the page is, and wide screens also get CPU, memory and GPU.
 
 <p align="center">
   <a href="docs/assets/kaiba-world.png"><img src="docs/assets/kaiba-world.png" alt="The World page: two agents that wait for each other and what to release, then capacity, leases, shared services, running agents and model quota, and the CPU, memory, GPUs and storage of the host" width="860"></a>

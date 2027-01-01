@@ -44,5 +44,12 @@ export const healthOf = (state: EpicHealthState, change: Partial<EpicListItem["h
   ...change,
 });
 
+/**
+ * For a test about what fills the page: the list of epics at its left is only a button. Most of these tests
+ * know the places of things in a window of 1280 pixels.
+ */
+export const hideEpics = (page: Page) =>
+  page.addInitScript(() => localStorage.setItem("kaiba:epics:collapsed", "true"));
+
 /** The stream never answers, so the page only knows what it got over REST. */
 export const muteStream = (page: Page) => page.route("**/api/stream", () => {});
