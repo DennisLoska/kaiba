@@ -905,6 +905,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
       />
 
       <Inspector
+        epicId={props.epicId}
         ref={(element) => {
           inspector = element;
           observe(element, ({ height }) => setDrawerHeight(height));
@@ -913,6 +914,7 @@ function Canvas(props: { epicId: string; timeline: Timeline; hazards: readonly H
         timeline={props.timeline}
         seq={replay.seq()}
         hazards={hazards()}
+        latestHazards={props.hazards}
         onClose={deselect}
         onPickEvent={pickEvent}
       />

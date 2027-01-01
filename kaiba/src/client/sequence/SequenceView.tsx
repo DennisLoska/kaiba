@@ -303,11 +303,13 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
       </div>
 
       <Inspector
+        epicId={props.epicId}
         ref={(el) => { inspector = el; }}
         selection={selection()}
         timeline={props.timeline}
         seq={props.timeline.lastSeq}
         hazards={props.hazards}
+        latestHazards={props.hazards}
         onClose={close}
         onPickEvent={goTo}
       />
