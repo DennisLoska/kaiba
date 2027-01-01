@@ -113,6 +113,16 @@
   .session-log { flex: 1 0 5rem; max-height: 9rem; }
   .session-deliveries { flex-shrink: 0; }
 }
+/* The same where the wait above it takes the room. */
+.inspector-tabs { container: inspector-tabs / size; }
+@container inspector-tabs (height < 20rem) {
+  .wait-strip:has(section) ~ * {
+    [data-panel="session"] { overflow-y: auto; }
+    .session-panel { flex: 1 0 auto; }
+    .session-log { flex: 1 0 5rem; max-height: 9rem; }
+    .session-deliveries { flex-shrink: 0; }
+  }
+}
 /* On the canvas all tabs have this height, because the camera places the card before a changed one is
    measured. */
 @media (width < 48rem) {

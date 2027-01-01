@@ -7,11 +7,8 @@ import {
   type Activity,
   activityOf,
   MATCH_LABELS,
-  PROVIDER_LABELS,
+  sessionName,
 } from "./session-model.ts";
-
-const nameOf = ({ provider, title }: AgentSession) =>
-  title ? `${PROVIDER_LABELS[provider]} · ${title}` : PROVIDER_LABELS[provider];
 
 /** Which agent of the node the panel shows. With a single one there is nothing to choose. */
 export function SessionPicker(props: {
@@ -40,7 +37,7 @@ export function SessionPicker(props: {
       session.id === props.chosen.id ? props.activity : activityOf(session.held, false);
     return {
       value: session.id,
-      label: nameOf(session),
+      label: sessionName(session),
       description: [
         MATCH_LABELS[session.matchType],
         session.matchType === "thread" && props.role,
@@ -63,8 +60,8 @@ export function SessionPicker(props: {
       when={all().length > 1}
       fallback={
         <p class="flex h-8 min-w-0 items-center text-sm font-medium">
-          <span class="truncate" title={nameOf(props.chosen)}>
-            {nameOf(props.chosen)}
+          <span class="truncate" title={sessionName(props.chosen)}>
+            {sessionName(props.chosen)}
           </span>
         </p>
       }

@@ -18,6 +18,7 @@ import Layers from "lucide-solid/icons/layers";
 import LoaderCircle from "lucide-solid/icons/loader-circle";
 import LockOpen from "lucide-solid/icons/lock-open";
 import MessageSquare from "lucide-solid/icons/message-square";
+import OctagonAlert from "lucide-solid/icons/octagon-exclamation-point";
 import Package from "lucide-solid/icons/package";
 import Radar from "lucide-solid/icons/radar";
 import Rocket from "lucide-solid/icons/rocket";
@@ -39,6 +40,8 @@ import type {
   Provenance,
   Severity,
 } from "../../shared/contracts.ts";
+import type { WaitLevel } from "../../shared/waits.ts";
+import { LEVEL_LABELS } from "../lib/waits.ts";
 
 export type Icon = Component<{
   class?: string;
@@ -68,6 +71,13 @@ export const STATUS_LOOKS: Record<NodeStatus, StatusLook> = {
   failed: { label: "Failed", icon: CircleX, text: "text-status-failed", tint: "border-status-failed/45 bg-status-failed/10 text-status-failed" },
   blocked: { label: "Blocked", icon: Ban, text: "text-status-blocked", tint: "border-dashed border-status-blocked/60 bg-status-blocked/10 text-status-blocked" },
   skipped: { label: "Skipped", icon: SkipForward, text: "text-status-skipped", tint: "border-dashed border-status-skipped/50 bg-status-skipped/5 text-status-skipped" },
+};
+
+/** An hourglass, a triangle and an octagon, so the levels differ without their color. */
+export const WAIT_LOOKS: Record<WaitLevel, StatusLook> = {
+  waiting: { label: LEVEL_LABELS.waiting, icon: Hourglass, text: "text-muted-foreground", tint: "border-border bg-muted/60 text-muted-foreground" },
+  warning: { label: LEVEL_LABELS.warning, icon: IconAlert, text: "text-warning", tint: "border-warning/50 bg-warning/10 text-warning" },
+  stuck: { label: LEVEL_LABELS.stuck, icon: OctagonAlert, text: "text-destructive", tint: "border-destructive/45 bg-destructive/10 text-destructive" },
 };
 
 export const TYPE_LOOKS: Record<NodeType, { label: string; icon: Icon }> = {

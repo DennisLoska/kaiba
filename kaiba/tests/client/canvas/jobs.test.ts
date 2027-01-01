@@ -9,6 +9,7 @@ import {
   TERMINAL_NODE_STATUSES,
 } from "../../../src/shared/contracts.ts";
 import { GOLDEN, readJsonl } from "../../fixtures.ts";
+import { wait } from "../waits.ts";
 
 const running = { url: "t3-thread://v2/example/1", status: "running" };
 
@@ -153,6 +154,39 @@ describe("liveJobs", () => {
     const [none] = liveJobs(nodes, ["issue:43"], [], 3);
     expect(before?.since).toBeUndefined();
     expect(none?.since).toBeUndefined();
+  });
+});
+
+describe("liveJobs with waits", () => {
+  const nodes = {
+    "phase:execution": node("running", { type: "phase" }),
+    "issue:43": node("waiting"),
+    "issue:44": node("running"),
+    "issue:45": node("waiting"),
+  };
+  const order = Object.keys(nodes);
+  const ids = (...waits: Parameters<typeof liveJobs>[4][]) =>
+    liveJobs(nodes, order, [], 0, ...waits).map(({ id }) => id);
+
+  test("a node that waits is listed, although no agent works on it", () => {
+    expect(ids()).toEqual(["issue:44", "phase:execution"]);
+    expect(ids([wait({ node: "issue:43", on: "ci" })])).toEqual([
+      "issue:43",
+      "issue:44",
+      "phase:execution",
+    ]);
+  });
+
+  test("one that only the coordinator can go on with is not, unless agents work", () => {
+    const handedOver = wait({ node: "issue:43", on: "coordinator" });
+    expect(ids([handedOver])).toEqual(["issue:44", "phase:execution"]);
+    expect(ids([{ ...handedOver, agents: 1 }])).toContain("issue:43");
+  });
+
+  test("each job knows its wait", () => {
+    const council = wait({ node: "issue:44" });
+    const jobs = liveJobs(nodes, order, [], 0, [council]);
+    expect(jobs.map(({ wait }) => wait)).toEqual([council, undefined]);
   });
 });
 

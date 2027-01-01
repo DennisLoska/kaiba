@@ -38,6 +38,23 @@
   }
 }
 
+/* Gives way before the tabs do. */
+.wait-strip {
+  flex: 0 1 auto;
+  max-height: 50%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.wait-text {
+  max-height: 9rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (width < 48rem) or (height < 45rem) {
+  /* Ends within a line, so it looks like it goes on. */
+  .wait-text { max-height: 4rem; }
+}
+
 .facts {
   display: grid;
   grid-template-columns: 5.5rem minmax(0, 1fr);

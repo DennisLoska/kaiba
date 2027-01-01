@@ -61,7 +61,7 @@ const STEERING = [
   },
 ] as const;
 
-const DELIVERY_LOOKS: Record<DeliveryStatus, { label: string; icon: Icon; tone: string }> = {
+export const DELIVERY_LOOKS: Record<DeliveryStatus, { label: string; icon: Icon; tone: string }> = {
   queued: { label: "Waiting", icon: Hourglass, tone: "text-warning" },
   sending: {
     label: "Working on it",
@@ -74,7 +74,7 @@ const DELIVERY_LOOKS: Record<DeliveryStatus, { label: string; icon: Icon; tone: 
 };
 
 /** The kit has no style for a button that is blocked but keeps the focus. */
-const BLOCKABLE = "aria-disabled:cursor-not-allowed aria-disabled:opacity-45";
+export const BLOCKABLE = "aria-disabled:cursor-not-allowed aria-disabled:opacity-45";
 const TOOL = `px-2 text-xs ${BLOCKABLE}`;
 
 /** Talks to exactly one session. The draft lives outside, so it is still there after a change of node. */

@@ -1,7 +1,9 @@
 import { type Accessor, createEffect, createMemo, createSignal, on } from "solid-js";
 import type { Hazard, WorldSnapshot } from "../../shared/contracts.ts";
+import type { NodeWait } from "../../shared/waits.ts";
 import type { Store } from "../canvas/storage.ts";
-import { type Alert, epicAlerts, hostAlerts, sortAlerts } from "./alerts.ts";
+import type { NameOf } from "../lib/waits.ts";
+import { type Alert, epicAlerts, hostAlerts, sortAlerts, waitAlerts } from "./alerts.ts";
 import { announcement, type Heard, hear, NOTHING_HEARD } from "./announce.ts";
 import {
   type Dismissals,
@@ -31,6 +33,9 @@ export function createAlerts(options: {
   store: Store | undefined;
   /** At the moment that the page shows. */
   hazards: Accessor<readonly Hazard[]>;
+  /** None while the page shows the past. */
+  waits: Accessor<readonly NodeWait[]>;
+  nameOf: NameOf;
   /** False while the page shows the past. */
   live: Accessor<boolean>;
   world: Accessor<WorldSnapshot | undefined>;
@@ -41,6 +46,9 @@ export function createAlerts(options: {
     knownIds({ epicId: options.epicId, live: options.live(), world: options.world() }),
   );
   const ofEpic = createMemo(() => epicAlerts(options.epicId, options.hazards()));
+  const ofWaits = createMemo(() =>
+    waitAlerts(options.epicId, options.waits(), options.nameOf, options.now()),
+  );
   const record = openDismissals(options.store);
   const [dismissals, setDismissals] = createSignal(loadDismissals(options.store));
   const update = (change: (all: Dismissals) => Dismissals) => setDismissals(record.update(change));
@@ -49,7 +57,7 @@ export function createAlerts(options: {
       const world = options.world();
       if (!world) return before;
       // Whatever was dismissed was raised, also before a reload or in another tab.
-      const dismissed = Object.keys(dismissals()).map((id) => ({ id }));
+      const dismissed = Object.entries(dismissals()).map(([id, signature]) => ({ id, signature }));
       const raised = hostAlerts(world, options.now(), [...before.standing, ...dismissed]);
       // One that is unknown for a moment did not end.
       const unknown = before.standing.filter(({ id }) => !isKnown()(id));
@@ -57,12 +65,12 @@ export function createAlerts(options: {
     },
     { raised: [], standing: [] },
   );
-  const present = createMemo(() => sortAlerts([...ofEpic(), ...ofHost().raised]));
+  const present = createMemo(() => sortAlerts([...ofEpic(), ...ofWaits(), ...ofHost().raised]));
 
   // Only when something new is known. What another tab dismissed can be ahead of this one, so it
   // must not be judged by what this one knew before.
   createEffect(
-    on([options.world, options.hazards, options.live], () => {
+    on([options.world, options.hazards, options.waits, options.live], () => {
       const before = dismissals();
       const left = pruneDismissals(before, present(), isKnown());
       if (left === before) return;

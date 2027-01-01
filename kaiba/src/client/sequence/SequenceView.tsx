@@ -5,9 +5,11 @@ import type { Actor, EpicEvent, Hazard } from "../../shared/contracts.ts";
 import { phaseLabel } from "../canvas/layout.ts";
 import { ExternalLink } from "../inspector/ExternalLink.tsx";
 import { formatDay } from "../inspector/format.ts";
+import { createWorld } from "../canvas/use-world.ts";
 import { createInspectorFocus, Inspector, type Selection } from "../inspector/Inspector.tsx";
 import { actorIcon, kindLook, ProvenanceBadge, SEVERITY_LOOKS } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
+import type { EpicData } from "../replay/epic-data.ts";
 import type { Timeline } from "../replay/timeline.ts";
 import { EpicLoader, Moment, SearchField } from "../ui.tsx";
 import {
@@ -42,14 +44,20 @@ export default function SequenceView(props: { epicId: string }) {
         </div>
       }
     >
-      {(timeline, hazards) => (
-        <Sequence epicId={props.epicId} timeline={timeline()} hazards={hazards()} />
+      {(timeline, hazards, data) => (
+        <Sequence epicId={props.epicId} timeline={timeline()} hazards={hazards()} data={data} />
       )}
     </EpicLoader>
   );
 }
 
-function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly Hazard[] }) {
+function Sequence(props: {
+  epicId: string;
+  timeline: Timeline;
+  hazards: readonly Hazard[];
+  data: EpicData;
+}) {
+  const world = createWorld();
   const reduced = createReducedMotion();
   const isPhone = createMediaQuery("(width < 48rem)");
   const [filter, setFilter] = createSignal<EventFilter>(NO_FILTER);
@@ -310,6 +318,8 @@ function Sequence(props: { epicId: string; timeline: Timeline; hazards: readonly
         seq={props.timeline.lastSeq}
         hazards={props.hazards}
         latestHazards={props.hazards}
+        data={props.data}
+        now={world.now()}
         onClose={close}
         onPickEvent={goTo}
       />

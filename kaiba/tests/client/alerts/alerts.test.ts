@@ -4,8 +4,10 @@ import {
   epicAlerts,
   hostAlerts,
   sortAlerts,
+  waitAlerts,
 } from "../../../src/client/alerts/alerts.ts";
 import type { Hazard, WorldQuota, WorldSnapshot } from "../../../src/shared/contracts.ts";
+import { later, wait } from "../waits.ts";
 
 const NOW = Date.parse("2026-01-05T11:15:00.000Z");
 const ids = (alerts: readonly Alert[]) => alerts.map(({ id }) => id);
@@ -112,18 +114,77 @@ describe("epic alerts", () => {
   });
 });
 
-describe("host alerts", () => {
-  test("temp space is raised from 90 percent on", () => {
-    expect(ids(hostAlerts(world({ tmp: tmp(89.9) }), NOW, []))).not.toContain("host:tmp");
-    const [raised] = hostAlerts(world({ tmp: tmp(90) }), NOW, []);
-    expect(raised).toMatchObject({ id: "host:tmp", source: "host", severity: "critical" });
-    expect(raised?.detail).toContain("90");
+describe("wait alerts", () => {
+  const nameOf = (id: string) => (id === "issue:45" ? "#45" : undefined);
+  const raise = (change: Parameters<typeof wait>[0], now = later(70)) =>
+    waitAlerts("example-app-42", [wait(change)], nameOf, now);
+
+  test("come from long waits and stuck nodes only", () => {
+    expect(raise({ level: "waiting" })).toEqual([]);
+    expect(raise({ level: "warning" })).toMatchObject([
+      { id: "epic:example-app-42:wait:issue:45", source: "epic", severity: "warn", node: "issue:45" },
+    ]);
+    expect(raise({ level: "stuck" })).toMatchObject([
+      { id: "epic:example-app-42:wait:issue:45", severity: "error" },
+    ]);
   });
 
-  test("temp space stays raised until it is below 85 percent", () => {
-    const raised = hostAlerts(world({ tmp: tmp(90) }), NOW, []);
-    expect(ids(hostAlerts(world({ tmp: tmp(86) }), NOW, raised))).toContain("host:tmp");
-    expect(ids(hostAlerts(world({ tmp: tmp(84.9) }), NOW, raised))).not.toContain("host:tmp");
+  test("say which node, for what, and for how long nothing happened", () => {
+    const quiet = { last_activity_at: new Date(later(5)).toISOString() };
+    expect(raise({ level: "stuck", ...quiet })).toMatchObject([
+      { title: "#45 is stuck", detail: "Waits for Council round 2, quiet for 1h 05m" },
+    ]);
+    expect(raise({ level: "warning", ...quiet })[0]?.title).toBe("#45 has been waiting a while");
+    expect(raise({ level: "stuck", node: "scout:1" })[0]?.title).toBe("scout:1 is stuck");
+  });
+
+  test("only the detail changes with time", () => {
+    const [now] = raise({ level: "stuck" });
+    const [afterwards] = raise({ level: "stuck" }, later(90));
+    expect(afterwards?.detail).not.toBe(now?.detail);
+    expect({ ...afterwards, detail: "" }).toEqual({ ...now, detail: "" } as Alert);
+  });
+
+  test("the signature changes with the level and with the wait", () => {
+    const signature = (change: Parameters<typeof wait>[0]) => raise(change)[0]?.signature;
+    const before = signature({ level: "warning" });
+    expect(signature({ level: "stuck" })).not.toBe(before);
+    expect(signature({ level: "warning", id: "event:40" })).not.toBe(before);
+    expect(signature({ level: "warning", agents: 2, since: "2026-01-05T09:00:00.000Z" })).toBe(before);
+  });
+});
+
+describe("host alerts", () => {
+  const ofTmp = (percent: number, before: readonly Pick<Alert, "id" | "signature">[] = []) =>
+    hostAlerts(world({ tmp: tmp(percent) }), NOW, before).find(({ id }) => id === "host:tmp");
+
+  test("temp space warns from 70 percent on, and is critical from 80 on", () => {
+    expect(ofTmp(69.9)).toBeUndefined();
+    expect(ofTmp(70)).toMatchObject({ severity: "warn", title: "Temp space is filling up" });
+    expect(ofTmp(80)).toMatchObject({
+      source: "host",
+      severity: "critical",
+      title: "Temp space is almost full",
+    });
+    expect(ofTmp(80)?.detail).toContain("80");
+  });
+
+  test("temp space keeps its level until it is 5 points below the start of it", () => {
+    const critical = hostAlerts(world({ tmp: tmp(80) }), NOW, []);
+    expect(ofTmp(75, critical)?.severity).toBe("critical");
+    expect(ofTmp(74.9, critical)?.severity).toBe("warn");
+    expect(ofTmp(64.9, critical)).toBeUndefined();
+  });
+
+  test("what was dismissed before a reload says the level, too", () => {
+    const signatureAt = (percent: number) => ofTmp(percent)?.signature ?? "";
+    expect(signatureAt(70)).not.toBe(signatureAt(80));
+    const dismissed = (percent: number) => [{ id: "host:tmp", signature: signatureAt(percent) }];
+    expect(ofTmp(66, dismissed(70))?.severity).toBe("warn");
+    expect(ofTmp(76, dismissed(70))?.severity).toBe("warn");
+    expect(ofTmp(76, dismissed(80))?.severity).toBe("critical");
+    // From a version with other levels.
+    expect(ofTmp(66, [{ id: "host:tmp", signature: "full" }])).toBeUndefined();
   });
 
   test("unknown temp space raises nothing", () => {
