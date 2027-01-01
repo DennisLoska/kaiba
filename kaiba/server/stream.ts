@@ -20,6 +20,7 @@ type Deliver = (frame: string, rowId?: number) => void;
 export interface StreamHub {
   publishEvents(rows: readonly StoredEventRow[]): void;
   publishEpicChanged(epicId: string, lastSeq: number): void;
+  publishWaitsChanged(epicId: string): void;
   publishWorld(snapshot: WorldSnapshot): void;
   createResponse(
     c: Context<{ Bindings: { server?: Bun.Server<undefined> } }>,
@@ -65,6 +66,10 @@ export function createStreamHub(): StreamHub {
 
     publishEpicChanged(epicId, lastSeq) {
       broadcast(formatSseFrame("epic.changed", { epic_id: epicId, last_seq: lastSeq }));
+    },
+
+    publishWaitsChanged(epicId) {
+      broadcast(formatSseFrame("waits.changed", { epic_id: epicId }));
     },
 
     publishWorld(snapshot) {

@@ -31,6 +31,8 @@ import type { SessionService } from "./sessions/service.ts";
 import type { SessionStreams } from "./sessions/stream.ts";
 import { STREAM_HEADERS, type StreamHub } from "./stream.ts";
 import type { KaibaSystemService } from "./system.ts";
+import { nudgeRoute } from "./waits/route.ts";
+import type { WaitTracker } from "./waits/tracker.ts";
 
 export interface AppBindings {
   server?: Bun.Server<undefined>;
@@ -48,6 +50,7 @@ export interface KaibaAppOptions {
   readonly sessionStreams: SessionStreams;
   /** The chat and its settings. Without it, their routes are not there. */
   readonly ai?: KaibaAi;
+  readonly waits: WaitTracker;
   /** Tailscale logins that can write from another device. Nobody by default. */
   readonly operators?: readonly string[];
   readonly heartbeatMs?: number;
@@ -81,6 +84,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     sessions,
     sessionStreams,
     ai,
+    waits,
     operators = [],
     heartbeatMs = STREAM_HEARTBEAT_MS,
     replayBatchSize,
@@ -113,7 +117,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   });
 
   app.get("/api/epics", (c) =>
-    c.json({ epics: db.listEpics() } satisfies EpicListResponse),
+    c.json({ epics: db.listEpics((state) => waits.counts(state)) } satisfies EpicListResponse),
   );
 
   // This pattern also matches /api/epics/:id itself.
@@ -125,7 +129,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   app.get("/api/epics/:id", (c) => {
     const detail = db.getEpicDetail(c.req.param("id"));
     if (!detail) return fail(c, 404, "Epic not found");
-    return c.json(detail satisfies EpicDetail);
+    return c.json({ ...detail, ...waits.view(detail.state) } satisfies EpicDetail);
   });
 
   app.get("/api/epics/:id/events", (c) => {
@@ -179,6 +183,8 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     if (!found) return fail(c, 404, "Node not found");
     return c.json({ sessions: found } satisfies NodeSessionsResponse);
   });
+
+  app.post("/api/epics/:id/nodes/:node/nudge", nudgeRoute(waits));
 
   // An ID is only a key of the sessions that the server has listed, so it never becomes a path.
   app.use("/api/sessions/:id/*", async (c, next) => {

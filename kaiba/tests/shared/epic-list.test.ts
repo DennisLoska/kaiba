@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { EpicState, Hazard } from "../../src/shared/contracts.ts";
 import { currentHazards, toListItem } from "../../src/shared/epic-list.ts";
+import { NO_WAITS } from "../../src/shared/waits.ts";
 import { GOLDEN, readJson, readJsonl } from "../fixtures.ts";
 
 const state = (await readJson(`${GOLDEN}/state.json`)) as EpicState;
@@ -39,5 +40,8 @@ test("the list item counts nodes, PRs and open hazards", () => {
     prs: { open: 0, merged: 4, closed: 0 },
     open_hazards: 1,
     has_summary: true,
+    waits: NO_WAITS,
   });
+  const waits = { warning: 1, stuck: 2, quiet_since: "2026-01-05T10:00:00.000Z" };
+  expect(toListItem(state, [], false, waits).waits).toEqual(waits);
 });

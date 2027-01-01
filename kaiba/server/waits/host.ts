@@ -1,0 +1,24 @@
+import type { Config } from "../config.ts";
+import type { KaibaDb } from "../db.ts";
+import { readGpuClaims } from "../gpu.ts";
+import type { SessionService } from "../sessions/service.ts";
+import type { StreamHub } from "../stream.ts";
+import { readLeases } from "../world.ts";
+import { createWaitTracker, type WaitTracker } from "./tracker.ts";
+
+/** The waits of this host. Nothing runs before `start`. */
+export function trackWaits(
+  config: Config,
+  db: KaibaDb,
+  sessions: SessionService,
+  streamHub: StreamHub,
+): WaitTracker {
+  return createWaitTracker({
+    db,
+    sessions,
+    readLeases: (nowIso) => readLeases(config, nowIso),
+    readClaims: () => readGpuClaims(config.gpuDir),
+    publish: (epicId) => streamHub.publishWaitsChanged(epicId),
+    settings: config.waits,
+  });
+}

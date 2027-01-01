@@ -178,7 +178,14 @@ for (const path of ["/api/epics/:id", "/api/epics/:id/*"]) {
   );
 }
 app.get("/api/epics/:id", (c) =>
-  c.json({ state, hazards, handoffs, has_summary: true } satisfies EpicDetail),
+  c.json({
+    state,
+    hazards,
+    handoffs,
+    has_summary: true,
+    waits: [],
+    wait_messages: [],
+  } satisfies EpicDetail),
 );
 app.get("/api/epics/:id/events", (c) => {
   const after = integer(c.req.query("after"), 0, 0, Number.MAX_SAFE_INTEGER);

@@ -5,6 +5,7 @@ import {
   NODE_STATUSES,
   PR_STATES,
 } from "./contracts.ts";
+import { NO_WAITS, type WaitCounts } from "./waits.ts";
 
 /** The latest line of each hazard, in the order they were opened. */
 export function currentHazards(lines: Iterable<Hazard>): Hazard[] {
@@ -18,6 +19,7 @@ export function toListItem(
   { epic_id, seq, updated_at, epic, nodes }: EpicState,
   hazards: readonly Hazard[],
   hasSummary: boolean,
+  waits: WaitCounts = NO_WAITS,
 ): EpicListItem {
   const all = Object.values(nodes);
   return {
@@ -35,6 +37,7 @@ export function toListItem(
     prs: countBy(PR_STATES, all, ({ pr }) => pr?.state),
     open_hazards: hazards.filter(({ status }) => status === "open").length,
     has_summary: hasSummary,
+    waits,
   };
 }
 

@@ -245,6 +245,21 @@ function compareLeases(a: WorldLease, b: WorldLease): number {
   );
 }
 
+/** Every lease of the host, as in a snapshot of the world. */
+export async function readLeases(
+  { leasesDir, emuPoolDir, isPidAlive = defaultIsPidAlive }: Pick<
+    WorldReaderOptions,
+    "leasesDir" | "emuPoolDir" | "isPidAlive"
+  >,
+  nowIso: string,
+): Promise<WorldLease[]> {
+  const [{ leases }, emulators] = await Promise.all([
+    readAgentWorldLeases(leasesDir, nowIso),
+    emuPoolDir ? readEmuPoolLeases(emuPoolDir, nowIso, isPidAlive) : [],
+  ]);
+  return [...leases, ...emulators];
+}
+
 interface AgentWorldLeases {
   readonly leases: readonly WorldLease[];
   /** One for each lock directory without a valid lease. */
