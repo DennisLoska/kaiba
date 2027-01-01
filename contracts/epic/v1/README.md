@@ -33,8 +33,9 @@ General rules:
 ${XDG_STATE_HOME:-~/.local/state}/agent-world/
   registry/<epic-id>.json            {v, epic_id, dir, repo, registered_at}
   imported/<epic-id>/                same layout, for import-github
-  leases/<class>[__<encoded scope>]__<slot>.lock/lease.json
+  leases/<class>[__<encoded scope>]__<slot>.lock/lease.json  .leases.lock
   gpu/<32 hex digits>.json  .gpu.lock
+  waits/<32 hex digits>.json         who waits for what, see section 2.7
   tmp/<epic-id>/<issue-key>/.owner.json
   kaiba/kaiba.sqlite  kaiba/assets/<sha256>.<ext>
 
@@ -262,7 +263,8 @@ A lease is a directory below `leases/`, created with an atomic `mkdir`, with a `
 - **The holder is `owner` and `epic_id` together.** Leases are shared by the whole host, and every epic
   has a `coordinator`. Renewing, releasing and the lease check of `pre-merge` compare both, and without
   `--epic` the `epic_id` is null. An owner without an epic must be unique on the host, such as a thread
-  ID.
+  ID. An agent uses the same pair for every lease and claim, else nothing can see that it is one agent:
+  `child:<key>` or `coordinator` with the epic, or a thread ID without one.
 
 **`emu-pool`** is a separate tool for Android emulators. Nothing here ever writes to its directory.
 `AGENT_WORLD_EMU_POOL_DIR` names it. When that is unset or missing, there are no `emu-pool` leases. Each
@@ -296,7 +298,8 @@ itself.
 is not stopped, only noticed.
 
 Each claim is one file in `gpu/`. Only `epic-gate` writes there, atomically and under a `flock` on
-`.gpu.lock`, which it also holds while it measures and decides:
+`.gpu.lock`, which it also holds while it measures and decides. It takes `.leases.lock` before that one,
+see section 2.7:
 
 ```jsonc
 {"v":1,"type":"use","pool":"0000:01:00.0","target":"example-render","owner":"child:43",
@@ -310,7 +313,7 @@ Each claim is one file in `gpu/`. Only `epic-gate` writes there, atomically and 
 | Field | Allowed values |
 | --- | --- |
 | Claim `type` | `use change` |
-| Change `state` | `pending held`. `pending` waits for other holders to release, and lets no new one in |
+| Change `state` | `pending held`. `pending` waits for other holders to release, and lets no new one in, except for one that asked before it |
 | Change `reason` | `no-room reconfigure wedged`: what is needed does not fit, other settings are needed, or it does not respond |
 
 - `pool` is the ID of the card and `target` the name of the workload, both as measured below. `note` is
@@ -389,6 +392,90 @@ trimming, and cutting to 100 characters. No other argument is ever shown:
 Workloads below 256 MiB are not listed, unless a live claim is on them. They sort by size in steps of
 256 MiB (rounded half up), largest first, then by name.
 
+### 2.7 Wait
+
+Whenever `epic-gate` refuses a lease or a claim with exit 3 or 4, it writes down who waits for what. Each
+wait is one file in `waits/`. Only `epic-gate` writes there, atomically and while it holds both
+`.leases.lock` and `.gpu.lock`, taken in this order. A command writes only the waits of its caller:
+
+```jsonc
+{"v":1,"owner":"child:43","epic_id":"example-app-42",
+ "resource":{"kind":"lease","class":"emulators","scope":null,"device":null,"need_bytes":null},
+ "state":"waiting","reason":"full","blocked_by":[{"owner":"child:44","epic_id":"example-app-42"}],
+ "deadlock":null,"since":"...","asked_at":"...","expires_at":"..."}
+{"v":1,"owner":"child:44","epic_id":"example-app-42",
+ "resource":{"kind":"gpu","type":"change","pool":"0000:01:00.0","target":"example-render","need_bytes":null},
+ "state":"deadlock","reason":"in-use","blocked_by":[{"owner":"child:43","epic_id":"example-app-42"}],
+ "deadlock":{"cycle":[{"owner":"child:44","epic_id":"example-app-42","resource":{...}},
+                      {"owner":"child:43","epic_id":"example-app-42","resource":{...}}],
+             "release":[{"kind":"lease","class":"emulators",...}]},
+ "since":"...","asked_at":"...","expires_at":"..."}
+```
+
+| Field | Value |
+| --- | --- |
+| `resource` | What was asked for. `class`, `scope` and `device` as in a lease, `type`, `pool` and `target` as in a claim. `need_bytes` is the size that was asked for, or null. All fields of its `kind` are always there |
+| `state` | `waiting`, or `deadlock` when the agent was told to release something |
+| `reason` | See the table below |
+| `blocked_by` | Who was in the way at `asked_at`, sorted by `owner` and then `epic_id`. It is for readers: `epic-gate` works it out again each time. Empty when no holder is in the way |
+| `deadlock` | Null, except with the state `deadlock`. `cycle` starts with this agent. The `resource` of each is what it waits for and the next one holds. `release` is what this agent holds and the last one waits for |
+| `since` | When the agent asked first. It stays while the agent keeps asking, and is the place in the line |
+| `asked_at` | When it asked last |
+| `expires_at` | 10 minutes after `asked_at`. For a pending change that of the claim. A wait for GPU memory lives at least as long as a change claim of its agent on that card |
+
+- The file name is made as for claims, from `["lease", class, scope, owner, epic_id]` or
+  `["gpu", type, pool, target, owner, epic_id]`. So an agent has one wait per lease class and scope, and
+  one per card, workload and claim type.
+- Readers ignore the same files as for claims, and every wait from its `expires_at` on. `lease reap`
+  removes expired ones, and files without a valid wait once their mtime is 60 seconds old.
+- A pending change claim without a wait was made by an older version. It counts as a wait since its
+  `acquired_at`.
+
+| `reason` | Request | `blocked_by` |
+| --- | --- | --- |
+| `device` | The emulator is leased to another holder | That holder |
+| `full` | No slot of the class and scope | Every holder, for `emulators` also the agent itself |
+| `space` | `--need` of a temp database | The other holders. Nobody, if it does not fit without them and their databases either |
+| `change` | `gpu use` while another holder changes the program, or is next to | That holder |
+| `loading` | `gpu use` while another holder loads the workload | The holders that load it |
+| `no-room` | `gpu use --need` that does not fit | The other holders on the card. Nobody, if it fits once the workloads are gone that nobody claims |
+| `in-use` | `gpu change` | Every other holder on the program, use and change |
+| `turn` | It is free, but others asked before | Those |
+
+**A wait ends** when what was asked for is granted, when the agent gives it up, or when it expires.
+
+- A renewal that grants less ends nothing: that of another emulator, of a temp database without the larger
+  `--need`, or of a use while the agent waits to change. A new claim on a workload ends the waits of its
+  holder for it, except that for a change that is still pending.
+- `gpu release` gives up the waits for the workload. `lease release` gives up that for the class and scope
+  when the agent holds nothing there, and with `--device` that for this device when it is not held.
+
+**A deadlock** is a circle of agents that wait for each other. To find it, take away everything that the
+agents without a wait hold, and then again and again what those hold whose requests would all be granted
+in what is left. Turns do not count for that, and neither do requests that no holder blocks or that
+nothing can measure. The memory of a workload without a holder is free then, and so is that of one that
+the asking agent changes. Who is left is **stuck**. A request is refused with exit 4 when its agent is
+stuck and what blocks the request leads back to that agent. The others keep their place. The waits of an
+agent that was told to release are ignored when others ask, so only one of a circle has to. Any release
+by this agent sets its waits back to `waiting`. A pending change claim that would close a circle is
+removed.
+
+**Turns.** Who asked first is first, by `since`. A request that could be granted is refused with `turn` when it
+could not be any more after those before it were served. This is only for something new, never for a
+renewal.
+
+- A wait has a turn only when it could be granted now. Space on the temp file system and on a card is
+  kept for a wait only from 15 minutes after `since` on, and then also when it does not fit yet but
+  would without other holders.
+- What an agent frees under a held change claim is kept for its own wait for memory of that card at once.
+- A use that was asked for before a change goes first, also when that change is pending already. Of two
+  changes that are not pending yet, the older one goes first.
+- An agent that could not go on while the caller waits has no turn.
+
+**Holding while waiting** has a limit, for agents that cannot be matched. Once the oldest wait of an agent is
+60 minutes old, it can no longer renew what another live wait is for, and after 120 minutes nothing at all.
+That exits with 4. What it holds stays valid until it expires. Giving up the wait or releasing ends this.
+
 ## 3. `epic-gate`
 
 Every command prints exactly one JSON object on stdout, and nothing else there:
@@ -403,7 +490,8 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | 0 | Pass |
 | 1 | Gate failed |
 | 2 | Bad usage or schema |
-| 3 | Lease held or capacity full, or a GPU claim has to wait. Try again later |
+| 3 | Lease held or capacity full, or a GPU claim has to wait. Try again later, at least every 5 minutes to keep the place in the line |
+| 4 | Waiting would never end. Finish or release what the error names, then ask again. Never just wait |
 | 5 | HEAD SHA mismatch |
 | 6 | External dependency unavailable, or the memory of a GPU cannot be measured |
 
@@ -417,13 +505,13 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `pre-merge --repo R --pr N --head SHA --owner O [--epic E --issue N] [--allow-zero-ci]` | Remote HEAD matches, all paginated checks are green, mergeable, evidence section present, live `repo-release` lease held by `O`. With `--epic`, also a council PASS on that SHA |
 | `closeout --epic E` | All nodes terminal, no open PRs, a handoff for every `issue` node that is not `skipped`, no lease or GPU claim with this `epic_id`, not even a stale one, no open critical hazards, valid summary. A pass emits `epic.closed` |
 | `lease acquire CLASS [--scope S --device D --need SIZE] --owner O [--epic E --ttl-min 30 --pid N]` | Atomic `mkdir`. The same holder re-acquiring renews the lease. `--device` is only for `emulators`, `--need` only for `heavy-tmp-db`, see below |
-| `lease release CLASS [--scope S --device D] --owner O [--epic E]` | Exits with 1 when this holder has no such lease |
-| `lease list` | Lists every lease of the host with a valid `lease.json`, those of `emu-pool` too |
-| `lease reap [--dry-run]` | Reaps the stale leases of every class. Verifies the expiry again just before removal. Also reaps expired GPU claims |
+| `lease release CLASS [--scope S --device D] --owner O [--epic E]` | Releases the lease, or gives up a wait for it. Exits with 1 when this holder has neither |
+| `lease list` | Lists every lease of the host with a valid `lease.json`, those of `emu-pool` too, and the live waits |
+| `lease reap [--dry-run]` | Reaps the stale leases of every class. Verifies the expiry again just before removal. Also reaps expired GPU claims and waits |
 | `gpu status` | Measures the GPUs and lists the live claims. Takes no lock and writes nothing |
 | `gpu use --pool P --target N --owner O [--need SIZE --epic E --ttl-min 10]` | Claims a use of a workload, or renews that of the same holder |
 | `gpu change --pool P --target N --owner O --reason R --note T [--epic E --ttl-min 10]` | Claims a change of a workload, or asks again |
-| `gpu release --pool P --target N --owner O [--epic E]` | Releases the use and change claims of this holder on the workload. Exits with 1 when there are none |
+| `gpu release --pool P --target N --owner O [--epic E]` | Releases the use and change claims of this holder on the workload, and gives up its waits for it. Exits with 1 when there are none |
 | `summary publish --epic E --input F [--assets-dir D]` | Validates, rejects path traversal, computes hashes, copies assets |
 | `tmp init --epic E --issue N`, `tmp cleanup --epic E [--issue N] [--dry-run]` | Prints the path to export as `TMPDIR` |
 | `import-github --repo R --issue N` | Idempotent with deterministic IDs. Builds in a temp directory, then renames, then registers. Exits with 2 when the epic ID is registered to a directory outside `imported/`, so it never replaces a live epic |
@@ -436,13 +524,13 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | `pre-council`, `pre-merge` | `{head_sha}` |
 | `closeout` | `{seq}` |
 | `lease acquire` | `{lease, renewed}`, with `lease` as in `lease.json` and `renewed` true or false |
-| `lease release` | `{lease}` |
-| `lease list` | `{leases}`, each a `WorldLease` of section 5 |
-| `lease reap` | `{reaped, gpu_reaped}`. `reaped` has `{class, scope, slot, owner, epic_id}` each, where `owner` and `epic_id` are null without a valid `lease.json`. `gpu_reaped` has `{file, type, pool, target, owner, epic_id}` each, all but `file` null without a valid claim. With `--dry-run`, those it would reap |
+| `lease release` | `{lease}`, null when only a wait was given up |
+| `lease list` | `{leases, waits}`. Each lease is a `WorldLease` of section 5, and each wait as in its file |
+| `lease reap` | `{reaped, gpu_reaped, waits_reaped}`. `reaped` has `{class, scope, slot, owner, epic_id}` each, where `owner` and `epic_id` are null without a valid `lease.json`. `gpu_reaped` has `{file, type, pool, target, owner, epic_id}` each, all but `file` null without a valid claim. `waits_reaped` has the names of the files. With `--dry-run`, those it would reap |
 | `gpu status` | `{gpus, claims}`. `gpus` is that of section 5 with `pids` in each workload, `claims` the live claims |
 | `gpu use` | `{claim, renewed, change}`. `change` is the change claim that another holder is waiting with, or null |
-| `gpu change` | `{claim, renewed}` |
-| `gpu release` | `{released}`, the claims |
+| `gpu change` | `{claim, renewed}`. `renewed` is false when a pending claim becomes held |
+| `gpu release` | `{released}`, the claims. Empty when only a wait was given up |
 | `tmp init` | `{path}`, see below |
 | `tmp cleanup` | `{removed, kept}`: paths, and `{path, reason}` for each one it left |
 | `import-github` | `{epic_id, dir, seq}` |
@@ -458,6 +546,11 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 - **`--repo` and `--scope`** are converted to lowercase, because GitHub ignores case and `gh` does not.
 - **Works without an epic:** without `--epic`, gates emit nothing and mark epic-only checks `skip`.
 - **`--allow-zero-ci`** only passes when the API confirms that the repo has no applicable workflow.
+- **`data.deadlock`** is there with every exit 4: `{cycle, release}` as in section 2.7, or null for who held
+  something for too long while waiting.
+- **`data.warnings`** of `lease acquire`, `gpu use` and `gpu change` is a list of texts, and only there when
+  `--owner` and `--epic` do not go together: an actor without `--epic` is not unique on the host, and the
+  waits of any other owner with `--epic` cannot be matched with those of `child:<key>`.
 - **Leases** follow section 2.5. `lease acquire` and `lease release` of a class that starts with `gpu`
   exit with 2 and point to the `gpu` commands.
 - **`--device`** is `emulator-<port>`. Acquiring renews the lease of this holder for that device, or names
@@ -490,15 +583,17 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | Case | Exit |
 | --- | --- |
 | Renewal, and the workload is `gone` or `shrunk`. The claim stays as it is, and `data.changed` says which. Release it and claim again | 1 |
-| New claim, and another holder has a change claim, `pending` or `held`, on this card or on another card of the same program (section 2.6) | 3 |
+| New claim, and another holder has a change claim, `held`, or `pending` and not asked for later, on this card or on another card of the same program (section 2.6) | 3 |
 | New claim, the workload is not loaded, and another holder's use claim has `need_bytes` above 0: it is being loaded. Without a measurement, it counts as loaded when such a claim has `measured_bytes` | 3 |
 | New claim without `--need`, and a measured card has nothing with this name | 1 |
 | The card is smaller than `--need` | 1 |
 | More is reserved by `--need` than before, and the total, used or per-process memory is unknown | 6 |
 | What `--need` reserves on top is more than total minus used minus everything reserved | 3 |
+| New claim, and others asked before (section 2.7) | 3 |
+| Renewal by an agent that waits for too long (section 2.7) | 4 |
 | Otherwise written | 0 |
 
-- A renewal always works while a change is pending, so that a holder can finish its batch.
+- A renewal otherwise works while a change is pending, so that a holder can finish its batch.
 - A renewal without `--need` keeps `need_bytes`. `--need 0` says that everything is loaded. It is also
   how to claim a server whose processes cannot be read, such as one of another user.
 
@@ -509,7 +604,11 @@ Every command prints exactly one JSON object on stdout, and nothing else there:
 | Another holder has a change claim, on this card or on another card of the same program, and the caller's own is not `held` yet | 3 |
 | A measured card has nothing with this name, and nobody has a claim on it | 1 |
 | Another holder has a live use claim, on this card or on another card of the same program, and the caller's own claim is not `held` yet. Written as `pending`, and asking again renews it | 3 |
+| Not `held` yet, and others asked before (section 2.7). A claim that is `pending` already is renewed | 3 |
+| Renewal of a `held` claim by an agent that waits for too long (section 2.7) | 4 |
 | Otherwise written as `held` | 0 |
+
+Each exit 3 in both tables becomes 4 when the request would close a circle. A change is then not written.
 
 Each refusal in these tables has `data` with `holders` (the other use claims on the program: `owner`,
 `epic_id`, `expires_at`), `change` (the change claim in the way, or the caller's own `pending` one, or null),
@@ -720,7 +819,7 @@ Everything here is synthetic. Never add data from a real repo, person or host.
 | --- | --- |
 | `fixtures/example-app-42/` | A complete, closed epic in the layout of section 1. It contains every event kind |
 | `fixtures/example-app-42/state.json` | The expected result of `fold(events.jsonl)` |
-| `fixtures/agent-world/`, `fixtures/emu-pool/` | Lease and GPU claim files in the layout of sections 1, 2.5 and 2.6 |
+| `fixtures/agent-world/`, `fixtures/emu-pool/` | Lease, GPU claim and wait files in the layout of sections 1, 2.5, 2.6 and 2.7. One wait is expired, and one closes a circle |
 | `fixtures/gpu-host/` | A host with three cards for section 2.6: `proc/`, `drm/`, and an `nvidia-smi` that prints `gpus.csv`, `apps.csv` and `pmon.txt` |
 | `fixtures/world.json` | The `WorldSnapshot` at its `ts`, with exactly those leases, claims and cards. `activity` is that of a second measurement |
 | `fixtures/merge-patch.json` | The test cases of RFC 7386, Appendix A, and a few more |

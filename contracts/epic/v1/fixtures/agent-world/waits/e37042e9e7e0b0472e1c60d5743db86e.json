@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "owner": "child:43",
+  "epic_id": "example-app-42",
+  "resource": {
+    "kind": "gpu",
+    "type": "use",
+    "pool": "0000:01:00.0",
+    "target": "example-upscale",
+    "need_bytes": 12884901888
+  },
+  "state": "waiting",
+  "reason": "no-room",
+  "blocked_by": [
+    {
+      "owner": "child:45",
+      "epic_id": "example-app-42"
+    },
+    {
+      "owner": "example-batch",
+      "epic_id": null
+    }
+  ],
+  "deadlock": null,
+  "since": "2026-01-05T10:40:00.000Z",
+  "asked_at": "2026-01-05T11:14:00.000Z",
+  "expires_at": "2026-01-05T11:24:00.000Z"
+}
