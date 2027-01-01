@@ -188,6 +188,21 @@ describe("a model", () => {
     expect(autopilot.view().actions[0]?.text).toContain("No model decides this");
   });
 
+  test.each([
+    { type: "deploy", label: "Host" },
+    { type: "release", label: "1.2" },
+    { type: "issue", label: "Merge PR #12" },
+  ])("is not even asked when the task is one for the user: %o", async (fields) => {
+    const { passTo, log, provider } = await setup({
+      ...ask("All checks are green. Start now?", "Yes", "No"),
+      drafts: [ALONE, { min: 0, patch: patch43(fields) }],
+      script: [decision({ choice: "Yes" })],
+    });
+    await passTo(66);
+    expect(log()).toEqual(["3 alert user sent"]);
+    expect(provider.calls).toHaveLength(0);
+  });
+
   test.each<[string, ReturnType<typeof reply.text>]>([
     ["cannot be undone", decision({ choice: "A", reversible: false })],
     ["is about a refused topic", decision({ text: "Merge the branch first." })],
@@ -441,6 +456,16 @@ describe("a standstill that gets a new ID", () => {
     await passTo(900);
     expect(log()).toEqual(["1 message a sent", "2 message boss sent", "3 alert user sent"]);
     expect(new Set(autopilot.view().actions.map(({ blocker_id }) => blocker_id)).size).toBe(3);
+  }, 30_000);
+
+  test("does not start again when the coordinator acts only after the alert", async () => {
+    const { passTo, log, host, clock } = await setup({ threads: { a: idle } });
+    await passTo(125);
+    expect(log()).toEqual(["1 message a sent", "2 message boss sent", "3 alert user sent"]);
+    host.threads.a = { ...boss, ...ended(clock.min, clock.min + 1) };
+    await passTo(600);
+    expect(host.sent).toHaveLength(2);
+    expect(log().slice(3)).toEqual(["3 alert user sent"]);
   }, 30_000);
 
   test("ends with the alert when each message makes a run that fails at once", async () => {

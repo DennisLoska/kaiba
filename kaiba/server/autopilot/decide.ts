@@ -17,6 +17,8 @@ export interface Ask {
   /** What the agent asks, or why it stands still. */
   readonly question: string;
   readonly options: readonly { readonly label: string; readonly description: string }[];
+  /** What the agent works on. "Start now?" is about a deployment when its task is one. */
+  readonly task: readonly string[];
   /** What else the model should know. It only helps, so parts of it can be cut. */
   readonly context: unknown;
 }
@@ -89,10 +91,12 @@ const refuse = (refusal: string): Decision => ({ refusal });
 export function createDecide(router: () => Router, dbPath: string): Decide {
   const path = dbPath === ":memory:" ? null : join(dirname(dbPath), "ai-settings.json");
   const store = createSettingsStore(path);
-  return async ({ goal, question, options, context }, signal) => {
+  return async ({ goal, question, options, task, context }, signal) => {
     const shown = [question, ...options.flatMap(({ label, description }) => [label, description])];
     const topic = refusedTopic(shown);
     if (topic) return refuse(`No model decides this, as it is about ${topic}.`);
+    const taskTopic = refusedTopic(task);
+    if (taskTopic) return refuse(`No model decides this, as the task is about ${taskTopic}.`);
     const labels = options.map(({ label }) => label);
     const isUnclear = question.trim() === "" || labels.some((label) => label.trim() === "") || new Set(labels).size < labels.length;
     if (isUnclear || shown.some(hasInvisible)) return refuse("No model decides this, as the question is not clear.");

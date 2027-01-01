@@ -49,6 +49,8 @@ export interface Taken {
 export interface LastAction extends Pick<AutopilotAction, "blocker_id" | "kind" | "reason" | "created_at"> {
   /** What was done about that standstill until then, with this one. */
   readonly acts: ReadonlySet<Act>;
+  /** When an agent or its coordinator last got a message about the node, or null. An alert is none. */
+  readonly messaged_at: string | null;
 }
 
 /** What only the next plan needs. */
@@ -88,8 +90,9 @@ export class ActionStore {
   lastOf(epicId: string, node: string | null, isDry: boolean): LastAction | null {
     const row = this.#db
       .query<Omit<LastAction, "acts"> & { acts: string }, [string, string | null, number]>(
-        `SELECT blocker_id, kind, reason, created_at, acts FROM autopilot_actions
-         WHERE epic_id = ? AND node IS ? AND is_dry <= ? ORDER BY seq DESC LIMIT 1`,
+        `SELECT blocker_id, kind, reason, created_at, acts,
+           max(CASE WHEN kind != 'alert' THEN created_at END) OVER () AS messaged_at
+         FROM autopilot_actions WHERE epic_id = ? AND node IS ? AND is_dry <= ? ORDER BY seq DESC LIMIT 1`,
       )
       .get(epicId, node, Number(isDry));
     return row && { ...row, acts: new Set(ACTS.filter((act) => row.acts.split(" ").includes(act))) };

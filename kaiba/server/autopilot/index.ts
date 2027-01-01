@@ -327,17 +327,18 @@ class LiveAutopilot implements Autopilot {
    */
   #spent(epicId: string, { id, node, kind, since, summary }: Blocker, thread: NodeThread | null): ReadonlySet<Act> {
     const last = this.#store.lastOf(epicId, node, this.#settings.dry_run);
-    // An alert starts no run, so somebody else has made the agent go on.
-    if (!last || (last.kind === "alert" && last.blocker_id !== id)) return new Set();
+    if (!last) return new Set();
     if (last.blocker_id === id) return last.acts;
-    if (Date.parse(since) - Date.parse(last.created_at) >= PROGRESS_MS) return new Set();
+    // Not since an alert, as a coordinator can still act on its message after that.
+    const messagedAt = last.messaged_at;
+    if (messagedAt === null || Date.parse(since) - Date.parse(messagedAt) >= PROGRESS_MS) return new Set();
     // What it waited for then has ended only now.
     if (kind === "released") return new Set();
     // Another question is progress.
     if (kind === "question" && !last.reason.endsWith(redactSecrets(summary))) return new Set();
     const acts = new Set(last.acts);
     // The quota was back, and it is used up again.
-    if (kind === "limit" && thread?.reset_at && thread.reset_at > last.created_at) acts.delete("resume");
+    if (kind === "limit" && thread?.reset_at && thread.reset_at > messagedAt) acts.delete("resume");
     return acts;
   }
 
@@ -542,18 +543,19 @@ class LiveAutopilot implements Autopilot {
     if (!this.#settings.decide) return { refusal: "No model decides this, as the settings do not allow it." };
     if (!agent) return { refusal: "Kaiba does not know for sure which session it is." };
     const shown = node === null ? null : state.nodes[node];
+    const task = [shown?.type, shown?.label, thread?.title].filter((text) => typeof text === "string");
     const context = { epic: state.epic.title, node, task: shown?.label ?? null, thread: thread?.title ?? null };
     if (kind !== "question") {
       const question = this.#textOf(found);
       if (question === null) return { refusal: "No model decides this, as the text is too long." };
-      return { goal: "step", question, options: [], context };
+      return { goal: "step", question, options: [], task, context };
     }
     const questions = thread?.question?.questions ?? [];
     const [asked] = questions;
     if (!asked || !agent.host.capabilities.has("answer")) return { refusal: "Kaiba cannot read its question." };
     if (questions.length > 1) return { refusal: "No model decides this, as these are several questions at once." };
     if (asked.options.length >= MAX_OPTIONS) return { refusal: "No model decides this, as it has too many options." };
-    return { goal: "answer", question: `${asked.header}\n${asked.question}`, options: asked.options, context };
+    return { goal: "answer", question: `${asked.header}\n${asked.question}`, options: asked.options, task, context };
   }
 
   #decided(found: Case, agent: Agent, answer: string, reason: string): Draft {
