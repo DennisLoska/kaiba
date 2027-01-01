@@ -132,6 +132,48 @@ describe("read tools", () => {
     expect(results.analyze_events).toContain('"total":80');
   });
 
+  test("get_epic gives the ID, status and label of every node of a large epic", async () => {
+    const { db } = await makeChat();
+    const golden = db.getEpicDetail(EPIC) as EpicDetail;
+    const [node] = Object.values(golden.state.nodes);
+    const [hazard] = golden.hazards;
+    if (!node || !hazard) throw new Error("The golden epic has no node or hazard");
+    const long = "A long text about the work. ".repeat(40);
+    for (const [count, suffix] of [[50, ""], [60, ""], [120, `-${"x".repeat(50)}`]] as const) {
+      const ids = Array.from({ length: count }, (_, n) => `issue:${n + 1}${suffix}`);
+      const edges = Array.from({ length: 80 }, (_, n) => [`${ids[n % count]}->${ids[(n * 7 + 1) % count]}`, { kind: "blocks" }]);
+      const detail = {
+        ...golden,
+        state: {
+          ...golden.state,
+          nodes: Object.fromEntries(ids.map((id, n) => [id, { ...node, label: `Task ${n + 1}: ${long}`, activity: long }])),
+          edges: Object.fromEntries(edges),
+        },
+        hazards: Array.from({ length: 15 }, () => ({ ...hazard, summary: long, mitigation: long })),
+      } as EpicDetail;
+      const chat = await makeChat([call("get_epic", { epic_id: EPIC }), done()], {
+        db: {
+          listEpics: () => db.listEpics(),
+          getEpicMeta: (id) => db.getEpicMeta(id),
+          getEpicDetail: () => detail,
+          getEpicEvents: (...args) => db.getEpicEvents(...args),
+        },
+      });
+      await chat.ask("Look");
+      const result = lastResult(chat);
+      expect(result.length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+      const { nodes } = (JSON.parse(result) as {
+        untrusted_data: { nodes: { total: number; nodes: { node_id: string; status: string; label: string }[] } };
+      }).untrusted_data;
+      expect(nodes.total).toBe(count);
+      expect(nodes.nodes.map(({ node_id }) => node_id)).toEqual(ids);
+      for (const [n, { status, label }] of nodes.nodes.entries()) {
+        expect(status).toBe(node.status);
+        expect(label).toStartWith(`Task ${n + 1}: A long text`);
+      }
+    }
+  });
+
   test("filter events", async () => {
     const filters = [
       { kind: "pr.merged" },
@@ -212,6 +254,24 @@ test("the page only moves to addresses that Kaiba has", async () => {
     `/epics/${EPIC}/canvas?node=issue:43`,
   ]);
   for (const address of addresses) expect(parseRoute(address.split("?")[0] ?? "").name).toBe("epic");
+});
+
+test("the label of a link to open has no secrets", async () => {
+  const chat = await makeHostile([
+    call("open_epic", { epic_id: EPIC }),
+    done(),
+    call("open_node", { epic_id: EPIC, node_id: "issue:43" }),
+    done(),
+  ]);
+  for (let n = 0; n < 2; n += 1) {
+    const { events } = await chat.ask("Show it");
+    const [part] = partsOf(events, OPEN_PART) as OpenPart[];
+    expect(part?.label).toStartWith(INJECTION);
+    for (const text of [JSON.stringify(events), lastResult(chat)]) {
+      expect(text).not.toContain(SECRET);
+      expect(text).not.toContain(PASSWORD);
+    }
+  }
 });
 
 describe("runs", () => {

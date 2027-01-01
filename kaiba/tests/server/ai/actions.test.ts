@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { appendFile, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createActionStore, type ActionStoreOptions } from "../../../server/ai/actions.ts";
-import { createClaudeStarter } from "../../../server/ai/runs.ts";
+import { createClaudeStarter, readErrorTail } from "../../../server/ai/runs.ts";
 import { ACTION_ID_PATTERN, type ActionView } from "../../../src/shared/ai.ts";
 import { until } from "../sessions/helpers.ts";
 import { EPIC, fakeClaude, fakeStarter, git, makeWorld, readText, removeTempDirs, REPO } from "./helpers.ts";
@@ -344,10 +344,39 @@ test("without a folder for the records, runs are only in memory", async () => {
 
 test("the real starter needs Claude Code and gives its PID", async () => {
   const { env, bin, home, folder } = await setUp();
-  await fakeClaude(bin, join(home, "out"), "exit 7");
+  await fakeClaude(bin, join(home, "out"), `/bin/cat "/proc/$$/stat" > "${join(home, "out.stat")}"\nexit 7`);
   const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), errorPath: null } as const;
   const started = await createClaudeStarter(env)(run);
   expect(started.pid).toBeGreaterThan(1);
   expect(await started.exited).toBe(7);
   expect(await readText(join(home, "out.stdin"))).toStartWith("/kaiba x\n\n");
+  // It leads its own process group and session, so a signal to those of Kaiba does not reach it.
+  const [, , , , group, session] = (await readText(join(home, "out.stat"))).split(" ");
+  expect([group, session]).toEqual([`${started.pid}`, `${started.pid}`]);
+});
+
+test("the unit lets runs outlive Kaiba, and Kaiba outlive a run without memory", async () => {
+  const unit = (await readText(join(import.meta.dirname, "../../../deploy/kaiba.service"))).split("\n");
+  expect(unit.filter((line) => line.startsWith("KillMode="))).toEqual(["KillMode=process"]);
+  expect(unit.filter((line) => line.startsWith("OOMPolicy="))).toEqual(["OOMPolicy=continue"]);
+});
+
+test("a run never writes its stderr to a file that is already there", async () => {
+  const { env, bin, home, folder } = await setUp();
+  await fakeClaude(bin, join(home, "out"), "echo new >&2");
+  const errorPath = join(home, "run.err");
+  await writeFile(errorPath, "old");
+  const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), errorPath } as const;
+  const started = await createClaudeStarter(env)(run).then(({ exited }) => exited, (error: Error) => error.message);
+  expect(started).toContain("EEXIST");
+  expect(await readText(errorPath)).toBe("old");
+});
+
+test("the end of stderr is never read through a symlink", async () => {
+  const { home } = await setUp();
+  const target = join(home, "target");
+  await writeFile(target, "private");
+  await symlink(target, join(home, "run.err"));
+  expect(readErrorTail(target)).toBe("private");
+  expect(readErrorTail(join(home, "run.err"))).toBe("");
 });

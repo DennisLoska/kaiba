@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createSettingsStore } from "../../../server/ai/settings-store.ts";
 import { makeTempDir, removeTempDirs } from "./helpers.ts";
@@ -70,6 +70,31 @@ test("a broken file gives the defaults and one warning without its content", asy
     store.setOverride(A);
     expect(createSettingsStore(path).getOverride()).toEqual(A);
   }
+});
+
+test("a file that cannot be read gives the defaults, and no change replaces it", async () => {
+  const path = join(await makeTempDir(), "ai-settings.json");
+  const saved = createSettingsStore(path);
+  saved.setVoice(B);
+  saved.models.setDisabled(undefined, B, true);
+  const before = await readFile(path, "utf8");
+  await chmod(path, 0o000);
+  const store = createSettingsStore(path);
+  expect(store.getVoice()).toBeNull();
+  const { revision } = await store.ladder.read(undefined);
+  for (const change of [
+    () => store.setOverride(A),
+    () => store.setVoice(A),
+    () => store.models.setDisabled(undefined, A, true),
+    () => store.ladder.compareAndSet(undefined, { expectedRevision: revision, routes: [A] }),
+    () => store.ladder.compareAndSet(undefined, { expectedRevision: "other", routes: [A] }),
+  ]) {
+    expect(change).toThrow("not readable");
+  }
+  await chmod(path, 0o600);
+  expect(await readFile(path, "utf8")).toBe(before);
+  store.setOverride(A);
+  expect(store.getVoice()).toEqual(B);
 });
 
 test("follows no symlink, neither to read nor to write", async () => {

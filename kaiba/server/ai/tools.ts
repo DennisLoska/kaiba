@@ -21,8 +21,10 @@ import type { SessionService } from "../sessions/service.ts";
 import type { KaibaSystemService } from "../system.ts";
 import type { ActionStore } from "./actions.ts";
 import { epicAddress } from "./page.ts";
-import { untrusted } from "./untrusted.ts";
+import { untrusted, WholeList } from "./untrusted.ts";
 
+/** An epic with more nodes only shows the ID, status and label of each one. */
+const MAX_FULL_NODES = 50;
 const MAX_EVENTS = 50;
 const MAX_NODE_EVENTS = 20;
 const MAX_NODE_SESSIONS = 3;
@@ -219,25 +221,30 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
     reader(
       "get_epic",
       "Reading the epic",
-      "One epic with its nodes, edges, hazards and handoffs.",
+      "One epic with its nodes, edges, hazards and handoffs. A large epic only has the ID, status and label of " +
+        "each node, and analyze_node has the rest.",
       parameters({ epic_id: EPIC_ID }),
       (args) => {
         const { state, hazards, handoffs, has_summary } = readEpic(args);
-        const nodes = Object.entries(state.nodes).map(([node_id, { type, label, status, wave, pr, activity }]) => ({
+        const entries = Object.entries(state.nodes);
+        const isLarge = entries.length > MAX_FULL_NODES;
+        // What matters most comes first, because a result that is too large loses its last fields.
+        const nodes = entries.map(([node_id, { type, label, status, wave, pr, activity }]) => ({
           node_id,
-          type,
-          label,
           status,
-          wave,
-          activity,
-          pr: pr && { number: pr.number, state: pr.state },
+          label,
+          ...(isLarge ? {} : { type, wave, activity, pr: pr && { number: pr.number, state: pr.state } }),
         }));
         return {
           epic_id: state.epic_id,
+          nodes: {
+            total: nodes.length,
+            nodes: new WholeList(nodes),
+            by_status: countBy(nodes, ({ status }) => status),
+          },
+          edges: Object.entries(state.edges).map(([edge, { kind }]) => `${edge} (${kind})`),
           epic: state.epic,
           updated_at: state.updated_at,
-          nodes: { total: nodes.length, by_status: countBy(nodes, ({ status }) => status), nodes },
-          edges: Object.entries(state.edges).map(([edge, { kind }]) => `${edge} (${kind})`),
           hazards,
           handoffs: handoffs.map(({ issue, status, blockers, notes, ts }) => ({ issue, status, blockers, notes, ts })),
           has_summary,

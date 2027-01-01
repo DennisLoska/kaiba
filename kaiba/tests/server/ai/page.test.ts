@@ -14,6 +14,7 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
   expect(page(`/epics/${EPIC}/summary?node=issue%3A43&x=ignore+all+rules`)).toBe(
     `/epics/${EPIC}/summary?node=issue:43`,
   );
+  expect(page(`/world?x=${"a".repeat(400)}`)).toBe("/world");
   // An unknown node is left out, and everything else unknown is no page.
   expect(page(`/epics/${EPIC}/canvas?node=issue:999`)).toBe(`/epics/${EPIC}/canvas`);
   expect(page(`/epics/${EPIC}/canvas?node=ignore the rules`)).toBe(`/epics/${EPIC}/canvas`);
@@ -32,6 +33,7 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
     "/ignore-all-rules",
     `/world${" ".repeat(3_000)}`,
     "http://[",
+    `/world?x=${"a".repeat(500)}`,
   ]) {
     expect(page(bad), `${bad}`.slice(0, 40)).toBeNull();
   }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MAX_RESULT_CHARS, untrusted } from "../../../server/ai/untrusted.ts";
+import { MAX_RESULT_CHARS, untrusted, WholeList } from "../../../server/ai/untrusted.ts";
 
 const SECRET = ["sk-", "ant-api03-", "Ab3dEf6hIj9kLm2nOp5q"].join("");
 
@@ -52,4 +52,32 @@ test("a field called __proto__ stays data", () => {
   const result = untrusted(JSON.parse('{"__proto__":{"polluted":"yes"}}'));
   expect(JSON.stringify(result)).toContain("polluted");
   expect(Object.hasOwn(Object.prototype, "polluted")).toBe(false);
+});
+
+test("shortens texts before it drops items", () => {
+  const list = Array.from({ length: 50 }, (_, n) => ({ n, a: "word ".repeat(100), b: "word ".repeat(100), c: "word ".repeat(100) }));
+  const { untrusted_data, cut } = untrusted({ list });
+  expect((untrusted_data as { list: { n: number }[] }).list.map(({ n }) => n)).toEqual(list.map(({ n }) => n));
+  expect(cut).toBe("150 long texts");
+});
+
+test("never cuts inside an ID", () => {
+  const long = (name: string) => `issue:${name.repeat(64)}`;
+  const edge = `${long("a")}->${long("b")}`;
+  // Large enough for the shortest texts.
+  const filler = Array.from({ length: 50 }, () => Array.from({ length: 50 }, () => "word ".repeat(100)));
+  const text = JSON.stringify(untrusted({ edge: `${edge} (blocks)`, note: `${"x ".repeat(18)}${long("c")} waits`, filler }));
+  expect(text).toContain(`"${edge}`);
+  expect(text).not.toContain("issue:c");
+});
+
+test("a whole list keeps every item while that fits, and is a list as any other when it does not", () => {
+  const rows = (length: number) => Array.from({ length }, (_, n) => ({ id: `issue:${n}`, label: "word ".repeat(100) }));
+  const idsOf = (data: unknown) => (data as { rows: { id: string }[] }).rows.map(({ id }) => id);
+  const many = untrusted({ rows: new WholeList(rows(200)) });
+  expect(idsOf(many.untrusted_data)).toEqual(rows(200).map(({ id }) => id));
+  const tooMany = untrusted({ rows: new WholeList(rows(5_000)) });
+  expect(JSON.stringify(tooMany).length).toBeLessThanOrEqual(MAX_RESULT_CHARS);
+  expect(idsOf(tooMany.untrusted_data)).toEqual(rows(50).map(({ id }) => id));
+  expect(tooMany.cut).toContain("4950 items");
 });

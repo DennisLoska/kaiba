@@ -36,46 +36,54 @@ export function createSettingsStore(path: string | null): SettingsStore {
   let inMemory = DEFAULTS;
   let hasWarned = false;
 
-  const read = (): Settings => {
+  const load = (isChange: boolean): Settings => {
     if (path === null) return inMemory;
     try {
       const text = readPrivateFile(path);
       return text === null ? DEFAULTS : parseSettings(JSON.parse(text));
-    } catch {
+    } catch (error) {
+      // An error of the system says nothing about the content, so a change could replace good settings.
+      if (isChange && (error as NodeJS.ErrnoException).code !== undefined) {
+        throw new Error(`${path} is not readable or a symlink, so the AI settings stay as they are`);
+      }
       // The reason could quote the file, so it is left out.
       if (!hasWarned) console.warn(`kaiba: ${path} is not readable, so the AI settings are the defaults`);
       hasWarned = true;
       return DEFAULTS;
     }
   };
-  const change = (part: Partial<Settings>): void => {
-    const next = { ...read(), ...part };
+  const read = () => load(false);
+  const change = (update: (current: Settings) => Partial<Settings>): void => {
+    const current = load(true);
+    const next = { ...current, ...update(current) };
     if (path !== null) writePrivateFile(path, JSON.stringify(next));
     inMemory = next;
   };
 
   return {
     getOverride: () => read().override,
-    setOverride: (route) => change({ override: route && copyRoute(route) }),
+    setOverride: (route) => change(() => ({ override: route && copyRoute(route) })),
     getVoice: () => read().voice,
-    setVoice: (route) => change({ voice: route && copyRoute(route) }),
+    setVoice: (route) => change(() => ({ voice: route && copyRoute(route) })),
     ladder: {
       read: () => read().ladder,
       compareAndSet(_ctx, { expectedRevision, routes }) {
-        if (read().ladder.revision !== expectedRevision) return { ok: false };
+        if (load(true).ladder.revision !== expectedRevision) return { ok: false };
         // Random, so a revision from before a lost file never matches by chance.
         const value = { revision: randomUUID(), routes: routes?.map(copyRoute) ?? null };
-        change({ ladder: value });
+        change(() => ({ ladder: value }));
         return { ok: true, value };
       },
     },
     models: {
       list: () => read().disabled,
       setDisabled(_ctx, route, disabled) {
-        const others = read().disabled.filter(
-          ({ provider, model }) => provider !== route.provider || model !== route.model,
-        );
-        change({ disabled: disabled ? [...others, copyRoute(route)] : others });
+        change((current) => {
+          const others = current.disabled.filter(
+            ({ provider, model }) => provider !== route.provider || model !== route.model,
+          );
+          return { disabled: disabled ? [...others, copyRoute(route)] : others };
+        });
       },
     },
   };
