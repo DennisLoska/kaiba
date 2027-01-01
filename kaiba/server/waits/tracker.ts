@@ -1,6 +1,6 @@
-import type { EpicState, GpuClaim, WorldLease } from "../../src/shared/contracts.ts";
+import type { EpicDetail, EpicState, GpuClaim, WorldLease } from "../../src/shared/contracts.ts";
 import { type AgentSession, MATCH_TYPES } from "../../src/shared/sessions.ts";
-import type { NodeWait, NudgeRequest, WaitCounts, WaitMessage, WaitTarget } from "../../src/shared/waits.ts";
+import type { NudgeRequest, WaitCounts, WaitMessage, WaitTarget } from "../../src/shared/waits.ts";
 import type { WaitConfig } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
@@ -62,6 +62,8 @@ interface EpicMemory {
   log: EpicLog | null;
   readonly floors: Map<string, number>;
   readonly nodes: Map<string, NodeMemory>;
+  /** Whether the sessions of every node that can wait were read once. A node that comes later is new. */
+  isReady: boolean;
 }
 
 /**
@@ -125,8 +127,8 @@ export class WaitTracker {
     return this.#running;
   }
 
-  /** The waits of an epic, and the latest message to each of its nodes. */
-  view(state: EpicState): { waits: NodeWait[]; wait_messages: WaitMessage[] } {
+  /** The waits of an epic, the latest message to each of its nodes, and whether the waits are all known. */
+  view(state: EpicState): Pick<EpicDetail, "waits" | "wait_messages" | "waits_ready"> {
     const messages = this.#options.db.waitMessages(state.epic_id);
     const latest = new Map(messages.map((message) => [message.node, message]));
     const nodes = this.#epics.get(state.epic_id)?.nodes;
@@ -142,7 +144,14 @@ export class WaitTracker {
         };
       }),
       wait_messages: [...latest.values()],
+      waits_ready: this.#isReady(state),
     };
+  }
+
+  #isReady(state: EpicState): boolean {
+    const memory = this.#epics.get(state.epic_id);
+    if (!isOpenEpic(state) || memory?.isReady) return true;
+    return candidatesOf(state).every((id) => memory?.nodes.has(id));
   }
 
   counts(state: EpicState): WaitCounts {
@@ -161,9 +170,11 @@ export class WaitTracker {
     try {
       const state = this.#state(epicId);
       if (!state) return;
-      const { waits, wait_messages } = this.view(state);
-      const shown = JSON.stringify([waits.map(({ last_activity_at: _, ...wait }) => wait), wait_messages]);
-      const before = this.#published.get(epicId) ?? JSON.stringify([[], wait_messages]);
+      const { waits, wait_messages, waits_ready } = this.view(state);
+      const keyOf = (shown: unknown[], isReady: boolean) => JSON.stringify([shown, wait_messages, isReady]);
+      const shown = keyOf(waits.map(({ last_activity_at: _, ...wait }) => wait), waits_ready);
+      const wasReady = !isOpenEpic(state) || candidatesOf(state).length === 0;
+      const before = this.#published.get(epicId) ?? keyOf([], wasReady);
       this.#published.set(epicId, shown);
       if (!isOpenEpic(state)) this.#epics.delete(epicId);
       if (shown !== before) this.#options.publish(epicId);
@@ -192,7 +203,7 @@ export class WaitTracker {
     const open = db.openEpicIds();
     const waiting = open.flatMap((epicId) => {
       const state = this.#state(epicId);
-      const ids = Object.entries(state?.nodes ?? {}).flatMap(([id, node]) => (canWait(node) ? [id] : []));
+      const ids = state ? candidatesOf(state) : [];
       return ids.length > 0 ? [{ epicId, ids }] : [];
     });
     if (waiting.length > 0) await this.#readHolders();
@@ -201,6 +212,7 @@ export class WaitTracker {
         if (this.#stopped) return;
         await this.#readNode(epicId, id);
       }
+      this.#memory(epicId).isReady = true;
       await this.#readStuck(epicId).then(
         () => this.#report(`the stuck agents of ${epicId}`, null),
         (error) => this.#report(`the stuck agents of ${epicId}`, error),
@@ -412,7 +424,7 @@ export class WaitTracker {
   #memory(epicId: string): EpicMemory {
     let memory = this.#epics.get(epicId);
     if (!memory) {
-      memory = { log: null, floors: new Map(), nodes: new Map() };
+      memory = { log: null, floors: new Map(), nodes: new Map(), isReady: false };
       this.#epics.set(epicId, memory);
     }
     return memory;
@@ -446,6 +458,9 @@ function refusalOf(wait: Omit<DerivedWait, "isWait">, messages: readonly WaitMes
   if (!canMessage(wait.on)) return "A message cannot help with this wait";
   return wait.level === "stuck" ? null : "This agent is not stuck";
 }
+
+const candidatesOf = ({ nodes }: EpicState): string[] =>
+  Object.entries(nodes).flatMap(([id, node]) => (canWait(node) ? [id] : []));
 
 const toTarget = ({ id, provider, title }: AgentSession): WaitTarget => ({ sessionId: id, provider, title });
 

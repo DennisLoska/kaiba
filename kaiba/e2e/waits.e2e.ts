@@ -213,6 +213,27 @@ test("a wait shows on its card, in the jobs and as an alert, and returns when it
   });
 });
 
+test("a restart of the server brings back no dismissed alert, and says none again", async ({ page }) => {
+  const live = await start(page, [stuck, long]);
+  await openAlerts(page);
+  await alertOf(page, LONG).getByRole("button", { name: /^Dismiss/ }).click();
+  await expect(alertOf(page, LONG)).toHaveCount(0);
+
+  // The server has not read the sessions yet, so for now nobody looks stuck.
+  const calm = [stuck, long].map((each): NodeWait => ({ ...each, level: "waiting", offer: null }));
+  live.setWaits(calm, [], false);
+  await live.waitsChanged();
+  await expect(badge(page, STUCK)).toHaveAttribute("data-level", "waiting");
+  await expect(alertOf(page, STUCK)).toHaveCount(0);
+
+  live.setWaits([stuck, long]);
+  await live.waitsChanged();
+  await expect(alertOf(page, STUCK)).toBeVisible();
+  await expect(badge(page, LONG)).toHaveAttribute("data-level", "warning");
+  await expect(alertOf(page, LONG)).toHaveCount(0);
+  await expect(page.getByTestId("alert-news")).toHaveText("");
+});
+
 test.describe("the message to a stuck agent", () => {
   // The browser logs the refusal that the test asks for.
   test.use({ allowedProblems: [/status of 409/] });

@@ -17,6 +17,7 @@ function server(initial: EpicEvent[]) {
     asked,
     waits: [] as NodeWait[],
     messages: [] as WaitMessage[],
+    ready: false,
     /** Runs once, between the request and the answer. */
     meanwhile: undefined as (() => void) | undefined,
     async epic(): Promise<EpicDetail> {
@@ -28,6 +29,7 @@ function server(initial: EpicEvent[]) {
         has_summary: false,
         waits: it.waits,
         wait_messages: it.messages,
+        waits_ready: it.ready,
       };
     },
     async allEvents(_: string, after = 0): Promise<EpicEvent[]> {
@@ -88,11 +90,12 @@ test("hands on the waits and their messages, without loading the history again",
   const source = server(HISTORY);
   const loader = createHistoryLoader("example-large-1", source);
   const first = await loader.load();
-  expect(first).toMatchObject({ waits: [], messages: [] });
+  expect(first).toMatchObject({ waits: [], messages: [], waitsReady: false });
   source.waits = [wait()];
   source.messages = [message()];
+  source.ready = true;
   const second = await loader.load();
-  expect(second).toMatchObject({ waits: [wait()], messages: [message()] });
+  expect(second).toMatchObject({ waits: [wait()], messages: [message()], waitsReady: true });
   expect(second.timeline).toBe(first.timeline);
   expect(source.asked).toEqual([0, HISTORY.length]);
 });

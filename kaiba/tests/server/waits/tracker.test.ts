@@ -589,6 +589,37 @@ describe("changes", () => {
     expect(published).toHaveLength(3);
   });
 
+  test("say when every agent of the epic was read once", async () => {
+    const { host, tracker, view, published, add, ingest, track } = await setup({ now: 90 });
+    expect(view().waits_ready).toBe(false);
+    const seen: boolean[] = [];
+    host.onList = async () => {
+      seen.push(view().waits_ready);
+    };
+    await tracker.refresh();
+    // Not after the first of the two agents.
+    expect(seen.slice(0, 2)).toEqual([false, false]);
+    expect(view().waits_ready).toBe(true);
+    expect(published).toEqual([EPIC]);
+    // An agent that starts later has nothing to forget.
+    add({ min: 90, patch: { nodes: { "issue:45": { type: "issue", label: "Import", status: "running" } } } });
+    expect(view().waits_ready).toBe(true);
+    const next = track().tracker;
+    expect(view(next).waits_ready).toBe(false);
+    ingest("closed");
+    expect(view(next).waits_ready).toBe(true);
+  });
+
+  test("are published when nothing but the end of the first reading is new", async () => {
+    const { tracker, published, view } = await setup({ drafts: [], sessions: {}, now: 5 });
+    expect(view()).toMatchObject({ waits: [], waits_ready: false });
+    await tracker.refresh();
+    expect(view()).toMatchObject({ waits: [], waits_ready: true });
+    expect(published).toEqual([EPIC]);
+    await tracker.refresh();
+    expect(published).toHaveLength(1);
+  });
+
   test("the list of epics counts raised levels", async () => {
     const { db, tracker, passTo } = await setup();
     const counts = () => db.listEpics((state) => tracker.counts(state))[0]?.waits;

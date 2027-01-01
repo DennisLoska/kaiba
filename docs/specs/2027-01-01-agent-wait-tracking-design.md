@@ -27,7 +27,7 @@ happens any more at the thing that it is for. A stuck agent can get one prepared
 - `NodeWait`: `id`, `node`, `since`, `on`, `detail`, `target`, `last_activity_at`, `level`, `agents`,
   `offer`.
 - `WaitMessage`: what was sent for which wait, when, to which session, by whom, and what became of it.
-- `EpicDetail` gets `waits` and `wait_messages` (the latest per node). `EpicListItem` gets
+- `EpicDetail` gets `waits`, `wait_messages` (the latest per node) and `waits_ready`. `EpicListItem` gets
   `waits: WaitCounts`. `StreamEvents` gets `waits.changed: { epic_id }`.
 - `POST /api/epics/:id/nodes/:node/nudge` with `{ waitId, sessionId }` answers 202 with
   `{ message: WaitMessage }`. It is one more entry of `ALLOWED_WRITES`, so origin, JSON and operator
@@ -108,7 +108,8 @@ else `waiting`. The server refuses to start unless warn < stuck. A wait for the 
 
 `WaitTracker` refreshes the readings every 30 s, one node after the other, never twice at once, and only for
 candidates. It looks at the last entry of a session only when that session has changed. A failed reading
-keeps the last one. It publishes `waits.changed` only when something other than `last_activity_at` has
+keeps the last one. `waits_ready` is false from the start of the server until every candidate of the epic
+was read once. Before that no level is raised, as an agent that reports rarely would look stuck. It publishes `waits.changed` only when something other than `last_activity_at` has
 changed.
 
 ## In the app
@@ -122,7 +123,8 @@ changed.
   how many agents work. When stuck: the text, the target, "Send message". After that: when it was sent,
   by whom, what it said, and whether it arrived. The last message stays visible after the wait.
 - **Alerts:** one per wait with a raised level, `epic:<epic>:wait:<node>`, `warn` or `error`. The
-  signature holds the level and the wait, so a dismissed warning returns only as stuck.
+  signature holds the level and the wait, so a dismissed warning returns only as stuck. While
+  `waits_ready` is false, wait alerts count as unknown: dismissals stay, and nothing is announced again.
 - **Dashboard:** `epicAttention` uses `waits`: stuck nodes are an error, and long waits a warning. The
   60-minute rule goes.
 - **Replay:** the past shows no waits, as the server only knows those of now.

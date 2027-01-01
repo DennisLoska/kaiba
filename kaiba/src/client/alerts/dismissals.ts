@@ -1,7 +1,7 @@
 import type { WorldSnapshot } from "../../shared/contracts.ts";
 import type { Store } from "../canvas/storage.ts";
 import { isRecord } from "../lib/util.ts";
-import { type Alert, epicAlertId, POSTGRES_ID, TMP_ID } from "./alerts.ts";
+import { type Alert, epicAlertId, POSTGRES_ID, TMP_ID, waitAlertId } from "./alerts.ts";
 
 /** The signature that each alert had when it was dismissed, by its id. */
 export type Dismissals = Readonly<Record<string, string>>;
@@ -78,15 +78,18 @@ export function pruneDismissals(
 
 /**
  * Whether the page can tell if an alert is there. If not, an alert that is missing may still be going
- * on: a replay shows the hazards of the past, and a host does not always answer.
+ * on: a replay shows the hazards of the past, a host does not always answer, and a server that has just
+ * started does not know who waits.
  */
 export function knownIds(options: {
   epicId: string;
   live: boolean;
+  waitsReady: boolean;
   world: WorldSnapshot | undefined;
 }): (id: string) => boolean {
-  const { epicId, live, world } = options;
+  const { epicId, live, waitsReady, world } = options;
   return (id) => {
+    if (id.startsWith(waitAlertId(epicId, ""))) return live && waitsReady;
     if (id.startsWith(epicAlertId(epicId, ""))) return live;
     if (!world || !id.startsWith("host:")) return false;
     if (id === TMP_ID) return world.tmp !== null;

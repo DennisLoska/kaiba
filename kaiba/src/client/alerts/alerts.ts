@@ -26,6 +26,7 @@ export interface Alert {
 }
 
 export const epicAlertId = (epicId: string, hazardId: string) => `epic:${epicId}:${hazardId}`;
+export const waitAlertId = (epicId: string, node: string) => epicAlertId(epicId, `wait:${node}`);
 export const TMP_ID = "host:tmp";
 export const POSTGRES_ID = "host:postgres";
 
@@ -57,7 +58,7 @@ export function waitAlerts(
     const name = nameOf(node) ?? node;
     return [
       {
-        id: epicAlertId(epicId, `wait:${node}`),
+        id: waitAlertId(epicId, node),
         source: "epic",
         severity: level === "stuck" ? "error" : "warn",
         title: level === "stuck" ? `${name} is stuck` : `${name} has been waiting a while`,

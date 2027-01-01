@@ -218,6 +218,11 @@ export interface EpicDetail {
   waits: NodeWait[];
   /** The latest one of each node. */
   wait_messages: WaitMessage[];
+  /**
+   * False from the start of the server until it has read the sessions of every node that can wait. Until
+   * then, `level` can be too low, and a wait can be missing.
+   */
+  waits_ready: boolean;
 }
 
 export interface EventPage {

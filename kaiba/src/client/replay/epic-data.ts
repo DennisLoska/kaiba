@@ -13,6 +13,8 @@ export interface EpicData {
   /** As they are now, also during a replay. */
   waits: Accessor<NodeWait[]>;
   waitMessages: Accessor<WaitMessage[]>;
+  /** False while nobody knows all of them. */
+  waitsReady: Accessor<boolean>;
   error: Accessor<unknown>;
   refetch: () => void;
 }
@@ -36,6 +38,7 @@ export function createEpicData(epicId: string): EpicData {
     hazards: () => query.data()?.hazards ?? [],
     waits: () => query.data()?.waits ?? [],
     waitMessages: () => query.data()?.messages ?? [],
+    waitsReady: () => query.data()?.waitsReady ?? false,
     error: query.error,
     refetch: query.refetch,
   };

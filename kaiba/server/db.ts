@@ -301,7 +301,7 @@ export class KaibaDb {
     );
   }
 
-  getEpicDetail(epicId: string): Omit<EpicDetail, "waits" | "wait_messages"> | null {
+  getEpicDetail(epicId: string): Omit<EpicDetail, "waits" | "wait_messages" | "waits_ready"> | null {
     const [epic] = this.epicRows("WHERE e.epic_id = ?", epicId);
     if (!epic) return null;
     return {

@@ -10,6 +10,8 @@ export interface History {
   waits: NodeWait[];
   /** The latest one of each node. */
   messages: WaitMessage[];
+  /** False while the server does not know all of them yet. */
+  waitsReady: boolean;
 }
 
 /** Loads the history of an epic. Later calls only ask for what is new, while that can be trusted. */
@@ -41,8 +43,8 @@ export function createHistoryLoader(epicId: string, source: Pick<Api, "epic" | "
       if (continues) timeline = base.extend(added);
       else timeline = new Timeline(base ? await source.allEvents(epicId) : added);
       trusted = { timeline, doubts: known };
-      const { hazards, waits, wait_messages: messages } = detail;
-      return { timeline, hazards, waits, messages };
+      const { hazards, waits, wait_messages: messages, waits_ready: waitsReady } = detail;
+      return { timeline, hazards, waits, messages, waitsReady };
     },
   };
 }

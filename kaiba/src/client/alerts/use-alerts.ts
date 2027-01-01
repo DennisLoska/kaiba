@@ -35,6 +35,8 @@ export function createAlerts(options: {
   hazards: Accessor<readonly Hazard[]>;
   /** None while the page shows the past. */
   waits: Accessor<readonly NodeWait[]>;
+  /** False while the server does not know all of them. */
+  waitsReady: Accessor<boolean>;
   nameOf: NameOf;
   /** False while the page shows the past. */
   live: Accessor<boolean>;
@@ -43,7 +45,12 @@ export function createAlerts(options: {
   now: Accessor<number>;
 }): Alerts {
   const isKnown = createMemo(() =>
-    knownIds({ epicId: options.epicId, live: options.live(), world: options.world() }),
+    knownIds({
+      epicId: options.epicId,
+      live: options.live(),
+      waitsReady: options.waitsReady(),
+      world: options.world(),
+    }),
   );
   const ofEpic = createMemo(() => epicAlerts(options.epicId, options.hazards()));
   const ofWaits = createMemo(() =>
@@ -70,7 +77,7 @@ export function createAlerts(options: {
   // Only when something new is known. What another tab dismissed can be ahead of this one, so it
   // must not be judged by what this one knew before.
   createEffect(
-    on([options.world, options.hazards, options.waits, options.live], () => {
+    on([options.world, options.hazards, options.waits, options.waitsReady, options.live], () => {
       const before = dismissals();
       const left = pruneDismissals(before, present(), isKnown());
       if (left === before) return;

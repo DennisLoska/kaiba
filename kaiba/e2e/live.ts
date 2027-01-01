@@ -57,7 +57,8 @@ export async function serveLive(
       live.detail.hazards = hazards;
     },
     /** From the next answer on. */
-    setWaits(waits: NodeWait[], messages: WaitMessage[] = []) {
+    setWaits(waits: NodeWait[], messages: WaitMessage[] = [], ready = true) {
+      live.detail.waits_ready = ready;
       live.detail.waits = waits;
       live.detail.wait_messages = messages;
     },

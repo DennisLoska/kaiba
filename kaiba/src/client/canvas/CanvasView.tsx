@@ -207,6 +207,7 @@ function Canvas(props: {
     store,
     hazards,
     waits,
+    waitsReady: props.data.waitsReady,
     nameOf: shortNameOf,
     live: replay.live,
     world: () => world.latest()?.snapshot,

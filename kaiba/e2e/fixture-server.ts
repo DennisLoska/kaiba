@@ -191,6 +191,7 @@ app.get("/api/epics/:id", (c) =>
     has_summary: true,
     waits: [],
     wait_messages: [],
+    waits_ready: true,
   } satisfies EpicDetail),
 );
 app.get("/api/epics/:id/events", (c) => {
