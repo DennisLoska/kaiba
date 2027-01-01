@@ -45,6 +45,8 @@ try {
       timezoneId: "UTC",
       locale: "en-GB",
     });
+    // Everything is local, so an element that takes longer than this is not there.
+    context.setDefaultTimeout(10_000);
     const page = await context.newPage();
     await page.clock.install({ time: NOW });
     await page.addInitScript(playHistory, history);
@@ -58,23 +60,27 @@ try {
   }
 
   const strip = (page: Page) =>
-    page.getByRole("banner").getByRole("link", { name: /^Resources of the host.*CPU/s }).waitFor();
+    page.getByRole("banner").getByRole("link", { name: /^World, with the resources of the host.*CPU/s }).waitFor();
   const dashboard = async (page: Page) => {
-    await page.locator("[data-lease]").first().waitFor();
+    await page.getByRole("link", { name: "Canvas of example-app-42" }).waitFor();
     await strip(page);
   };
-  const wide = { width: 1360, height: 1200 };
+  const wide = { width: 1360, height: 520 };
   await take("dashboard-light", "light", wide, URL, dashboard);
   await take("dashboard-dark", "dark", wide, URL, dashboard);
-  await take("resources", "dark", { width: 1360, height: 730 }, `${URL}/resources`, async (page) => {
-    await page.getByText("Example integrated GPU").waitFor();
+  await take("world", "dark", { width: 1600, height: 1962 }, `${URL}/world`, async (page) => {
+    await page.locator("[data-lease]").first().waitFor();
+    await page.getByRole("region", { name: "Host" }).getByText("Example integrated GPU").waitFor();
     await strip(page);
   });
-  await take("canvas", "dark", { width: 1440, height: 680 }, `${EPIC}/canvas`, async (page) => {
+  await take("canvas", "dark", { width: 1720, height: 800 }, `${EPIC}/canvas`, async (page) => {
     await page.locator('[data-node="issue:43"]').waitFor();
+    // On a window this wide the settings, with the layout and the replay, are open from the start.
     // The moment when the council found that edits could be lost.
     await page.getByLabel("Position in the history").fill(HAZARD_SEQ);
     await page.locator(".node-hazards").waitFor();
+    await page.getByRole("button", { name: /^Jobs: \d+ active$/ }).click();
+    await page.getByRole("complementary", { name: "Live jobs" }).waitFor();
     await page.getByRole("button", { name: "Fit to screen" }).click();
     await page.mouse.move(0, 0);
   });
