@@ -10,6 +10,7 @@ const session = (id: string, extra: Partial<AgentSession> = {}): AgentSession =>
   id,
   provider: "t3code",
   title: `Agent ${id}`,
+  role: null,
   matchType: "thread",
   branch: null,
   updatedAt: "2026-01-05T10:00:00.000Z",

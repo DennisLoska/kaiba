@@ -110,5 +110,36 @@
       "held": true,
       "entries": []
     }
+  ],
+  "orchestrator": [
+    {
+      "session": {
+        "id": "42000000000000000000000000000001",
+        "provider": "t3code",
+        "title": "orchestrator: Offline mode for the example app",
+        "matchType": "thread",
+        "branch": null,
+        "updatedAt": "2026-01-05T11:20:00.000Z",
+        "sendMode": "live",
+        "sendReason": null
+      },
+      "held": null,
+      "entries": [
+        {
+          "id": "1",
+          "role": "user",
+          "text": "Run epic #42 end to end.",
+          "truncated": false,
+          "ts": "2026-01-05T09:00:00.000Z"
+        },
+        {
+          "id": "2",
+          "role": "assistant",
+          "text": "All four issues are merged, and the summary is published.",
+          "truncated": false,
+          "ts": "2026-01-05T11:20:00.000Z"
+        }
+      ]
+    }
   ]
 }

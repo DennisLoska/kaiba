@@ -110,6 +110,7 @@ async function makeHostile(script: ScriptOutcome[]): Promise<Chat> {
     id: SESSION,
     provider: "claudeAgent",
     title: text,
+    role: null,
     matchType: "thread",
     branch: text,
     updatedAt: "2026-01-05T10:00:00.000Z",

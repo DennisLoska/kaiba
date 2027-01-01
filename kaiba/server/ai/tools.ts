@@ -9,6 +9,7 @@ import {
   SEVERITIES,
   type WorldSnapshot,
 } from "../../src/shared/contracts.ts";
+import { observedState } from "../../src/shared/epic-list.ts";
 import type { NodeTruth } from "../../src/shared/truth.ts";
 import type { Autopilot } from "../autopilot/index.ts";
 import type { KaibaDb } from "../db.ts";
@@ -176,7 +177,7 @@ export function createTools(options: ToolOptions): ChatTool<ToolTurn>[] {
       async (_args, signal) => {
         const { agents } = await getWorld();
         const running = db
-          .listEpics()
+          .listEpics((state) => truth.view(state))
           .filter(({ status }) => status === "active")
           .flatMap(({ epic_id }) => {
             const state = db.getEpicDetail(epic_id)?.state;
@@ -206,7 +207,7 @@ export function createTools(options: ToolOptions): ChatTool<ToolTurn>[] {
         let waits_ready = true;
         const epics = db.listEpics((state) => {
           waits_ready &&= waits.view(state).waits_ready;
-          return { waits: waits.counts(state), health: truth.view(state).health };
+          return { waits: waits.counts(state), ...truth.view(state) };
         });
         return { total: epics.length, waits_ready, epics };
       },
@@ -241,7 +242,7 @@ export function createTools(options: ToolOptions): ChatTool<ToolTurn>[] {
           waits_ready,
           waits: rows,
           edges: Object.entries(state.edges).map(([edge, { kind }]) => `${edge} (${kind})`),
-          epic: state.epic,
+          epic: observedState(state, observed).epic,
           updated_at: state.updated_at,
           hazards,
           handoffs: handoffs.map(({ issue, status, blockers, notes, ts }) => ({ issue, status, blockers, notes, ts })),

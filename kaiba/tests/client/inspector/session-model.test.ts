@@ -22,6 +22,7 @@ function session(id: string, extra: Partial<AgentSession> = {}): AgentSession {
     id,
     provider: "claudeAgent",
     title: null,
+    role: null,
     matchType: "thread",
     branch: null,
     updatedAt: at(0),

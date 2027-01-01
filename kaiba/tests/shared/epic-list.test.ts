@@ -62,6 +62,8 @@ test("the list item counts nodes, PRs and open hazards", () => {
     has_summary: true,
     waits: NO_WAITS,
     health: { state: "done", done: 10, total: 10, running: 0, blockers: [] },
+    orchestrator_url: null,
+    icon_url: null,
   });
   const waits = { warning: 1, stuck: 2, quiet_since: "2026-01-05T10:00:00.000Z" };
   expect(toListItem(state, [], false, { waits }).waits).toEqual(waits);

@@ -20,6 +20,14 @@ export function parsePrUrl(url: string): PrName | null {
   return repo && number ? { repo: repo.toLowerCase(), number: Number(number) } : null;
 }
 
+export type IssueName = PrName;
+
+/** The same for the URL of an issue. */
+export function parseIssueUrl(url: string): IssueName | null {
+  const [, repo, number] = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d{1,9})(?:[/?#].*)?$/.exec(url) ?? [];
+  return repo && number ? { repo: repo.toLowerCase(), number: Number(number) } : null;
+}
+
 export const prKey = ({ repo, number }: PrName): string => `${repo}#${number}`;
 
 /** The words of T3 Code and of GitHub. */

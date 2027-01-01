@@ -121,6 +121,8 @@ interface AllowedWrite {
   readonly path: RegExp;
   readonly body: "json" | "audio" | "none";
   readonly maxBytes: number;
+  /** For everybody who can read, as it changes nothing. */
+  readonly isForViewers?: boolean;
 }
 
 /** A message of MAX_MESSAGE_CHARS characters can need six bytes for each of them in JSON. */
@@ -150,6 +152,8 @@ export const ALLOWED_WRITES: readonly AllowedWrite[] = [
   { method: "DELETE", path: /^\/api\/ai\/settings(?:\/voice)?$/, body: "none", maxBytes: 0 },
   json("POST", /^\/api\/ai\/(?:actions|messages)\/[0-9a-f]{32}\/(?:confirm|dismiss)$/),
   json("PUT", /^\/api\/autopilot\/settings$/),
+  // Its body means nothing, so it can have any.
+  { method: "POST", path: /^\/api\/refresh$/, body: "none", maxBytes: 1024, isForViewers: true },
 ];
 
 /** Whether the type of a body is the expected one. No form of another site can send JSON or audio. */
@@ -164,7 +168,7 @@ function hasBodyType(expected: AllowedWrite["body"], contentType: string | undef
  *
  * - an `Origin`, which `originGuard` has compared with the host by then. A browser sends it with every
  *   POST, so a request without one is no page of Kaiba.
- * - over Tailscale, a user that is in `operators`.
+ * - over Tailscale, a user that is in `operators`, except with `isForViewers`.
  * - the right type of body, which another site cannot send without a preflight.
  * - a declared length within the limit. Without `Transfer-Encoding`, a request without a length has no
  *   body, so nothing gets around the limit.
@@ -184,7 +188,7 @@ export function writeGuard(operators: readonly string[]): MiddlewareHandler {
     if (!isSameOriginHost(c.req.header("origin") ?? "", c.req.header("host"))) {
       return reject(403, "This request needs the Origin of Kaiba");
     }
-    if (operatorAccess(c.req.raw.headers, operators) !== "ok") {
+    if (!write.isForViewers && operatorAccess(c.req.raw.headers, operators) !== "ok") {
       return reject(403, "Only a user in KAIBA_OPERATORS can send from another device");
     }
     if (!hasBodyType(write.body, c.req.header("content-type"))) {

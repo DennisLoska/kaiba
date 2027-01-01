@@ -21,7 +21,7 @@ export function isOwnBranch(branch: string, defaultBranch: string | null): boole
 }
 
 /** `<git dir>/info/epics/<epic>` is where `epic-gate` keeps an epic. */
-function gitDirOf(epicDir: string): string | null {
+export function gitDirOf(epicDir: string): string | null {
   const epics = dirname(epicDir);
   const info = dirname(epics);
   return basename(epics) === "epics" && basename(info) === "info" ? dirname(info) : null;

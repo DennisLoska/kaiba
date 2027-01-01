@@ -6,6 +6,8 @@ import { type Config, launchEnv, loadConfig } from "./config.ts";
 import { KaibaDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
 import { createApp } from "./app.ts";
+import { createIconStore } from "./icons.ts";
+import { createRefresher } from "./refresh.ts";
 import { createAutopilot } from "./autopilot/index.ts";
 import { MAX_AUDIO_BYTES } from "./security.ts";
 import { createSweeper, type Sweeper } from "./sweeper.ts";
@@ -17,6 +19,9 @@ import { createTruth, type Truth } from "./truth/index.ts";
 import { trackWaits } from "./waits/host.ts";
 import type { WaitTracker } from "./waits/tracker.ts";
 import { readWorldSnapshot } from "./world.ts";
+
+/** The first reading of a large T3 Code takes that long when none of it is in memory. */
+const MAX_START_MS = 20_000;
 
 export interface RunningKaibaServer {
   readonly port: number;
@@ -119,6 +124,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
   });
   const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, autopilot, getWorld, system, router });
 
+  const firstReading = Promise.withResolvers<void>();
+  const startTimer = setTimeout(firstReading.resolve, MAX_START_MS);
   const app = createApp({
     address: config,
     db,
@@ -133,6 +140,9 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     waits,
     truth,
     autopilot,
+    icons: createIconStore(db),
+    refresh: createRefresher({ db, ingestor, sessions, truth, waits, streamHub }),
+    ready: startIngestor ? firstReading.promise : undefined,
     operators: config.operators,
     heartbeatMs,
     replayBatchSize,
@@ -156,6 +166,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
       truth.start();
       waits.start();
       autopilot.start();
+      // The one that has just begun.
+      void truth.refresh().finally(firstReading.resolve);
     });
   }
 
@@ -171,6 +183,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     waits,
     sweeper,
     async stop() {
+      clearTimeout(startTimer);
+      firstReading.resolve();
       sweeper.stop();
       await ingestor.stop();
       await autopilot.stop();

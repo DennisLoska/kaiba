@@ -24,6 +24,7 @@ const session: AgentSession = {
   id: SID,
   provider: "claudeAgent",
   title: "Build the page",
+  role: null,
   matchType: "thread",
   branch: "feat/example",
   updatedAt: "2027-01-01T10:00:00.000Z",

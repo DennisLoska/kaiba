@@ -824,6 +824,8 @@ one. Anything else returns 405.
 | `/api/epics/:id` | `{state, hazards, handoffs, has_summary, waits, wait_messages, waits_ready, truth, health}` |
 | `/api/epics/:id/events?after=0&limit=1000` | `{events, last_seq, has_more}` |
 | `/api/epics/:id/summary` | `ExecutiveSummary` or 404 |
+| `/api/epics/:id/icon` | The logo of the repo from its checkout, as an image under the same rules, or 404 |
+| `/api/epics/:id/nodes/:node/sessions` | The agent sessions of a node, see `sessions.ts`. The node `orchestrator` is the agent that runs the epic |
 | `/api/epics/:id/assets/:name` | The image, with `nosniff` and a sandboxed CSP |
 | `/api/world` | `WorldSnapshot` |
 | `/api/access` | `{can_write, via: "local" \| "tailnet", reason}`: whether the one who asks may write. It never names a login |
@@ -833,6 +835,7 @@ one. Anything else returns 405.
 
 | Write | Body | Response |
 | --- | --- | --- |
+| `POST /api/refresh` | None that means anything | `{ok: true, refreshed_at}`, after every source was read again. Callers share one that goes on or ended less than 5 seconds ago. Everybody who can read may call it |
 | `PUT /api/autopilot/settings` | The settings to change, one or all of `AutopilotSettings` | `AutopilotView`, or 400. `enabled: true` also ends a pause of its own |
 | `POST /api/ai/messages/:id/confirm`, `/dismiss` | `{}` | `MessageView`. A message that the chat has prepared goes to its agent, or not. 404, 409 or 429 say why it stays |
 
@@ -840,9 +843,9 @@ The other writes are in `kaiba/src/shared/`: the chat and its runs in `ai.ts`, m
 `sessions.ts`, and the message to a stuck agent in `waits.ts`. Every write needs:
 
 - an `Origin` that is the host of the request, else 403.
-- over a proxy such as Tailscale Serve, a login in `KAIBA_OPERATORS`, else 403. Reading `/api/autopilot` and
+- over a proxy such as Tailscale Serve, a login in `KAIBA_OPERATORS`, else 403, except for the refresh. Reading `/api/autopilot` and
   everything below `/api/ai` and `/api/chat` needs that as well, and answers 401 without any login.
-- its own type of body, `application/json` in this table, else 415.
+- its own type of body, `application/json` in this table, else 415. The refresh takes any.
 - a declared length within its limit, 64 KiB in this table, else 411 or 413.
 
 - An error is `{error: string}` with status 400 (bad parameter), 404 or 405.
@@ -857,12 +860,15 @@ interface EpicListItem {
   status: EpicStatus; phase: string; provenance: Provenance;
   started_at: string | null; updated_at: string; closed_at: string | null;
   last_seq: number;
+  // `status`, `closed_at`, `nodes` and `prs` are the observed ones, as in EpicTruth.
   nodes: Record<NodeStatus, number>;                     // every status is present
-  prs: { open: number; merged: number; closed: number }; // nodes by pr.state
+  prs: { open: number; merged: number; closed: number }; // nodes by the state of their latest PR
   open_hazards: number;
   has_summary: boolean;
   waits: { warning: number; stuck: number; quiet_since: string | null };
   health: EpicHealth;
+  orchestrator_url: string | null; // epic.orchestrator_url, else the coordinator that was found
+  icon_url: string | null;         // null without a logo in the checkout
 }
 
 // Whether an epic goes on. Phases and skipped nodes are in none of the numbers.
@@ -879,6 +885,7 @@ interface EpicHealth {
 
 // What is observed, beside what `state` says. Every node of the epic is in `nodes`.
 interface EpicTruth {
+  epic: { status: EpicStatus; closed_at: string | null }; // closed as soon as its issue is
   nodes: Record<string, {
     status: NodeStatus;            // the observed one
     reason: "event" | "thread" | "pr" | "issue"; // what it comes from
@@ -886,13 +893,14 @@ interface EpicTruth {
     pr: { number: number; url: string; state: PrState; checks: CiState; synced_at: string } | null;
   }>;
   coordinator: NodeThread | null;
-  read_at: string | null;          // null when no source is on
-  unread: string[];                // sources that are on but could not be read
+  read_at: string | null;          // of the source with the oldest answer, or null without any
+  unread: string[];                // sources that gave no answer the last time
 }
 
 interface NodeThread {
   host: "antigravity" | "claudeAgent" | "codex" | "opencode" | "t3code";
   url: string; title: string | null;
+  role: string | null;             // from a title such as "scout: the login page"
   state: "running" | "asking" | "idle" | "failed" | "limited";
   since: string; updated_at: string;
   question: {                      // only while asking

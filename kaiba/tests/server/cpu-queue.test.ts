@@ -111,7 +111,8 @@ test("reads what the gate really writes", async () => {
   try {
     const end = Date.now() + 10_000;
     let cpu = await readCpuQueue(cpuDir(), undefined, []);
-    while (!cpu?.jobs.length && Date.now() < end) {
+    // Its record says "waiting" for a moment before the gate starts it.
+    while (cpu?.jobs[0]?.state !== "running" && Date.now() < end) {
       await Bun.sleep(50);
       cpu = await readCpuQueue(cpuDir(), undefined, []);
     }
@@ -122,6 +123,16 @@ test("reads what the gate really writes", async () => {
     await job.exited;
   }
   // One that is stopped right at its start leaves its record to whoever looks next.
-  await Bun.spawn([gate, "cpu", "status"], { env, stdout: "ignore" }).exited;
-  expect(await readdir(join(cpuDir(), "jobs"))).toEqual([]);
+  // It can only be cleared when the last process of the job is gone, which is a moment after the gate itself.
+  const jobs = async () => {
+    await Bun.spawn([gate, "cpu", "status"], { env, stdout: "ignore" }).exited;
+    return readdir(join(cpuDir(), "jobs"));
+  };
+  const end = Date.now() + 5_000;
+  let left = await jobs();
+  while (left.length && Date.now() < end) {
+    await Bun.sleep(50);
+    left = await jobs();
+  }
+  expect(left).toEqual([]);
 }, 20_000);

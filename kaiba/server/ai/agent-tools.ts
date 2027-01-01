@@ -3,6 +3,7 @@ import { CHAT_PATH, EPICS_PATH, KAIBA_PATH, nodeChatPath, SETTINGS_PATH, WORLD_P
 import { MESSAGE_PART } from "../../src/shared/ai.ts";
 import type { EpicState } from "../../src/shared/contracts.ts";
 import { MAX_MESSAGE_CHARS } from "../../src/shared/sessions.ts";
+import { observedState } from "../../src/shared/epic-list.ts";
 import type { ThreadQuestion } from "../../src/shared/truth.ts";
 import { isOpenEpic } from "../waits/derive.ts";
 import { findNodes, type FoundNode, theOne } from "./find.ts";
@@ -48,8 +49,9 @@ export function createAgentTools(options: ToolOptions, kit: Toolkit): ChatTool<T
   /** The epic of the argument, or all that are open. */
   const epicsOf = (args: Args): EpicState[] => {
     if (args.epic_id !== undefined) return [readEpic(args).state];
-    return allEpics().filter(isOpenEpic);
+    return allEpics().filter(isOpen);
   };
+  const isOpen = (state: EpicState) => isOpenEpic(observedState(state, truth.view(state).truth));
   const allEpics = (): EpicState[] =>
     db.listEpics().flatMap(({ epic_id }) => db.getEpicDetail(epic_id)?.state ?? []);
 
@@ -72,7 +74,7 @@ export function createAgentTools(options: ToolOptions, kit: Toolkit): ChatTool<T
         label: node.label,
         status,
         epic_title: state.epic.title,
-        epic_status: state.epic.status,
+        epic_status: view.truth.epic.status,
         epic_health: view.health.state,
         repo: node.repo ?? state.epic.repo,
         agent: thread && { state: thread.state, since: thread.since },
@@ -103,7 +105,7 @@ export function createAgentTools(options: ToolOptions, kit: Toolkit): ChatTool<T
         const found = findNodes(states, query);
         const one = theOne(found, shown);
         const rank = (each: FoundNode) =>
-          each === one ? 0 : each.state.epic_id === shown?.epicId ? 1 : isOpenEpic(each.state) ? 2 : 3;
+          each === one ? 0 : each.state.epic_id === shown?.epicId ? 1 : isOpen(each.state) ? 2 : 3;
         const sorted = found.toSorted((a, b) => rank(a) - rank(b));
         const matches = toMatches(sorted.slice(0, MAX_FOUND), shown?.epicId);
         const data = untrusted({ total: found.length, matches: new WholeList(matches) });

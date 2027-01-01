@@ -20,7 +20,7 @@ function server(initial: EpicEvent[]) {
     waits: [] as NodeWait[],
     messages: [] as WaitMessage[],
     ready: false,
-    truth: { nodes: {}, coordinator: null, read_at: null, unread: [] } as EpicTruth,
+    truth: { epic: { status: "active", closed_at: null }, nodes: {}, coordinator: null, read_at: null, unread: [] } as EpicTruth,
     /** Runs once, between the request and the answer. */
     meanwhile: undefined as (() => void) | undefined,
     async epic(): Promise<EpicDetail> {

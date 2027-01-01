@@ -135,6 +135,7 @@ const session = (id: string, more: Partial<AgentSession> = {}): AgentSession => 
   id,
   provider: "claudeAgent",
   title: null,
+  role: null,
   matchType: "thread",
   branch: null,
   updatedAt: "2026-01-05T10:00:00.000Z",

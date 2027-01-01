@@ -14,6 +14,7 @@ const truth = (status: NodeStatus, state: NodeThread["state"], extra: Partial<No
     host: "t3code",
     url: "t3-thread://v2/example/1",
     title: null,
+    role: null,
     state,
     since: SINCE,
     updated_at: SINCE,

@@ -18,6 +18,7 @@ export function fixtureTruth(state: EpicState): Pick<EpicDetail, "truth" | "heal
             host: "t3code",
             url: thread.url,
             title: label,
+            role: null,
             state: thread.status === "running" && !TERMINAL_NODE_STATUSES.includes(status) ? "running" : "idle",
             since: updated_at,
             updated_at,
@@ -32,7 +33,13 @@ export function fixtureTruth(state: EpicState): Pick<EpicDetail, "truth" | "heal
     },
   ]);
   return {
-    truth: { nodes: Object.fromEntries(nodes), coordinator: null, read_at: updated_at, unread: [] },
+    truth: {
+      epic: { status: state.epic.status, closed_at: state.epic.closed_at ?? null },
+      nodes: Object.fromEntries(nodes),
+      coordinator: null,
+      read_at: updated_at,
+      unread: [],
+    },
     health: eventHealth(state),
   };
 }

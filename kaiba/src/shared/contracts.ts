@@ -159,6 +159,12 @@ export const TERMINAL_NODE_STATUSES: readonly NodeStatus[] = [
   "skipped",
 ];
 
+/**
+ * In the routes of a node, this stands for the agent that runs the whole epic. It is no node of the state, and
+ * no node can have this ID.
+ */
+export const ORCHESTRATOR_NODE = "orchestrator";
+
 export const EPIC_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const NODE_ID_PATTERN = new RegExp(`^(?:${NODE_TYPES.join("|")}):[a-z0-9][a-z0-9._-]{0,63}$`);
 export const REPO_PATTERN = /^[a-z0-9_.-]{1,39}\/[a-z0-9_.-]{1,100}$/;
@@ -205,6 +211,7 @@ export interface EpicListItem {
   updated_at: string;
   closed_at: string | null;
   last_seq: number;
+  /** By the observed status, as in `EpicTruth`. So are `status`, `closed_at` and `prs`. */
   nodes: Record<NodeStatus, number>;
   /** Nodes by the state of their latest PR. */
   prs: Record<PrState, number>;
@@ -212,10 +219,20 @@ export interface EpicListItem {
   has_summary: boolean;
   waits: WaitCounts;
   health: EpicHealth;
+  /** The `t3-thread://` link of the agent that runs the epic: as the epic records it, else as it was found. */
+  orchestrator_url: string | null;
+  /** The logo of the repo, or null when its checkout has none. */
+  icon_url: string | null;
 }
 
 export interface EpicListResponse {
   epics: EpicListItem[];
+}
+
+/** `POST /api/refresh`, after everything was read again. */
+export interface RefreshResponse {
+  ok: true;
+  refreshed_at: string;
 }
 
 export interface EpicDetail {
