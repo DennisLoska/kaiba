@@ -2747,18 +2747,17 @@ def resource_of(ask: Ask) -> dict[str, Any]:
 
 
 def ask_of_record(record: dict[str, Any], since: str = "") -> Ask:
-    """The request that a lease or claim is the answer to, or that a resource is in."""
-    kind = record.get("kind")
-    if kind not in ("lease", "gpu"):  # leases and claims do not say it
-        kind = "gpu" if "pool" in record else "lease"
-    name = record["type"] if kind == "gpu" else record["class"]
+    """The request that a lease or claim is the answer to."""
+    kind, name = ("gpu", record["type"]) if "pool" in record else ("lease", record["class"])
     own = {key: record.get(key) for key in ("scope", "device", "pool", "target")}
     need = record.get("need_bytes")
     return Ask(kind, name, record["owner"], record["epic_id"], **own, need=need, since=since)
 
 
 def ask_of_wait(doc: dict[str, Any]) -> Ask:
-    return ask_of_record({**doc["resource"], **agents_of([doc])[0]}, doc["since"])
+    # Without unknown fields, which must not decide about its kind.
+    resource = RESOURCE_RULES[doc["resource"]["kind"]].project(doc["resource"])
+    return ask_of_record({**resource, **agents_of([doc])[0]}, doc["since"])
 
 
 def resource_label(ask: Ask) -> str:
@@ -2920,7 +2919,11 @@ def stuck_agents(
             waiting.setdefault(wait.ask.agent, []).append(wait.ask)
         if behind and wait.doc["reason"] == "turn":
             first = {agent_of(agent) for agent in wait.doc["blocked_by"]}
-            first &= {w.ask.agent for w in counted if competes(wait.ask, w.ask, world)}
+            first &= {
+                w.ask.agent
+                for w in counted
+                if competes(wait.ask, w.ask, world) and place(w.ask, world) < place(wait.ask, world)
+            }
             before.setdefault(wait.ask.agent, set()).update(first)
     while True:
         left = what_is_left(world, waiting)
@@ -3093,19 +3096,21 @@ def update_waits(waits: list[Wait], world: World, released: bool = False) -> Non
             write_wait(doc, wait.path)
 
 
-def way_out(wait: Wait, world: World) -> str:
-    """How its agent can stop waiting without releasing anything that it uses."""
+def way_out(wait: Wait, record: dict[str, Any], world: World) -> str:
+    """How its agent can stop waiting and renew this record, without releasing what it uses."""
     records = [lease for _, lease in world.leases]
     records += [claim for claim in world.claims if claim.get("state") != "pending"]
     held = [ask_of_record(record) for record in records if agent_of(record) == wait.ask.agent]
     command = release_command(wait.ask)
     unclear = wait.ask.name == "emulators" and wait.ask.device is None
     if not unclear and command not in map(release_command, held):
-        return f"Or stop waiting, and then renew it: {command}"
+        return f". Or stop waiting, and then renew it: {command}"
+    if wait.doc["expires_at"] >= record["expires_at"]:
+        return ""  # nothing would be left to renew
     left = parse_iso_strict(wait.doc["expires_at"]) - world.now_dt
     minutes = math.ceil(left / dt.timedelta(minutes=1))
     return (
-        f"Or do not ask for {resource_label(wait.ask)} any more: that wait ends by itself in "
+        f". Or do not ask for {resource_label(wait.ask)} any more: that wait ends by itself in "
         f"{minutes} minutes. Then renew this"
     )
 
@@ -3130,8 +3135,8 @@ def check_hold_limit(ask: Ask, record: dict[str, Any], world: World) -> None:
     wanted, held = longest.ask, ask_of_record(record)
     problem = (
         f"{agent_label(ask.agent)} waits for {resource_label(wanted)} since {wanted.since}, which is "
-        f"too long to keep {resource_label(held)}. Finish or release it: {release_command(held)}. "
-        f"{way_out(longest, world)}"
+        f"too long to keep {resource_label(held)}. Finish or release it: {release_command(held)}"
+        f"{way_out(longest, record, world)}"
     )
     name = "lease_acquire" if ask.kind == "lease" else f"gpu_{ask.name}"
     raise check_failure(name, problem, {"deadlock": None}, EXIT_DEADLOCK)
@@ -3153,6 +3158,11 @@ def own_changes(ask: Ask, world: World) -> list[dict[str, Any]]:
 def frees_memory(ask: Ask, world: World) -> bool:
     """Whether memory that becomes free on the card is from this agent, which needs it."""
     return wants_memory(ask) and any(c["state"] == "held" for c in own_changes(ask, world))
+
+
+def place(ask: Ask, world: World) -> tuple[bool, str]:
+    """The place of a request in the line. The smallest one is served first."""
+    return not frees_memory(ask, world), ask.since
 
 
 def keeps_space(ask: Ask, world: World) -> bool:
@@ -3219,15 +3229,12 @@ def ahead(ask: Ask, world: World) -> Optional[Blocked]:
 
     A request waits for its turn when it can be granted now but not after those before it were.
     """
-    def place(other: Ask) -> tuple[bool, str]:
-        return not frees_memory(other, world), other.since
-
     older = [
         wait.ask
         for wait in waits_that_count(world, ask.agent)
         if wait.ask.agent != ask.agent
         and competes(ask, wait.ask, world)
-        and place(wait.ask) < place(ask)
+        and place(wait.ask, world) < place(ask, world)
     ]
     if not older:
         return None
@@ -3236,7 +3243,7 @@ def ahead(ask: Ask, world: World) -> Optional[Blocked]:
     stuck = stuck_agents(ask, world, behind=True)
     then = world._replace(leases=live_leases(world))  # the next request reaps the others
     first: list[Ask] = []
-    for wanted in sorted(older, key=place):
+    for wanted in sorted(older, key=lambda wanted: place(wanted, world)):
         if wanted.agent not in stuck and has_turn(ask, wanted, then):
             then = serve(wanted, then)
             first.append(wanted)

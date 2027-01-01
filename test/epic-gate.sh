@@ -3605,6 +3605,20 @@ def turn_behind_one_that_gave_up():
 
 
 @test
+def turn_after_one_that_came_back():
+    """A was before B, and waits behind B now. That is a line and no circle."""
+    migration("t")
+    migration("a", code=3)
+    migration("t", verb="release")
+    turned_away(migration("b", code=3), "b", "a")
+    migration("a")
+    migration("a", verb="release")
+    turned_away(migration("a", code=3), "a", "b")
+    assert migration("c", code=3)["error"].count("b asked before") == 1
+    migration("b")
+
+
+@test
 def no_turn_for_what_is_never_granted():
     loaded(x=10)
     change("x", "b")
@@ -3682,6 +3696,20 @@ def unknown_field_in_a_wait():
 
 
 @test
+def unknown_field_in_a_claim():
+    loaded(x=10)
+    use("x", "a")
+    change("x", "b", code=3)
+    path = Path(new.gpu_claim_path(next(c for c in gate("gpu", "status")["claims"] if c["type"] == "change")))
+    path.write_text(json.dumps({**json.loads(path.read_text()), "kind": "lease"}))
+    release_lock("c")
+    release_lock("d", code=3)
+    use("x", "a")
+    free("x", "a")
+    change("x", "b")
+
+
+@test
 def nested_too_deep():
     deep = "[" * 200_000 + "]" * 200_000
     try:
@@ -3737,9 +3765,11 @@ def hold_limit_way_out():
         emu("e", code=3)
         migration("m", code=3)
         later(5)
-    for told, left in ((db("a", code=4), 5), (use("x", "g", code=4), 55), (release_lock("e", code=4), 5)):
+    for told in (db("a", code=4), release_lock("e", code=4)):
         assert "stop waiting" not in told["error"], told["error"]
-        assert f"ends by itself in {left} minutes" in told["error"], told["error"]
+        assert ". Or do not ask" in told["error"] and "ends by itself in 5 minutes" in told["error"], told["error"]
+    told = use("x", "g", code=4)["error"]  # the claim ends before the wait does
+    assert told.endswith("--target x --owner g`") and "ends by itself" not in told, told
     told = release_lock("m", WEB, code=4)["error"]
     assert "stop waiting" in told and "epic-gate lease release repo-migration" in told, told
 
