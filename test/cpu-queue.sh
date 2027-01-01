@@ -82,7 +82,7 @@ def is_alive(pid):
 
 def job(number, state="waiting", kind="unit", want=2, least=None, threads=None, device=None):
     return {"id": f"{number:012x}", "state": state, "class": kind, "ticket": number, "want": want,
-            "least": least or want, "threads": threads, "device": device, "cpus": []}
+            "least": least or want, "threads": threads, "device": device, "cpus": [], "pid": os.getpid()}
 
 
 def admit(capacity, *all_jobs, outside=0):
@@ -174,6 +174,20 @@ def in_the_order_of_the_line():
     assert len(jobs("running")) == 1, "the small one would fit, and has to wait"
     assert [first.wait(20), large.wait(20), small.wait(20)] == [0, 0, 0]
     assert open(log).read().split() == ["large", "small"]
+
+
+@test
+def a_suspended_runner():
+    """It holds nobody up, and has its old place when it goes on."""
+    blocker = start("--threads", "4", "--", "sleep", "2")
+    until(lambda: jobs("running"))
+    asleep = start("--threads", "4", "--", "true")
+    until(lambda: jobs("waiting"))
+    os.kill(asleep.pid, signal.SIGSTOP)
+    run("--threads", "4", "--", "true")
+    assert blocker.wait(5) == 0 and asleep.poll() is None
+    os.kill(asleep.pid, signal.SIGCONT)
+    assert asleep.wait(10) == 0
 
 
 @test

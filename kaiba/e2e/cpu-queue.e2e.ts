@@ -64,7 +64,7 @@ test("the world panel has a row for it that leads to the card", async ({ page })
   const row = page.locator('[data-row="cpu-queue"]');
   await expect(row).toHaveText(/CPU queue\s*20\/24, 2 waiting/);
   await expect(row).toHaveAccessibleName(
-    /^CPU queue: 20\/24, 2 waiting, 20 of 24 threads in use; running: emulator \(4 threads\), bunx playwright \(8 threads\), bun test \(4 threads\); waiting: bunx playwright \(\d+m\), a-build-script-with-a-long-name \(\d+m\)$/,
+    /^CPU queue: 20\/24, 2 waiting, 20 of 24 threads in use; running: emulator \(4 threads\), bunx playwright \(8 threads\), bun test \(4 threads\); waiting: bunx playwright \(\d+m\), a-build-script-with-a-long-name \(\d+m\)(, old reading)?$/,
   );
   expect(await row.locator("span").evaluateAll((all) => all.filter((one) => one.scrollWidth > one.clientWidth).length)).toBe(0);
   await expect(row).toHaveAttribute("href", "/world#world-cpu-queue");

@@ -521,7 +521,8 @@ both for all agents. No environment variable does, as then two agents could coun
 | `emulator` | 4 | 4 | 1 |
 
 - **Order:** strictly first in, first out. The first job that does not fit holds back all others, so a large
-  one cannot starve. A job gets what is free between its least and its most.
+  one cannot starve. A job gets what is free between its least and its most. Only one whose runner is
+  suspended is passed over until it goes on.
 - **Too large:** a job that needs more than there can be gets all there can be, and stderr says so.
 - **Emulators** run until somebody stops them, so together they get at most half of the capacity. One that
   waits for another one to stop lets other jobs pass. `--class emulator` needs the lease of its `--device`.
