@@ -78,6 +78,35 @@ test("tries again after an error", async () => {
   expect((await reader.read(0))?.threads).toHaveLength(1);
 }, 30_000);
 
+test("an error is shared, too, so a locked database does not hold up each caller anew", async () => {
+  const { database, dir } = await setup();
+  const clock = { now: Date.parse(iso(60)) };
+  const reader = new T3Reader(dir, { now: () => clock.now, ttlMs: 1_000 });
+  database.thread("a", { updatedAt: iso(10) });
+  const unlock = lockDatabase(database.path);
+  const first = reader.read(0);
+  await expect(first).rejects.toThrow("locked");
+  unlock();
+  // Also for somebody who asks for more.
+  clock.now += 999;
+  expect(await reader.read(0, ["b"]).catch((error) => error)).toBe(await first.catch((error) => error));
+  clock.now += 1;
+  expect((await reader.read(0))?.threads).toHaveLength(1);
+}, 30_000);
+
+test("a clock that was set back does not keep an error", async () => {
+  const { database, dir } = await setup();
+  const clock = { now: Date.parse(iso(60)) };
+  const reader = new T3Reader(dir, { now: () => clock.now, ttlMs: 1_000 });
+  expect((await reader.read(0))?.threads).toHaveLength(0);
+  clock.now += 1_000;
+  const unlock = lockDatabase(database.path);
+  await expect(reader.read(0)).rejects.toThrow("locked");
+  unlock();
+  clock.now = Date.parse(iso(0));
+  expect((await reader.read(0))?.threads).toHaveLength(0);
+}, 30_000);
+
 test("somebody in a hurry gets the last reading", async () => {
   const { database, reader } = await setup();
   database.thread("a", { updatedAt: iso(10) });

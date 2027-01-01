@@ -324,7 +324,10 @@ test("the page follows epic-gate from the first event to the summary, without a 
       "--epic",
       EPIC,
     );
-    await expect(workload).toContainText("In use without a claim");
+    await expect(workload).not.toContainText("child:78");
+    // Kaiba measures every 5 seconds, and work that it saw at the time of a claim needs none. So when a
+    // measurement fell into that time, only the second one after it brings the warning back.
+    await expect(workload).toContainText("In use without a claim", { timeout: 15_000 });
   });
 
   await test.step("the canvas shows a new status and a hazard, until it is resolved", async () => {
