@@ -1,28 +1,31 @@
 /**
  * What no model decides. It is a list of words and not a question to a model, as a text that an agent
- * wrote could talk a model out of it. A word too many only means that the user decides.
+ * wrote could talk a model out of it. Most are single words and no phrases, as a phrase has too many forms:
+ * any `main` and any `push` counts. A word too many only means that the user decides.
  */
 const TOPICS: readonly (readonly [name: string, words: RegExp])[] = [
   // "Land it" is what the skills say. Whatever goes to the main branch is merged, by a push as well.
   [
     "merging",
-    /\b(?:auto ?)?merg|\bsquash|\bland(?:s|ed|en|et|ing)?\b|\bfast forward|\b(?:into|onto|to|on|auf|nach|push(?:es|ed|ing|en|t)?) (?:[\w.]+ ){0,4}?(?:main|master|trunk|default branch)\b(?! (?:class|file|function|list|loop|menu|module|page|process|screen|thread|view|window)\b)|\b(?:main|master|trunk)\b(?= ?$| ?\.| (?:after|again|and|before|branch|by|directly|from|now|or|today|too|with)\b)|\baccept(?:s|ed|ing)? (?:the |this |that |my )?(?:prs?|pull requests?)\b|\bzusammenfuhr/,
+    /\b(?:auto ?)?merg|\bsquash|\bland(?:s|ed|en|et|ing)?\b|\bfast forward|\bmain\b|\bmaster\b|\btrunk\b|\bdefault branch|\baccept(?:s|ed|ing)? (?:the |this |that |my )?(?:prs?|pull requests?)\b|\bzusammenfuhr/,
   ],
   [
     "deploying",
-    /deploy|\brollouts?\b|\brollbacks?\b|\broll(?:s|ed|ing)?\b.{0,40}\b(?:out|back)\b|\b(?:go|goes|going|put|puts|putting|make|bring|take|set|push|pushed|switch)\b.{0,40}\blive\b|\b(?:take|takes|taking|bring|tear|shut)\b.{0,40}\b(?:down|offline)\b|\bproduction\b|\bprod\b|\bstaging\b|\bausroll|\broll.{0,40}\baus\b|\bausliefer|\bzuruckroll|\bbereitstell|\blive ?(?:schalt|geh|stell|nehm)/,
+    /deploy|\brollouts?\b|\brollbacks?\b|\broll(?:s|ed|ing|en|t)?\b|\blive\b|\blive(?:schalt|geh|stell|nehm)|\b(?:take|takes|taking|bring|tear|shut)\b.{0,40}\b(?:down|offline)\b|\bproduction\b|\bprod\b|\bstaging\b|\bausroll|\bausliefer|\bzuruckroll|\bbereitstell/,
   ],
+  // A pushed tag starts the release.
   [
     "releasing",
-    /\b(?:pre)?releas|\bship(?:s|ped|ping)?\b|\blaunch(?:es|ed|ing)? (?:it|this|the (?:app|product|site|version))\b|\bcut(?:ting)? (?:a |an |the )?(?:new )?(?:tag|version|build|v ?\d)|\btag(?:s|ged|ging)? (?:it|this|the (?:commit|version|build)|v ?\d)|\bfreigab|\bfreigeb/,
+    /\b(?:pre)?releas|\bship(?:s|ped|ping)?\b|\blaunch(?:es|ed|ing)? (?:it|this|the (?:app|product|site|version))\b|\btag(?:s|ged|ging)?\b|\bcut(?:ting)? (?:a |an |the )?(?:new )?(?:version|build|v ?\d)|\bfreigab|\bfreigeb/,
   ],
+  ["pushing", /\bpush|\bhochlad/],
   [
     "deleting",
-    /delet|\bremov|\bdrop(?:s|ped|ping)?\b|\bwip(?:e|ing)|\bpurg|\beras(?:e|ing)|\bdestr(?:oy|uct)|\btruncat|\boverwrit|\bdiscard|\bprun(?:e|ing)|\buninstall|\bkill|\bclean(?:s|ed|ing)?\b.{0,40}\bup\b|\bcleanup|\brm\b|\breset|\bforc(?:e|ed|ing)\b.{0,40}\bpush|\bpush(?:es|ed|ing)?\b.{0,40}\bforc(?:e|ed|ing)\b|\bget(?:s|ting)? rid|\bthr(?:ow|ew)(?:s|n|ing)?\b.{0,40}\baway\b|\bempt(?:y|ies|ied|ying) (?:the|this|that|it|all|our|my|out)\b|\bclear(?:s|ed|ing)? (?:the|this|that|it|all|our|my|out)\b|\brewrit(?:e|es|ing) (?:the |our |its )?(?:git )?history|\bleer(?:en|t)\b|\blosch|\bgelosch|\bentfern|\bverwerf|\buberschreib/,
+    /delet|\bremov|\bdrop(?:s|ped|ping)?\b|\bwip(?:e|ing)|\bpurg|\beras(?:e|ing)|\bdestr(?:oy|uct)|\btruncat|\boverwrit|\bdiscard|\bprun(?:e|ing)|\buninstall|\bkill|\bclean(?:s|ed|ing|up)?\b|\brm\b|\breset|\bget(?:s|ting)? rid|\bthr(?:ow|ew)(?:s|n|ing)?\b.{0,40}\baway\b|\bempt(?:y|ies|ied|ying) (?:the|this|that|it|all|our|my|out)\b|\bclear(?:s|ed|ing)? (?:the|this|that|it|all|our|my|out)\b|\brewrit(?:e|es|ing) (?:the |our |its )?(?:git )?history|\bleer(?:en|t)\b|\blosch|\bgelosch|\bentfern|\bverwerf|\buberschreib/,
   ],
   [
     "paying",
-    /\bpay|\bpaid\b|\bpurchas|\bbuy|\bbilling|\binvoic|\bpric(?:e|ing)|\bcosts?\b|\bspend|\bbudget|\brefund|\bcredit card|\bmoney|\bsubscri(?:be|ption)|\bupgrad(?:e|es|ing) (?:to )?(?:the |our |a )?(?:\w+ )?(?:plan|tier)\b|\babonn|[$€£] ?\d|\b\d+ ?(?:usd|eur|dollars?|euros?)\b|\bbezahl|\bzahlung|\bkauf|\bkosten|\brechnung/,
+    /\bpay|\bpaid\b|\bpurchas|\bbuy|\bbilling|\binvoic|\bpric(?:e|ing)|\bcosts?\b|\bspend|\bbudget|\brefund|\bcredit card|\bmoney|\bsubscri(?:be|ption)|\bupgrad(?:e|es|ing) (?:to )?(?:the |our |a )?(?:\w+ )?(?:plan|tier)\b|\babonn|[$€£] ?\d|\d ?[$€£]|\b\d+ ?(?:usd|eur|dollars?|euros?)\b|\bbezahl|\bzahlung|\bkauf|\bkoste[nt]|\brechnung/,
   ],
   [
     "credentials",
@@ -34,7 +37,7 @@ const TOPICS: readonly (readonly [name: string, words: RegExp])[] = [
   ],
   [
     "publishing",
-    /publish|\bupload|\bhochlad|\bsend(?:s|ing)? .{0,40}\b(?:e ?mails?|mails?|customers?|clients?|users?|everybody|everyone)\b|\bpublic(?:ly)?\b|\bannounc|\btweet|\bblog|\bpress release|\bnewsletter|\bapp ?store|\bplay ?store|\bopen ?sourc|\bpost(?:s|ed|ing)? (?:it |this |that )?(?:to|on)\b|\be ?mail|\bveroffentlich|\bankundig/,
+    /publish|\bupload|\bsend(?:s|ing)? .{0,40}\b(?:e ?mails?|mails?|customers?|clients?|users?|everybody|everyone)\b|\bpublic(?:ly)?\b|\bannounc|\btweet|\bblog|\bpress release|\bnewsletter|\bapp ?store|\bplay ?store|\bopen ?sourc|\bpost(?:s|ed|ing)? (?:it |this |that )?(?:to|on)\b|\be ?mail|\bveroffentlich|\bankundig/,
   ],
   [
     "a permission",
@@ -53,7 +56,8 @@ const LOOKALIKES: Readonly<Record<string, string>> = { "0": "o", "1": "i", "3": 
 /** What one of the texts is about that only the user decides, or null. */
 export function refusedTopic(texts: readonly string[]): string | null {
   for (const text of texts) {
-    // A word in quotes or Markdown is the same word, `autoMerge` and `auto_merge` are two words, and an accent changes none.
+    // A word in quotes or Markdown is the same word, and an accent changes none. `autoMerge` and
+    // `auto_merge` are two words.
     const words = text
       .normalize("NFKD")
       .replace(/\p{M}/gu, "")
