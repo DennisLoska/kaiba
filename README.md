@@ -271,7 +271,7 @@ The round button at the bottom right of every page opens a chat next to the page
    bun run start
    ```
 
-Kaiba uses only keys whose names start with `KAIBA_`, so it never spends one that belongs to your agents. Without any of these lines, the chat is off and says what is missing. Everything else works as before.
+Kaiba uses only keys whose names start with `KAIBA_`, so it does not spend one that belongs to your agents. The exception is `KAIBA_OPENCODE_AUTH=1`: the chat then uses the OpenCode login of your agents, and its quota. Without any of these lines, the chat is off and says what is missing. Everything else works as before.
 
 Choose the model on the **Settings** page. It also has the order in which Kaiba tries other models when one fails. These choices are in `ai-settings.json` next to the database, by default in `~/.local/state/agent-world/kaiba`. Keys are never in that file, and no page shows them. A conversation is only in the memory of Kaiba, so it is gone after a restart.
 

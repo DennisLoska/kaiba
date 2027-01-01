@@ -10,7 +10,7 @@ Kaiba shows epics, agents and resources, but a question about them means reading
 
 ## Result
 
-- A floating, draggable chat button on every page, also on the canvas. It opens a sidebar (`ChatSidebar` in push mode, full width on a phone) that stays open and keeps its conversation while the page changes.
+- A floating, draggable chat button on every page, also on the canvas. It opens a sidebar (`ChatSidebar`) that stays open and keeps its conversation while the page changes. From 1280 px it is in push mode, next to the page. Below that it covers a part of the page, because World breaks when it gets narrower, and on a phone it has the full width.
 - `/settings` with `AiSettingsPanel` and a Settings tab.
 - Voice: push-to-talk in the composer and continuous voice activity detection. `@pelen/kit` 0.15 ships both (`createVoiceController`, `FloatingVadButton`), so VAD is used now.
 - Tools that read Kaiba, move the page, and propose runs.

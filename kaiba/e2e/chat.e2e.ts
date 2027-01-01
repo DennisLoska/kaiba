@@ -6,6 +6,7 @@ const EPIC = "/epics/example-app-42";
 const CANVAS = `${EPIC}/canvas`;
 
 const launcher = (page: Page) => page.getByRole("button", { name: "Open assistant" });
+const close = (page: Page) => page.getByRole("button", { name: "Close assistant" }).click();
 const composer = (page: Page) => page.getByRole("textbox", { name: "Message" });
 const card = (page: Page) => page.locator("[data-action]");
 const confirm = (page: Page) => page.getByRole("button", { name: "Start the run" });
@@ -38,7 +39,7 @@ test.describe("the conversation", () => {
     await expect(page.getByText(`You said "first question" on ${CANVAS}.`)).toBeVisible();
 
     // The chat of a phone covers the tabs, so there it has to be closed for them.
-    if (isMobile(testInfo)) await page.getByRole("button", { name: "Close assistant" }).click();
+    if (isMobile(testInfo)) await close(page);
     await page.getByRole("navigation").getByRole("link", { name: "World", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1, name: "World" })).toBeVisible();
     if (isMobile(testInfo)) await openChat(page);
@@ -71,6 +72,28 @@ test.describe("the conversation", () => {
     await link.click();
     await expect(page).toHaveURL(`${EPIC}/summary`);
     if (isMobile(testInfo)) await expect(launcher(page)).toBeVisible();
+  });
+
+  test("is loaded once, also when the chat opens again meanwhile", async ({ page }) => {
+    let loads = 0;
+    const held = Promise.withResolvers<void>();
+    await page.route("**/api/ai/settings", async (route) => {
+      await held.promise;
+      await route.continue();
+    });
+    await page.route("**/api/chat/sessions", (route) => {
+      loads++;
+      return route.continue();
+    });
+    await page.goto("/");
+    await launcher(page).click();
+    await close(page);
+    await launcher(page).click();
+    held.resolve();
+    await expect(composer(page)).toBeEnabled();
+    await say(page, "still here");
+    await expect(page.getByText('You said "still here"')).toBeVisible();
+    expect(loads).toBe(1);
   });
 
   test("stops an answer", async ({ page }) => {
@@ -142,6 +165,45 @@ test.describe("a proposed run", () => {
     await say(page, "oneshot: This ends soon");
     await confirm(page).click();
     await expect(card(page)).toHaveAttribute("data-action", "finished");
+  });
+
+  test.describe("on a bad connection", () => {
+    test.use({ allowedProblems: [/net::ERR_FAILED/] });
+
+    test("drops the error of a failed read with the next good one", async ({ page }) => {
+      await page.goto("/");
+      await openChat(page);
+      await say(page, "oneshot: A long one");
+      await confirm(page).click();
+      await expect(card(page)).toHaveAttribute("data-action", "running");
+
+      const actions = "**/api/ai/actions/*";
+      await page.route(actions, (route) => route.abort());
+      await expect(card(page).getByRole("alert")).toHaveText("Kaiba does not answer");
+      await page.unroute(actions);
+      await expect(card(page).getByRole("alert")).toHaveCount(0);
+      await expect(card(page)).toHaveAttribute("data-action", "running");
+    });
+
+    test("says that a click was lost, and nothing when only its answer was", async ({ page }) => {
+      let isDelivered = false;
+      await page.route("**/api/ai/actions/*/confirm", async (route) => {
+        if (isDelivered) await route.fetch();
+        await route.abort();
+      });
+      await page.goto("/");
+      await openChat(page);
+      await say(page, "oneshot: A long one");
+      await confirm(page).click();
+      await expect(card(page).getByRole("alert")).toHaveText("Kaiba does not answer");
+      await expect(confirm(page)).toBeEnabled();
+      await expect(card(page).getByRole("alert")).toBeVisible();
+
+      isDelivered = true;
+      await confirm(page).click();
+      await expect(card(page)).toHaveAttribute("data-action", "running");
+      await expect(card(page).getByRole("alert")).toHaveCount(0);
+    });
   });
 
   test.describe("that the server refuses", () => {
@@ -228,7 +290,7 @@ test.describe("voice", () => {
         tone.start();
         return Promise.resolve(target.stream);
       };
-      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: open });
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: open, configurable: true });
     }),
   );
 
@@ -242,6 +304,142 @@ test.describe("voice", () => {
     await page.getByRole("button", { name: "Stop recording" }).click();
     await expect(composer(page)).toHaveValue("Spoken words");
     await expect(page.getByText("You said")).toHaveCount(0);
+  });
+
+  test("closing the chat gives up a microphone that is still to come", async ({ page }) => {
+    await page.addInitScript(() => {
+      const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      const allowed = Promise.withResolvers<void>();
+      const seen = { tracks: [] as MediaStreamTrack[], recordings: 0 };
+      // The user takes a while to answer the browser.
+      const ask = async () => {
+        await allowed.promise;
+        const stream = await open({ audio: true });
+        seen.tracks.push(...stream.getTracks());
+        return stream;
+      };
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: ask });
+      const start = MediaRecorder.prototype.start;
+      MediaRecorder.prototype.start = function (...args) {
+        seen.recordings++;
+        start.apply(this, args);
+      };
+      Object.assign(window, { microphone: { allow: allowed.resolve, seen } });
+    });
+    await page.goto("/");
+    await openChat(page);
+    await page.getByRole("button", { name: "Start voice input" }).click();
+    await close(page);
+    await expect(launcher(page)).toBeVisible();
+    const seen = await page.evaluate(async () => {
+      const { microphone } = window as unknown as {
+        microphone: { allow: () => void; seen: { tracks: MediaStreamTrack[]; recordings: number } };
+      };
+      microphone.allow();
+      // Long enough for a recorder to start.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const { tracks, recordings } = microphone.seen;
+      return { states: tracks.map(({ readyState }) => readyState), recordings };
+    });
+    expect(seen).toEqual({ states: ["ended"], recordings: 0 });
+  });
+
+  test("words that come after the chat was closed wait in the composer", async ({ page }) => {
+    const held = Promise.withResolvers<void>();
+    await page.route("**/api/chat/transcribe", async (route) => {
+      await held.promise;
+      await route.continue();
+    });
+    await page.goto("/");
+    await openChat(page);
+    await page.getByRole("button", { name: "Start voice input" }).click();
+    await expect(page.getByRole("group", { name: "Voice recording" })).toBeVisible();
+    await page.waitForTimeout(500);
+    const asked = page.waitForRequest("**/api/chat/transcribe");
+    await page.getByRole("button", { name: "Stop recording" }).click();
+    await asked;
+    await close(page);
+    const answered = page.waitForResponse("**/api/chat/transcribe");
+    held.resolve();
+    await (await answered).finished();
+    // Long enough for the chat to open again.
+    await page.waitForTimeout(500);
+    await expect(launcher(page)).toBeVisible();
+    await launcher(page).click();
+    await expect(composer(page)).toHaveValue("Spoken words");
+  });
+
+  test.describe("that fails", () => {
+    test.use({ allowedProblems: [/status of 500/] });
+
+    test("says so while the chat is closed", async ({ page }) => {
+      await page.route("**/api/chat/transcribe", (route) =>
+        route.fulfill({ status: 500, json: { error: "No model hears this" } }),
+      );
+      await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
+      await page.goto(CANVAS);
+      await page.getByRole("button", { name: "Start voice activity detection" }).click();
+      await expect(page.getByText("Voice input failed")).toBeVisible({ timeout: 15_000 });
+      await expect(launcher(page)).toBeVisible();
+    });
+  });
+
+  test.describe("of the browser", () => {
+    /** Speech recognition that a test drives: `speech(name, detail)` sends an event to the latest one. */
+    test.beforeEach(({ page }) =>
+      page.addInitScript(() => {
+        localStorage.setItem("kaiba:chat:listen", "on");
+        localStorage.setItem("kaiba:chat:speech", "browser");
+        let latest: Record<string, ((event: unknown) => void) | null> = {};
+        let starts = 0;
+        class Recognition {
+          start() {
+            latest = this as unknown as typeof latest;
+            starts++;
+          }
+          stop() {
+            latest.onend?.({});
+          }
+          abort() {}
+        }
+        Object.assign(window, {
+          SpeechRecognition: Recognition,
+          webkitSpeechRecognition: Recognition,
+          speech: (name: string, detail: object) => latest[name]?.(detail),
+          speechStarts: () => starts,
+        });
+      }),
+    );
+    const speech = (page: Page, name: string, detail: object) =>
+      page.evaluate(([name, detail]) => {
+        (window as unknown as { speech: (name: string, detail: object) => void }).speech(name, detail);
+      }, [name, detail] as const);
+    const starts = (page: Page) =>
+      page.evaluate(() => (window as unknown as { speechStarts: () => number }).speechStarts());
+    const listen = (page: Page) => page.locator("[data-floating-vad-button]");
+
+    test("goes on listening when the chat is closed", async ({ page }) => {
+      await page.goto("/");
+      await listen(page).click();
+      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
+      await openChat(page);
+      await close(page);
+      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
+    });
+
+    test("ends with a message when it fails, but not when it is quiet", async ({ page }) => {
+      await page.goto("/");
+      await listen(page).click();
+      await speech(page, "onerror", { error: "no-speech" });
+      // It listens again by itself.
+      await expect.poll(() => starts(page)).toBe(2);
+      await expect(page.getByText("Voice input failed")).toHaveCount(0);
+      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
+
+      await speech(page, "onerror", { error: "network" });
+      await expect(page.getByText("Voice input failed")).toBeVisible();
+      await expect(listen(page)).toHaveAttribute("aria-pressed", "false");
+    });
   });
 
   test("listening is off until somebody wants it, and then it sends what was said", async ({ page }) => {

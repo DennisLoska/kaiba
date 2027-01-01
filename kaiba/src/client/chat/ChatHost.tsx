@@ -6,6 +6,8 @@ import {
   FloatingVadButton,
   Markdown,
   Spinner,
+  Toaster,
+  toast,
 } from "@pelen/kit/ui";
 import { createEffect, createMemo, createSignal, on, Show, untrack } from "solid-js";
 import { createMediaQuery } from "../inspector/motion.ts";
@@ -41,7 +43,7 @@ export default function ChatHost() {
   };
   const isReady = () => shownAccess().kind === "ready" && isRestored();
   /** Loads what is missing. The conversation comes back once, as from then on this page knows it best. */
-  const prepare = async () => {
+  const restore = async () => {
     setRestoreError(undefined);
     const { kind } = await load();
     if (kind !== "ready" || untrack(isRestored)) return;
@@ -53,10 +55,18 @@ export default function ChatHost() {
       setRestoreError(error instanceof Error ? error.message : String(error));
     }
   };
+  let restoring: Promise<void> | undefined;
+  /** Once at a time, as a second answer would replace a conversation that has gone on since the first. */
+  const prepare = () => {
+    restoring ??= restore().finally(() => {
+      restoring = undefined;
+    });
+  };
   // Not before somebody wants the chat, so the other pages do without these requests.
   const isWanted = createMemo(() => isOpen() || canListen());
-  createEffect(on(isWanted, (wanted) => wanted && !isReady() && void prepare()));
+  createEffect(on(isWanted, (wanted) => wanted && !isReady() && prepare()));
 
+  const toDraft = (text: string) => void setDraft((before) => `${before.trimEnd()} ${text}`.trimStart());
   const voice = createVoice({
     isIdle: () => isReady() && chat.status() !== "streaming",
     send(text) {
@@ -65,7 +75,14 @@ export default function ChatHost() {
     },
     toComposer(text) {
       setOpen(true);
-      setDraft((before) => `${before.trimEnd()} ${text}`.trimStart());
+      toDraft(text);
+    },
+    // It stays closed when somebody closed it before their words arrived.
+    toDraft,
+    onError(message) {
+      // The chat shows it as well, but only while it is open and the kit keeps it.
+      if (isOpen() && voice.error()) return;
+      toast({ title: "Voice input failed", description: message, variant: "destructive" });
     },
   });
   const canSpeak = () => {
@@ -78,8 +95,9 @@ export default function ChatHost() {
   };
 
   const close = () => {
-    // Nothing shows a recording while the chat is closed. Listening has a button of its own for that.
-    if (voice.state() === "recording") voice.cancel();
+    // Nothing shows a recording while the chat is closed. This also ends one that still waits for the
+    // microphone, which looks idle. Listening has a button of its own, and words on their way may arrive.
+    if (!voice.vadActive() && voice.state() !== "transcribing") voice.cancel();
     setOpen(false);
   };
   const cards = createCards(() => {
@@ -130,7 +148,7 @@ export default function ChatHost() {
             renderContent={({ text }) => <Markdown text={withoutImages(text)} />}
             notice={
               <>
-                <AccessNotice access={shownAccess()} onRetry={() => void prepare()} class="m-3 w-auto" />
+                <AccessNotice access={shownAccess()} onRetry={prepare} class="m-3 w-auto" />
                 <Show when={voice.error()}>
                   {(error) => (
                     <p role="alert" class="mx-3 mt-3 text-sm text-destructive [overflow-wrap:anywhere]">
@@ -160,6 +178,8 @@ export default function ChatHost() {
           />
         </div>
       </ChatSidebar>
+      {/* Long enough for somebody who speaks and does not look. */}
+      <Toaster duration={10_000} />
     </>
   );
 }

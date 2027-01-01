@@ -40,6 +40,18 @@ export type ActionAnswer =
   /** The status is 0 when there was no answer. */
   | { ok: false; status: number; error: string };
 
+export type Failure = Extract<ActionAnswer, { ok: false }>;
+
+/** What a card has to say about its requests after `answer`, when it said `before` until then. */
+export function nextProblem(before: Failure | undefined, answer: ActionAnswer): Failure | undefined {
+  // The card has words of its own for a run that Kaiba does not know.
+  if (!answer.ok) return answer.status === 404 ? before : answer;
+  // The card reads its action right after a click. That must not hide why Kaiba refused it, or that the
+  // click of a card that still waits was lost.
+  const isRefusal = before?.status === 409 || before?.status === 429;
+  return isRefusal || answer.action.state === "pending" ? before : undefined;
+}
+
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** The requests of a card. None of them rejects. */

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createActionApi, nextLook, parseAction } from "../../../src/client/chat/actions.ts";
+import { createActionApi, nextLook, nextProblem, parseAction } from "../../../src/client/chat/actions.ts";
 import type { ActionState, ActionView } from "../../../src/shared/ai.ts";
 
 const ID = "0123456789abcdef".repeat(2);
@@ -71,4 +71,23 @@ test("a card looks again while a run is active, and when a proposal ends", () =>
   for (const state of ["finished", "failed", "ended", "dismissed", "expired"] as const) {
     expect(look(state)).toBeUndefined();
   }
+});
+
+test("a good answer ends a problem, but not the reason of a refusal", () => {
+  const good = (state: ActionState) => ({ ok: true, action: { ...ACTION, state } }) as const;
+  const failed = (status: number) => ({ ok: false, status, error: `Status ${status}` }) as const;
+  for (const status of [0, 403, 503]) {
+    expect(nextProblem(undefined, failed(status))).toEqual(failed(status));
+    expect(nextProblem(failed(status), good("running"))).toBeUndefined();
+    expect(nextProblem(failed(status), good("finished"))).toBeUndefined();
+    // The click did nothing, so the card that still waits for one says so.
+    expect(nextProblem(failed(status), good("pending"))).toEqual(failed(status));
+  }
+  for (const status of [409, 429]) {
+    expect(nextProblem(failed(status), good("running"))).toEqual(failed(status));
+    expect(nextProblem(failed(status), good("expired"))).toEqual(failed(status));
+  }
+  // The card says by itself that Kaiba no longer knows the run.
+  expect(nextProblem(undefined, failed(404))).toBeUndefined();
+  expect(nextProblem(failed(429), failed(0))).toEqual(failed(0));
 });

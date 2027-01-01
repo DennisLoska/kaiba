@@ -37,7 +37,9 @@ export function knownAddress(address: unknown): string | undefined {
   const url = new URL(address, base);
   if (url.origin !== base || parseRoute(url.pathname).name === "not-found") return undefined;
   const node = url.searchParams.get("node");
-  return url.pathname + (node === null ? "" : `?node=${encodeURIComponent(node).replaceAll("%3A", ":")}`);
+  // "/.//world" has two slashes here, and a link would take what follows them for a host.
+  const path = url.pathname.replace(/^\/+/, "/");
+  return path + (node === null ? "" : `?node=${encodeURIComponent(node).replaceAll("%3A", ":")}`);
 }
 
 /** Where a page is now that had another address before. */

@@ -14,7 +14,7 @@ import { Pill, TINTS } from "../inspector/looks.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { knownAddress } from "../lib/route.ts";
 import { isRecord } from "../lib/util.ts";
-import { type ActionAnswer, createActionApi, nextLook, parseAction } from "./actions.ts";
+import { type ActionAnswer, createActionApi, type Failure, nextLook, nextProblem, parseAction } from "./actions.ts";
 
 /** The cards of Kaiba in the chat. Everything in them is from a model, so it is only ever shown as text. */
 export const createCards = (onOpen: () => void): ChatRendererMap<CustomPart> => ({
@@ -70,7 +70,7 @@ function ActionCard(props: { proposed: ActionView }) {
   const [isCurrent, setCurrent] = createSignal(false);
   const [isUnknown, setUnknown] = createSignal(false);
   const [isBusy, setBusy] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
+  const [problem, setProblem] = createSignal<Failure>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let latest = 0;
   onCleanup(() => {
@@ -87,12 +87,12 @@ function ActionCard(props: { proposed: ActionView }) {
     if (answer.ok) setAction(answer.action);
     setCurrent(answer.ok);
     setUnknown(!answer.ok && answer.status === 404);
+    setProblem((before) => nextProblem(before, answer));
     return answer;
   };
   const look = async () => {
     const answer = await ask(api.read);
     if (!answer) return;
-    if (!answer.ok && answer.status !== 404) setProblem(answer.error);
     // Without an answer, a run can still be active. Everything else waits for the user.
     const wait = answer.ok || action().state !== "pending" ? nextLook(action(), Date.now()) : undefined;
     if (wait !== undefined && !isUnknown()) timer = setTimeout(look, wait);
@@ -107,7 +107,6 @@ function ActionCard(props: { proposed: ActionView }) {
     setBusy(true);
     setProblem(undefined);
     const answer = await ask(request);
-    if (answer && !answer.ok) setProblem(answer.error);
     setBusy(false);
     // Whatever the answer was, the server knows best how it goes on.
     if (answer) await look();
@@ -177,7 +176,7 @@ function ActionCard(props: { proposed: ActionView }) {
       <Show when={isUnknown()}>
         <Problem>Kaiba no longer knows this run. Ask for it again.</Problem>
       </Show>
-      <Show when={problem() !== action().error && !isUnknown() && problem()}>
+      <Show when={problem()?.error !== action().error && !isUnknown() && problem()?.error}>
         {(text) => (
           <div class="space-y-2">
             <Problem>{text()}</Problem>

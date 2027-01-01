@@ -63,6 +63,10 @@ test.each([
   ["/epics/example-app-42/canvas?node=issue:43", "/epics/example-app-42/canvas?node=issue:43"],
   ["/epics/example-app-42/canvas?node=issue:43&x=1#top", "/epics/example-app-42/canvas?node=issue:43"],
   ["/epics/../world", "/world"],
+  // As a link, two slashes at the start would lead to another host.
+  ["/.//world", "/world"],
+  ["/..//world", "/world"],
+  ["/.\\/world?node=issue:43", "/world?node=issue:43"],
   ["/nowhere", undefined],
   ["/api/epics", undefined],
   ["world", undefined],

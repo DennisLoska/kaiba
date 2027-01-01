@@ -1,6 +1,7 @@
 import { transcribeChatAudio } from "@pelen/kit/chat";
 import { createVoiceController, type LocalWebGpuEngine, type OpenVadMicrophone } from "@pelen/kit/ui";
 import { createEffect, on } from "solid-js";
+import { isRecord } from "../lib/util.ts";
 import { canListen, speechMode } from "./preferences.ts";
 import { createTranscriptQueue } from "./transcripts.ts";
 // As a file of the build, because the CSP blocks the "data:" address of a small asset.
@@ -13,7 +14,11 @@ import workletUrl from "./vad-worklet.js?url&no-inline";
 export function createVoice(options: {
   isIdle: () => boolean;
   send: (text: string) => void;
+  /** Text of what somebody said while Kaiba listened, when it cannot be sent. */
   toComposer: (text: string) => void;
+  /** Text of push-to-talk. It can arrive long after the click. */
+  toDraft: (text: string) => void;
+  onError: (message: string) => void;
 }) {
   const queue = createTranscriptQueue(options);
   const voice = createVoiceController({
@@ -28,8 +33,15 @@ export function createVoice(options: {
       const { text } = await transcribeChatAudio(audio, { apiBase: "/api", mode: "raw", signal });
       return { text };
     },
-    onTranscript: options.toComposer,
+    onTranscript: options.toDraft,
     onVadTranscript: queue.add,
+    onError(message, cause) {
+      // The browser stops when nobody speaks for a while, and the kit then starts it again.
+      if (isRecord(cause) && cause.error === "no-speech") return;
+      // It would also do that after a failure, which then comes back several times a second.
+      if (voice.vadActive() && voice.mode() === "browser") voice.stopVad();
+      options.onError(message);
+    },
   });
 
   createEffect(on(speechMode, voice.setMode, { defer: true }));
