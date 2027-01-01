@@ -136,6 +136,12 @@ CREATE TABLE IF NOT EXISTS wait_names (
   PRIMARY KEY (epic_id, node, name)
 );
 
+-- The last answer of GitHub about each repo, so that it also counts right after a restart.
+CREATE TABLE IF NOT EXISTS github_answers (
+  repo TEXT PRIMARY KEY,
+  answer_json TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_epics_updated_at ON epics (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_epic_hazards_epic_id ON epic_hazards (epic_id);
 `;
@@ -360,6 +366,18 @@ export class KaibaDb {
       .map((row) => ({ id: row.id, event: JSON.parse(row.event_json) as EpicEvent }));
   }
 
+  epicRepos(): string[] {
+    return this.db.query<{ repo: string }, []>("SELECT DISTINCT repo FROM epics").all().map(({ repo }) => repo);
+  }
+
+  /** Where the epics of a repo are, the latest first. */
+  epicDirs(repo: string): string[] {
+    return this.db
+      .query<{ source_dir: string }, [string]>("SELECT source_dir FROM epics WHERE repo = ? ORDER BY updated_at DESC")
+      .all(repo)
+      .map(({ source_dir }) => source_dir);
+  }
+
   /** The epics that are neither closed nor failed. */
   openEpicIds(): string[] {
     return this.db
@@ -437,6 +455,16 @@ export class KaibaDb {
       )
       .all(epicId)
       .map((row) => ({ ...row, automatic: row.automatic === 1 }));
+  }
+
+  githubAnswers(): { repo: string; answer: string }[] {
+    return this.db
+      .query<{ repo: string; answer: string }, []>("SELECT repo, answer_json AS answer FROM github_answers")
+      .all();
+  }
+
+  saveGithubAnswer(repo: string, answer: string): void {
+    this.db.query("INSERT OR REPLACE INTO github_answers (repo, answer_json) VALUES (?, ?)").run(repo, answer);
   }
 
   getSummary(epicId: string): ExecutiveSummary | null {

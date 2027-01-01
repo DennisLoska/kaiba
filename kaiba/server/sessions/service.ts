@@ -8,6 +8,8 @@ import {
   type SessionProvider,
   type SessionState,
 } from "../../src/shared/sessions.ts";
+import { type EpicState, ORCHESTRATOR_NODE } from "../../src/shared/contracts.ts";
+import { roleOf } from "../../src/shared/role.ts";
 import type { Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
 import type {
@@ -66,6 +68,8 @@ export interface SessionServiceOptions {
   readonly gitTimeoutMs?: number;
   /** The ID of the thread of a node in T3 Code, when something else than its events and handoff says it. */
   readonly linkedThread?: (epicId: string, nodeId: string) => string | null;
+  /** The ID of the thread in T3 Code of the agent that runs the epic, or null. */
+  readonly orchestratorThread?: (state: EpicState) => string | null;
 }
 
 /** Clients only see its IDs. It knows a session after it listed the node of that session. */
@@ -82,10 +86,15 @@ export class SessionService {
     this.#queue = new DeliveryQueue(options.delivery);
   }
 
-  /** Null without such a node. */
+  /** Null without such a node. The node `orchestrator` has the session of the agent that runs the epic. */
   async list(epicId: string, nodeId: string): Promise<AgentSession[] | null> {
     const node = await this.#query(epicId, nodeId);
-    return node && this.#describe(node);
+    return node && this.#describe(node, nodeId === ORCHESTRATOR_NODE ? ["thread"] : MATCH_TYPES);
+  }
+
+  /** The next reading asks Git again. */
+  forgetCheckouts(): void {
+    this.#checkouts.clear();
   }
 
   /**
@@ -184,11 +193,13 @@ export class SessionService {
       matches.map(async ({ adapter, session }) => {
         const { nativeId, title, matchType, branch, updatedMs } = session;
         const id = this.#remember({ adapter, session });
+        const shownTitle = title && redactSecrets(title).slice(0, MAX_TITLE_CHARS);
         const [support, held] = await Promise.all([adapter.sendMode(nativeId), adapter.isHeld(nativeId)]);
         return {
           id,
           provider: adapter.provider,
-          title: title && redactSecrets(title).slice(0, MAX_TITLE_CHARS),
+          title: shownTitle,
+          role: roleOf(shownTitle),
           matchType,
           branch,
           updatedAt: new Date(updatedMs).toISOString(),
@@ -246,6 +257,7 @@ export class SessionService {
   ): Promise<NodeQuery | null> {
     const { db, t3 } = this.#options;
     const meta = db.getEpicMeta(epicId);
+    if (meta && nodeId === ORCHESTRATOR_NODE) return this.#orchestratorQuery(meta.state, onUnreadable);
     const node = meta && Object.hasOwn(meta.state.nodes, nodeId) ? meta.state.nodes[nodeId] : null;
     if (!meta || !node) return null;
     const { epic, nodes } = meta.state;
@@ -265,7 +277,6 @@ export class SessionService {
     ]);
     if (own.error !== undefined) onUnreadable?.(own.error);
     const linkedBranches = links?.branches.filter((branch) => isOwnBranch(branch, defaultBranch));
-    const startedMs = epic.started_at ? Date.parse(epic.started_at) - DAY_MS : null;
     return {
       nodeId,
       issue,
@@ -278,7 +289,35 @@ export class SessionService {
       worktrees: [...own.worktrees, ...(links?.worktrees ?? [])],
       branches: new Set([...own.branches, ...(linkedBranches ?? [])]),
       checkouts: own.checkouts,
-      sinceMs: startedMs ?? this.#now() - DEFAULT_AGE_MS,
+      sinceMs: this.#startOf(meta.state),
+    };
+  }
+
+  #startOf({ epic }: EpicState): number {
+    return epic.started_at ? Date.parse(epic.started_at) - DAY_MS : this.#now() - DEFAULT_AGE_MS;
+  }
+
+  /** Only by its thread: the worktrees, branches and prompts of an epic lead to the agents of its nodes. */
+  async #orchestratorQuery(state: EpicState, onUnreadable?: OnUnreadable): Promise<NodeQuery> {
+    const { epic_id: epicId, epic } = state;
+    const { t3, orchestratorThread } = this.#options;
+    const thread = orchestratorThread?.(state) ?? null;
+    const threadIds = new Set(thread === null ? [] : [thread]);
+    const links = t3 && thread !== null ? await t3.resolveThreads(threadIds, onUnreadable) : null;
+    return {
+      nodeId: ORCHESTRATOR_NODE,
+      issue: null,
+      issues: [],
+      epicId,
+      epicIssue: epic.issue,
+      epicRepo: epic.repo,
+      threadIds,
+      threadSessions: new Set(links?.sessions),
+      worktrees: [],
+      branches: new Set(),
+      checkouts: [],
+      sinceMs: this.#startOf(state),
+      mentionsSinceMs: Number.POSITIVE_INFINITY,
     };
   }
 
@@ -303,7 +342,7 @@ export class SessionService {
 export function createSessionService(
   config: Config,
   db: KaibaDb,
-  more: Pick<AdapterOptions, "run"> & Pick<SessionServiceOptions, "delivery" | "linkedThread"> = {},
+  more: Pick<AdapterOptions, "run"> & Pick<SessionServiceOptions, "delivery" | "linkedThread" | "orchestratorThread"> = {},
 ): SessionService {
   const { sessionRoots: roots, env, procDir } = config;
   const options: AdapterOptions = { env, procDir, run: more.run ?? createTrackedCli(config.epicGate) };
@@ -322,6 +361,7 @@ export function createSessionService(
     env,
     delivery: more.delivery,
     linkedThread: (epicId, nodeId) => more.linkedThread?.(epicId, nodeId) ?? null,
+    orchestratorThread: (state) => more.orchestratorThread?.(state) ?? null,
   });
 }
 

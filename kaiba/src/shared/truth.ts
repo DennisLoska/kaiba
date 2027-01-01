@@ -4,7 +4,7 @@
  * changes the log, and a replay never uses it.
  */
 
-import type { CiState, NodeStatus, PrState } from "./contracts.ts";
+import type { CiState, EpicStatus, NodeStatus, PrState } from "./contracts.ts";
 import type { SessionProvider } from "./sessions.ts";
 
 /** `asking` waits for an answer. `limited` has used up its quota. */
@@ -36,6 +36,8 @@ export interface NodeThread {
   host: SessionProvider;
   url: string;
   title: string | null;
+  /** From a title such as `scout: the login page`. */
+  role: string | null;
   state: ThreadState;
   /** When `state` began. */
   since: string;
@@ -47,6 +49,7 @@ export interface NodeThread {
   linked_by: ThreadLink;
 }
 
+/** The latest pull request of a node. An agent can announce one that `pr` of the event log does not have. */
 export interface NodePr {
   number: number;
   url: string;
@@ -65,11 +68,13 @@ export interface NodeTruth {
 }
 
 export interface EpicTruth {
+  /** Closed as soon as its issue is, also when the event log does not say so. */
+  epic: { status: EpicStatus; closed_at: string | null };
   /** Every node of the epic. */
   nodes: Record<string, NodeTruth>;
   coordinator: NodeThread | null;
-  /** When the sources were last read, or null when none is on. */
+  /** How old all this can be: when the source with the oldest answer gave it. Null without any answer. */
   read_at: string | null;
-  /** The sources that are on but could not be read, in words. */
+  /** The sources that are on but gave no answer the last time, in words. Their last answers still count. */
   unread: string[];
 }

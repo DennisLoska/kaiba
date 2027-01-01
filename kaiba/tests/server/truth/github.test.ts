@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { chmod, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { GitHub, type RunGh } from "../../../server/truth/github.ts";
+import { type AnswerStore, GitHub, type RunGh } from "../../../server/truth/github.ts";
 import { latestPr, parsePrUrl, type SeenPr } from "../../../server/truth/pr.ts";
 import { makeTempDir } from "../sessions/helpers.ts";
-import { at, iso, MINUTE } from "../waits/helpers.ts";
+import { at, iso } from "../waits/helpers.ts";
 
 const signal = new AbortController().signal;
 const ask = (prs: number[], issues: number[]) => new Map([["example/app", { prs: new Set(prs), issues: new Set(issues) }]]);
@@ -16,13 +16,13 @@ const MERGED = {
   commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
 };
 
-function setup(run: RunGh) {
+function setup(run: RunGh, store?: AnswerStore) {
   const clock = { min: 0 };
   const calls: (readonly string[])[] = [];
   const github = new GitHub({
     env: {},
     now: () => at(clock.min),
-    keepMs: 10 * MINUTE,
+    store,
     run: (args, abort) => {
       calls.push(args);
       return run(args, abort);
@@ -31,7 +31,7 @@ function setup(run: RunGh) {
   return { github, clock, calls };
 }
 
-test("asks once for all numbers of a repo, and at most once a minute", async () => {
+test("asks once for all numbers of a repo, and at least once a minute", async () => {
   const { github, clock, calls } = setup(async () =>
     answer({
       p51: MERGED,
@@ -56,44 +56,101 @@ test("asks once for all numbers of a repo, and at most once a minute", async () 
   expect([issue(42), issue(43), issue(44), issue(45)]).toEqual([true, false, false, undefined]);
   expect(github.readAt(["example/app"])).toBe(at(0));
 
-  clock.min = 0.9;
+  clock.min = 0.7;
   await github.refresh(questions, signal);
   expect(calls).toHaveLength(1);
-  clock.min = 1;
+  clock.min = 0.75;
   await github.refresh(questions, signal);
   expect(calls).toHaveLength(2);
   await github.refresh(ask([], []), signal);
   expect(calls).toHaveLength(2);
 });
 
-test("waits longer after each error, and its last answer counts for ten minutes", async () => {
+/** Asks every half a minute until `min`, and says when it was really asked. */
+async function timesOf({ github, clock, calls }: ReturnType<typeof setup>, min: number): Promise<number[]> {
+  const times: number[] = [];
+  for (; clock.min < min; clock.min += 0.5) {
+    const before = calls.length;
+    await github.refresh(ask([51], []), signal);
+    if (calls.length > before) times.push(clock.min);
+  }
+  return times;
+}
+
+test("keeps its last answer for as long as there is no other, and says how old it is", async () => {
   let isBroken = false;
-  const { github, clock, calls } = setup(async () => {
+  const rig = setup(async () => {
     if (isBroken) throw new Error("No network");
     return answer({ p51: MERGED });
   });
+  const { github } = rig;
   const state = () => github.pr({ repo: "example/app", number: 51 })?.state;
-  const times: number[] = [];
-  const passTo = async (min: number) => {
-    for (; clock.min < min; clock.min += 0.5) {
-      const before = calls.length;
-      await github.refresh(ask([51], []), signal);
-      if (calls.length > before) times.push(clock.min);
-    }
-  };
-  await passTo(1);
+  expect(await timesOf(rig, 1)).toEqual([0]);
   isBroken = true;
-  await passTo(9);
-  expect(times).toEqual([0, 1, 3, 7]);
-  expect([github.isUnread("example/app"), state()]).toEqual([true, "merged"]);
-  clock.min = 10;
-  expect(state()).toBe("merged");
-  clock.min = 10.1;
-  expect(state()).toBeUndefined();
+  // The network can be back at any time.
+  expect(await timesOf(rig, 4)).toEqual([1, 2, 3]);
+  await timesOf(rig, 600);
+  expect([github.isUnread("example/app"), state(), github.readAt(["example/app"])]).toEqual([true, "merged", at(0)]);
   isBroken = false;
-  clock.min = 15;
+  await timesOf(rig, 601);
+  expect([github.isUnread("example/app"), state(), github.readAt(["example/app"])]).toEqual([false, "merged", at(600)]);
+});
+
+test.each([
+  ["as an error", () => Promise.reject(new Error("Command failed: gh api graphql\ngh: API rate limit exceeded for user"))],
+  ["as an answer", async () => JSON.stringify({ errors: [{ type: "RATE_LIMITED", message: "Wait" }] })],
+])("waits longer each time that its limit is used up, %s, and a forced one does not wait", async (_how, run) => {
+  const rig = setup(run);
+  expect(await timesOf(rig, 30)).toEqual([0, 1.5, 4.5, 10.5, 22.5]);
+  await rig.github.refresh(ask([51], []), signal, true);
+  expect(rig.calls).toHaveLength(6);
+});
+
+test("the oldest answer of several repos counts", async () => {
+  const { github, clock } = setup(async () => answer({ p51: MERGED }));
   await github.refresh(ask([51], []), signal);
-  expect([github.isUnread("example/app"), state()]).toEqual([false, "merged"]);
+  clock.min = 0.5;
+  await github.refresh(new Map([["example/site", { prs: new Set([51]), issues: new Set<number>() }]]), signal);
+  expect(github.readAt(["example/app", "example/site", "example/new"])).toBe(at(0));
+  expect(github.readAt(["example/new"])).toBeNull();
+});
+
+test("leaves out no number, and knows which ones do not exist", async () => {
+  const numbers = Array.from({ length: 250 }, (_, index) => index + 1);
+  const { github, calls } = setup(async (args) => {
+    const asked = [...(args.at(-1) ?? "").matchAll(/p(\d+):/g)].map(([, number]) => Number(number));
+    return answer(Object.fromEntries(asked.map((number) => [`p${number}`, number === 7 ? null : MERGED])));
+  });
+  await github.refresh(ask(numbers, []), signal);
+  expect(calls).toHaveLength(3);
+  const names = numbers.map((number) => ({ repo: "example/app", number }));
+  expect(names.filter((name) => github.pr(name) === null).map(({ number }) => number)).toEqual([7]);
+  expect(names.filter((name) => github.isMissing(name)).map(({ number }) => number)).toEqual([7]);
+  expect(github.isMissing({ repo: "example/app", number: 251 })).toBe(false);
+});
+
+test("a number that is missing for once keeps its last answer", async () => {
+  let pr: unknown = MERGED;
+  const { github } = setup(async () => answer({ p51: pr }));
+  await github.refresh(ask([51], []), signal);
+  pr = null;
+  await github.refresh(ask([51], []), signal, true);
+  const name = { repo: "example/app", number: 51 };
+  expect([github.pr(name)?.state, github.isMissing(name)]).toEqual(["merged", false]);
+});
+
+test("its answers are there after a restart", async () => {
+  const saved = new Map<string, string>([["example/broken", "{}"]]);
+  const store: AnswerStore = {
+    githubAnswers: () => [...saved].map(([repo, answer]) => ({ repo, answer })),
+    saveGithubAnswer: (repo, answer) => void saved.set(repo, answer),
+  };
+  const i7 = { state: "CLOSED", stateReason: "COMPLETED", closedAt: "2026-01-05T10:06:00Z" };
+  await setup(async () => answer({ p51: MERGED, i7 }), store).github.refresh(ask([51], [7]), signal);
+  const { github } = setup(() => Promise.reject(new Error("No network")), store);
+  expect(github.pr({ repo: "example/app", number: 51 })).toMatchObject({ state: "merged", mergedAt: iso(5) });
+  expect(github.issue("example/app", 7)).toEqual({ isClosed: true, isCompleted: true, closedAt: iso(6) });
+  expect(github.readAt(["example/app", "example/broken"])).toBe(at(0));
 });
 
 test.each(["", "{}", "not JSON", answer(null), JSON.stringify({ errors: [{ message: "Bad credentials" }] })])(
@@ -110,7 +167,7 @@ describe("the real `gh`", () => {
     const bin = await makeTempDir();
     await writeFile(join(bin, "gh"), `#!/bin/sh\n${script}\n`);
     await chmod(join(bin, "gh"), 0o755);
-    const github = new GitHub({ env: { PATH: bin }, now: () => at(0), keepMs: MINUTE });
+    const github = new GitHub({ env: { PATH: bin }, now: () => at(0) });
     await github.refresh(ask([51], [7]), signal);
     return [github.isUnread("example/app"), github.pr({ repo: "example/app", number: 51 })?.state];
   }
@@ -124,7 +181,7 @@ describe("the real `gh`", () => {
   });
 
   test("can be missing", async () => {
-    const github = new GitHub({ env: { PATH: "/nonexistent" }, now: () => at(0), keepMs: MINUTE });
+    const github = new GitHub({ env: { PATH: "/nonexistent" }, now: () => at(0) });
     await github.refresh(ask([51], []), signal);
     expect(github.isUnread("example/app")).toBe(true);
   });

@@ -213,6 +213,8 @@ const epicInfo = object({
   started_at: optional(time),
   closed_at: optional(time),
   provenance: oneOf(PROVENANCES),
+  /** The thread of the agent that runs the epic. */
+  orchestrator_url: optional(string),
   charter: optional(jsonObject),
   baselines: optional(jsonObject),
 });

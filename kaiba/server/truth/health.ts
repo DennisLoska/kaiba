@@ -11,7 +11,7 @@ import { type EpicLog, endedWait, eventId } from "../waits/log.ts";
 export const MAX_SUMMARY_CHARS = 200;
 
 export interface HealthInput {
-  /** With the observed status of each node. */
+  /** With the observed status of each node and of the epic. */
   readonly state: EpicState;
   readonly nodes: Readonly<Record<string, NodeTruth>>;
   readonly coordinator: NodeThread | null;
@@ -21,8 +21,6 @@ export interface HealthInput {
   readonly endedAt: (node: string) => string | null;
   /** When the latest run of the agent of a node began. */
   readonly lastRunAt: (node: string) => string | null;
-  /** Whether the issue of the epic was closed as completed. */
-  readonly isIssueDone: boolean;
   readonly now: number;
   /** From when on a wait without a sign of life stands in the way. */
   readonly stuckMs: number;
@@ -30,10 +28,9 @@ export interface HealthInput {
 
 /** Whether the epic goes on, and what stands in its way. */
 export function healthOf(input: HealthInput): EpicHealth {
-  const { state, nodes, isIssueDone } = input;
+  const { state, nodes } = input;
   const ofEvents = eventHealth(state);
   if (!isOpenEpic(state)) return ofEvents;
-  if (isIssueDone) return { ...ofEvents, state: "done" };
   const blockers = blockersOf(input);
   // An agent can also work on a node that waits, for example for its checks.
   const isWorking = Object.entries(state.nodes).some(
