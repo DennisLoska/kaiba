@@ -437,7 +437,8 @@ async function createCheckout() {
   await cp(GOLDEN, dir, { recursive: true });
   const entry = { v: 1, epic_id: state.epic_id, dir, repo: state.epic.repo, registered_at: state.updated_at };
   await writeFile(join(home, "registry", `${state.epic_id}.json`), JSON.stringify(entry));
-  const db = new KaibaDb(join(home, "kaiba.sqlite"));
+  // On a busy disk, a file took seconds before the server could answer.
+  const db = new KaibaDb(":memory:");
   await createLiveIngestor({
     db,
     registryDir: join(home, "registry"),

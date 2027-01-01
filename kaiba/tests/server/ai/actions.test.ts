@@ -303,19 +303,21 @@ test("runs from before a restart count until they end, and a reused PID does not
 });
 
 test("keeps only the latest records and ignores files that are none", async () => {
-  const { store, propose, fake, runsDir, options } = await setUp();
+  const { store, propose, fake, runsDir, options } = await setUp({ maxRuns: 13 });
   await mkdir(runsDir, { recursive: true });
   await writeFile(join(runsDir, "notes.txt"), "keep");
   await writeFile(join(runsDir, `${UNKNOWN}.json`), "{broken");
-  const ids: string[] = [];
-  for (let n = 0; n < 53; n += 1) {
+  const run = async () => {
     const { id } = await propose();
-    ids.push(id);
     await store.confirm(id);
     await appendFile(join(runsDir, `${id}.err`), "");
-    fake.runs[n]?.end(0);
+    fake.runs.find((started) => started.id === id)?.end(0);
     await until(() => store.get(id)?.state === "finished", "the end of a run");
-  }
+    return id;
+  };
+  const ids = [await run()];
+  // Each one asks Git four times, so many at a time keep the test short.
+  for (let n = 0; n < 4; n += 1) ids.push(...(await Promise.all(Array.from({ length: 13 }, run))));
   expect(store.get(ids[0] ?? "")).toBeNull();
   expect(store.get(ids[52] ?? "")?.state).toBe("finished");
   const names = await readdir(runsDir);

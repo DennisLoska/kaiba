@@ -60,7 +60,9 @@ export async function makeWorld(remote = `git@github.com:${REPO}.git`) {
     { v: 1, epic_id: EPIC, dir: epicDir, repo: REPO, registered_at: "2026-01-05T10:00:00.000Z" },
   ]);
   const dbPath = join(home, "kaiba", "kaiba.sqlite");
-  const db = new KaibaDb(dbPath);
+  await mkdir(join(home, "kaiba"));
+  // Only its folder is used. A file would make every test wait for the disk.
+  const db = new KaibaDb(":memory:");
   await createLiveIngestor({ db, registryDir, assetsDir: join(home, "assets") }).pollOnce();
   const env = { PATH: bin, HOME: home };
   return { home, bin, folder, epicDir, registryDir, dbPath, db, env, runsDir: join(home, "kaiba", "runs") };

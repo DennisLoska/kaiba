@@ -22,6 +22,7 @@ async function start(script: ScriptOutcome[]) {
   const config = loadConfig({
     HOME: home,
     PATH: join(home, "bin"),
+    KAIBA_DB_PATH: ":memory:",
     KAIBA_PORT: "0",
     KAIBA_AGENT_WORLD_DIR: home,
     KAIBA_DIST_DIR: join(home, "dist"),
@@ -120,6 +121,7 @@ test("no program that Kaiba starts gets a key", async () => {
     env: {
       HOME: home,
       PATH: bin,
+      KAIBA_DB_PATH: ":memory:",
       KAIBA_PORT: "0",
       KAIBA_AGENT_WORLD_DIR: home,
       KAIBA_PROC_DIR: join(home, "proc"),
