@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFile, mkdir, utimes } from "node:fs/promises";
+import { appendFile, mkdir, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "../../../server/config.ts";
 import { startServer } from "../../../server/main.ts";
@@ -73,7 +73,10 @@ async function start(env: Record<string, string> = {}) {
     createSessions: (given, db) =>
       createSessionService(given, db, { run: host.options.run, delivery: { retryMs: 20 } }),
   });
-  cleanups.push(() => server.stop());
+  cleanups.push(async () => {
+    await server.stop();
+    await rm(home, { recursive: true, force: true });
+  });
   const detail = async () => (await (await fetch(`${server.url}/api/epics/${EPIC}`)).json()) as EpicDetail;
   const wait = async () => (await detail()).waits?.find(({ node }) => node === "issue:43");
   await until(async () => Boolean((await wait())?.offer), "the offer");
