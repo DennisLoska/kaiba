@@ -24,11 +24,13 @@ test("the World page shows what Kaiba ended and what it only reports", async ({ 
   await expect(group(page, "Not certain, left alone")).toContainText("It was started in another PID namespace.");
 
   const ended = group(page, "Ended in the last day").locator("[data-process]");
-  await expect(ended).toHaveCount(4);
-  await expect(ended.first()).toHaveText(/node record\.mjs.*chrome, node\. It had to be killed\..*3 minutes ago/s);
+  // What is over is only a count until somebody asks.
+  await expect(group(page, "Ended in the last day")).toContainText("5");
+  await expect(ended).toHaveCount(0);
   const more = card(page).getByRole("button", { name: "Show all 5" });
   await more.click();
   await expect(ended).toHaveCount(5);
+  await expect(ended.first()).toHaveText(/node record\.mjs.*chrome, node\. It had to be killed\..*3 minutes ago/s);
   await expect(card(page).getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
   await expectNoOverflow(page);
   expect(await lowContrast(card(page))).toEqual([]);

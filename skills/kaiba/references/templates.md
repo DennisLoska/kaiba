@@ -6,7 +6,7 @@ Reusable templates for `kaiba`. Name roles, never models: the active `PROVIDERS.
 
 ## 1. Discovery Scout Prompt
 
-Role: `scout`.
+Role: `scout`. Title: `scout: <Domain Name>`.
 
 ```markdown
 You are Discovery Scout <N> (<Domain Name>) for Epic "<Epic Title>" in `<repo-path>`.
@@ -29,7 +29,7 @@ Keep the report dense, concrete, and evidence-backed.
 
 ## 2. Lead Architect Synthesis Prompt
 
-Role: `planner`.
+Role: `planner`. Title: `planner: <Epic Title>`.
 
 ```markdown
 You are the Lead Architect for Epic "<Epic Title>" in `<repo-path>`.
@@ -82,7 +82,7 @@ A child issue body carries: `Part of #<epic>`, wave and dependencies, owned path
 
 ## 4. Child Worktree Thread Prompt Contract
 
-Embed this contract into every child thread prompt. Remove lines that do not apply; never remove the Boundaries.
+Title: `implementer: #<num> <subject>`, with `generateTitle` unset. Embed this contract into every child thread prompt. Remove lines that do not apply; never remove the Boundaries.
 
 ```markdown
 ## Assignment
@@ -103,6 +103,7 @@ auto-approve: true
 ### How You Work
 - **Your choice of method:** starting size `<tiny | scoped | oneshot>`, effective risk tier `<T1 | T2 | T3>`. After reading the issue and the code, decide yourself whether to run full `oneshot` or individual `HARNESS.md` roles (`scout`, `tester`, `patch`, `implementer`, `implementer-deep`, `reviewer-a`, `reviewer-b`, `reviewer-c`). Size up whenever needed. Never size down on a T3 critical surface. Report a change in a checkpoint.
 - **Models:** route by role through `PROVIDERS.md`. User constraints, verbatim: <constraints or "none">.
+- **Titles:** every thread or delegate you launch is called `<role>: <subject>`, with a lowercase role, such as `reviewer: #<num> round 1`. Keep the title of your own thread.
 - **Gates:** Gate 1 and Gate 2 are approved by the epic plan. Gate 3 is locked to Keep PR open. `auto-approve: true` never authorizes a merge, release or deployment.
 - **Confidential:** <keep when active: `[confidential]`, skip every rung marked `privacy: trains`>.
 - **Council:** <required seats>, max <3> rounds. Never wait more than 10 minutes on a stalled or rate-limited reviewer. Defer non-blocking findings to `## Backlog`.
@@ -307,7 +308,7 @@ thread_url=t3-thread://v2/example/43   # the link that the launch returned
 
 ```bash
 epic-gate event emit --epic "$epic" --kind epic.started --actor coordinator --node phase:charter \
-  --summary "Epic opened" --patch '{"epic":{"title":"Offline mode","repo":"example/app","issue":42,"url":"https://github.com/example/app/issues/42","status":"active","phase":"charter","risk_tier":"T2","default_branch":"main","provenance":"live"},"nodes":{"phase:charter":{"type":"phase","label":"Charter","status":"running"}}}'
+  --summary "Epic opened" --patch '{"epic":{"title":"Offline mode","repo":"example/app","issue":42,"url":"https://github.com/example/app/issues/42","status":"active","phase":"charter","risk_tier":"T2","default_branch":"main","orchestrator_url":"t3-thread://v2/example/coordinator-1","provenance":"live"},"nodes":{"phase:charter":{"type":"phase","label":"Charter","status":"running"}}}'
 
 epic-gate event emit --epic "$epic" --kind epic.phase --actor coordinator --node phase:discovery \
   --summary "Discovery started" --patch '{"epic":{"phase":"discovery"},"nodes":{"phase:charter":{"status":"passed"},"phase:discovery":{"type":"phase","label":"Discovery","status":"running"}}}'
@@ -354,6 +355,13 @@ epic-gate event emit --epic "$epic" --kind child.finished --actor "child:$key" -
 ```
 
 A child emits `child.finished` when it hands back, which is usually before `pr.merged`.
+
+`epic.orchestrator_url` is the link of the coordinator's own thread, so that Kaiba can open it from the epic. `epic-gate` takes only the bare URL, not the Markdown link around it. A coordinator that takes over overwrites it:
+
+```bash
+epic-gate event emit --epic "$epic" --kind note --actor coordinator --summary "A new coordinator took over" \
+  --patch '{"epic":{"orchestrator_url":"t3-thread://v2/example/coordinator-2"}}'
+```
 
 `--thread-url` links the node to its agent, so that Kaiba can show what the agent does and talk to it. Give it at every launch and relaunch. Without one, `child.launched` only warns.
 

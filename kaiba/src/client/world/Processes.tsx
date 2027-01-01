@@ -3,8 +3,8 @@ import { createSignal, For, type JSX, Show } from "solid-js";
 import type { WorldProcess, WorldProcesses } from "../../shared/contracts.ts";
 import { formatElapsed, timeAgo } from "../dashboard/time.ts";
 import { PanelGroup } from "../ui.tsx";
-import { AgentName } from "./AgentName.tsx";
-import { Card, TILE } from "./Card.tsx";
+import { AgentLine } from "./AgentName.tsx";
+import { Card, TILE, TOGGLE } from "./Card.tsx";
 import { endedBecause, processSummary } from "./processes.ts";
 
 interface Shared {
@@ -13,6 +13,7 @@ interface Shared {
   epicIds: ReadonlySet<string>;
 }
 
+/** How many of a group there are before somebody asks for all of them. */
 const SHOWN = 4;
 
 /** What agents and Kaiba started and left to run, what Kaiba ended of it, and what it cannot be sure about. */
@@ -31,12 +32,12 @@ export function Processes(props: Shared & { processes: WorldProcesses }) {
     age(item.started_at, (ts) => `runs ${formatElapsed(props.now - Date.parse(ts))}`);
   const shared = () => ({ now: props.now, epicIds: props.epicIds });
   return (
-    <Card title="Processes" icon={Workflow} slim={isQuiet()} aside={processSummary(props.processes)}>
+    <Card title="Processes" icon={Workflow} scrolls slim={isQuiet()} aside={processSummary(props.processes)}>
       <Show when={!isQuiet()}>
-        <div class="grid items-start gap-4 lg:grid-cols-2">
+        <div class="space-y-2.5">
           <Show when={props.processes.reported.length > 0}>
             <Group title="Not certain, left alone" state="reported" items={props.processes.reported} {...shared()} aside={running}>
-              {(item) => <p class="mt-1 text-xs [overflow-wrap:anywhere] text-warning">{sentence(item.problem ?? "")}</p>}
+              {(item) => <p class="text-xs [overflow-wrap:anywhere] text-warning">{sentence(item.problem ?? "")}</p>}
             </Group>
           </Show>
           <Show when={props.processes.orphans.length > 0}>
@@ -52,6 +53,7 @@ export function Processes(props: Shared & { processes: WorldProcesses }) {
               title="Ended in the last day"
               state="ended"
               items={props.processes.ended}
+              shown={0}
               {...shared()}
               aside={(item) => age(item.ended_at, (ts) => timeAgo(ts, props.now))}
             >
@@ -67,7 +69,7 @@ export function Processes(props: Shared & { processes: WorldProcesses }) {
 const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 
 const Why = (props: { children: JSX.Element }) => (
-  <p class="mt-1 text-xs [overflow-wrap:anywhere] text-muted-foreground">{props.children}</p>
+  <p class="text-xs [overflow-wrap:anywhere] text-muted-foreground">{props.children}</p>
 );
 
 function Group(
@@ -75,35 +77,52 @@ function Group(
     title: string;
     state: string;
     items: readonly WorldProcess[];
+    /** How many there are at first. What is over is only a count. */
+    shown?: number;
     aside: (item: WorldProcess) => JSX.Element;
     children?: (item: WorldProcess) => JSX.Element;
   },
 ) {
   const [isOpen, setIsOpen] = createSignal(false);
-  const shown = () => (isOpen() ? props.items : props.items.slice(0, SHOWN));
+  const atFirst = () => props.shown ?? SHOWN;
+  const shown = () => (isOpen() ? props.items : props.items.slice(0, atFirst()));
   return (
-    <PanelGroup title={props.title} count={props.items.length} labeled>
-      <ul class="space-y-2">
+    <PanelGroup
+      title={props.title}
+      count={props.items.length}
+      labeled
+      headerClass={shown().length > 0 ? "mb-1" : "mb-0"}
+      aside={
+        <Show when={props.items.length > atFirst()}>
+          <button type="button" aria-expanded={isOpen()} onClick={() => setIsOpen(!isOpen())} class={TOGGLE}>
+            {isOpen() ? "Show fewer" : props.items.length === 1 ? "Show it" : `Show all ${props.items.length}`}
+          </button>
+        </Show>
+      }
+    >
+      <ul class="space-y-1.5">
         <For each={shown()}>
           {(item) => (
             <li
               data-process={item.id}
               data-state={props.state}
-              class={`flex min-w-0 items-start justify-between gap-3 px-3 py-2.5 ${TILE}`}
+              class={`flex min-w-0 items-start justify-between gap-3 px-2.5 py-1.5 ${TILE}`}
             >
               <div class="min-w-0">
                 <p class="text-sm leading-5 font-medium [overflow-wrap:anywhere]">{item.name}</p>
-                <p class="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                  in {item.folder}
-                  <Show when={item.pid}>{(pid) => <span class="font-mono tabular-nums">, PID {pid()}</span>}</Show>
+                <p class="flex flex-wrap gap-x-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  <span class="min-w-0">
+                    in {item.folder}
+                    <Show when={item.pid}>{(pid) => <span class="font-mono tabular-nums">, PID {pid()}</span>}</Show>
+                  </span>
+                  <Show when={item.owner}>
+                    {(owner) => (
+                      <span class="min-w-0">
+                        <AgentLine agent={{ owner: owner(), epic_id: item.epic_id }} epicIds={props.epicIds} />
+                      </span>
+                    )}
+                  </Show>
                 </p>
-                <Show when={item.owner}>
-                  {(owner) => (
-                    <div class="mt-1">
-                      <AgentName agent={{ owner: owner(), epic_id: item.epic_id }} epicIds={props.epicIds} />
-                    </div>
-                  )}
-                </Show>
                 {props.children?.(item)}
               </div>
               <div class="shrink-0 text-right text-xs leading-5 text-muted-foreground tabular-nums">
@@ -113,16 +132,6 @@ function Group(
           )}
         </For>
       </ul>
-      <Show when={props.items.length > SHOWN}>
-        <button
-          type="button"
-          aria-expanded={isOpen()}
-          onClick={() => setIsOpen(!isOpen())}
-          class="mt-2 min-h-8 rounded-sm text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        >
-          {isOpen() ? "Show fewer" : `Show all ${props.items.length}`}
-        </button>
-      </Show>
     </PanelGroup>
   );
 }

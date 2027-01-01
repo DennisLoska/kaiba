@@ -150,7 +150,8 @@ def fold(events):
 ```jsonc
 {"v":1,"epic_id":"...","seq":17,"updated_at":"...",
  "epic":{"title","repo","issue","url","status","phase","risk_tier?","default_branch?",
-         "safety_tag?","final_sha?","started_at?","closed_at?","provenance","charter?":{},"baselines?":{}},
+         "orchestrator_url?","safety_tag?","final_sha?","started_at?","closed_at?","provenance",
+         "charter?":{},"baselines?":{}},
  "nodes":{"issue:43":{"type","label","status","wave?","repo?","url?","role?","model?","owned_paths?":[],
           "started_at?","ended_at?","activity?",
           "thread?":{"url","status"},
@@ -175,6 +176,9 @@ def fold(events):
 
 - `epic.issue`, `pr.number`, `council.round` and `council.cap` are integers from 1, `wave` from 0.
 - `final_sha`, `head_sha` and `merge_sha` are commit SHAs, never shortened.
+- `epic.orchestrator_url` is the T3 Code thread of the epic's one coordinator,
+  `t3-thread://v2/<environment>/<thread>`. A coordinator that takes over overwrites it. It is absent
+  without T3 Code and in older epics.
 - `epic.charter` and `epic.baselines` are free-form objects for display.
 - Terminal node statuses are `passed merged failed skipped`.
 - The first event is `epic.started`. Its patch sets every required `epic` field.

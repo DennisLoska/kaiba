@@ -147,10 +147,13 @@ Only launch downstream upgrade threads once `npm view <package-name>@<version> v
 
 ## 4. Child-Thread Launch Prompt Template
 
+Title: `<role>: <subject>`, such as `implementer: #<issue> <subject>`, with `generateTitle` unset.
+
 For threads outside an epic, embed these clauses into every launch prompt so child threads never stall on hung reviewers, ignore merge rules, or violate user constraints:
 
 ```markdown
 ## Execution & Orchestration Rules (MANDATORY)
+- **Titles:** every thread or delegate you launch is called `<role>: <subject>`, with a lowercase role.
 - **Autonomy:** Do not pause for interactive planning gates. This never authorizes a merge, release or deployment.
 - **Models:** route by role through `PROVIDERS.md`. User constraints, verbatim: <constraints or "none">.
 - **Scope:** max 2 PRs. Report further work as a new issue.

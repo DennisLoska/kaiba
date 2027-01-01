@@ -1,0 +1,113 @@
+/*
+ * The World page: a centered page of cards. An open chat makes it narrower than the window, so the columns
+ * depend on its own width. Where there is room for three of them, all of it fits on the screen, and what is
+ * long scrolls in its card. Everywhere else the page scrolls as usual.
+ */
+.world {
+  container: world / inline-size;
+}
+
+.world-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: min(100% - 2rem, 88rem);
+  margin-inline: auto;
+  padding-top: 0.75rem;
+  > * {
+    flex: none;
+  }
+}
+
+.world-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.world-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* The cards share the height, and none gets more of it than it needs. */
+  grid-auto-rows: minmax(auto, max-content);
+  align-content: start;
+  gap: 0.75rem;
+  min-height: 0;
+}
+
+/* Below the last part, also where the cards need more than the screen. */
+.world-page > :last-child {
+  padding-bottom: 0.75rem;
+}
+
+.world-host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+@container world (width >= 40rem) {
+  .world-host {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container world (width >= 56rem) {
+  .world-page {
+    width: min(92%, 88rem);
+  }
+  .world-columns {
+    grid-template: "work limits" auto "hardware limits" 1fr / minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .world-column:nth-child(1) { grid-area: work; }
+  .world-column:nth-child(2) { grid-area: hardware; }
+  .world-column:nth-child(3) { grid-area: limits; }
+}
+
+@container world (width >= 76rem) {
+  .world-columns {
+    grid-template: "work hardware limits" auto / minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .world-host {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+}
+
+@media (height >= 44rem) {
+  /* A part inside a card goes to the top of that card, and the card stays below the header. */
+  :root:has(.world) {
+    scroll-padding-top: 4rem;
+  }
+  @container world (width >= 76rem) {
+    .world-page {
+      /* The button of the chat is next to it, so nothing has to stay free below. */
+      width: min(100% - 8.5rem, 88rem);
+      /* The header of Kaiba is above it. */
+      height: calc(100dvh - 3.5625rem);
+      margin-bottom: -3.5rem;
+      /* The button that ends the listening is left of it. */
+      :root:has(.chat-button.is-listen) & {
+        width: min(100% - 16rem, 88rem);
+      }
+    }
+    .world-page > .world-card {
+      max-height: 40%;
+    }
+    .world-columns {
+      flex: 0 1 auto;
+      grid-template-rows: minmax(0, 1fr);
+      /* Below this the cards show too little, and then the page scrolls, too. */
+      min-height: 26rem;
+    }
+    .world-card[data-scrolls] {
+      min-height: 0;
+      > .world-card-body {
+        overflow-y: auto;
+        scrollbar-width: thin;
+        .world-part {
+          scroll-margin-top: 0.25rem;
+        }
+      }
+    }
+  }
+}

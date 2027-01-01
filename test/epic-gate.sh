@@ -232,6 +232,43 @@ done
 [ "$(wc -l <"$URL_DIR/events.jsonl")" -eq "$before_lines" ] || fail "2l: a refused thread URL writes nothing"
 pass "2: --thread-url links a node to its thread, and a launch without one warns"
 
+# epic.orchestrator_url names the thread of the one coordinator, and a takeover overwrites it
+orch_of() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["epic"].get("orchestrator_url"))' "$URL_DIR/state.json"; }
+orch_patch() { python3 -c 'import json, sys; print(json.dumps({"epic": {"orchestrator_url": json.loads(sys.argv[1])}}))' "$1"; }
+ORCH1="t3-thread://v2/0b8c5d53-f340/32cba0ff-4551"
+ORCH2="t3-thread://v2/0b8c5d53-f340/mcp:launch:fb7f16%3A23"
+[ "$(orch_of)" = "None" ] || fail "2m: an epic without an orchestrator is valid"
+out="$(emit1 --kind note --patch "$(orch_patch "\"$ORCH1\"")")"
+assert_json_ok "$out" "2m: a later event sets the orchestrator"
+[ "$(orch_of)" = "$ORCH1" ] || fail "2m: orchestrator is $(orch_of)"
+out="$(emit1 --kind note --patch "$(orch_patch "\"$ORCH2\"")")"
+assert_json_ok "$out" "2m: a takeover sets the orchestrator"
+[ "$(orch_of)" = "$ORCH2" ] || fail "2m: a takeover overwrites it, got $(orch_of)"
+
+before_lines="$(wc -l <"$URL_DIR/events.jsonl")"
+for bad in '""' '5' '{}' '"https://example.com/t/1"' '"32cba0ff-4551"' '"t3-thread://v2/env"' '"t3-thread://v2/env/"' \
+  '"t3-thread://v2/env/a/b"' '"t3-thread://v2/env/a b"' '"t3-thread://v2/env/a\n"' '"t3-thread://v2/env/a?x=1"' \
+  "\"[orchestrator: T]($ORCH1)\"" "\"$ORCH1)\""; do
+  expect_2 emit1 --kind note --patch "$(orch_patch "$bad")"
+  assert_json_fail "$out" "2n: $bad is refused"
+  grep -qF "orchestrator_url" <<<"$out" || fail "2n: the error for $bad names the field"
+done
+[ "$(wc -l <"$URL_DIR/events.jsonl")" -eq "$before_lines" ] || fail "2n: a refused orchestrator writes nothing"
+[ "$(orch_of)" = "$ORCH2" ] || fail "2n: a refused orchestrator changes nothing"
+out="$(emit1 --kind note --patch "$(orch_patch null)")"
+assert_json_ok "$out" "2o: null removes the orchestrator"
+[ "$(orch_of)" = "None" ] || fail "2o: orchestrator is $(orch_of)"
+
+emit2() { XDG_STATE_HOME="$TMPROOT/state-url" "$GATE" event emit --epic example-url-2 --repo-dir "$REPO1" --actor coordinator --summary "orchestrator" "$@"; }
+start2() { emit2 --kind epic.started --patch '{"epic":{"title":"T","repo":"example/app","issue":2,"url":"https://github.com/example/app/issues/2","status":"active","phase":"charter","provenance":"live","orchestrator_url":"'"$1"'"}}'; }
+expect_2 start2 "https://example.com/t/1"
+[ ! -e "$REPO1/.git/info/epics/example-url-2" ] || fail "2p: a refused epic.started creates nothing"
+out="$(start2 "$ORCH1")"
+assert_json_ok "$out" "2p: epic.started sets the orchestrator"
+URL_DIR="$REPO1/.git/info/epics/example-url-2"
+[ "$(orch_of)" = "$ORCH1" ] || fail "2p: orchestrator is $(orch_of)"
+pass "2: epic.orchestrator_url is a T3 thread link, and the last one counts"
+
 # ---------------------------------------------------------------------------
 # 3. 20 parallel event emits -> gapless seq 1..N
 # ---------------------------------------------------------------------------
