@@ -23,13 +23,18 @@ const ALL = [OFFLINE, BILLING];
 const ids = (query: string, epics = ALL) => findNodes(epics, query).map(({ state, nodeId }) => `${state.epic_id}/${nodeId}`);
 
 test.each([
-  ["12", ["app-1/issue:12", "web-2/issue:12"]],
-  ["#12", ["app-1/issue:12", "web-2/issue:12"]],
-  ["Node 12", ["app-1/issue:12", "web-2/issue:12"]],
+  // The last one has the pull request 12, and nobody has said that they mean the issue.
+  ["12", ["app-1/issue:12", "web-2/issue:12", "web-2/issue:web-14"]],
+  ["#12", ["app-1/issue:12", "web-2/issue:12", "web-2/issue:web-14"]],
+  ["Node 12", ["app-1/issue:12", "web-2/issue:12", "web-2/issue:web-14"]],
+  ["PR 12", ["web-2/issue:web-14"]],
+  ["the pull request #12", ["web-2/issue:web-14"]],
+  ["PR 13", []],
+  ["issue 77", []],
+  ["77", ["app-1/issue:13"]],
   ["the issue #012", ["app-1/issue:12", "web-2/issue:12"]],
   ["issue:12", ["app-1/issue:12", "web-2/issue:12"]],
   ["14", ["web-2/issue:web-14"]],
-  // Of the pull request, as no issue has it.
   ["PR 77", ["app-1/issue:13"]],
   ["scout:api", ["app-1/scout:api"]],
   ["note store", ["app-1/issue:12"]],
@@ -49,7 +54,7 @@ test.each([
 });
 
 test("the only one counts, or the only one that the page shows", () => {
-  const found = findNodes(ALL, "12");
+  const found = findNodes(ALL, "issue 12");
   const one = (shown: Parameters<typeof theOne>[1], from = found) => theOne(from, shown)?.state.epic_id ?? null;
   expect(one(null)).toBeNull();
   expect(one({ epicId: "other", nodeId: null })).toBeNull();
@@ -57,6 +62,10 @@ test("the only one counts, or the only one that the page shows", () => {
   expect(one({ epicId: "app-1", nodeId: "issue:13" })).toBe("app-1");
   expect(one(null, findNodes(ALL, "13"))).toBe("app-1");
   expect(one({ epicId: "app-1", nodeId: null }, [])).toBeNull();
+  // The issue of one epic and the pull request of another.
+  const mixed = findNodes([epic("a-1", "A", { "issue:5": node("x") }), epic("b-2", "B", { "issue:6": node("y", pr(5)) })], "5");
+  expect(theOne(mixed, null)).toBeNull();
+  expect(theOne(mixed, { epicId: "b-2", nodeId: null })?.nodeId).toBe("issue:6");
   // Two in the epic of the page: only the node that it shows can decide.
   const named = findNodes(ALL, "billing");
   expect(theOne(named, { epicId: "web-2", nodeId: null })).toBeNull();

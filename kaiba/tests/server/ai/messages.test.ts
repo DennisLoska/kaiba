@@ -216,4 +216,10 @@ test("several equal agents without a thread need a look at the card", async () =
   expect((await setUp([worktree("a"), worktree("b")]).propose()).needsClick).toContain("Several agents");
   expect((await setUp([session("a"), worktree("b"), worktree("c")]).propose()).needsClick).toBeNull();
   expect((await setUp().propose("Go on", "A reason")).needsClick).toBe("A reason");
+  // The thread of the node can be among what could not be read.
+  const unread = setUp([worktree("reviewer")]);
+  unread.world.isComplete = false;
+  expect((await unread.propose()).needsClick).toContain("can be the wrong one");
+  unread.world.sessions = [session("a")];
+  expect((await unread.propose()).needsClick).toBeNull();
 });

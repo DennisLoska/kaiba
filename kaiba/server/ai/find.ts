@@ -7,21 +7,25 @@ export interface FoundNode {
   readonly node: EpicNode;
 }
 
-/** "12", "#12", "node 12" and "PR #12". */
-const NUMBER = /^(?:(?:the|node|issue|ticket|task|agent|number|no|nr|pr|pull request)\b[\s.:#-]*)*#?\s*(\d{1,9})$/i;
+/** "12", "#12", "node 12" and "PR #12", with the words before the number. */
+const NUMBER = /^((?:(?:the|node|issue|ticket|task|agent|number|no|nr|pr|pull request)\b[\s.:#-]*)*)#?\s*(\d{1,9})$/i;
 /** Words that people say around the name of a node. */
-const FILLER = new Set(["the", "a", "of", "in", "on", "for", "with", "node", "issue", "ticket", "task", "agent", "epic"]);
+const FILLER = new Set(["the", "a", "of", "in", "on", "for", "with", "node", "issue", "ticket", "task", "agent", "epic", "pr"]);
 
 /**
  * The nodes that somebody can mean with a few words. Only the best way to match counts: the whole ID, then the
- * number of the issue, that of the pull request, the name of the node, and the epic around it.
+ * number, the name of the node, and the epic around it. A number is that of an issue or a pull request, unless
+ * they say which. Another repo can have the same one for the other kind, and then only the user knows.
  */
 export function findNodes(epics: readonly EpicState[], query: string): FoundNode[] {
   const all = epics.flatMap((state) =>
     Object.entries(state.nodes).map(([nodeId, node]): FoundNode => ({ state, nodeId, node })),
   );
   const asked = query.trim().toLowerCase();
-  const number = NUMBER.exec(asked)?.[1]?.replace(/^0+(?=\d)/, "");
+  const [, kind = "", digits] = NUMBER.exec(asked) ?? [];
+  const number = digits?.replace(/^0+(?=\d)/, "");
+  const mayBeIssue = !/\b(?:pr|pull request)\b/.test(kind);
+  const mayBePr = !/\b(?:issue|ticket)\b/.test(kind);
   const words = wordsOf(asked).filter((word) => !FILLER.has(word));
   const isIssue = ({ nodeId, node }: FoundNode, wanted: string) => issueNumber(nodeId, node) === `#${wanted}`;
   const isPr = ({ node }: FoundNode, wanted: string) => `${node.pr?.number}` === wanted;
@@ -41,7 +45,7 @@ export function findNodes(epics: readonly EpicState[], query: string): FoundNode
           (found: FoundNode) => hasWords(found, nameOf(found)),
           (found: FoundNode) => hasWords(found, `${nameOf(found)} ${epicOf(found)}`),
         ]
-      : [(found: FoundNode) => isIssue(found, number), (found: FoundNode) => isPr(found, number)]),
+      : [(found: FoundNode) => (mayBeIssue && isIssue(found, number)) || (mayBePr && isPr(found, number))]),
   ];
   for (const way of ways) {
     const found = all.filter(way);

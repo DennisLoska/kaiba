@@ -179,7 +179,7 @@ export function createAgentTools(options: ToolOptions, kit: Toolkit): ChatTool<T
         };
       },
     ),
-    tool(
+    reader(
       "read_node_chat",
       "Reading the chat",
       "The latest messages of the agent of a node, the newest first, and the question that it waits with.",
@@ -193,27 +193,24 @@ export function createAgentTools(options: ToolOptions, kit: Toolkit): ChatTool<T
         const tail = await sessions.tail(agent.id, undefined);
         const { status, thread } = truth.view(detail.state).truth.nodes[nodeId] ?? {};
         const entries = tail?.entries ?? [];
-        return untrusted(
-          {
-            node_id: nodeId,
-            status,
-            agent: {
-              program: agent.provider,
-              title: agent.title,
-              found_by: agent.matchType,
-              updated_at: agent.updatedAt,
-              in_use: agent.held,
-              takes_messages: agent.sendMode !== "unsupported",
-            },
-            thread: thread && { state: thread.state, since: thread.since },
-            questions: thread?.state === "asking" ? toQuestion(thread.question) : undefined,
-            newest_first: entries
-              .slice(-MAX_CHAT_ENTRIES)
-              .reverse()
-              .map(({ role, text, ts, truncated }) => ({ role, text, ts, truncated })),
+        return {
+          node_id: nodeId,
+          status,
+          agent: {
+            program: agent.provider,
+            title: agent.title,
+            found_by: agent.matchType,
+            updated_at: agent.updatedAt,
+            in_use: agent.held,
+            takes_messages: agent.sendMode !== "unsupported",
           },
-          { hasLongTexts: true },
-        );
+          thread: thread && { state: thread.state, since: thread.since },
+          questions: thread?.state === "asking" ? toQuestion(thread.question) : undefined,
+          newest_first: entries
+            .slice(-MAX_CHAT_ENTRIES)
+            .reverse()
+            .map(({ role, text, ts, truncated }) => ({ role, text, ts, truncated })),
+        };
       },
     ),
     tool(

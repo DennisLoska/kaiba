@@ -408,23 +408,24 @@ describe("message_node", () => {
     );
     const first = await chat.ask("What does node 12 say?");
     const [card] = cardsOf(first.events);
-    expect(card).toMatchObject({ state: "pending", needsClick: expect.stringContaining("has read what agents wrote") });
+    expect(card).toMatchObject({ state: "pending", needsClick: expect.stringContaining("has read what agents wrote in this chat") });
     expect(world.sent).toEqual([]);
     // The log is still in the conversation, but not in another one.
     expect(cardsOf((await chat.ask("Tell 12 to go on", first.sessionId)).events)[0]?.needsClick).toBeString();
     expect(cardsOf((await chat.ask("Tell 12 to go on")).events)[0]?.needsClick).toBeNull();
   });
 
-  test("needs a click after any other reading in the same turn", async () => {
-    const readings = ["list_blockers", "list_jobs", "list_epics", "get_autopilot", "get_world_state"];
+  test("needs a click after any reading, for the rest of the conversation", async () => {
+    const readings = ["list_blockers", "list_jobs", "list_epics", "get_autopilot", "get_world_state", "get_running_agents"];
     const { chat } = await setUp(
       readings.flatMap((name) => [call(name), call("message_node", MESSAGE), done(), call("message_node", MESSAGE), done()]),
     );
     for (const name of readings) {
       const first = await chat.ask("What is stuck?");
       expect(cardsOf(first.events)[0]?.needsClick, name).toBeString();
-      const next = await chat.ask("Tell 12 to go on", first.sessionId);
-      expect(cardsOf(next.events)[0]?.needsClick, name).toBeNull();
+      // The question of a blocker is still there, and can ask for this one.
+      const next = await chat.ask("Open node 14", first.sessionId);
+      expect(cardsOf(next.events)[0]?.needsClick, name).toBeString();
     }
   });
 });

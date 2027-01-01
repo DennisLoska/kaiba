@@ -9,9 +9,7 @@ import { redactSecrets } from "../sessions/redact.ts";
 import { untrusted } from "./untrusted.ts";
 
 const MAX_LABEL_CHARS = 120;
-/** Their results have whole texts of agents, which stay in the conversation for all later messages. */
-const LOG_TOOLS: readonly string[] = ["read_node_chat", "get_running_agents", "get_epic", "analyze_node", "analyze_events"];
-const AFTER_READING = "The assistant has read what agents wrote before it prepared this.";
+const AFTER_READING = "The assistant has read what agents wrote in this chat.";
 
 export type Args = Readonly<Record<string, unknown>>;
 export type StoredEpic = NonNullable<ReturnType<KaibaDb["getEpicDetail"]>>;
@@ -22,8 +20,6 @@ export interface ToolTurn {
   readonly page: string | null;
   /** Of the conversation. The chat sets it before the first tool runs. */
   sessionId?: string;
-  /** Whether the model has read data of others since that message. The names that `find_node` gives do not count. */
-  hasRead?: boolean;
 }
 
 /** A wrong argument. The model gets the message, so it never repeats the argument. */
@@ -51,8 +47,11 @@ export function createToolkit(options: {
   readonly onError: (error: unknown) => void;
 }) {
   const { db, onError } = options;
-  /** The conversations in which the model has read them. */
-  const withLogs = new Set<string>();
+  /**
+   * The conversations in which the model has read data of others. It stays in them for all later messages, so
+   * they never leave this list.
+   */
+  const withData = new Set<string>();
 
   const tool = (...[name, activity, description, schema, run]: Definition): ChatTool<ToolTurn> => ({
     name,
@@ -64,10 +63,6 @@ export function createToolkit(options: {
       return typeof error === "string" ? error : "Done";
     },
     async execute(args, { signal, ctx }) {
-      if (LOG_TOOLS.includes(name)) {
-        ctx.hasRead = true;
-        if (ctx.sessionId !== undefined) withLogs.add(ctx.sessionId);
-      }
       try {
         return await run(asRecord(args) ?? {}, signal, ctx);
       } catch (error) {
@@ -80,11 +75,11 @@ export function createToolkit(options: {
 
   return {
     tool,
-    /** A tool whose result is data of Kaiba. */
+    /** A tool whose result is data of Kaiba, which has texts of agents. After it, every message needs a click. */
     reader: (...[name, activity, description, schema, run]: Definition) =>
       tool(name, activity, description, schema, async (args, signal, turn) => {
-        turn.hasRead = true;
-        return untrusted(await run(args, signal, turn));
+        if (turn.sessionId !== undefined) withData.add(turn.sessionId);
+        return untrusted(await run(args, signal, turn), { hasLongTexts: name === "read_node_chat" });
       }),
 
     readEpic(args: Args): StoredEpic {
@@ -100,10 +95,11 @@ export function createToolkit(options: {
 
     /**
      * Why a message that the model prepares now must never go out without a click: something that it has read
-     * could have asked for it. Null when only the user can have done that.
+     * could have asked for it. Only the names that `find_node` gives do not count, as no message could find its
+     * node without them.
      */
-    whyClick: ({ sessionId, hasRead }: ToolTurn): string | null =>
-      hasRead || sessionId === undefined || withLogs.has(sessionId) ? AFTER_READING : null,
+    whyClick: ({ sessionId }: ToolTurn): string | null =>
+      sessionId === undefined || withData.has(sessionId) ? AFTER_READING : null,
 
     /** Changes the page of the user. */
     open(address: string, label: string) {

@@ -225,7 +225,7 @@ export function VoiceCard(props: { canTranscribe: boolean }) {
           <p id="auto-send-help" class="text-sm text-muted-foreground">
             For hands-free use. When you ask the assistant to tell an agent something, its card sends the message after{" "}
             {AUTO_SEND_SECONDS} seconds. Cancel it there, or say or type something to stop it. It always waits for your
-            click when the assistant has read what agents wrote.
+            click once the assistant has read what agents wrote, until you start a new chat.
           </p>
         </div>
       </CardContent>

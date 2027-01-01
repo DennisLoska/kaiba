@@ -96,10 +96,17 @@ export function createMessageStore({ db, sessions, now = Date.now }: MessageStor
       const agent = agentOf(found?.sessions ?? []);
       if (!agent) return { ok: false, error: found?.isComplete === false ? UNREADABLE : NO_AGENT };
       if (agent.sendMode === "unsupported") return { ok: false, error: reasonOf(agent) };
-      // Nobody can tell which one somebody means, so they have to read the name on the card.
-      const isUnsure =
-        agent.matchType !== "thread" &&
-        (found?.sessions ?? []).filter(({ matchType }) => matchType === agent.matchType).length > 1;
+      const equals = (found?.sessions ?? []).filter(({ matchType }) => matchType === agent.matchType);
+      // Only its thread is surely the agent of the node. For any other, the user has to read the name on the card
+      // when there are several, and when the thread can be among what could not be read.
+      const doubt =
+        agent.matchType === "thread"
+          ? null
+          : found?.isComplete === false
+            ? "Kaiba could not read all agents of this node, so this can be the wrong one."
+            : equals.length > 1
+              ? "Several agents have worked on this node."
+              : null;
       const message: MessageView = {
         id: randomBytes(16).toString("hex"),
         epicId,
@@ -110,7 +117,7 @@ export function createMessageStore({ db, sessions, now = Date.now }: MessageStor
         text: checked.value,
         state: "pending",
         expiresAt: new Date(now() + PENDING_MS).toISOString(),
-        needsClick: needsClick ?? (isUnsure ? "Several agents have worked on this node." : null),
+        needsClick: needsClick ?? doubt,
       };
       messages.set(message.id, message);
       prune();
