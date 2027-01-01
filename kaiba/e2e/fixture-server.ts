@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +8,6 @@ import {
   createSystemSSEHandler,
 } from "@pelen/kit/system/server";
 import { createTestRouter, reply, scriptedProvider } from "@pelen/kit/testing";
-import { THEME_INLINE_SCRIPT } from "@pelen/kit/themes";
 import { type Context, Hono } from "hono";
 import { parseRoute } from "../src/client/lib/route.ts";
 import {
@@ -48,7 +46,7 @@ import { createAiRouter, createKaibaAi, type KaibaAi } from "../server/ai/index.
 import type { RunRequest } from "../server/ai/runs.ts";
 import { KaibaDb } from "../server/db.ts";
 import { createLiveIngestor } from "../server/ingestor.ts";
-import { describeAccess, originGuard, writeGuard } from "../server/security.ts";
+import { describeAccess, originGuard, PAGE_CSP, writeGuard } from "../server/security.ts";
 import { SessionService } from "../server/sessions/service.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 import { fixtureAutopilot } from "./fixtures/autopilot.ts";
@@ -102,20 +100,6 @@ const world: WorldSnapshot = {
   tmp: golden.tmp && { ...golden.tmp, used_bytes: golden.tmp.total_bytes / 2, used_percent: 50 },
 };
 
-// What a deployed Kaiba should send, so a view that breaks the policy fails here first.
-const PAGE_CSP = [
-  "default-src 'none'",
-  `script-src 'self' 'sha256-${createHash("sha256").update(THEME_INLINE_SCRIPT).digest("base64")}'`,
-  "style-src 'self'",
-  // Solid and Kobalte position elements with style attributes.
-  "style-src-attr 'unsafe-inline'",
-  "img-src 'self'",
-  "connect-src 'self'",
-  "manifest-src 'self'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join("; ");
 const ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 const GIB = 1024 ** 3;

@@ -1,11 +1,13 @@
 import { createSignal } from "solid-js";
 import { browserStore } from "../canvas/storage.ts";
+import { SPEECH_CHOICES, type SpeechChoice } from "./voice/plan.ts";
 
-/** What turns speech into text: a provider through Kaiba, or the browser with the service of its vendor. */
-export type SpeechMode = "provider" | "browser";
-
-const MODE_KEY = "kaiba:chat:speech";
+const CHOICE_KEY = "kaiba:chat:speech";
+const CONSENT_KEY = "kaiba:chat:browser-speech";
 const LISTEN_KEY = "kaiba:chat:listen";
+const MODEL_KEY = "kaiba:chat:speech-model";
+const LANGUAGE_KEY = "kaiba:chat:speech-language";
+const SENSITIVITY_KEY = "kaiba:chat:sensitivity";
 const store = browserStore();
 
 const read = (key: string) => {
@@ -23,20 +25,51 @@ const write = (key: string, value: string) => {
   }
 };
 
-// One of each for the whole page, because the chat and the settings show the same ones.
-// The browser can send speech to its vendor, so that is only ever a choice of the user.
-const [speechMode, setMode] = createSignal<SpeechMode>(read(MODE_KEY) === "browser" ? "browser" : "provider");
+// One of each for the whole page, because the chats and the settings show the same ones.
+const [speechChoice, setChoice] = createSignal<SpeechChoice>(
+  SPEECH_CHOICES.find((choice) => choice === read(CHOICE_KEY)) ?? "auto",
+);
+// Who chose the browser in the settings has read there what it does with their words.
+const [hasConsent, setConsent] = createSignal(read(CONSENT_KEY) === "yes" || speechChoice() === "browser");
 const [canListen, setListen] = createSignal(read(LISTEN_KEY) === "on");
+const [speechModel, setModel] = createSignal(read(MODEL_KEY));
+const [speechLanguage, setLanguage] = createSignal(read(LANGUAGE_KEY) ?? navigator.language);
+const savedSensitivity = Number(read(SENSITIVITY_KEY) ?? Number.NaN);
+const [sensitivity, setLevel] = createSignal(savedSensitivity >= 0 && savedSensitivity <= 1 ? savedSensitivity : 0.5);
 
-export { canListen, speechMode };
+export { canListen, hasConsent, sensitivity, speechChoice, speechLanguage, speechModel };
 
-export function setSpeechMode(mode: SpeechMode): void {
-  setMode(mode);
-  write(MODE_KEY, mode);
+export function setSpeechChoice(choice: SpeechChoice): void {
+  if (choice === "browser") allowBrowserSpeech();
+  setChoice(choice);
+  write(CHOICE_KEY, choice);
 }
 
-/** Whether the chat offers to listen all the time. It still waits for a click before it does. */
+/** The browser can send what somebody says to its vendor, so that takes a click that says so. */
+export function allowBrowserSpeech(): void {
+  setConsent(true);
+  write(CONSENT_KEY, "yes");
+}
+
+/** Whether every page has a button for listening. It still waits for a click before it does. */
 export function setCanListen(on: boolean): void {
   setListen(on);
   write(LISTEN_KEY, on ? "on" : "off");
+}
+
+export function setSpeechModel(id: string): void {
+  setModel(id);
+  write(MODEL_KEY, id);
+}
+
+/** The model on this device and the browser have to know it. A provider finds out by itself. */
+export function setSpeechLanguage(tag: string): void {
+  setLanguage(tag);
+  write(LANGUAGE_KEY, tag);
+}
+
+/** From 0, which hears only loud speech, to 1, which also hears whispers. */
+export function setSensitivity(value: number): void {
+  setLevel(value);
+  write(SENSITIVITY_KEY, String(value));
 }

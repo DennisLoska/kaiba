@@ -8,7 +8,7 @@ import { agentsAtWork, elapsedSince, type NameOf, waitedOn } from "../lib/waits.
 import { Moment } from "../ui.tsx";
 import { Pill, WAIT_LOOKS } from "./looks.tsx";
 import { createMediaQuery } from "./motion.ts";
-import { BLOCKABLE, DELIVERY_LOOKS } from "./SessionComposer.tsx";
+import { BLOCKABLE, DELIVERY_LOOKS } from "./session-looks.ts";
 import { PROVIDER_LABELS, sessionName } from "./session-model.ts";
 import {
   begin,

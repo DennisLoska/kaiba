@@ -8,14 +8,26 @@ function cspHash(script: string): string {
   return `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
 }
 
+/**
+ * Where the speech models for a browser come from, by the two owners of the repos and not for all of
+ * Hugging Face. It redirects to a host of `hf.co`, for which a browser ignores the path.
+ */
+const MODEL_SOURCES = [
+  "https://huggingface.co/istupakov/",
+  "https://huggingface.co/onnx-community/",
+  "https://*.hf.co",
+].join(" ");
+
 export const PAGE_CSP = [
   "default-src 'none'",
-  `script-src 'self' ${cspHash(THEME_INLINE_SCRIPT)}`,
+  // The speech models run in WebAssembly. That allows no "eval" of JavaScript.
+  `script-src 'self' ${cspHash(THEME_INLINE_SCRIPT)} 'wasm-unsafe-eval'`,
+  "worker-src 'self'",
   "style-src 'self'",
   // Solid and Kobalte position elements with inline style attributes.
   "style-src-attr 'unsafe-inline'",
   "img-src 'self'",
-  "connect-src 'self'",
+  `connect-src 'self' ${MODEL_SOURCES}`,
   "font-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",

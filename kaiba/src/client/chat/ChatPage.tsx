@@ -1,127 +1,143 @@
-import { Button, EmptyState, IconButton, IconPlus, Skeleton } from "@pelen/kit/ui";
-import ArrowLeft from "lucide-solid/icons/arrow-left";
-import Workflow from "lucide-solid/icons/workflow";
-import { type JSX, Match, Show, Switch } from "solid-js";
-import { SessionPanel } from "../inspector/SessionPanel.tsx";
+import { Button, EmptyState, IconButton, Sheet, SheetContent, SheetTitle } from "@pelen/kit/ui";
+import PanelLeft from "lucide-solid/icons/panel-left";
+import Plus from "lucide-solid/icons/plus";
+import { createSignal, type JSX, Match, Show, Switch } from "solid-js";
+import { AgentChat } from "../agent-chat/AgentChat.tsx";
+import { createMediaQuery } from "../inspector/motion.ts";
 import { ApiError } from "../lib/api.ts";
-import { AppLink, navigate } from "../lib/navigation.ts";
-import { CHAT_PATH, epicPath } from "../lib/route.ts";
+import { navigate } from "../lib/navigation.ts";
+import { CHAT_PATH } from "../lib/route.ts";
 import { createEpicData } from "../replay/epic-data.ts";
 import { LoadAlert } from "../ui.tsx";
 import { AssistantChat } from "./AssistantChat.tsx";
+import { ChatList } from "./ChatList.tsx";
 import { useAssistant } from "./ChatProvider.tsx";
+import { WorldSlot, WorldToggle } from "./WorldSlot.tsx";
 
-/** The assistant over the whole page. */
-export function AssistantPage() {
+/** All chats: who there is to talk to, the chosen chat, and the state of this computer. */
+export default function ChatPage(props: { node: { epicId: string; nodeId: string } | undefined }) {
+  const isPhone = createMediaQuery("(width < 48rem)");
+  const [hasList, setList] = createSignal(false);
   const { chat, isReady } = useAssistant();
+
+  const listButton = () => (
+    <Show when={isPhone()}>
+      <IconButton label="All chats" variant="ghost" class="-ml-2 rounded-lg" onClick={() => setList(true)}>
+        <PanelLeft class="size-4.5" aria-hidden="true" />
+      </IconButton>
+    </Show>
+  );
   return (
-    <Page
-      title="Chat"
-      actions={
-        <Show when={isReady()}>
-          <IconButton label="New chat" variant="ghost" onClick={chat.reset}>
-            <IconPlus />
-          </IconButton>
+    <div class="chat-page">
+      <Show
+        when={isPhone()}
+        fallback={
+          <aside class="chat-side">
+            <ChatList onPick={() => {}} />
+          </aside>
+        }
+      >
+        <Sheet open={hasList()} onOpenChange={setList}>
+          <SheetContent side="left" hideCloseButton class="w-[min(21rem,88vw)] p-0">
+            <SheetTitle class="sr-only">All chats</SheetTitle>
+            <ChatList onPick={() => setList(false)} />
+          </SheetContent>
+        </Sheet>
+      </Show>
+      <section class="chat-main" aria-label="Chat">
+        <Show
+          when={props.node}
+          fallback={
+            <>
+              <Header
+                title="Assistant"
+                start={listButton()}
+                end={
+                  <>
+                    <Show when={isReady() && chat.messages().length > 0}>
+                      <IconButton label="Start a new chat" variant="ghost" class="rounded-lg" onClick={chat.reset}>
+                        <Plus class="size-4.5" aria-hidden="true" />
+                      </IconButton>
+                    </Show>
+                    <WorldToggle />
+                  </>
+                }
+              />
+              <AssistantChat variant="page" isShown={!hasList()} />
+            </>
+          }
+        >
+          {(node) => (
+            <Show when={node().epicId} keyed>
+              {(epicId) => <NodeChat epicId={epicId} nodeId={node().nodeId} listButton={listButton} />}
+            </Show>
+          )}
         </Show>
-      }
-    >
-      <AssistantChat variant="page" isShown />
-    </Page>
+      </section>
+      <WorldSlot />
+    </div>
   );
 }
 
-/** The agent of one node over the whole page. It gets a new instance per node. */
-export function NodeChatPage(props: { epicId: string; nodeId: string }) {
+/** The agent of one node. The epic stays loaded while the user goes from node to node. */
+function NodeChat(props: { epicId: string; nodeId: string; listButton: () => JSX.Element }) {
   const data = createEpicData(props.epicId);
-  const node = () => data.timeline()?.latest?.nodes[props.nodeId];
+  const isPhone = createMediaQuery("(pointer: coarse)");
   const isUnknownEpic = () => {
     const error = data.error();
     return error instanceof ApiError && error.status === 404;
   };
   return (
-    <Page
-      title={node()?.label ?? props.nodeId}
-      subtitle={`${props.nodeId} · ${props.epicId}`}
-      back={
-        <AppLink href={CHAT_PATH} aria-label="Back to the chat" title="Back to the chat" class={ICON_LINK}>
-          <ArrowLeft class="size-4" aria-hidden="true" />
-        </AppLink>
-      }
-      actions={
-        <Show when={node()}>
-          <AppLink
-            href={`${epicPath(props.epicId, "canvas")}?node=${props.nodeId}`}
-            aria-label="Show on the canvas"
-            title="Show on the canvas"
-            class={ICON_LINK}
-          >
-            <Workflow class="size-4" aria-hidden="true" />
-          </AppLink>
-        </Show>
-      }
-    >
-      <Switch
-        fallback={
-          <div class="space-y-3 p-4" aria-busy="true" aria-label="Loading the chat">
-            <Skeleton class="h-8 w-full" />
-            <Skeleton class="h-4 w-2/3" />
-          </div>
-        }
-      >
-        <Match when={node() && data.timeline()}>
+    <Show when={props.nodeId} keyed>
+      {(nodeId) => (
+        <Show
+          when={data.timeline()?.latest?.nodes[nodeId] && data.timeline()}
+          fallback={
+            <>
+              <Header title={nodeId} start={props.listButton()} end={<WorldToggle />} />
+              <Switch fallback={<div class="flex-1" aria-busy="true" aria-label="Loading the chat" />}>
+                <Match when={data.timeline()}>
+                  <Unknown title="Node not found" description={`The epic ${props.epicId} has no node ${nodeId}.`} />
+                </Match>
+                <Match when={isUnknownEpic()}>
+                  <Unknown title="Epic not found" description={`Kaiba does not know an epic ${props.epicId}.`} />
+                </Match>
+                <Match when={data.error()}>
+                  <div class="p-4">
+                    <LoadAlert title="This chat could not be loaded" error={data.error()} onRetry={data.refetch} />
+                  </div>
+                </Match>
+              </Switch>
+            </>
+          }
+        >
           {(timeline) => (
-            <SessionPanel
+            <AgentChat
               epicId={props.epicId}
-              nodeId={props.nodeId}
+              nodeId={nodeId}
               timeline={timeline()}
               hazards={data.hazards()}
-              isActive
-              isReplay={false}
+              thread={data.truth()?.nodes[nodeId]?.thread ?? null}
+              variant="page"
+              start={props.listButton()}
+              end={<WorldToggle />}
+              // Who picked an agent wants to write to it. The keyboard of a phone would hide the log.
+              ref={(field) => !isPhone() && queueMicrotask(() => field.focus({ preventScroll: true }))}
             />
           )}
-        </Match>
-        <Match when={data.timeline()}>
-          <Unknown title="Node not found" description={`The epic ${props.epicId} has no node ${props.nodeId}.`} />
-        </Match>
-        <Match when={isUnknownEpic()}>
-          <Unknown title="Epic not found" description={`Kaiba does not know an epic ${props.epicId}.`} />
-        </Match>
-        <Match when={data.error()}>
-          <div class="p-4">
-            <LoadAlert title="This chat could not be loaded" error={data.error()} onRetry={data.refetch} />
-          </div>
-        </Match>
-      </Switch>
-    </Page>
+        </Show>
+      )}
+    </Show>
   );
 }
 
-const ICON_LINK =
-  "press inline-flex size-9 shrink-0 items-center justify-center rounded-md hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:size-11";
-
-function Page(props: {
-  title: string;
-  subtitle?: string;
-  back?: JSX.Element;
-  actions?: JSX.Element;
-  children: JSX.Element;
-}) {
-  return (
-    <div class="chat-page mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col">
-      <div class="flex min-h-12 shrink-0 items-center gap-2 border-b border-border px-4 py-1.5">
-        {props.back}
-        <div class="min-w-0 flex-1">
-          <h1 class="truncate text-sm font-semibold">{props.title}</h1>
-          <Show when={props.subtitle}>
-            <p class="truncate font-mono text-xs text-muted-foreground">{props.subtitle}</p>
-          </Show>
-        </div>
-        {props.actions}
-      </div>
-      {props.children}
-    </div>
-  );
-}
+const Header = (props: { title: string; start?: JSX.Element; end?: JSX.Element }) => (
+  <header class="chat-header">
+    {props.start}
+    <h1 class="min-w-0 truncate text-sm font-semibold">{props.title}</h1>
+    <div class="ml-auto flex shrink-0 items-center">{props.end}</div>
+  </header>
+);
 
 const Unknown = (props: { title: string; description: string }) => (
   <EmptyState

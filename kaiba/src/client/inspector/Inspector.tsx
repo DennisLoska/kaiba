@@ -83,7 +83,7 @@ export interface InspectorProps {
   /** The hazards now, whatever moment the page shows. */
   latestHazards: readonly Hazard[];
   /** For the waits, which are also those of now. */
-  data: Pick<EpicData, "waits" | "waitMessages" | "refetch">;
+  data: Pick<EpicData, "waits" | "waitMessages" | "truth" | "refetch">;
   /** The time of the server. */
   now: number;
   onClose: () => void;
@@ -377,6 +377,7 @@ export function Inspector(props: InspectorProps) {
                       nodeId={id}
                       timeline={props.timeline}
                       hazards={props.latestHazards}
+                      thread={props.data.truth()?.nodes[id]?.thread ?? null}
                       isActive={isSessionActive()}
                       isReplay={isReplay()}
                     />

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { createTranscriptQueue } from "../../../src/client/chat/transcripts.ts";
+import { createTranscriptQueue } from "../../../../src/client/chat/voice/transcripts.ts";
 
 beforeEach(() => void jest.useFakeTimers());
 afterEach(() => void jest.useRealTimers());

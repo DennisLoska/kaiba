@@ -1,0 +1,297 @@
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, Skeleton } from "@pelen/kit/ui";
+import { createEffect, createMemo, createSignal, createUniqueId, type JSX, on, onMount, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import type { Hazard } from "../../shared/contracts.ts";
+import type { SessionDelivery } from "../../shared/sessions.ts";
+import type { NodeThread } from "../../shared/truth.ts";
+import { AgentDot, PHASE_LOOKS } from "../chat/AgentDot.tsx";
+import type { AgentPhase } from "../chat/conversations.ts";
+import { formatElapsed } from "../dashboard/time.ts";
+import { ContextCard } from "../inspector/ContextCard.tsx";
+import { composerOf, discard, outbox, putBack } from "../inspector/composer-state.ts";
+import { nodeContext, nowOf } from "../inspector/context.ts";
+import { onFocusRemoved } from "../inspector/focus.ts";
+import { ACTIVITY_LABELS, MATCH_LABELS, PROVIDER_LABELS, sessionName } from "../inspector/session-model.ts";
+import { ApiError } from "../lib/api.ts";
+import { useEpics } from "../lib/epics.tsx";
+import { epicPath, nodeChatPath } from "../lib/route.ts";
+import { sessionApi } from "../lib/sessions.ts";
+import type { Timeline } from "../replay/timeline.ts";
+import { AgentComposer } from "./AgentComposer.tsx";
+import { AgentLog } from "./AgentLog.tsx";
+import "./agent-chat.css";
+import { type NoticeAction, noticeOf } from "./notice.ts";
+import { SessionMenu } from "./SessionMenu.tsx";
+import { createNodeSession } from "./use-session.ts";
+
+/** The chat with the agents of one node. It lives as long as its node shows. */
+export function AgentChat(props: {
+  epicId: string;
+  nodeId: string;
+  timeline: Timeline;
+  /** The hazards now, also during a replay. */
+  hazards: readonly Hazard[];
+  /** What is observed about the agent of the node, `null` without one. */
+  thread: NodeThread | null;
+  /** `page`: all of the chat page. `panel`: a part of another page, which already names the node. */
+  variant: "page" | "panel";
+  /** Whether the user can see it. */
+  isActive?: boolean;
+  /** Whether the page around it shows an earlier moment. */
+  isReplay?: boolean;
+  /** At both ends of the header. */
+  start?: JSX.Element;
+  end?: JSX.Element;
+  /** Where the focus goes with Escape, and when the server takes its element away. */
+  onLeave?: () => void;
+  ref?: (field: HTMLTextAreaElement) => void;
+}) {
+  const cardId = createUniqueId();
+  const { now } = useEpics();
+  const node = createNodeSession(props.epicId, props.nodeId, () => props.isActive ?? true);
+  const { chosen, chosenId, entries, state } = node;
+  const [hasDetails, setDetails] = createSignal(false);
+  /** Why a turn was not stopped. */
+  const [problem, setProblem] = createSignal<string>();
+  /** A message that Kaiba has taken, until its next state has it. */
+  const [accepted, setAccepted] = createSignal<SessionDelivery>();
+  let root!: HTMLDivElement;
+  onMount(() => onFocusRemoved(root, () => props.onLeave?.()));
+  createEffect(on([state, chosenId], () => setAccepted(), { defer: true }));
+  createEffect(on(chosenId, () => setProblem(), { defer: true }));
+
+  /** Only the agent of the node is the one that Kaiba has observed. */
+  const thread = () => (node.isNodeAgent() ? (props.thread ?? undefined) : undefined);
+  const question = createMemo(
+    () => (thread()?.state === "asking" ? (thread()?.question ?? undefined) : undefined),
+    undefined,
+    // The same one again must not take back what was chosen.
+    { equals: (a, b) => a?.id === b?.id },
+  );
+  const isWorking = () => node.isSending() || thread()?.state === "running";
+  const phase = (): AgentPhase => {
+    if (node.isSending()) return "working";
+    const observed = thread()?.state;
+    if (observed === "asking" || observed === "failed" || observed === "limited") return observed;
+    return observed === "running" || node.held() === true ? "working" : "idle";
+  };
+  const word = () => {
+    const observed = thread();
+    if (node.isSending() || !observed || observed.state === "idle") return ACTIVITY_LABELS[node.activity()];
+    return PHASE_LOOKS[phase()].label;
+  };
+  const since = () => {
+    const observed = thread();
+    if (!observed || node.isSending()) return undefined;
+    return formatElapsed(now() - Date.parse(observed.since));
+  };
+
+  const context = createMemo(() => nodeContext(props.timeline, props.nodeId, props.hazards));
+  const threadUrl = () =>
+    node.isNodeAgent() ? (thread()?.url ?? props.timeline.latest?.nodes[props.nodeId]?.thread?.url) : undefined;
+  const title = () => {
+    const label = context() && props.timeline.latest?.nodes[props.nodeId]?.label;
+    const session = chosen();
+    return props.variant === "panel" && session ? sessionName(session) : (label ?? props.nodeId);
+  };
+
+  const notice = () => {
+    const session = chosen();
+    const hasFailed = node.query.error() !== undefined;
+    if (!session && !hasFailed) return undefined;
+    return noticeOf({
+      hasFailed,
+      needsConsent: session !== undefined && node.needsConsent(),
+      support: state() ?? session ?? { sendMode: "live", sendReason: null },
+      isReplay: props.isReplay ?? false,
+      hasLeft: session !== undefined && node.hasLeft(),
+      other: node.other(),
+    });
+  };
+  const act = (action: NoticeAction) => {
+    const other = node.other();
+    if (action === "retry") node.query.refetch();
+    else if (action === "agree") node.agree(chosenId() ?? "");
+    else if (other) node.choose(other);
+  };
+
+  const rows = (id: string) => {
+    const known = state()?.deliveries ?? [];
+    const fresh = accepted();
+    const all = fresh && !known.some((each) => each.id === fresh.id) ? [...known, fresh] : known;
+    return outbox(composerOf(id).state(), all, entries());
+  };
+  /** Always asks the server, because the state here can be a second old. */
+  const interrupt = async (id: string, deliveryId: string) => {
+    setProblem();
+    try {
+      await sessionApi.interrupt(id, deliveryId);
+    } catch (error) {
+      if (chosenId() === id) setProblem(interruptFailure(error));
+    }
+  };
+
+  const card = (isAlone: boolean) => (
+    <Show when={context()}>
+      {(known) => (
+        <ContextCard
+          id={cardId}
+          context={known()}
+          now={nowOf(known(), entries(), !node.isMention() && (isWorking() || node.held() === true))}
+          agent={chosen() && PROVIDER_LABELS[chosen()!.provider]}
+          activity={chosen() ? ACTIVITY_LABELS[node.activity()] : undefined}
+          isNodeAgent={node.isNodeAgent()}
+          isAlone={isAlone}
+        />
+      )}
+    </Show>
+  );
+
+  return (
+    <div ref={root} class="agent-chat" data-variant={props.variant}>
+      <header class="chat-header">
+        {props.start}
+        <AgentDot phase={phase()} />
+        <div class="agent-heading">
+          <Dynamic
+            component={props.variant === "page" ? "h1" : "h3"}
+            class="min-w-0 truncate text-sm font-semibold"
+            title={title()}
+          >
+            {title()}
+          </Dynamic>
+          <Show when={chosen()}>
+            {(session) => (
+              <p class="flex min-w-0 shrink-[0.2] items-baseline gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
+                <span
+                  data-testid="session-state"
+                  class={node.isMention() ? "text-warning" : PHASE_LOOKS[phase()].text}
+                  title={`${MATCH_LABELS[session().matchType]}. ${
+                    node.activity() === "held" ? "A program has this session open." : ""
+                  }`}
+                >
+                  {word()}
+                </span>
+                <Show when={since()}>{(time) => <span class="tabular-nums">{time()}</span>}</Show>
+              </p>
+            )}
+          </Show>
+        </div>
+        <div class="ml-auto flex shrink-0 items-center">
+          <SessionMenu
+            sessions={node.sessions()}
+            chosen={chosen()}
+            activity={node.activity()}
+            role={context()?.role}
+            onPick={(picked) => {
+              node.agree(picked.id);
+              node.choose(picked);
+            }}
+            threadUrl={threadUrl()}
+            elsewhere={
+              props.variant === "page"
+                ? {
+                    label: "Show on the canvas",
+                    address: `${epicPath(props.epicId, "canvas")}?node=${props.nodeId}`,
+                    isChat: false,
+                  }
+                : { label: "Open as a page", address: nodeChatPath(props.epicId, props.nodeId), isChat: true }
+            }
+            onDetails={() => setDetails(true)}
+          />
+          {props.end}
+        </div>
+      </header>
+
+      <Show when={notice()}>
+        {(line) => (
+          <p class="agent-notice" data-tone={line().tone} data-testid="chat-notice">
+            <span class="min-w-0 truncate" title={line().text}>
+              {line().text}
+            </span>
+            <Show when={line().action}>
+              {(action) => (
+                <Button
+                  variant="link"
+                  size="sm"
+                  class="h-auto shrink-0 p-0 text-xs font-semibold text-foreground underline"
+                  onClick={() => act(action().id)}
+                >
+                  {action().label}
+                </Button>
+              )}
+            </Show>
+          </p>
+        )}
+      </Show>
+
+      {/* Keyed, so the place in the log and the focus never carry over to another session. */}
+      <Show
+        when={chosenId()}
+        keyed
+        fallback={
+          <div class="agent-column min-h-0 flex-1 overflow-y-auto pt-4">
+            <Show when={node.query.data() === undefined && node.query.error() === undefined}>
+              <div class="space-y-3" aria-busy="true" aria-label="Loading the chat">
+                <Skeleton class="ml-auto h-10 w-2/3 rounded-2xl" />
+                <Skeleton class="h-4 w-full" />
+                <Skeleton class="h-4 w-4/5" />
+              </div>
+            </Show>
+            <Show when={node.query.data()?.length === 0}>
+              <p class="mb-3 rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
+                No agent session found for this node.
+              </p>
+            </Show>
+            {card(true)}
+          </div>
+        }
+      >
+        {(id) => (
+          <>
+            <AgentLog
+              entries={entries()}
+              outbox={rows(id)}
+              status={node.status()}
+              agent={PROVIDER_LABELS[chosen()!.provider]}
+              isWorking={isWorking()}
+              onWithdraw={(deliveryId) => void interrupt(id, deliveryId)}
+              onPutBack={(deliveryId) => composerOf(id).update((s) => putBack(s, deliveryId))}
+              onDiscard={(deliveryId) => composerOf(id).update((s) => discard(s, deliveryId))}
+            />
+            <div class="agent-column shrink-0">
+              <AgentComposer
+                ref={props.ref}
+                session={chosen()!}
+                state={state()}
+                needsConsent={node.needsConsent()}
+                question={question()}
+                problem={problem()}
+                onProblem={setProblem}
+                onInterrupt={(deliveryId) => void interrupt(id, deliveryId)}
+                onAccepted={setAccepted}
+                onMissing={node.query.refetch}
+                onEscape={props.onLeave}
+              />
+            </div>
+          </>
+        )}
+      </Show>
+
+      <Dialog open={hasDetails()} onOpenChange={setDetails}>
+        <DialogContent class="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{title()}</DialogTitle>
+          </DialogHeader>
+          {card(true)}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function interruptFailure(error: unknown): string {
+  if (!(error instanceof ApiError)) return "No answer from Kaiba.";
+  // A Kaiba that has restarted runs nothing that it started before.
+  return error.status === 404 ? "This turn has already ended." : error.message;
+}

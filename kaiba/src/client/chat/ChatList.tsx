@@ -1,0 +1,314 @@
+import { cn, IconButton, Skeleton } from "@pelen/kit/ui";
+import ChevronRight from "lucide-solid/icons/chevron-right";
+import Plus from "lucide-solid/icons/plus";
+import Sparkles from "lucide-solid/icons/sparkles";
+import { type Accessor, createMemo, createSignal, For, type JSX, Show, untrack } from "solid-js";
+import type { EpicListItem } from "../../shared/contracts.ts";
+import { formatElapsed, timeAgo } from "../dashboard/time.ts";
+import { api } from "../lib/api.ts";
+import { useEpics } from "../lib/epics.tsx";
+import { aboutEpic, createLiveQuery, createReconciledList } from "../lib/live.tsx";
+import { AppLink, currentPath, navigate } from "../lib/navigation.ts";
+import { CHAT_PATH, nodeChatPath } from "../lib/route.ts";
+import { SearchField } from "../ui.tsx";
+import { AgentDot, PHASE_LOOKS } from "./AgentDot.tsx";
+import { useAssistant } from "./ChatProvider.tsx";
+import { type AgentRow, agentRows, matchesSearch, needsAttention } from "./conversations.ts";
+
+/** Older ones are behind a button. */
+const SHOWN_CHATS = 4;
+const ROW =
+  "chat-row press flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+
+/** Everybody whom one can talk to: the assistant with its chats, and the agents of every epic. */
+export function ChatList(props: { onPick: () => void }) {
+  const { epics, query } = useEpics();
+  const [search, setSearch] = createSignal("");
+  const isOver = (epic: EpicListItem) => epic.status === "closed" || epic.status === "failed";
+  const open = createMemo(() => epics().filter((epic) => !isOver(epic)));
+  const over = createMemo(() => epics().filter(isOver));
+  let root!: HTMLElement;
+
+  /** The arrows go from row to row, and from the search into them. */
+  const onKeyDown = (event: KeyboardEvent) => {
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (step === 0) return;
+    const stops = [...root.querySelectorAll<HTMLElement>('input[type="search"], .chat-row, .chat-fold')].filter(
+      (element) => element.checkVisibility(),
+    );
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    const next = stops[at + step];
+    if (at === -1 || !next) return;
+    event.preventDefault();
+    next.focus();
+  };
+
+  return (
+    <nav ref={root} aria-label="Chats" class="chat-list" onKeyDown={onKeyDown}>
+      <div class="shrink-0 px-3 pt-3 pb-2">
+        <SearchField
+          label="Search the agents"
+          placeholder="Find an agent"
+          value={search()}
+          onInput={setSearch}
+          inputClass="h-9 rounded-lg text-base max-md:h-11 md:text-sm"
+        />
+      </div>
+      <div class="pelen-scrollbar relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
+        <Show when={search().trim() === ""}>
+          <AssistantChats onPick={props.onPick} />
+        </Show>
+        <Show
+          when={query.data() || query.error()}
+          fallback={
+            <div class="space-y-2 px-2.5 pt-6" aria-busy="true" aria-label="Loading the agents">
+              <Skeleton class="h-4 w-32" />
+              <Skeleton class="h-10 w-full rounded-lg" />
+              <Skeleton class="h-10 w-full rounded-lg" />
+            </div>
+          }
+        >
+          <For each={open()}>
+            {(epic) => <EpicAgents epic={epic} search={search().trim()} onPick={props.onPick} isOpen />}
+          </For>
+          <Show when={epics().length === 0}>
+            <p class="px-2.5 pt-6 text-sm text-muted-foreground">
+              {query.data() ? "No epics yet, so there are no agents." : "The epics could not be loaded."}
+            </p>
+          </Show>
+          <Show when={over().length > 0}>
+            <h2 class="-mb-2 px-2.5 pt-6 text-xs font-medium text-muted-foreground">Finished epics</h2>
+            <For each={over()}>
+              {(epic, at) => (
+                <EpicAgents
+                  epic={epic}
+                  search={search().trim()}
+                  onPick={props.onPick}
+                  // Without any other, the last one is what there is to look at.
+                  isOpen={untrack(() => at() === 0 && open().length === 0)}
+                />
+              )}
+            </For>
+          </Show>
+        </Show>
+      </div>
+    </nav>
+  );
+}
+
+function AssistantChats(props: { onPick: () => void }) {
+  const { chat, isReady, saved, openChat } = useAssistant();
+  const { now } = useEpics();
+  const [showsAll, setShowsAll] = createSignal(false);
+  const rows = createReconciledList(saved, "id");
+  const shown = () => (showsAll() ? rows() : rows().slice(0, SHOWN_CHATS));
+  const isHere = () => currentPath() === CHAT_PATH;
+  /** The chat has no address of its own, as Kaiba has one conversation at a time. */
+  const go = (change?: () => void) => {
+    change?.();
+    if (!isHere()) navigate(CHAT_PATH);
+    props.onPick();
+  };
+  return (
+    <section aria-label="Assistant">
+      <div class="flex items-center gap-1">
+        <AppLink
+          href={CHAT_PATH}
+          onClick={props.onPick}
+          aria-current={isHere() ? "page" : undefined}
+          class={cn(ROW, "min-h-11 flex-1")}
+        >
+          <span class="grid size-7 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary">
+            <Sparkles class="size-4" aria-hidden="true" />
+          </span>
+          <span class="truncate text-sm font-semibold">Assistant</span>
+        </AppLink>
+        <Show when={isReady()}>
+          <IconButton label="New chat" title="New chat" variant="ghost" onClick={() => go(chat.reset)}>
+            <Plus class="size-4" aria-hidden="true" />
+          </IconButton>
+        </Show>
+      </div>
+      <Show when={rows().length > 0}>
+        <ul class="mt-0.5 ml-6 border-l border-border pl-1.5" aria-label="Saved chats">
+          <For each={shown()}>
+            {(each) => (
+              <li>
+                <button
+                  type="button"
+                  aria-current={isHere() && chat.sessionId() === each.id ? "true" : undefined}
+                  onClick={() => go(() => void openChat(each.id))}
+                  class={cn(ROW, "min-h-8 text-[0.8125rem] max-md:min-h-11")}
+                >
+                  <span class="min-w-0 flex-1 truncate">{each.title}</span>
+                  <span class="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">
+                    {ageOf(each.updatedAt, now())}
+                  </span>
+                </button>
+              </li>
+            )}
+          </For>
+          <Show when={rows().length > SHOWN_CHATS}>
+            <li>
+              <button
+                type="button"
+                aria-expanded={showsAll()}
+                onClick={() => setShowsAll((all) => !all)}
+                class={cn(ROW, "min-h-8 text-xs text-muted-foreground max-md:min-h-11")}
+              >
+                {showsAll() ? "Show fewer" : `Show all ${rows().length}`}
+              </button>
+            </li>
+          </Show>
+        </ul>
+      </Show>
+    </section>
+  );
+}
+
+const ageOf = (time: number, now: number) =>
+  now - time < 60_000 ? "now" : now - time < 86_400_000 ? formatElapsed(now - time) : timeAgo(new Date(time).toISOString(), now);
+
+/** The agents of one epic. Of one that is over, nothing is loaded before somebody wants to see it. */
+function EpicAgents(props: { epic: EpicListItem; search: string; onPick: () => void; isOpen: boolean }) {
+  const [isUnfolded, setUnfolded] = createSignal(props.isOpen);
+  const isWanted = createMemo<boolean>((before) => before || isUnfolded() || props.search !== "", false);
+  return (
+    <Show when={isWanted()} fallback={<EpicFold epic={props.epic} isOpen={false} onToggle={() => setUnfolded(true)} />}>
+      <LoadedAgents
+        epic={props.epic}
+        search={props.search}
+        onPick={props.onPick}
+        isOpen={isUnfolded()}
+        onToggle={() => setUnfolded((before) => !before)}
+      />
+    </Show>
+  );
+}
+
+function LoadedAgents(props: {
+  epic: EpicListItem;
+  search: string;
+  onPick: () => void;
+  isOpen: boolean;
+  onToggle: () => void;
+}) {
+  // An epic keeps its object for as long as it is in the list, so this ID never changes.
+  const { epic_id } = props.epic;
+  const query = createLiveQuery(() => api.epic(epic_id), aboutEpic(epic_id));
+  const { now } = useEpics();
+  const [showsDone, setShowsDone] = createSignal(false);
+  const all = createReconciledList(() => {
+    const detail = query.data();
+    return detail && agentRows(detail);
+  }, "key");
+  const isSearching = () => props.search !== "";
+  const found = createMemo(() => all().filter((row) => matchesSearch(row, props.epic.title, props.search)));
+  const active = () => found().filter(({ phase }) => phase !== "done");
+  const done = () => found().filter(({ phase }) => phase === "done");
+  const isOpen = () => isSearching() || props.isOpen;
+  const attention = () => active().filter(({ phase }) => needsAttention(phase)).length;
+  const rows = (list: Accessor<readonly AgentRow[]>) => (
+    <ul>
+      <For each={list()}>
+        {(row) => (
+          <li>
+            <AgentLink row={row} now={now()} onPick={props.onPick} />
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+  return (
+    <Show when={!isSearching() || found().length > 0}>
+      <section aria-label={props.epic.title}>
+        <EpicFold epic={props.epic} isOpen={isOpen()} attention={attention()} onToggle={props.onToggle} />
+        <Show when={isOpen()}>
+          <Show when={query.data() === undefined && query.error() === undefined}>
+            <Skeleton class="mx-2.5 my-1 h-9 rounded-lg" />
+          </Show>
+          <Show when={query.data() === undefined && query.error()}>
+            <Note>This epic could not be loaded.</Note>
+          </Show>
+          <Show when={query.data() && all().length === 0}>
+            <Note>No agent has begun yet.</Note>
+          </Show>
+          {rows(active)}
+          <Show when={done().length > 0}>
+            <button
+              type="button"
+              aria-expanded={isSearching() || showsDone()}
+              onClick={() => setShowsDone((before) => !before)}
+              class="chat-fold text-muted-foreground"
+            >
+              <Chevron isOpen={isSearching() || showsDone()} />
+              <span>{done().length} finished</span>
+            </button>
+            <Show when={isSearching() || showsDone()}>{rows(done)}</Show>
+          </Show>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
+function EpicFold(props: { epic: EpicListItem; isOpen: boolean; attention?: number; onToggle: () => void }) {
+  return (
+    <h2 class="pt-4">
+      <button type="button" aria-expanded={props.isOpen} onClick={props.onToggle} class="chat-fold" title={props.epic.title}>
+        <Chevron isOpen={props.isOpen} />
+        <span class="min-w-0 flex-1 truncate font-semibold">{props.epic.title}</span>
+        <Show when={props.attention}>
+          {(count) => (
+            <span class="shrink-0 rounded-full bg-warning/15 px-1.5 text-[0.6875rem] leading-4 font-semibold text-warning tabular-nums">
+              {count()}
+              <span class="sr-only"> need attention</span>
+            </span>
+          )}
+        </Show>
+      </button>
+    </h2>
+  );
+}
+
+const Chevron = (props: { isOpen: boolean }) => (
+  <ChevronRight
+    class={cn("size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform", props.isOpen && "rotate-90")}
+    aria-hidden="true"
+  />
+);
+const Note = (props: { children: JSX.Element }) => (
+  <p class="px-2.5 py-1.5 text-xs text-muted-foreground">{props.children}</p>
+);
+
+function AgentLink(props: { row: AgentRow; now: number; onPick: () => void }) {
+  const { epicId, nodeId } = props.row;
+  const address = nodeChatPath(epicId, nodeId);
+  const look = () => PHASE_LOOKS[props.row.phase];
+  /** How long it has been at it. Of one that is done, nobody asks. */
+  const time = () => {
+    const { since, phase } = props.row;
+    return since === null || phase === "done" ? undefined : formatElapsed(props.now - Date.parse(since));
+  };
+  return (
+    <AppLink
+      href={address}
+      onClick={props.onPick}
+      aria-current={currentPath() === address ? "page" : undefined}
+      data-phase={props.row.phase}
+      class={cn(ROW, "min-h-11 py-1")}
+    >
+      <AgentDot phase={props.row.phase} />
+      <span class="min-w-0 flex-1">
+        <span class="block truncate text-[0.8125rem] leading-4.5 font-medium">{props.row.name}</span>
+        <span class="flex items-baseline gap-1.5 text-[0.6875rem] leading-4 text-muted-foreground">
+          <span class="truncate font-mono">{props.row.ref}</span>
+          <span class={cn("shrink-0", needsAttention(props.row.phase) && look().text)}>{look().label}</span>
+        </span>
+      </span>
+      <Show when={time()}>
+        {(text) => <span class="shrink-0 self-start pt-0.5 text-[0.6875rem] text-muted-foreground tabular-nums">{text()}</span>}
+      </Show>
+    </AppLink>
+  );
+}
