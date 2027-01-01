@@ -198,7 +198,7 @@ The web app for epics. It follows the files that `epic-gate` writes and updates 
   <a href="docs/assets/kaiba-dashboard-dark.png">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kaiba-dashboard-dark.png">
-      <img src="docs/assets/kaiba-dashboard-light.png" alt="The Kaiba dashboard: an epic with its progress, held leases, free capacity, shared services and model quota, and the CPU, memory and GPU of the host in the header" width="860">
+      <img src="docs/assets/kaiba-dashboard-light.png" alt="The Kaiba dashboard: a closed epic with its progress and links to its views, and a header with the epic switcher, the pages, and the CPU, memory and GPU of the host" width="860">
     </picture>
   </a>
 </p>
@@ -206,8 +206,8 @@ The web app for epics. It follows the files that `epic-gate` writes and updates 
 | View | What it shows |
 | --- | --- |
 | **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
-| [**World**](docs/assets/kaiba-resources.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
-| [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
+| [**World**](docs/assets/kaiba-world.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
+| [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, from left to right or from top to bottom, with open hazards, live jobs and alerts. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
 | **Settings** | The models of the chat, and how to speak to it |
@@ -215,11 +215,11 @@ The web app for epics. It follows the files that `epic-gate` writes and updates 
 The header is the same on every page. Its switcher selects the epic that Canvas, Sequence and Summary show, a dot tells whether the page is live, and wide screens also get CPU, memory and GPU.
 
 <p align="center">
-  <a href="docs/assets/kaiba-resources.png"><img src="docs/assets/kaiba-resources.png" alt="The resources of the host: CPU, memory, two GPUs and storage, each with its history or usage" width="860"></a>
+  <a href="docs/assets/kaiba-world.png"><img src="docs/assets/kaiba-world.png" alt="The World page: two agents that wait for each other and what to release, then capacity, leases, shared services, running agents and model quota, and the CPU, memory, GPUs and storage of the host" width="860"></a>
 </p>
 
 <p align="center">
-  <a href="docs/assets/kaiba-canvas.png"><img src="docs/assets/kaiba-canvas.png" alt="The canvas during a replay: issue 44 has an open hazard after its first council round" width="860"></a>
+  <a href="docs/assets/kaiba-canvas.png"><img src="docs/assets/kaiba-canvas.png" alt="The canvas during a replay: issue 44 has an open hazard after its first council round. The settings with the replay and the layout are on the left, the live jobs and alerts on the right" width="860"></a>
 </p>
 
 <p align="center">
@@ -227,7 +227,7 @@ The header is the same on every page. Its switcher selects the epic that Canvas,
   <a href="docs/assets/kaiba-summary.png"><img src="docs/assets/kaiba-summary.png" alt="The executive summary: status, key figures and the change of three metrics" width="426"></a>
 </p>
 
-All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures). They are from before the World page, the switcher and the chat: there, leases, capacity and quota are still on the dashboard, and the hardware has a page called Resources.
+All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures).
 
 [Get started](#2-start-mission-control-optional) shows how to run it on your own epics. To try it with the synthetic epic first:
 
