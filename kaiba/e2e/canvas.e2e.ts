@@ -2280,11 +2280,14 @@ const tmpAt = (percent: number): NonNullable<WorldSnapshot["tmp"]> => ({
   limit_bytes: 80 * 1024 ** 3,
   reserved_bytes: 0,
 });
-/** The world of the fixture, a bit later each time, because an older snapshot is ignored. */
+/**
+ * The world of the fixture, a bit later each time, because an older snapshot is ignored. Nobody waits in it,
+ * as a wait becomes an alert with time.
+ */
 async function worldAfter(page: Page, minutes: number, change: Partial<WorldSnapshot> = {}) {
   const base = (await (await page.request.get("/api/world")).json()) as WorldSnapshot;
   const ts = new Date(Date.parse(base.ts) + minutes * 60_000).toISOString();
-  return { ...base, ts, ...change };
+  return { ...base, ts, waits: [], ...change };
 }
 
 test("open hazards and troubles of the host are alerts", async ({ page }, testInfo) => {

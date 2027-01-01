@@ -86,9 +86,13 @@ const nodeSessions = (await readJson(
 )) as Record<string, FixtureSession[]>;
 const allSessions = Object.values(nodeSessions).flat();
 const golden = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
-// Half full, as the 75 percent of the fixture are an alert, which only some tests want.
+// Half full, as the 75 percent of the fixture are an alert, which only some tests want. For the same reason
+// the agents have not been waiting for so long.
+const secondsBefore = (seconds: number) =>
+  new Date(Date.parse(golden.ts) - seconds * 1_000).toISOString();
 const world: WorldSnapshot = {
   ...golden,
+  waits: golden.waits.map((wait, index) => ({ ...wait, since: secondsBefore([900, 40, 20][index] ?? 0) })),
   tmp: golden.tmp && { ...golden.tmp, used_bytes: golden.tmp.total_bytes / 2, used_percent: 50 },
 };
 

@@ -7,6 +7,7 @@ import {
   waitAlerts,
 } from "../../../src/client/alerts/alerts.ts";
 import type { Hazard, WorldQuota, WorldSnapshot } from "../../../src/shared/contracts.ts";
+import { aLease, circleWorld, gateWait, hostWorld, minutesAgo } from "../gate.ts";
 import { later, wait } from "../waits.ts";
 
 const NOW = Date.parse("2026-01-05T11:15:00.000Z");
@@ -249,6 +250,79 @@ describe("host alerts", () => {
     const [now] = hostAlerts(world({ quota: pool }), NOW, []);
     const [later] = hostAlerts(world({ quota: pool }), NOW + 60_000, []);
     expect(later?.signature).toBe(now?.signature);
+  });
+});
+
+describe("alerts about the gate", () => {
+  const raise = (snapshot: WorldSnapshot, now = NOW, before: Parameters<typeof hostAlerts>[2] = []) =>
+    hostAlerts(snapshot, now, before);
+  const MINUTE = 60_000;
+  const waitFor = (minutes: number, holders = ["x"]) =>
+    hostWorld({ waits: [gateWait("a", aLease(), holders, { since: minutesAgo(minutes) })] });
+
+  test("a circle is critical once it is there for 2 minutes, and says what to release", () => {
+    expect(raise(circleWorld({ a: 1.9 }))).toEqual([]);
+    expect(raise(circleWorld({ a: 2 }))).toEqual([
+      {
+        id: "host:deadlock:a",
+        source: "host",
+        severity: "critical",
+        title: "a has to release example-chat",
+        detail: "Agents wait for each other for 2m: a and b",
+        path: "/world",
+        ts: minutesAgo(2),
+        signature: minutesAgo(2),
+      },
+    ]);
+    // It takes both of them, and the other one came later.
+    expect(raise(circleWorld({ a: 10, b: 1 }))).toEqual([]);
+  });
+
+  test("a wait is a warning after 30 minutes", () => {
+    expect(raise(waitFor(29.9))).toEqual([]);
+    expect(raise(waitFor(30))).toEqual([
+      {
+        id: "host:starved:a",
+        source: "host",
+        severity: "warn",
+        title: "a has been waiting a while for the release lock of example/app",
+        detail: "Waits for 30m, held by x",
+        path: "/world",
+        ts: minutesAgo(30),
+        signature: minutesAgo(30),
+      },
+    ]);
+    expect(raise(waitFor(45, []))[0]?.detail).toBe("Waits for 45m. Free now, the agent will ask again");
+  });
+
+  test("no wait of a circle gets both, and who waits behind it is still warned about", () => {
+    const world = circleWorld({ a: 40, b: 50 });
+    world.waits.push(gateWait("c", aLease(), ["b"], { since: minutesAgo(35) }));
+    expect(ids(raise(world))).toEqual(["host:deadlock:a", "host:starved:c"]);
+    // Also in the first 2 minutes of the circle.
+    expect(ids(raise(circleWorld({ a: 1, b: 50 })))).toEqual([]);
+  });
+
+  test("only the detail changes with time", () => {
+    for (const world of [circleWorld(), waitFor(31)]) {
+      const [first] = raise(world);
+      const [second] = raise(world, NOW + 5 * MINUTE);
+      expect(second?.detail).not.toBe(first?.detail);
+      expect({ ...second, detail: "" }).toEqual({ ...first, detail: "" } as Alert);
+    }
+  });
+
+  test("a clock that goes back a second ends nothing", () => {
+    for (const world of [circleWorld({ a: 2 }), waitFor(30)]) {
+      const raised = raise(world);
+      expect(raised).toHaveLength(1);
+      expect(ids(raise(world, NOW - 1_000, raised))).toEqual(ids(raised));
+      expect(raise(world, NOW - 1_000, [{ id: raised[0]?.id ?? "", signature: "older" }])).toEqual([]);
+    }
+  });
+
+  test("a new wait for the same thing is another trouble", () => {
+    expect(raise(waitFor(31))[0]?.signature).not.toBe(raise(waitFor(32))[0]?.signature);
   });
 });
 

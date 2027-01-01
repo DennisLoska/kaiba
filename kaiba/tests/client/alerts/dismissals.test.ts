@@ -11,6 +11,7 @@ import {
   saveDismissals,
 } from "../../../src/client/alerts/dismissals.ts";
 import type { WorldSnapshot } from "../../../src/shared/contracts.ts";
+import { circleWorld } from "../gate.ts";
 import { later, wait } from "../waits.ts";
 
 const KEY = "kaiba:alerts:dismissed";
@@ -253,5 +254,13 @@ describe("knownIds", () => {
     const known = knownIds({ epicId: "e", live: true, world: world(), waitsReady: true });
     expect(known("host:quota:example-large")).toBe(true);
     expect(known("host:quota:example-other")).toBe(true);
+  });
+
+  test("cannot tell whether a wait is too long while it is part of a circle", () => {
+    const known = knownIds({ epicId: "e", live: true, world: circleWorld(), waitsReady: true });
+    expect(known("host:starved:a")).toBe(false);
+    expect(known("host:starved:b")).toBe(false);
+    expect(known("host:starved:c")).toBe(true);
+    expect(known("host:deadlock:a")).toBe(true);
   });
 });

@@ -1,13 +1,29 @@
 import { SystemStatusStrip } from "@pelen/kit/ui";
+import OctagonAlert from "lucide-solid/icons/octagon-exclamation-point";
 import Unplug from "lucide-solid/icons/unplug";
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
+import { serverTime } from "../dashboard/world.ts";
+import { useEpics } from "../lib/epics.tsx";
+import { useLive } from "../lib/live.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { WORLD_PATH } from "../lib/route.ts";
+import { CIRCLE_ALERT_MS, circles } from "../world/waiting.ts";
 import { useHost } from "./host.tsx";
 
 /** CPU, RAM and GPU in the header, as wide as its content. A click leads to the details. */
 export function HostStrip() {
   const { telemetry, status, lastReading } = useHost();
+  const live = useLive();
+  const { now } = useEpics();
+  const found = createMemo(() => circles(live.world()?.snapshot ?? { waits: [], leases: [], gpus: [] }));
+  /** As an alert, this waits until the agents had time to solve it. */
+  const hasCircle = createMemo(() => {
+    const world = live.world();
+    return (
+      world !== undefined &&
+      found().some(({ since }) => serverTime(world, now()) - Date.parse(since) >= CIRCLE_ALERT_MS)
+    );
+  });
   // The placeholder is as large as the readings of a host with a GPU, so the strip does not grow.
   const look = () => {
     if (!telemetry.snapshot()) return "min-w-[25.45rem]";
@@ -37,6 +53,15 @@ export function HostStrip() {
               <span class="sr-only">{text()}</span>
             </span>
           )}
+        </Show>
+        <Show when={hasCircle()}>
+          <span
+            title="Agents wait for each other"
+            class="absolute -top-1.5 -right-1.5 rounded-full border border-destructive/50 bg-background p-0.5 text-destructive"
+          >
+            <OctagonAlert class="size-3" aria-hidden="true" />
+            <span class="sr-only">Agents wait for each other</span>
+          </span>
         </Show>
       </AppLink>
     </Show>

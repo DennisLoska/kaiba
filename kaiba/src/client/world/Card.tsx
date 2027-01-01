@@ -5,7 +5,14 @@ import type { Icon } from "../inspector/looks.tsx";
 
 /** One part of the world. All of them have the same header, padding and distances. */
 export function Card(
-  props: ParentProps<{ title: string; icon: Icon; aside?: JSX.Element; class?: string }>,
+  props: ParentProps<{
+    title: string;
+    icon: Icon;
+    aside?: JSX.Element;
+    class?: string;
+    /** Only the line of the title, for a part that has nothing to show. */
+    slim?: boolean;
+  }>,
 ) {
   const id = createUniqueId();
   return (
@@ -13,10 +20,13 @@ export function Card(
       aria-labelledby={id}
       class={cn(
         "min-w-0 rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm",
+        props.slim && "py-2.5",
         props.class,
       )}
     >
-      <div class="mb-3 flex min-h-6 items-center justify-between gap-3">
+      <div
+        class={cn("flex min-h-6 items-center justify-between gap-3", !props.slim && "mb-3")}
+      >
         <h2 id={id} class="flex items-center gap-2 text-base font-semibold tracking-tight">
           <Dynamic component={props.icon} class="size-4 text-muted-foreground" aria-hidden="true" />
           {props.title}
