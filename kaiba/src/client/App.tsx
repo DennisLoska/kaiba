@@ -1,6 +1,8 @@
 import {
   AppShell,
   Button,
+  buttonVariants,
+  cn,
   EmptyState,
   IconAlert,
   type NavItem,
@@ -10,6 +12,7 @@ import {
 } from "@pelen/kit/ui";
 import Globe from "lucide-solid/icons/globe";
 import LayoutDashboard from "lucide-solid/icons/layout-dashboard";
+import MessageCircle from "lucide-solid/icons/message-circle";
 import Settings from "lucide-solid/icons/settings";
 import {
   createComputed,
@@ -26,12 +29,13 @@ import {
   Switch,
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
+import { ChatProvider } from "./chat/ChatProvider.tsx";
 import { EpicSwitcher } from "./EpicSwitcher.tsx";
 import { LiveBadge } from "./LiveBadge.tsx";
 import { EpicsProvider, useEpics } from "./lib/epics.tsx";
 import { LiveProvider } from "./lib/live.tsx";
 import { AppLink, currentPath, currentSearch, navigate } from "./lib/navigation.ts";
-import { epicPath, movedTo, parseRoute, type Route, SETTINGS_PATH, WORLD_PATH } from "./lib/route.ts";
+import { CHAT_PATH, epicPath, movedTo, parseRoute, type Route, SETTINGS_PATH, WORLD_PATH } from "./lib/route.ts";
 import { HostStrip } from "./resources/HostStrip.tsx";
 import { HostProvider } from "./resources/host.tsx";
 import { EPIC_VIEW_TABS } from "./ui.tsx";
@@ -39,6 +43,8 @@ import { EPIC_VIEW_TABS } from "./ui.tsx";
 const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
 const WorldView = lazy(() => import("./world/WorldView.tsx"));
 const SettingsView = lazy(() => import("./settings/SettingsView.tsx"));
+const AssistantPage = lazy(() => import("./chat/ChatPage.tsx").then((page) => ({ default: page.AssistantPage })));
+const NodeChatPage = lazy(() => import("./chat/ChatPage.tsx").then((page) => ({ default: page.NodeChatPage })));
 const ChatHost = lazy(() => import("./chat/ChatHost.tsx"));
 /** Each view gets a new instance per epic, so `epicId` never changes while it is mounted. */
 const EPIC_VIEW_COMPONENTS = {
@@ -54,6 +60,7 @@ const NOWHERE = "no-epic";
 const PAGE_TITLES: Partial<Record<Route["name"], string>> = {
   world: "World · Kaiba",
   settings: "Settings · Kaiba",
+  chat: "Chat · Kaiba",
 };
 
 export function App() {
@@ -61,13 +68,15 @@ export function App() {
     <LiveProvider>
       <EpicsProvider>
         <HostProvider>
-          <Shell />
-          {/* Kaiba is of use without the chat, so neither its loading nor its failure is in the way. */}
-          <ErrorBoundary fallback={(error) => void console.error(error)}>
-            <Suspense>
-              <ChatHost />
-            </Suspense>
-          </ErrorBoundary>
+          <ChatProvider>
+            <Shell />
+            {/* Kaiba is of use without the chat, so neither its loading nor its failure is in the way. */}
+            <ErrorBoundary fallback={(error) => void console.error(error)}>
+              <Suspense>
+                <ChatHost />
+              </Suspense>
+            </ErrorBoundary>
+          </ChatProvider>
         </HostProvider>
       </EpicsProvider>
     </LiveProvider>
@@ -86,11 +95,16 @@ function Shell() {
     return current.name === "epic" ? current : undefined;
   };
   const epicId = createMemo(() => epic()?.epicId);
+  const nodeChat = () => {
+    const current = route();
+    return current.name === "node-chat" ? current : undefined;
+  };
   const { selected } = useEpics();
   // The items never change, only what they say, so a tab keeps the focus when the epic changes.
   const nav: NavItem[] = [
     { href: "/", label: "Dashboard", icon: LayoutDashboard, match: "exact" },
     { href: WORLD_PATH, label: "World", icon: Globe, match: "exact" },
+    { href: CHAT_PATH, label: "Chat", icon: MessageCircle },
     ...EPIC_VIEW_TABS.map(({ view, label, icon }) => ({
       get href() {
         const id = selected();
@@ -100,12 +114,13 @@ function Shell() {
       icon,
       match: "exact" as const,
     })),
-    { href: SETTINGS_PATH, label: "Settings", icon: Settings, match: "exact" },
   ];
 
   createEffect(() => {
     const tab = EPIC_VIEW_TABS.find(({ view }) => view === epic()?.view);
+    const chat = nodeChat();
     if (tab) document.title = `${tab.label} · ${epicId()} · Kaiba`;
+    else if (chat) document.title = `Chat · ${chat.nodeId} · ${chat.epicId} · Kaiba`;
     else document.title = PAGE_TITLES[route().name] ?? "Kaiba";
   });
 
@@ -115,8 +130,8 @@ function Shell() {
       navVariant="tabs"
       mobileNav="bottom-bar"
       class="horizon kaiba-shell"
-      // The canvas fills the space between the bars. Every other page scrolls.
-      fillViewport={epic()?.view === "canvas"}
+      // The canvas and the chats fill the space between the bars. Every other page scrolls.
+      fillViewport={epic()?.view === "canvas" || route().name === "chat" || nodeChat() !== undefined}
       currentPath={currentPath()}
       link={TabLink}
       nav={nav}
@@ -134,6 +149,7 @@ function Shell() {
       headerActions={
         <>
           <LiveBadge />
+          <SettingsLink />
           <ThemeSwitcher align="end" />
         </>
       }
@@ -149,6 +165,12 @@ function Shell() {
             </Match>
             <Match when={route().name === "settings"}>
               <SettingsView />
+            </Match>
+            <Match when={route().name === "chat"}>
+              <AssistantPage />
+            </Match>
+            <Match when={nodeChat()} keyed>
+              {({ epicId, nodeId }) => <NodeChatPage epicId={epicId} nodeId={nodeId} />}
             </Match>
             <Match when={epicId()} keyed>
               {(id) => (
@@ -174,6 +196,24 @@ function TabLink(props: ShellLinkProps) {
     >
       <AppLink {...link} href={own.href} onClick={own.onClick} />
     </Show>
+  );
+}
+
+function SettingsLink() {
+  return (
+    <AppLink
+      href={SETTINGS_PATH}
+      aria-label="Settings"
+      title="Settings"
+      aria-current={parseRoute(currentPath()).name === "settings" ? "page" : undefined}
+      // Where the header is tight, the room is worth more to the title of the epic.
+      class={cn(
+        buttonVariants({ variant: "ghost", size: "icon" }),
+        "max-md:size-11 max-[24rem]:-mx-2 max-[24rem]:w-8 md:@max-[93rem]/header:-mx-1 aria-[current=page]:bg-accent",
+      )}
+    >
+      <Settings size={16} aria-hidden="true" />
+    </AppLink>
   );
 }
 

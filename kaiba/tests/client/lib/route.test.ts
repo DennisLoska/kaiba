@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { safeHref } from "../../../src/client/lib/links.ts";
-import { epicPath, knownAddress, movedTo, parseRoute } from "../../../src/client/lib/route.ts";
+import { epicPath, knownAddress, movedTo, nodeChatPath, parseRoute } from "../../../src/client/lib/route.ts";
 
 test.each([
   ["/", { name: "dashboard" }],
@@ -21,6 +21,18 @@ test.each([
   ["/epics/Example/canvas", { name: "not-found" }],
   ["/epics/../canvas", { name: "not-found" }],
   ["/epics/%2e%2e/canvas", { name: "not-found" }],
+  ["/chat", { name: "chat" }],
+  ["/chat/", { name: "chat" }],
+  ["/chat/example-app-42/issue:43", { name: "node-chat", epicId: "example-app-42", nodeId: "issue:43" }],
+  ["/chat/example-app-42/issue%3A43/", { name: "node-chat", epicId: "example-app-42", nodeId: "issue:43" }],
+  ["/chat/a.b/release:v1.2.0", { name: "node-chat", epicId: "a.b", nodeId: "release:v1.2.0" }],
+  ["/chat/example-app-42", { name: "not-found" }],
+  ["/chat/example-app-42/issue:43/log", { name: "not-found" }],
+  ["/chat/example-app-42/canvas", { name: "not-found" }],
+  ["/chat/example-app-42/task:43", { name: "not-found" }],
+  ["/chat/Example/issue:43", { name: "not-found" }],
+  ["/chat/../issue:43", { name: "not-found" }],
+  ["/epics/example-app-42/issue:43", { name: "not-found" }],
   ["/other", { name: "not-found" }],
 ] as const)("parseRoute(%p)", (path, route) => {
   expect(parseRoute(path)).toEqual(route);
@@ -38,8 +50,11 @@ test.each([
   expect(movedTo(path)).toBe(target);
 });
 
-test("epicPath is the inverse of parseRoute", () => {
+test("epicPath and nodeChatPath are the inverse of parseRoute", () => {
   expect(epicPath("example-app-42", "sequence")).toBe("/epics/example-app-42/sequence");
+  const path = nodeChatPath("example-app-42", "issue:43");
+  expect(path).toBe("/chat/example-app-42/issue:43");
+  expect(parseRoute(path)).toEqual({ name: "node-chat", epicId: "example-app-42", nodeId: "issue:43" });
 });
 
 test.each([
@@ -62,6 +77,9 @@ test.each([
   ["/settings", "/settings"],
   ["/epics/example-app-42/canvas?node=issue:43", "/epics/example-app-42/canvas?node=issue:43"],
   ["/epics/example-app-42/canvas?node=issue:43&x=1#top", "/epics/example-app-42/canvas?node=issue:43"],
+  ["/chat", "/chat"],
+  ["/chat/example-app-42/issue:43?x=1", "/chat/example-app-42/issue:43"],
+  ["/chat/example-app-42", undefined],
   ["/epics/../world", "/world"],
   // As a link, two slashes at the start would lead to another host.
   ["/.//world", "/world"],

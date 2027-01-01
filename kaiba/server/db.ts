@@ -12,9 +12,9 @@ import type {
   Hazard,
   SummaryAsset,
 } from "../src/shared/contracts.ts";
-import { toListItem } from "../src/shared/epic-list.ts";
+import { type LiveParts, toListItem } from "../src/shared/epic-list.ts";
 import type { DeliveryStatus } from "../src/shared/sessions.ts";
-import type { WaitCounts, WaitMessage } from "../src/shared/waits.ts";
+import type { WaitMessage } from "../src/shared/waits.ts";
 import { ensurePrivateDir, rejectSymlink } from "./fs-util.ts";
 
 export interface IngestCursor {
@@ -289,8 +289,8 @@ export class KaibaDb {
     });
   }
 
-  /** `countWaits` is not stored here, as waits depend on the time. */
-  listEpics(countWaits?: (state: EpicState) => WaitCounts): EpicListItem[] {
+  /** `live` adds what is not stored here, as it depends on the time and on other programs. */
+  listEpics(live?: (state: EpicState) => LiveParts): EpicListItem[] {
     // Grouped by the column, because a hazard keeps the epic that first opened it.
     const hazards = Map.groupBy(
       this.db
@@ -305,12 +305,12 @@ export class KaibaDb {
         epic.state,
         (hazards.get(epic.epicId) ?? []).map((row) => JSON.parse(row.hazard_json) as Hazard),
         epic.hasSummary,
-        countWaits?.(epic.state),
+        live?.(epic.state),
       ),
     );
   }
 
-  getEpicDetail(epicId: string): Omit<EpicDetail, "waits" | "wait_messages" | "waits_ready"> | null {
+  getEpicDetail(epicId: string): Pick<EpicDetail, "state" | "hazards" | "handoffs" | "has_summary"> | null {
     const [epic] = this.epicRows("WHERE e.epic_id = ?", epicId);
     if (!epic) return null;
     return {

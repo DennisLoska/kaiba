@@ -193,6 +193,45 @@ out="$("$GATE" event emit --epic example-app-99 --kind note --actor coordinator 
 [ "$rc" -eq 2 ] || fail "2h: backfill after live exits 2 (got $rc)"
 pass "2: event emit validation, backfill provenance, and truncated state.json self-repair"
 
+# --thread-url sets the thread of --node, and a launch without any thread URL only warns
+emit1() { XDG_STATE_HOME="$TMPROOT/state-url" "$GATE" event emit --epic example-url-1 --repo-dir "$REPO1" --actor coordinator --summary "thread" "$@"; }
+URL_DIR="$REPO1/.git/info/epics/example-url-1"
+thread_of() { python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["nodes"]["issue:1"].get("thread"), sort_keys=True))' "$URL_DIR/state.json"; }
+out="$(emit1 --kind epic.started --patch '{"epic":{"title":"T","repo":"example/app","issue":1,"url":"https://github.com/example/app/issues/1","status":"active","phase":"execution","provenance":"live"},"nodes":{"issue:1":{"type":"issue","label":"First task","status":"pending"}}}')"
+assert_json_ok "$out" "2i: an epic for the thread URLs"
+URL1="t3-thread://v2/example/1"
+out="$(emit1 --kind child.launched --node issue:1 --thread-url "$URL1" 2>"$TMPROOT/warn")"
+assert_json_ok "$out" "2i: --thread-url succeeds"
+[ ! -s "$TMPROOT/warn" ] || fail "2i: no warning with --thread-url"
+[ "$(thread_of)" = "{\"status\": \"launched\", \"url\": \"$URL1\"}" ] || fail "2i: thread is $(thread_of)"
+
+out="$(emit1 --kind child.launched --node issue:1 --status running 2>"$TMPROOT/warn")"
+assert_json_ok "$out" "2j: a launch without a thread URL passes"
+grep -q -- "--thread-url" "$TMPROOT/warn" || fail "2j: it warns on stderr"
+
+out="$(emit1 --kind child.launched --node issue:1 --patch '{"nodes":{"issue:1":{"thread":{"url":"https://example.com/t/2","status":"running"}}}}' 2>"$TMPROOT/warn")"
+assert_json_ok "$out" "2k: a thread URL in the patch counts"
+[ ! -s "$TMPROOT/warn" ] || fail "2k: no warning with a thread URL in the patch"
+out="$(emit1 --kind note --node issue:1 --thread-url "$URL1" --patch '{"nodes":{"issue:1":{"thread":{"status":"completed"}}}}' 2>"$TMPROOT/warn")"
+assert_json_ok "$out" "2k: the status of the patch stays"
+[ "$(thread_of)" = "{\"status\": \"completed\", \"url\": \"$URL1\"}" ] || fail "2k: thread is $(thread_of)"
+out="$(emit1 --kind note 2>"$TMPROOT/warn")"
+[ ! -s "$TMPROOT/warn" ] || fail "2k: only a launch warns"
+
+before_lines="$(wc -l <"$URL_DIR/events.jsonl")"
+expect_2() {
+  rc=0
+  out="$("$@" 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 2 ] || fail "2l: ${*: -2} exits 2 (got $rc)"
+}
+expect_2 emit1 --kind child.launched --thread-url "$URL1"
+expect_2 emit1 --kind note --node issue:1 --patch '{"nodes":{"issue:1":null}}' --thread-url "$URL1"
+for bad in "" " " "thread-1" "javascript:alert(1)" "t3-thread://a b" $'t3-thread://a\nb'; do
+  expect_2 emit1 --kind note --node issue:1 --thread-url "$bad"
+done
+[ "$(wc -l <"$URL_DIR/events.jsonl")" -eq "$before_lines" ] || fail "2l: a refused thread URL writes nothing"
+pass "2: --thread-url links a node to its thread, and a launch without one warns"
+
 # ---------------------------------------------------------------------------
 # 3. 20 parallel event emits -> gapless seq 1..N
 # ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { dirname, join } from "node:path";
 import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
+import { T3_DATABASE } from "../config.ts";
 import { changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
 import { type OnUnreadable, readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
@@ -27,10 +28,10 @@ export interface T3CodeAdapter extends SessionAdapter {
   resolveThreads(threadIds: ReadonlySet<string>, onUnreadable?: OnUnreadable): Promise<ThreadLinks>;
 }
 
-/** Only for `KAIBA_T3_SESSIONS=1`. Everything else works without T3 Code. */
+/** Only with `KAIBA_T3_SESSIONS`. Everything else works without T3 Code. */
 export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions): T3CodeAdapter {
   const { env, run = runCli } = options;
-  const path = join(userdataDir, "statev2.sqlite");
+  const path = join(userdataDir, T3_DATABASE);
   const threadColumns = `thread_id, title, updated_at,
     json_extract(payload_json, '$.worktreePath') AS worktree,
     json_extract(payload_json, '$.branch') AS branch`;

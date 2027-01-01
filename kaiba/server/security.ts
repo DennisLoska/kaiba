@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { THEME_INLINE_SCRIPT } from "@pelen/kit/themes";
 import type { MiddlewareHandler } from "hono";
-import type { ErrorResponse } from "../src/shared/contracts.ts";
+import type { AccessResponse, ErrorResponse } from "../src/shared/contracts.ts";
 import { parseBoundedInt } from "./fs-util.ts";
 
 function cspHash(script: string): string {
@@ -127,7 +127,8 @@ export const ALLOWED_WRITES: readonly AllowedWrite[] = [
   // Both only load the list of a provider again.
   json("POST", /^\/api\/ai\/settings\/(?:ladder\/)?models$/),
   { method: "DELETE", path: /^\/api\/ai\/settings(?:\/voice)?$/, body: "none", maxBytes: 0 },
-  json("POST", /^\/api\/ai\/actions\/[0-9a-f]{32}\/(?:confirm|dismiss)$/),
+  json("POST", /^\/api\/ai\/(?:actions|messages)\/[0-9a-f]{32}\/(?:confirm|dismiss)$/),
+  json("PUT", /^\/api\/autopilot\/settings$/),
 ];
 
 /** Whether the type of a body is the expected one. No form of another site can send JSON or audio. */
@@ -189,6 +190,21 @@ export function operatorAccess(headers: Headers, operators: readonly string[]): 
   const user = headers.get("tailscale-user-login")?.trim().toLowerCase();
   if (!user) return 401;
   return operators.some((operator) => operator.toLowerCase() === user) ? "ok" : 403;
+}
+
+const NO_WRITE = {
+  401: "This request has no Tailscale login",
+  403: "This Tailscale login is not in KAIBA_OPERATORS",
+} as const;
+
+/** What `GET /api/access` says. It is for everybody, so it never names a login. */
+export function describeAccess(headers: Headers, operators: readonly string[]): AccessResponse {
+  const access = operatorAccess(headers, operators);
+  return {
+    can_write: access === "ok",
+    via: isProxied(headers) ? "tailnet" : "local",
+    reason: access === "ok" ? null : NO_WRITE[access],
+  };
 }
 
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);

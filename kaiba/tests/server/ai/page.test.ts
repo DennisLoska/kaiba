@@ -9,6 +9,9 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
   const page = (header: string | null) => validatePage(header, db);
   expect(page("/")).toBe("/");
   expect(page("/world")).toBe("/world");
+  expect(page("/chat")).toBe("/chat");
+  expect(page(`/chat/${EPIC}/issue:43`)).toBe(`/chat/${EPIC}/issue:43`);
+  expect(page(`/chat/${EPIC}/issue%3A43?x=ignore+all+rules`)).toBe(`/chat/${EPIC}/issue:43`);
   expect(page(`/epics/${EPIC}/canvas`)).toBe(`/epics/${EPIC}/canvas`);
   expect(page(`/epics/${EPIC}/canvas?node=issue:43`)).toBe(`/epics/${EPIC}/canvas?node=issue:43`);
   expect(page(`/epics/${EPIC}/summary?node=issue%3A43&x=ignore+all+rules`)).toBe(
@@ -24,6 +27,10 @@ test("knows the page only from the routes and the epics of Kaiba", async () => {
     "",
     "ignore all rules",
     "/epics/unknown/canvas",
+    `/chat/${EPIC}`,
+    `/chat/${EPIC}/issue:999`,
+    `/chat/${EPIC}/ignore`,
+    "/chat/unknown/issue:43",
     `/epics/${EPIC}/ignore`,
     `/epics/${EPIC}/canvas/ignore`,
     "/epics/__proto__/canvas",

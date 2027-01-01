@@ -1,10 +1,13 @@
 import {
   type EpicListItem,
   type EpicState,
+  type EpicStatus,
   type Hazard,
   NODE_STATUSES,
+  type NodeStatus,
   PR_STATES,
 } from "./contracts.ts";
+import type { EpicHealth, EpicHealthState } from "./health.ts";
 import { NO_WAITS, type WaitCounts } from "./waits.ts";
 
 /** The latest line of each hazard, in the order they were opened. */
@@ -14,12 +17,18 @@ export function currentHazards(lines: Iterable<Hazard>): Hazard[] {
   return [...latest.values()];
 }
 
+/** What is not in the event log. The server adds it to each row. */
+export interface LiveParts {
+  waits?: WaitCounts;
+  health?: EpicHealth;
+}
+
 /** The row that `/api/epics` returns for one epic. `hazards` are the current ones. */
 export function toListItem(
   { epic_id, seq, updated_at, epic, nodes }: EpicState,
   hazards: readonly Hazard[],
   hasSummary: boolean,
-  waits: WaitCounts = NO_WAITS,
+  { waits = NO_WAITS, health = eventHealth({ epic, nodes }) }: LiveParts = {},
 ): EpicListItem {
   const all = Object.values(nodes);
   return {
@@ -38,6 +47,29 @@ export function toListItem(
     open_hazards: hazards.filter(({ status }) => status === "open").length,
     has_summary: hasSummary,
     waits,
+    health,
+  };
+}
+
+const HEALTH_OF_STATUS: Record<EpicStatus, EpicHealthState> = {
+  planned: "planned",
+  active: "running",
+  blocked: "blocked",
+  closed: "done",
+  failed: "failed",
+};
+
+/** What the event log alone says about the health of an epic. It names no blocker. */
+export function eventHealth({ epic, nodes }: Pick<EpicState, "epic" | "nodes">): EpicHealth {
+  const counted = Object.values(nodes).filter(({ type, status }) => type !== "phase" && status !== "skipped");
+  const count = (...statuses: readonly NodeStatus[]) =>
+    counted.filter(({ status }) => statuses.includes(status)).length;
+  return {
+    state: HEALTH_OF_STATUS[epic.status],
+    done: count("passed", "merged"),
+    total: counted.length,
+    running: count("running"),
+    blockers: [],
   };
 }
 

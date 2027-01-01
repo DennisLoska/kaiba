@@ -19,6 +19,7 @@ import { asRecord } from "../sessions/adapter.ts";
 import { redactSecrets } from "../sessions/redact.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { KaibaSystemService } from "../system.ts";
+import type { Truth } from "../truth/index.ts";
 import type { WaitTracker } from "../waits/tracker.ts";
 import type { ActionStore } from "./actions.ts";
 import { epicAddress } from "./page.ts";
@@ -37,6 +38,7 @@ export interface ToolOptions {
   readonly sessions: Pick<SessionService, "list" | "tail">;
   /** Only to read. The chat cannot send the message to a stuck agent. */
   readonly waits: Pick<WaitTracker, "counts" | "view">;
+  readonly truth: Pick<Truth, "view">;
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly system: Pick<KaibaSystemService, "sampler">;
   readonly actions: Pick<ActionStore, "propose">;
@@ -67,7 +69,7 @@ function parameters(properties: JsonSchema, required: readonly string[] = Object
  * starts or confirms anything, and no result has the ID of an action.
  */
 export function createTools(options: ToolOptions): ChatTool<unknown>[] {
-  const { db, sessions, waits, getWorld, system, actions, onError } = options;
+  const { db, sessions, waits, truth, getWorld, system, actions, onError } = options;
 
   const tool = (
     name: string,
@@ -235,7 +237,7 @@ export function createTools(options: ToolOptions): ChatTool<unknown>[] {
         let waits_ready = true;
         const epics = db.listEpics((state) => {
           waits_ready &&= waits.view(state).waits_ready;
-          return waits.counts(state);
+          return { waits: waits.counts(state), health: truth.view(state).health };
         });
         return { total: epics.length, waits_ready, epics };
       },

@@ -17,7 +17,7 @@
 
 import { AGENT_PROVIDERS } from "./contracts.ts";
 
-/** `t3code` is a fallback that only exists when the server has `KAIBA_T3_SESSIONS=1`. */
+/** `t3code` is a fallback that only exists when `KAIBA_T3_SESSIONS` turns it on. */
 export const SESSION_PROVIDERS = [...AGENT_PROVIDERS, "t3code"] as const;
 export type SessionProvider = (typeof SESSION_PROVIDERS)[number];
 

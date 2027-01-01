@@ -38,7 +38,7 @@ export function EpicsProvider(props: ParentProps) {
 
   const inAddress = createMemo(() => {
     const route = parseRoute(currentPath());
-    return route.name === "epic" ? route.epicId : undefined;
+    return "epicId" in route ? route.epicId : undefined;
   });
   const [last, setLast] = createSignal<string>();
   createComputed(() => {

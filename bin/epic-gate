@@ -152,6 +152,7 @@ ASSET_NAME_RE = re.compile(
 )
 TIME_RE = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\Z")
 UUID_RE = re.compile(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+THREAD_URL_RE = re.compile(r"\A[a-z][a-z0-9+.-]*://[^\s\x00-\x1f\x7f]+\Z")
 SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 DEVICE_RE = re.compile(r"\Aemulator-[0-9]{4,5}\Z")
@@ -1518,19 +1519,39 @@ def evaluate_ci(
 
 
 def build_emit_patch(args: argparse.Namespace) -> dict[str, Any]:
-    """Combine --patch with the --status shorthand."""
+    """Combine --patch with the --status and --thread-url shorthands."""
     patch = parse_json_obj_arg(args.patch, "--patch") or {}
     validate_patch(patch)
-    if args.status is None:
+    short: dict[str, Any] = {}
+    if args.status is not None:
+        if args.status not in NODE_STATUSES:
+            raise GateError(f"invalid node status: {args.status!r}")
+        short["status"] = args.status
+    if args.thread_url is not None:
+        if not THREAD_URL_RE.fullmatch(args.thread_url):
+            raise GateError(f"invalid thread URL: {args.thread_url!r}")
+        short["thread"] = {"url": args.thread_url}
+    if not short:
         return patch
+    flags = [flag for flag, key in (("--status", "status"), ("--thread-url", "thread")) if key in short]
     if args.node is None:
-        raise GateError("--status requires --node")
-    if args.status not in NODE_STATUSES:
-        raise GateError(f"invalid node status: {args.status!r}")
-    nodes_patch = patch.get("nodes", {})
-    if args.node in nodes_patch and nodes_patch[args.node] is None:
-        raise GateError(f"cannot combine --status with null deletion of {args.node}")
-    return merge_patch(patch, {"nodes": {args.node: {"status": args.status}}})
+        raise GateError(f"{flags[0]} requires --node")
+    node_patch = patch.get("nodes", {}).get(args.node, {})
+    if node_patch is None:
+        raise GateError(f"cannot combine {flags[0]} with null deletion of {args.node}")
+    if "thread" in short:
+        # A thread needs a status. Not "running": nothing ends that, and readers would show it forever.
+        given = node_patch.get("thread")
+        if not isinstance(given, dict) or "status" not in given:
+            short["thread"]["status"] = "launched"
+    return merge_patch(patch, {"nodes": {args.node: short}})
+
+
+def names_thread(patch: dict[str, Any]) -> bool:
+    """Whether the patch gives any node the URL of its thread."""
+    nodes = [node for node in patch.get("nodes", {}).values() if isinstance(node, dict)]
+    threads = [node["thread"] for node in nodes if isinstance(node.get("thread"), dict)]
+    return any(thread.get("url") for thread in threads)
 
 
 def start_epic(args: argparse.Namespace, details: dict[str, Any]) -> dict[str, Any]:
@@ -1612,6 +1633,12 @@ def cmd_event_emit(args: argparse.Namespace) -> NoReturn:
                 ts_override=args.ts,
                 **details,
             )
+    if args.kind == "child.launched" and not names_thread(ev["patch"]):
+        print(
+            "epic-gate: warning: child.launched without a thread URL, so Kaiba cannot link the node "
+            "to its agent. Add --thread-url",
+            file=sys.stderr,
+        )
     emit_pass(args, "event_emit", f"seq {ev['seq']}", {"id": ev["id"], "seq": ev["seq"]})
 
 
@@ -5465,6 +5492,7 @@ COMMANDS: tuple[tuple[str, Callable[..., NoReturn], dict[str, dict[str, Any]]], 
         "--target": {},
         "--node": {},
         "--status": {},
+        "--thread-url": {},
         "--severity": {"default": "info"},
         "--patch": {},
         "--data": {},

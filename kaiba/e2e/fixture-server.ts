@@ -8,9 +8,10 @@ import {
   createSystemSampler,
   createSystemSSEHandler,
 } from "@pelen/kit/system/server";
-import { createTestRouter, fail as failure, reply, type Script, scriptedProvider } from "@pelen/kit/testing";
+import { createTestRouter, reply, scriptedProvider } from "@pelen/kit/testing";
 import { THEME_INLINE_SCRIPT } from "@pelen/kit/themes";
 import { type Context, Hono } from "hono";
+import { parseRoute } from "../src/client/lib/route.ts";
 import {
   type EpicDetail,
   type EpicListResponse,
@@ -42,13 +43,17 @@ import type {
   SessionStreamEvents,
 } from "../src/shared/sessions.ts";
 import { NO_WAITS } from "../src/shared/waits.ts";
+import { autopilotRoutes } from "../server/autopilot/route.ts";
 import { createAiRouter, createKaibaAi, type KaibaAi } from "../server/ai/index.ts";
 import type { RunRequest } from "../server/ai/runs.ts";
 import { KaibaDb } from "../server/db.ts";
 import { createLiveIngestor } from "../server/ingestor.ts";
-import { originGuard, writeGuard } from "../server/security.ts";
+import { describeAccess, originGuard, writeGuard } from "../server/security.ts";
 import { SessionService } from "../server/sessions/service.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
+import { fixtureAutopilot } from "./fixtures/autopilot.ts";
+import { chatScript } from "./fixtures/chat-scripts.ts";
+import { fixtureTruth } from "./fixtures/truth.ts";
 
 // The API of contracts/epic/v1/README.md, section 5, over the golden epic: no database, no hardware
 // access and the same result on every machine. It also serves the page of `bun run build:e2e`.
@@ -76,6 +81,7 @@ const summary = parse(
   executiveSummarySchema,
   await readJson(`${GOLDEN}/summary/executive-summary.json`),
 );
+const observed = fixtureTruth(state);
 interface FixtureSession {
   session: Omit<AgentSession, "held">;
   held: boolean | null;
@@ -179,7 +185,7 @@ app.get("/api/health", (c) =>
   c.json({ ok: true, service: "kaiba", version: "fixture", db: "ok" } satisfies HealthResponse),
 );
 app.get("/api/epics", (c) =>
-  c.json({ epics: [toListItem(state, hazards, true)] } satisfies EpicListResponse),
+  c.json({ epics: [toListItem(state, hazards, true, { health: observed.health })] } satisfies EpicListResponse),
 );
 for (const path of ["/api/epics/:id", "/api/epics/:id/*"]) {
   app.use(path, (c, next) =>
@@ -197,6 +203,7 @@ app.get("/api/epics/:id", (c) =>
     waits: [],
     wait_messages: [],
     waits_ready: true,
+    ...observed,
   } satisfies EpicDetail),
 );
 app.get("/api/epics/:id/events", (c) => {
@@ -226,6 +233,7 @@ app.get("/api/epics/:id/nodes/:node/sessions", (c) => {
   const sessions = (nodeSessions[node] ?? []).map(({ session, held }) => ({ ...session, held }));
   return c.json({ sessions } satisfies NodeSessionsResponse);
 });
+app.get("/api/access", (c) => c.json(describeAccess(c.req.raw.headers, [])));
 app.get("/api/world", (c) => c.json(world));
 // The handler of @pelen/kit answers only GET. Hono drops the body for HEAD.
 app.get("/api/system", (c) => systemHandler(new Request(c.req.url)));
@@ -331,32 +339,6 @@ app.get("/api/system/stream", (c) => {
   return systemStream(c.req.raw);
 });
 
-/** The parts of a question that the scripted model understands. Everything else gets an echo. */
-const SCRIPT: Script = ({ request: { messages } }) => {
-  const question = messages.findLast(({ role }) => role === "user")?.content;
-  const text = typeof question === "string" ? question : JSON.stringify(question);
-  const call = (name: string, args: unknown) => reply.toolCalls([{ name, arguments: args }]);
-  const [, command = "", rest = ""] = /^(\w+):\s*([\s\S]*)$/.exec(text) ?? [];
-  if (messages.at(-1)?.role === "tool") return reply.text("Done.");
-  switch (command) {
-    case "open":
-      return call("open_epic", { epic_id: state.epic_id, view: rest });
-    case "node":
-      return call("open_node", { epic_id: state.epic_id, node_id: rest });
-    case "epic":
-      return call("curate_epic", { repo: state.epic.repo, goal: rest });
-    case "oneshot":
-      return call("trigger_oneshot", { repo: state.epic.repo, goal: rest });
-    case "say":
-      return reply.text(rest);
-    case "wait":
-      return failure.hang();
-  }
-  const system = messages.find(({ role }) => role === "system")?.content;
-  const page = /looks at this page of Kaiba: (\S+)/.exec(JSON.stringify(system))?.[1]?.replace(/"$/, "");
-  return reply.text(`You said "${text}" on ${page ?? "no page"}.`);
-};
-
 interface FixtureChat {
   ai: KaibaAi;
   /** The runs that a deployed Kaiba would have started. */
@@ -364,20 +346,22 @@ interface FixtureChat {
   /** How far its clock is ahead. */
   ahead: number;
 }
+const script = chatScript(state);
 const chats = new Map<string, FixtureChat>();
 const home = await realpath(await mkdtemp(join(tmpdir(), "kaiba-fixture-")));
 const { db, env } = await createCheckout();
+const nameOf = (c: Context) => c.req.header("x-kaiba-fixture") ?? "default";
 /**
  * Every test names a chat of its own in this header, so parallel tests share no conversation, no
  * setting and no run. One whose name starts with "setup" has no key.
  */
 const chatOf = (c: Context): FixtureChat => {
-  const name = c.req.header("x-kaiba-fixture") ?? "default";
+  const name = nameOf(c);
   const existing = chats.get(name);
   if (existing) return existing;
   const providers = [
-    scriptedProvider("anthropic", SCRIPT, { transcription: () => reply.transcript("Spoken words") }),
-    scriptedProvider("openai", SCRIPT),
+    scriptedProvider("anthropic", script, { transcription: () => reply.transcript("Spoken words") }),
+    scriptedProvider("openai", script),
   ];
   const chat: FixtureChat = {
     ai: createKaibaAi({
@@ -390,6 +374,7 @@ const chatOf = (c: Context): FixtureChat => {
         counts: () => NO_WAITS,
         view: () => ({ waits: [], wait_messages: [], waits_ready: true }),
       },
+      truth: { view: () => observed },
       getWorld: () => Promise.resolve(world),
       system: { sampler },
       router: name.startsWith("setup") ? createAiRouter({ keys: {} }) : createTestRouter({ providers }).router,
@@ -421,6 +406,15 @@ for (const path of ["/api/chat/*", "/api/ai/*"]) {
     return chatOf(c).ai.fetch(c.req.raw);
   });
 }
+/** By the same names, so a test can change the settings without the others. */
+const autopilots = new Map<string, Hono>();
+app.all("/api/autopilot/*", (c) => {
+  const name = nameOf(c);
+  const routes =
+    autopilots.get(name) ?? new Hono().route("/api/autopilot", autopilotRoutes(fixtureAutopilot(), []));
+  autopilots.set(name, routes);
+  return routes.fetch(c.req.raw);
+});
 app.all("/api/*", (c) => fail(c, 404, "There is no such route"));
 
 app.get("*", async (c) => {
@@ -429,7 +423,7 @@ app.get("*", async (c) => {
   const file = Bun.file(join(DIST, pathname));
   if (pathname !== "/" && (await file.exists())) return send(file);
   // Client routes such as /resources have no extension. A missing script must not look like a page.
-  if (/\.[a-z0-9]+$/i.test(pathname)) return c.notFound();
+  if (/\.[a-z0-9]+$/i.test(pathname) && parseRoute(pathname).name === "not-found") return c.notFound();
   return send(Bun.file(join(DIST, "index.html")));
 });
 

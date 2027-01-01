@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { AI_KEY_NAMES, allowedHosts, launchEnv, loadConfig } from "../../server/config.ts";
 import {
@@ -43,8 +46,9 @@ function post(
 }
 
 const ACTION = `/api/ai/actions/${"b2".repeat(16)}`;
+const MESSAGE = `/api/ai/messages/${"b2".repeat(16)}`;
 const KIB = 1024;
-/** Every write of the chat and the settings with its kind of body and its limit. */
+/** Every write of the chat, the settings and the autopilot with its kind of body and its limit. */
 const AI_WRITES: readonly [method: string, path: string, type: string | undefined, maxBytes: number][] = [
   ["POST", "/api/chat", "application/json", 64 * KIB],
   ["POST", "/api/chat/transcribe", "audio/webm;codecs=opus", 10 * KIB * KIB],
@@ -58,6 +62,9 @@ const AI_WRITES: readonly [method: string, path: string, type: string | undefine
   ["DELETE", "/api/ai/settings/voice", undefined, 0],
   ["POST", `${ACTION}/confirm`, "application/json", 64 * KIB],
   ["POST", `${ACTION}/dismiss`, "application/json", 64 * KIB],
+  ["POST", `${MESSAGE}/confirm`, "application/json", 64 * KIB],
+  ["POST", `${MESSAGE}/dismiss`, "application/json", 64 * KIB],
+  ["PUT", "/api/autopilot/settings", "application/json", 64 * KIB],
 ];
 
 const tailscale = {
@@ -187,6 +194,16 @@ describe("writeGuard", () => {
       ["POST", `${ACTION}/confirm/`],
       ["POST", `${ACTION.toUpperCase()}/confirm`],
       ["POST", "/api/ai/actions/b2b2/confirm"],
+      ["POST", MESSAGE],
+      ["PUT", `${MESSAGE}/confirm`],
+      ["POST", `${MESSAGE}/edit`],
+      ["POST", `${MESSAGE}/confirm/more`],
+      ["POST", "/api/ai/messages/b2b2/confirm"],
+      ["PUT", "/api/autopilot"],
+      ["POST", "/api/autopilot/settings"],
+      ["DELETE", "/api/autopilot/settings"],
+      ["PUT", "/api/autopilot/settings/"],
+      ["POST", "/api/access"],
     ];
     for (const [method, path] of others) {
       expect((await post({}, { method, path })).status, `${method} ${path}`).toBe(405);
@@ -333,6 +350,31 @@ describe("loadConfig", () => {
     for (const KAIBA_OPERATORS of ["*", "alice", "alice@example.com bob@github"]) {
       expect(() => loadConfig({ KAIBA_OPERATORS })).toThrow("KAIBA_OPERATORS");
     }
+  });
+
+  test("looks for T3 Code only when it is told to", async () => {
+    const HOME = await mkdtemp(join(tmpdir(), "kaiba-config-test-"));
+    const t3code = (env: Record<string, string>) => loadConfig({ HOME, ...env }).sessionRoots.t3code;
+    const folder = join(HOME, ".t3", "userdata");
+    try {
+      expect(t3code({ KAIBA_T3_SESSIONS: "auto" })).toBeNull();
+      await mkdir(folder, { recursive: true });
+      expect(t3code({ KAIBA_T3_SESSIONS: "auto" })).toBeNull();
+      await writeFile(join(folder, "statev2.sqlite"), "");
+      expect(t3code({ KAIBA_T3_SESSIONS: "auto" })).toBe(folder);
+      expect(t3code({ KAIBA_T3_SESSIONS: "auto", T3_USERDATA_DIR: join(HOME, "other") })).toBeNull();
+      expect(t3code({ KAIBA_T3_SESSIONS: "0" })).toBeNull();
+      expect(t3code({})).toBeNull();
+    } finally {
+      await rm(HOME, { recursive: true, force: true });
+    }
+  });
+
+  test("asks GitHub only on request", () => {
+    expect(loadConfig({}).github).toBe(false);
+    expect(loadConfig({ KAIBA_GITHUB: "0" }).github).toBe(false);
+    expect(loadConfig({ KAIBA_GITHUB: "1" }).github).toBe(true);
+    for (const KAIBA_GITHUB of ["auto", "yes"]) expect(() => loadConfig({ KAIBA_GITHUB })).toThrow("KAIBA_GITHUB");
   });
 
   test("reads sessions from fixed folders, and from T3 Code only on request", () => {

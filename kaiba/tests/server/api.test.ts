@@ -3,7 +3,10 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SystemSnapshot } from "@pelen/kit/system";
+import { type AutopilotSettings, DEFAULT_AUTOPILOT } from "../../src/shared/autopilot.ts";
 import type { WorldSnapshot } from "../../src/shared/contracts.ts";
+import type { EpicHealth } from "../../src/shared/health.ts";
+import type { EpicTruth } from "../../src/shared/truth.ts";
 import { createApp } from "../../server/app.ts";
 import { loadConfig } from "../../server/config.ts";
 import { KaibaDb } from "../../server/db.ts";
@@ -15,7 +18,9 @@ import { createStreamHub } from "../../server/stream.ts";
 import { createKaibaSystemService } from "../../server/system.ts";
 import { createWaitTracker } from "../../server/waits/tracker.ts";
 import { FIXTURES, GOLDEN, readJson } from "../fixtures.ts";
+import { makeSeams } from "./seams.ts";
 
+const OPERATOR = "alice@example.com";
 const tempDirs: string[] = [];
 
 async function makeTempDir(): Promise<string> {
@@ -103,6 +108,8 @@ async function createTestHarness() {
       publish: () => {},
       settings: loadConfig({}).waits,
     }),
+    ...makeSeams(db, sessions),
+    operators: [OPERATOR],
     version: "0.1.0-test",
   });
 
@@ -251,6 +258,77 @@ test("without the chat, its routes are not there", async () => {
   }
 });
 
+describe("who can write, and the autopilot", () => {
+  const TAILNET = "flux.example.ts.net";
+  const over = (login?: string) => ({
+    Host: TAILNET,
+    "X-Forwarded-For": "100.64.0.2",
+    ...(login === undefined ? {} : { "Tailscale-User-Login": login }),
+  });
+
+  test("GET /api/access says it without naming the login", async () => {
+    const { request, db } = await createTestHarness();
+    try {
+      const cases = [
+        [{}, { can_write: true, via: "local", reason: null }],
+        [over(OPERATOR), { can_write: true, via: "tailnet", reason: null }],
+        [over("mallory@example.com"), { can_write: false, via: "tailnet", reason: expect.stringContaining("KAIBA_OPERATORS") }],
+        [over(), { can_write: false, via: "tailnet", reason: expect.stringContaining("no Tailscale login") }],
+      ] as const;
+      for (const [headers, expected] of cases) {
+        const response = await request("/api/access", { headers });
+        const text = await response.text();
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(JSON.parse(text)).toEqual(expected);
+        expect(text).not.toContain("@");
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  test("only an operator can read the autopilot", async () => {
+    const { request, db } = await createTestHarness();
+    try {
+      const defaults = { settings: DEFAULT_AUTOPILOT, paused_reason: null, actions: [] };
+      for (const headers of [{}, over(OPERATOR)]) {
+        const response = await request("/api/autopilot", { headers });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(defaults);
+      }
+      expect((await request("/api/autopilot", { headers: over() })).status).toBe(401);
+      expect((await request("/api/autopilot", { headers: over("mallory@example.com") })).status).toBe(403);
+      expect((await request("/api/autopilot/settings")).status).toBe(404);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the settings of the autopilot are checked, and stay off for now", async () => {
+    const { request, db } = await createTestHarness();
+    const put = (body: unknown, headers: Record<string, string> = {}) =>
+      request("/api/autopilot/settings", {
+        method: "PUT",
+        headers: { Origin: "http://127.0.0.1:3030", "Content-Type": "application/json", ...headers },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+    const settings: AutopilotSettings = { ...DEFAULT_AUTOPILOT, enabled: true };
+    try {
+      const answer = await put(settings);
+      expect(answer.status).toBe(200);
+      // It answers with what is true, and it cannot be turned on yet.
+      expect(await answer.json()).toEqual({ settings: DEFAULT_AUTOPILOT, paused_reason: null, actions: [] });
+      for (const bad of ["", "[]", "{}", { ...settings, limit_minutes: 9 }]) expect((await put(bad)).status).toBe(400);
+      expect((await put(settings, { Origin: "https://evil.example" })).status).toBe(403);
+      const stranger = { ...over("mallory@example.com"), Origin: `https://${TAILNET}` };
+      expect((await put(settings, stranger)).status).toBe(403);
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe("REST endpoints, assets isolation, and SPA fallback", () => {
   test("serves health, epics, detail, paginated events, summary, world, and system", async () => {
     const { request, db } = await createTestHarness();
@@ -266,7 +344,7 @@ describe("REST endpoints, assets isolation, and SPA fallback", () => {
 
       const listRes = await request("/api/epics");
       expect(listRes.status).toBe(200);
-      const list = (await listRes.json()) as { epics: Array<{ epic_id: string; has_summary: boolean }> };
+      const list = (await listRes.json()) as { epics: Array<{ epic_id: string; has_summary: boolean; health: EpicHealth }> };
       expect(list.epics.length).toBe(1);
       expect(list.epics[0]?.epic_id).toBe("example-app-42");
       expect(list.epics[0]?.has_summary).toBe(true);
@@ -278,8 +356,16 @@ describe("REST endpoints, assets isolation, and SPA fallback", () => {
         hazards: unknown[];
         handoffs: unknown[];
         has_summary: boolean;
+        truth: EpicTruth;
+        health: EpicHealth;
       };
       expect(detail.has_summary).toBe(true);
+      // Without a source, both say what the event log says.
+      expect(Object.keys(detail.truth.nodes)).toHaveLength(14);
+      expect(detail.truth.nodes["issue:43"]).toEqual({ status: "merged", reason: "event", thread: null, pr: null });
+      expect(detail.truth).toMatchObject({ coordinator: null, read_at: null, unread: [] });
+      expect(detail.health).toMatchObject({ state: "done", running: 0, blockers: [] });
+      expect(list.epics[0]?.health).toEqual(detail.health);
       expect(detail.handoffs.length).toBe(4);
 
       const page1Res = await request("/api/epics/example-app-42/events?after=0&limit=5");
@@ -369,7 +455,7 @@ describe("REST endpoints, assets isolation, and SPA fallback", () => {
     }
   });
 
-  test("serves SPA index.html for /, /resources and /epics/*, static assets with cache headers, and 404 for unknown /api/* or missing asset", async () => {
+  test("serves SPA index.html for every page, static assets with cache headers, and 404 for unknown /api/* or missing asset", async () => {
     const { request, db } = await createTestHarness();
     try {
       for (const path of [
@@ -378,6 +464,10 @@ describe("REST endpoints, assets isolation, and SPA fallback", () => {
         "/resources/",
         "/epics/example-app-42/canvas",
         "/epics/example-app-42/summary",
+        "/chat",
+        "/chat/example-app-42/issue:43",
+        // Its end looks like that of a file.
+        "/chat/example-app-42/release:v1.2.0",
       ]) {
         const res = await request(path);
         expect(res.status).toBe(200);
