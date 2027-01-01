@@ -19,6 +19,7 @@ export interface Config extends TailnetAddress {
   readonly leasesDir: string;
   readonly gpuDir: string;
   readonly waitsDir: string;
+  readonly cpuDir: string;
   readonly dbPath: string;
   readonly assetsDir: string;
   readonly emuPoolDir: string | null;
@@ -155,6 +156,7 @@ export function loadConfig(env: Env = process.env): Config {
   const leasesDir = resolvePath(read("KAIBA_LEASES_DIR"), join(agentWorldDir, "leases"));
   const gpuDir = resolvePath(read("KAIBA_GPU_DIR"), join(agentWorldDir, "gpu"));
   const waitsDir = resolvePath(read("KAIBA_WAITS_DIR"), join(agentWorldDir, "waits"));
+  const cpuDir = resolvePath(read("KAIBA_CPU_DIR"), join(agentWorldDir, "cpu"));
   const dbPath = resolvePath(read("KAIBA_DB_PATH"), join(agentWorldDir, "kaiba", "kaiba.sqlite"));
   const assetsDir = resolvePath(read("KAIBA_ASSETS_DIR"), join(agentWorldDir, "kaiba", "assets"));
   const emuPoolRaw = read("AGENT_WORLD_EMU_POOL_DIR");
@@ -245,6 +247,7 @@ export function loadConfig(env: Env = process.env): Config {
     leasesDir,
     gpuDir,
     waitsDir,
+    cpuDir,
     dbPath,
     assetsDir,
     emuPoolDir,

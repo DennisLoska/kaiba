@@ -10,8 +10,9 @@ import {
   type Readings,
   rowInWords,
 } from "../../../src/client/world-panel/rows.ts";
-import type { WorldSnapshot } from "../../../src/shared/contracts.ts";
+import type { WorldCpuJob, WorldSnapshot } from "../../../src/shared/contracts.ts";
 import { FIXTURES, readJson } from "../../fixtures.ts";
+import { BUSY } from "../cpu-queue.ts";
 
 const world = (await readJson(`${FIXTURES}/world.json`)) as WorldSnapshot;
 const GIB = 1024 ** 3;
@@ -164,6 +165,22 @@ describe("what a row says", () => {
       agents: world.agents.map(({ provider }) => ({ provider, running: 0 })),
     });
     for (const id of ["emulators", "leases", "agents"]) expect(row(id, change).value).toBe("None");
+  });
+
+  test("the CPU queue says what runs, what waits and for how long, and has no row without a queue", () => {
+    expect(row("cpu-queue").has).toBe(false);
+    const [, job, , , line] = BUSY.jobs as [WorldCpuJob, WorldCpuJob, WorldCpuJob, WorldCpuJob, WorldCpuJob];
+    const now = Date.parse(line.since) + 3 * 60_000;
+    const cpu = { ...BUSY, used: 8, jobs: [job, line] };
+    expect(row("cpu-queue", { world: { ...world, cpu }, now })).toMatchObject({
+      has: true,
+      value: "12/24, 1 waiting",
+      percent: 50,
+      detail: "12 of 24 threads in use; running: bunx playwright (8 threads); waiting: a-build-script-with-a-long-name (3m)",
+    });
+    const full = row("cpu-queue", { world: { ...world, cpu: { ...cpu, used: 24, outside: 0, jobs: [job] } } });
+    expect(full).toMatchObject({ value: "24/24", percent: 100 });
+    expect(full.level).toBeUndefined();
   });
 
   test("an unclear holder of an emulator is no warning", () => {

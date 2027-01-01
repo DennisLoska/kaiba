@@ -19,6 +19,7 @@ const KIND_WORDS: Record<WaitKind, string> = {
   ci: "CI",
   lease: "a lease",
   gpu: "the GPU",
+  cpu: "CPU threads",
   user: "your answer",
   coordinator: "the coordinator",
   unknown: "an unknown reason",

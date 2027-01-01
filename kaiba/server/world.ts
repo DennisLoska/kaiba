@@ -16,6 +16,7 @@ import {
 import { leaseFileSchema, parse, worldSnapshotSchema } from "../src/shared/schemas.ts";
 import { readRunningAgents } from "./agents.ts";
 import { DEFAULT_LEASE_CAPACITIES } from "./config.ts";
+import { readCpuQueue } from "./cpu-queue.ts";
 import { listDir, normalizeIsoTimestamp, regularDirStat, regularFileStat } from "./fs-util.ts";
 import { readGateWaits, worldWaits } from "./gate-waits.ts";
 import { gpuSteps, readGpuClaims, readGpus } from "./gpu.ts";
@@ -44,6 +45,8 @@ export interface WorldReaderOptions {
   readonly gpuDir?: string;
   /** `waits/` next to `leasesDir` by default. */
   readonly waitsDir?: string;
+  /** `cpu/` next to `leasesDir` by default. */
+  readonly cpuDir?: string;
   readonly emuPoolDir: string | null;
   readonly capacities?: Readonly<Record<LeaseClass, number>>;
   readonly quotaLedgerPaths?: readonly string[] | null;
@@ -181,6 +184,8 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     total: capacities[key.split(":", 1)[0] as LeaseClass],
   }));
   const devices = emulators && matchEmulators(emulators, leases, ts);
+  const cpuDir = options.cpuDir ?? join(options.leasesDir, "..", "cpu");
+  const cpu = await readCpuQueue(cpuDir, options.procDir, leases);
 
   return parse(worldSnapshotSchema, {
     ts,
@@ -198,6 +203,7 @@ export async function readWorldSnapshot(options: WorldReaderOptions): Promise<Wo
     quota,
     observed: [{ class: "emulators", devices }],
     agents,
+    ...(cpu ? { cpu } : {}),
   });
 }
 

@@ -5,6 +5,7 @@ import type { NudgeRequest, WaitCounts, WaitMessage, WaitTarget } from "../../sr
 import type { WaitConfig } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
 import { type GateWait, worldWaits } from "../gate-waits.ts";
+import type { CpuJobFile } from "../../src/shared/schemas.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
 import type { SessionService } from "../sessions/service.ts";
 import { canWait, type DerivedWait, deriveWaits, isOpenEpic, type NodeReading, waitKey } from "./derive.ts";
@@ -45,6 +46,8 @@ export interface WaitTrackerOptions {
   readonly readLeases: (nowIso: string) => Promise<readonly WorldLease[]>;
   readonly readClaims: () => Promise<readonly GpuClaim[]>;
   readonly readWaits: () => Promise<readonly GateWait[]>;
+  /** The jobs of the CPU queue. */
+  readonly readJobs?: () => Promise<readonly CpuJobFile[]>;
   /** Called when the waits or the messages of an epic have changed. */
   readonly publish: (epicId: string) => void;
   readonly settings: WaitConfig;
@@ -103,6 +106,7 @@ export class WaitTracker {
   #leases: readonly WorldLease[] = [];
   #claims: readonly GpuClaim[] = [];
   #waits: readonly GateWait[] = [];
+  #jobs: readonly CpuJobFile[] = [];
   /** Whether the leases, the claims and the waits at the gate could be read once. */
   #areHoldersRead = false;
   #running: Promise<void> | null = null;
@@ -260,15 +264,17 @@ export class WaitTracker {
   }
 
   async #readHolders(): Promise<void> {
-    const { readLeases, readClaims, readWaits } = this.#options;
-    const [leases, claims, waits] = await Promise.allSettled([
+    const { readLeases, readClaims, readWaits, readJobs } = this.#options;
+    const [leases, claims, waits, jobs] = await Promise.allSettled([
       readLeases(new Date(this.#now()).toISOString()),
       readClaims(),
       readWaits(),
+      readJobs?.() ?? [],
     ]);
     if (leases.status === "fulfilled") this.#leases = leases.value;
     if (claims.status === "fulfilled") this.#claims = claims.value;
     if (waits.status === "fulfilled") this.#waits = waits.value;
+    if (jobs.status === "fulfilled") this.#jobs = jobs.value;
     if ([leases, claims, waits].every(({ status }) => status === "fulfilled")) this.#areHoldersRead = true;
   }
 
@@ -528,6 +534,7 @@ export class WaitTracker {
       leases: this.#leases,
       claims: this.#claims,
       waits,
+      jobs: this.#jobs,
       floors: memory.floors,
       now,
       limits: this.#options.settings,

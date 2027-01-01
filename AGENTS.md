@@ -5,11 +5,11 @@
 ## Context Hygiene and Subagent Routing
 
 - Searches >1 file or 50+ lines use `scout` (read-only, `path:line` tables), never inline loops. Without `Grep`/`Glob`, use `rg`/`fd`; bound output (`rg -n --max-count`), quiet/failure-only reporters.
-- TDD red/CI use `tester` (uncommitted failing tests, never prod code; compressed excerpts). Main orchestrates; never writes code inline. `dispatch` sends fresh agents per task (`tester`, then `implementer`/`implementer-deep`); group cohesive edits. Children work directly; no subagents unless asked.
+- TDD red/CI use `tester` (uncommitted failing tests, never prod code; compressed excerpts). Main orchestrates; never writes code. `dispatch` sends fresh agents per task (`tester`, then `implementer`/`implementer-deep`); group cohesive edits. Children work directly; no subagents unless asked.
 - Route 1-2 file mechanical/CSS/copy/config/rename edits needing no tests to `patch`; council/CI test-running fixers use `implementer`/`implementer-deep`.
 - Runtime cleanup: follow `verify`'s Runtime & Process Cleanup contract at verification exit and every finish/stop (`oneshot`/`land`); release only run-owned resources, never unrelated services.
-- Emulators: `epic-gate lease --device` on every start. GPU: `gpu use` to run/load, `gpu change` to unload/restart. Exit 3 = wait; exit 4 = finish or release, never wait. One identity, fixed order: see `verify`.
-- Standalone: `oneshot` runs end-to-end; every skill/seat works standalone across T3 Code, Claude Code, Codex, Antigravity, OpenCode without `oneshot-state.md`.
+- Emulators: `epic-gate lease` per start. GPU: `gpu use` to run/load, `gpu change` to unload/restart. Exit 3 = wait; exit 4 = finish or release, never wait. One identity, fixed order. Tests/builds/emulators: `epic-gate run`. See `verify`.
+- Standalone: `oneshot` runs end-to-end; every skill/seat works across T3 Code, Claude Code, Codex, Antigravity, OpenCode without `oneshot-state.md`.
 
 ## Risk Tiers
 

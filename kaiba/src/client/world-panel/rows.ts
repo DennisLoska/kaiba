@@ -1,8 +1,10 @@
 import { formatGib, formatPercent, formatTempC, type SystemSnapshot } from "@pelen/kit/system";
-import type { WorldSnapshot } from "../../shared/contracts.ts";
+import type { WorldCpuJob, WorldSnapshot } from "../../shared/contracts.ts";
 import { type LoadLevel, loadLevel } from "../dashboard/load.ts";
+import { formatElapsed } from "../dashboard/time.ts";
 import type { TmpLevel } from "../dashboard/tmp.ts";
 import { leaseClock, POSTGRES_LABELS, usageLines } from "../dashboard/world.ts";
+import { threadsInUse, threadsInWords } from "../world/cpu-queue.ts";
 import { agentsTotal, quotaPools } from "../world/order.ts";
 import type { WorldPart } from "../world/parts.ts";
 
@@ -161,6 +163,7 @@ function worldRows({ world, worldLost, tmp: tmpLevel, now }: Readings): PanelRow
   });
   const of = (read: (world: WorldSnapshot) => Partial<PanelRow> | null) => (world && read(world)) ?? {};
   return [
+    row("cpu-queue", "CPU queue", of((snapshot) => cpuQueue(snapshot, now))),
     row("emulators", "Emulators", of(emulators)),
     row(
       "tmp",
@@ -204,6 +207,28 @@ function worldRows({ world, worldLost, tmp: tmpLevel, now }: Readings): PanelRow
     ),
     row("quota", "AI quota", of((snapshot) => quota(snapshot, now))),
   ];
+}
+
+/** A full queue is what it is for, so it is no warning. */
+function cpuQueue({ cpu }: WorldSnapshot, now: number): Partial<PanelRow> | null {
+  if (!cpu) return null;
+  const inUse = threadsInUse(cpu);
+  const named = (state: WorldCpuJob["state"], of: (job: WorldCpuJob) => string) =>
+    cpu.jobs.filter((job) => job.state === state).map((job) => `${job.name} (${of(job)})`);
+  const running = named("running", (job) => threadsInWords(job.threads ?? 0));
+  const waiting = named("waiting", (job) => formatElapsed(now - Date.parse(job.since)));
+  return {
+    has: true,
+    value: waiting.length > 0 ? `${inUse}/${cpu.capacity}, ${waiting.length} waiting` : `${inUse}/${cpu.capacity}`,
+    percent: Math.min(100, filled(inUse, cpu.capacity)),
+    detail: [
+      `${inUse} of ${threadsInWords(cpu.capacity)} in use`,
+      running.length > 0 && `running: ${running.join(", ")}`,
+      waiting.length > 0 && `waiting: ${waiting.join(", ")}`,
+    ]
+      .filter(Boolean)
+      .join("; "),
+  };
 }
 
 function emulators({ observed }: WorldSnapshot): Partial<PanelRow> | null {

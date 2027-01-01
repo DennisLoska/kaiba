@@ -56,6 +56,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
         leasesDir: config.leasesDir,
         gpuDir: config.gpuDir,
         waitsDir: config.waitsDir,
+        cpuDir: config.cpuDir,
         emuPoolDir: config.emuPoolDir,
         capacities: config.capacities,
         quotaLedgerPaths: config.quotaLedgerPaths,

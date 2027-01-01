@@ -3,6 +3,7 @@ import { deriveWaits, type NodeReading, waitKey } from "../../../server/waits/de
 import { gpuWaits } from "../../../server/waits/gpu.ts";
 import { EpicLog } from "../../../server/waits/log.ts";
 import type { EpicEvent, GpuClaim, WaitResource, WorldLease, WorldWait } from "../../../src/shared/contracts.ts";
+import type { CpuJobFile } from "../../../src/shared/schemas.ts";
 import { at, type Draft, EPIC, history, iso, MINUTE, patch43, PR, stateOf } from "./helpers.ts";
 
 const LIMITS = { warnMs: 20 * MINUTE, stuckMs: 60 * MINUTE };
@@ -14,12 +15,13 @@ interface Extra {
   leases?: WorldLease[];
   claims?: GpuClaim[];
   waits?: WorldWait[];
+  jobs?: CpuJobFile[];
   floors?: ReadonlyMap<string, number>;
 }
 
 function derive(
   events: readonly EpicEvent[],
-  { min, readings = {}, leases = [], claims = [], waits = [], floors = new Map() }: Extra,
+  { min, readings = {}, leases = [], claims = [], waits = [], jobs = [], floors = new Map() }: Extra,
 ) {
   const state = stateOf(events);
   const log = new EpicLog();
@@ -30,7 +32,7 @@ function derive(
     if (given) nodes.set(id, { ...QUIET, ...given });
   }
   const gpu = gpuWaits({ state, log, claims, waits, now: at(min), messages: [], names: [] });
-  const host = { leases, claims, waits, gpu };
+  const host = { leases, claims, waits, jobs, gpu };
   return deriveWaits({ state, log, readings: nodes, ...host, floors, now: at(min), limits: LIMITS });
 }
 
@@ -80,6 +82,28 @@ const claim = (extra: Record<string, unknown> = {}) =>
   }) as GpuClaim;
 
 const waiting = { patch: patch43({ status: "waiting" }) };
+
+describe("the CPU queue", () => {
+  const job = (extra: Partial<CpuJobFile> = {}): CpuJobFile => ({
+    ...{ v: 1, id: "0123456789ab", state: "waiting", class: "unit", name: "bun test", folder: "example-app" },
+    ...{ owner: "child:43", epic_id: EPIC, device: null, threads: null, want: 4, least: 2, ceiling: null },
+    ...{ since: iso(3), started_at: null, ticket: 1, pid: 1, pid_start: 1 },
+    ...extra,
+  });
+  const running = history({ min: 1, patch: patch43({ status: "running" }) });
+
+  test("a node whose job is in the line waits for threads, and is never stuck there", () => {
+    expect(wait43(running, { min: 500, jobs: [job()] })).toMatchObject({
+      ...{ id: `cpu:${iso(3)}`, on: "cpu", since: iso(3), detail: "bun test", level: "waiting" },
+    });
+  });
+
+  test("a job that runs and the job of somebody else are no wait", () => {
+    for (const other of [{ state: "running" }, { owner: "child:44" }, { epic_id: null }, { owner: null }] as const) {
+      expect(wait43(running, { min: 5, jobs: [job(other)] })).toBeUndefined();
+    }
+  });
+});
 
 describe("which nodes wait", () => {
   test("a waiting node does, a phase and a finished node do not", () => {

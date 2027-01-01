@@ -112,7 +112,7 @@ auto-approve: true
 - **Max 2 PRs.** One is normal. Open a second only after the coordinator has merged the first, from the updated default branch. Announce it when you hand back the first: emit `child.checkpoint` with the reason and the remaining scope. Never open a third: hand back a proposed split.
 - **Never merge, release or deploy.** The coordinator owns that.
 - **No permission tokens.** Do not ask for or wait for one. If a capability is missing, report it as a blocker.
-- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before starting or using a shared emulator (`--device emulator-<port>`) or a database on `/tmp` (`--need <total size>`), and a claim for GPU memory. Use `--owner child:<key> --epic <epic-id>` for all of them, follow the rules of `verify`, and release them right after. Exit 4 means finish or release, never wait.
+- **Workspace:** run `epic-gate tmp init` first and export the path as `TMPDIR`. Take a lease before starting or using a shared emulator (`--device emulator-<port>`) or a database on `/tmp` (`--need <total size>`), and a claim for GPU memory. Start every test suite, browser test, build and emulator with `epic-gate run --class <unit|e2e|build|emulator> -- <command>`, in the background or with a long timeout, because it can wait. Use `--owner child:<key> --epic <epic-id>` for all of them, follow the rules of `verify`, and release them right after. Exit 4 means finish or release, never wait.
 - **Order:** verify, commit and push, open the PR, CI green, `epic-gate pre-council` on the pushed SHA, council, handoff.
 - **Events to emit** (examples in section 7 of the command reference). The merge gate and closeout read them:
   - `child.checkpoint` at each milestone. Ten minutes without activity count as a stall.
@@ -357,7 +357,7 @@ A child emits `child.finished` when it hands back, which is usually before `pr.m
 
 `--thread-url` links the node to its agent, so that Kaiba can show what the agent does and talk to it. Give it at every launch and relaunch. Without one, `child.launched` only warns.
 
-`data.waits_on` says what the agent waits for, on any event that the child itself emits. `kind` is `child`, `ci`, `lease`, `gpu`, `user`, `coordinator` or `unknown`. Add `node` for another node of the epic, and `class` for a lease. Its next event without that ends the wait.
+`data.waits_on` says what the agent waits for, on any event that the child itself emits. `kind` is `child`, `ci`, `lease`, `gpu`, `cpu`, `user`, `coordinator` or `unknown`. Add `node` for another node of the epic, and `class` for a lease. Its next event without that ends the wait.
 
 A second PR of the same child, opened after the first has merged, clears what the first one left behind:
 
@@ -456,6 +456,16 @@ epic-gate lease release heavy-tmp-db --owner "child:$key" --epic "$epic"
 epic-gate lease acquire emulators --device emulator-5554 --owner "child:$key" --epic "$epic"
 epic-gate lease release emulators --device emulator-5554 --owner "child:$key" --epic "$epic"   # after stopping it
 epic-gate lease reap --dry-run
+epic-gate run --class e2e -- bunx playwright test --workers={workers}
+epic-gate cpu status
+```
+
+Once per host, and only when its owner wants it. The guard holds the work of agents that skips the queue to the threads that the queue does not give out:
+
+```bash
+epic-gate cpu set --reserve 8
+epic-gate cpu guard on --dry-run
+epic-gate cpu guard on
 ```
 
 `lease release` and `gpu release` also give up a wait. Exit 3: ask again at least every 5 minutes. Exit 4: never wait, finish or release as the error and `verify` say.

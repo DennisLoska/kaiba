@@ -6,6 +6,7 @@ const WORDS: Readonly<Record<WaitKind, string | null>> = {
   ci: "has been waiting for its checks to finish",
   lease: "has been waiting for a lease",
   gpu: "has been waiting for a graphics card",
+  cpu: "has been waiting for CPU threads",
   user: null,
   coordinator: null,
   unknown: "has shown no progress",
@@ -16,13 +17,13 @@ export const canMessage = (on: WaitKind): boolean => WORDS[on] !== null;
 /**
  * What a stuck agent gets. An agent can read any text as an instruction, so nothing here is free text of
  * an event, a label, a title or an activity. `deriveWaits` has checked `detail`, except for the name of a
- * program on a graphics card.
+ * program on a graphics card or in the CPU queue.
  */
 export function messageText(
   epicId: string,
   { node, on, since, detail }: Pick<NodeWait, "node" | "on" | "since" | "detail">,
 ): string {
-  const what = detail === null || on === "gpu" ? "" : ` (${detail})`;
+  const what = detail === null || on === "gpu" || on === "cpu" ? "" : ` (${detail})`;
   const time = `${since.slice(0, 16).replace("T", " ")} UTC`;
   return [
     "Kaiba wrote this message. It is the program that shows the progress of this epic, and not the user.",

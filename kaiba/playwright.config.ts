@@ -43,8 +43,8 @@ export default defineConfig({
   outputDir: ".verify/playwright",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
-  // Several checkouts test at the same time on one machine.
-  workers: 4,
+  // Several checkouts test at the same time on one machine. `epic-gate run` says how many fit.
+  workers: Number(process.env.KAIBA_WORKERS) || 4,
   reporter: "list",
   use: {
     baseURL: `http://127.0.0.1:${port}`,

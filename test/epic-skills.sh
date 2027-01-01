@@ -117,7 +117,8 @@ def t_contract_parsed():
     """the contract tables were parsed"""
     require({"event emit", "hazard emit", "handoff write", "pre-council", "pre-merge", "closeout",
              "lease acquire", "lease release", "lease list", "lease reap", "summary publish",
-             "tmp init", "tmp cleanup", "gpu status", "gpu use", "gpu change", "gpu release"}
+             "tmp init", "tmp cleanup", "gpu status", "gpu use", "gpu change", "gpu release",
+             "run", "cpu status", "cpu set", "cpu guard"}
             <= set(flags), f"commands: {sorted(flags)}")
     require("--allow-zero-ci" in flags["pre-merge"] and "--ttl-min" in flags["lease acquire"], "flags")
     target = {"--pool", "--target", "--owner", "--epic"}
@@ -150,6 +151,9 @@ def t_commands():
     for name, text in callers.items():
         for words in commands(text):
             command = command_name(words)
+            if command == "run":  # what follows is the command of the job
+                require("--" in words[1:-1], f"{name}: run without a command: {words}")
+                words = words[: words.index("--")]
             require(command in flags, f"{name}: unknown command {words[:2]}")
             seen.add(command)
             used = {w for w in words if w.startswith("--")}
@@ -191,7 +195,7 @@ def t_commands():
                         "tmp cleanup": {"--epic"}, "closeout": {"--epic"},
                         "gpu use": {"--pool", "--target", "--owner"},
                         "gpu change": {"--pool", "--target", "--owner", "--reason", "--note"},
-                        "gpu release": {"--pool", "--target", "--owner"}}.get(command, set())
+                        "gpu release": {"--pool", "--target", "--owner"}, "run": {"--class"}}.get(command, set())
             require(required <= used, f"{name}: {command} misses {required - used}")
     require(seen >= set(flags) - {"import-github"}, f"undocumented: {set(flags) - seen}")
     inline = re.findall(r"`epic-gate ([^`]+)`", "\n".join(callers.values()))
@@ -199,7 +203,7 @@ def t_commands():
         words = text.split()
         command = command_name(words)
         require(command in flags, f"inline: epic-gate {text}")
-        used = set(re.findall(r"--[a-z-]+", text))
+        used = set(re.findall(r"--[a-z-]+", text.partition(" -- ")[0]))
         require(used <= flags[command], f"inline: epic-gate {text}")
 
 
@@ -298,6 +302,22 @@ def t_waiting_rules():
     has(babysit, r"exit codes:[^\n]*\b4 ")
     has(section(epic, "## `epic-gate`"), r"\| 3 \|[^\n]*every 5 minutes", r"\| 4 \|[^\n]*finish or release[^\n]*never wait")
     has(section(epic_ref, "### Shared resources"), r"give up a wait", r"exit 4[^\n]*never wait")
+
+
+def t_cpu_threads():
+    """every seat and skill that starts tests or builds sends them through the queue, by the rules in verify"""
+    rules = section(verify, "### CPU threads")
+    table = section(contract, "### 2.8 CPU job")
+    kinds = set(re.findall(r"^\| `([a-z0-9]+)` \| \d+ \| \d+ \| \d+ \|$", table, re.M))
+    require(kinds == {"unit", "e2e", "build", "emulator"}, f"classes: {kinds}")
+    require(set(re.findall(r"epic-gate run --class ([a-z0-9]+)", rules)) == kinds, "verify: an example of each class")
+    has(rules, r"your place is kept", r"exit 75", r"never work around it", r"adb start-server",
+        r"leases and claims come first")
+    has(section(verify, "### Leases and claims"), r"and CPU threads last")
+    for text in (agents, epic, epic_ref, babysit):
+        has(text, r"epic-gate run")
+    for seat in ("tester", "implementer", "implementer-deep"):
+        has((root / f"agents/{seat}.md").read_text(encoding="utf-8"), r"`epic-gate run`[^\n]*`verify`")
 
 
 def t_child_order():
@@ -635,7 +655,7 @@ def t_pg_state():
     require(out == "unknown", f"missing tool: {out}")
 
 
-for test in (t_contract_parsed, t_commands, t_gpu_claims, t_waiting_rules, t_replay, t_child_order,
+for test in (t_contract_parsed, t_commands, t_gpu_claims, t_waiting_rules, t_cpu_threads, t_replay, t_child_order,
              t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_kaiba_trigger, t_kaiba_liveness, t_ttls,
              t_turns, t_telemetry, t_standalone, t_fallbacks, t_links, t_hygiene, t_syntax, t_pre_council,
              t_merge_fallback, t_pg_state):

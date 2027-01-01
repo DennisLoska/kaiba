@@ -9,7 +9,7 @@
 import type { DeliveryStatus, SessionProvider } from "./sessions.ts";
 
 /** `child` is another agent, also a council. `coordinator`: the agent has handed its work back. */
-export const WAIT_KINDS = ["child", "ci", "lease", "gpu", "user", "coordinator", "unknown"] as const;
+export const WAIT_KINDS = ["child", "ci", "lease", "gpu", "cpu", "user", "coordinator", "unknown"] as const;
 export type WaitKind = (typeof WAIT_KINDS)[number];
 
 /** By how long nothing has happened at the thing that it is for, and not by the age of the wait. */

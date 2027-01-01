@@ -13,6 +13,7 @@ import copy
 import datetime as dt
 import fcntl
 import fractions
+import glob
 import hashlib
 import itertools
 import json
@@ -21,6 +22,8 @@ import os
 import re
 import secrets
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -119,7 +122,8 @@ GPU_TTL_MAX_MIN = 60
 WAIT_STATES = ("waiting", "deadlock")
 # Who takes several things in this order never closes a circle.
 RESOURCE_ORDER = (
-    "emulators, heavy-tmp-db, GPU workloads by card and then name, repo-migration, repo-release"
+    "emulators, heavy-tmp-db, GPU workloads by card and then name, repo-migration, repo-release, "
+    "CPU threads (`epic-gate run`)"
 )
 WAIT_REASONS = ("device", "full", "space", "change", "loading", "no-room", "in-use", "turn")
 WAIT_TTL_MIN = 10
@@ -3037,6 +3041,7 @@ def refuse(
     until: Optional[str] = None,
 ) -> GateError:
     """Write down what the caller waits for, and return the refusal. until is that of its claim."""
+    refuse_wait_in_job(blocked)
     now = format_iso(world.now_dt)
     doc = {
         "v": 1,
@@ -4429,6 +4434,7 @@ def check_gpu_hold_limit(turn: GpuTurn, claim: dict[str, Any]) -> None:
 
 def refuse_change(args: argparse.Namespace, turn: GpuTurn, blocked: Blocked) -> GateError:
     """Return the refusal of a change, which keeps its place as a pending claim if it can."""
+    refuse_wait_in_job(blocked)
     ask, world, mine = turn.ask, turn.world, turn.my_change
     deadlock = None if blocked.reason == "turn" else find_deadlock(ask, world)
     if deadlock is not None:
@@ -5460,6 +5466,911 @@ def cmd_import_github(args: argparse.Namespace) -> NoReturn:
 
 
 # ---------------------------------------------------------------------------
+# Command 12: run, cpu status | set | guard (contract section 2.8)
+# ---------------------------------------------------------------------------
+
+
+class CpuClass(NamedTuple):
+    want: int  # the most threads that a job of this class gets by default
+    least: int  # it starts once so many are free
+    per_worker: int  # threads that one worker of its tool keeps busy
+    service: bool = False  # it runs until somebody stops it
+
+
+CPU_CLASSES = {
+    "unit": CpuClass(4, 2, 1),
+    "e2e": CpuClass(8, 4, 2),  # a browser and the worker that drives it
+    "build": CpuClass(6, 2, 1),
+    "emulator": CpuClass(4, 4, 1, True),
+}
+JOB_ENV = "KAIBA_JOB"
+JOB_ID_RE = re.compile(r"\A[0-9a-f]{12}\Z")
+JOB_SCOPE_RE = re.compile(r"/kaiba-job-([0-9a-f]{12})\.scope(?:/|\Z)")
+JOB_POLL_S = 1.0
+JOB_TELL_S = 60.0
+JOB_STOP_S = 10.0  # from a signal until what is left is killed
+STRAY_STOP_S = 2.0
+TASKS_PER_THREAD = 1024  # only against a fork bomb: one browser alone has hundreds
+EXIT_STILL_WAITING = 75  # EX_TEMPFAIL. The job has its own exit codes, and pytest uses 3 and 4
+CGROUP_ROOT = "/sys/fs/cgroup"
+T3_SLICE = "app-t3code-agents"  # T3 Code runs every agent session below this slice
+JOB_SLICES = {True: f"{T3_SLICE}-kaibajobs.slice", False: "kaiba-jobs.slice"}
+
+CPU_SETTINGS_RULE = rec({"v": V1, "threads": nullable(POS_INT), "reserve": nullable(NONNEG_INT)})
+JOB_RULE = rec({
+    "v": V1,
+    "id": pat(JOB_ID_RE, "12 hex digits"),
+    "state": one_of("waiting", "running", "left"),
+    "class": one_of(*CPU_CLASSES),
+    "name": TEXT,
+    "folder": TEXT,
+    "owner": nullable(OWNER),
+    "epic_id": nullable(EPIC_ID),
+    "device": nullable(DEVICE),
+    "key": pat(SHA256_RE, "64-hex sha256"),
+    "ticket": POS_INT,
+    "want": POS_INT,
+    "least": POS_INT,
+    "threads": nullable(POS_INT),
+    "cpus": arr(NONNEG_INT),
+    "ceiling": nullable(one_of("cgroup", "affinity", "none")),
+    "cgroup": NULL_TEXT,
+    "pid": POS_INT,
+    "pid_start": nullable(NONNEG_INT),
+    "boot_id": NULL_TEXT,
+    "since": TIME,
+    "started_at": nullable(TIME),
+    "left_at": nullable(TIME),
+})
+
+
+class CpuLimits(NamedTuple):
+    threads: int  # of the host
+    reserve: int  # what the queue never gives out
+    capacity: int
+    services: int  # the part of it that emulators can have together
+
+
+class CpuQueue(NamedTuple):
+    """The queue, as read while holding its lock."""
+
+    limits: CpuLimits
+    jobs: List[Dict[str, Any]]  # that run or wait, by ticket
+    outside: int  # leased emulators that run outside of the queue
+
+    @property
+    def running(self) -> list[dict[str, Any]]:
+        return [job for job in self.jobs if job["state"] == "running"]
+
+    @property
+    def waiting(self) -> list[dict[str, Any]]:
+        return [job for job in self.jobs if job["state"] == "waiting"]
+
+    @property
+    def used(self) -> int:
+        return sum(job["threads"] for job in self.running)
+
+    @property
+    def services(self) -> int:
+        return sum(job["threads"] for job in self.running if is_service(job))
+
+    @property
+    def set_aside(self) -> int:
+        """Threads that the emulators outside of the queue take from it. Tests always keep their half."""
+        room = max(0, self.limits.services - self.services)
+        return min(self.outside * CPU_CLASSES["emulator"].want, room)
+
+
+class CpuLock(FileLock):
+    """Host-wide flock around every decision about threads. It is never taken with another one."""
+
+    def __init__(self) -> None:
+        super().__init__(os.path.join(cpu_root(), ".lock"))
+
+
+def cpu_root() -> str:
+    return os.path.join(agent_world_root(), "cpu")
+
+
+def job_path(job_id: str, suffix: str) -> str:
+    return os.path.join(cpu_root(), "jobs", f"{job_id}.{suffix}")
+
+
+def is_service(job: dict[str, Any]) -> bool:
+    return CPU_CLASSES[job["class"]].service
+
+
+def cpu_settings() -> dict[str, Any]:
+    settings = read_json_or(os.path.join(cpu_root(), "settings.json"))
+    if passes(CPU_SETTINGS_RULE, settings):
+        return settings
+    return {"v": 1, "threads": None, "reserve": None}
+
+
+def cpu_limits(settings: dict[str, Any]) -> CpuLimits:
+    """A file decides and no environment variable, as all agents of a host need the same answer."""
+    threads = settings["threads"] or os.cpu_count() or 1
+    reserve = threads // 4 if settings["reserve"] is None else settings["reserve"]
+    capacity = max(1, threads - reserve)
+    return CpuLimits(threads, threads - capacity, capacity, max(1, capacity // 2))
+
+
+def first_line(path: str) -> str:
+    return (read_text_or_none(path) or "").partition("\n")[0]
+
+
+def process_start(pid: int) -> Optional[int]:
+    """Start time in clock ticks since boot. With the boot ID it tells a process from a later one."""
+    fields = first_line(f"/proc/{pid}/stat").rpartition(")")[2].split()
+    return int(fields[19]) if len(fields) > 19 else None
+
+
+def is_suspended(pid: int) -> bool:
+    """Whether somebody stopped the process, as Ctrl-Z does. It cannot take its turn then."""
+    return first_line(f"/proc/{pid}/stat").rpartition(")")[2].split()[:1] in (["T"], ["t"])
+
+
+def own_cgroup() -> str:
+    """Path of the cgroup of this process, or an empty text without cgroup v2."""
+    line = first_line("/proc/self/cgroup")
+    return line[len("0::") :] if line.startswith("0::") else ""
+
+
+def is_runner_gone(job_id: str) -> bool:
+    """Whether nobody holds the lock of a job any more. The kernel lets go of it with the process.
+
+    That needs no PID, so it is right also for a PID that was used again or is in another namespace.
+    """
+    try:
+        with open(job_path(job_id, "lock"), "rb") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False  # locked, or nobody can tell: a job that may live is left alone
+    return True
+
+
+def scope_dir(job: dict[str, Any]) -> Optional[str]:
+    """Directory of the cgroup of a job, only when its name says that it is that of this job."""
+    path = job["cgroup"] or ""
+    found = JOB_SCOPE_RE.search(path)
+    if found is None or found[1] != job["id"] or ".." in path or not path.endswith(".scope"):
+        return None
+    return CGROUP_ROOT + path
+
+
+def is_populated(job: dict[str, Any]) -> bool:
+    """Whether a process of the job still runs, also when its runner is gone."""
+    folder = scope_dir(job)
+    return folder is not None and "populated 1" in (
+        read_text_or_none(os.path.join(folder, "cgroup.events")) or ""
+    )
+
+
+def kill_scope(job: dict[str, Any]) -> None:
+    folder = scope_dir(job)
+    if folder is not None:
+        with contextlib.suppress(OSError), open(os.path.join(folder, "cgroup.kill"), "w") as fh:
+            fh.write("1")
+
+
+def drop_empty_scope(job: dict[str, Any]) -> None:
+    """Remove the scope of a job that was stopped before its command was in it. systemd keeps such a one."""
+    folder = scope_dir(job)
+    if folder is not None and os.path.isdir(folder) and not is_populated(job):
+        with contextlib.suppress(GateError):
+            systemctl("stop", "--no-block", os.path.basename(folder))
+
+
+def wait_until(done: Callable[[], bool], seconds: float) -> bool:
+    end = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def remove_job(job_id: str) -> None:
+    for suffix in ("json", "cgroup", "lock"):
+        with contextlib.suppress(OSError):
+            os.unlink(job_path(job_id, suffix))
+
+
+def write_job(job: dict[str, Any]) -> None:
+    write_json_atomic(job_path(job["id"], "json"), job)
+
+
+def read_job(job_id: str) -> Optional[dict[str, Any]]:
+    job = read_json_or(job_path(job_id, "json"))
+    return job if passes(JOB_RULE, job) and job["id"] == job_id else None
+
+
+def settle_dead_job(job: dict[str, Any], now_dt: dt.datetime) -> Optional[dict[str, Any]]:
+    """What is left of a job whose runner is gone: its tree, its place in the line, or nothing."""
+    if job["state"] == "running":
+        # A watchdog in the scope kills the tree with the runner. This is for when that one is gone, too.
+        if is_populated(job):
+            kill_scope(job)
+            return job
+        drop_empty_scope(job)
+        remove_job(job["id"])
+        return None
+    if job["left_at"] is None:
+        job = {**job, "state": "left", "left_at": format_iso(now_dt)}
+        write_job(job)
+    elif now_dt >= parse_iso_strict(job["left_at"]) + dt.timedelta(minutes=WAIT_TTL_MIN):
+        remove_job(job["id"])
+        return None
+    return job
+
+
+def read_cpu_jobs(now_dt: dt.datetime) -> list[dict[str, Any]]:
+    """Every job by ticket, also those that left the line. Call while holding CpuLock."""
+    valid, broken = read_records(os.path.join(cpu_root(), "jobs"), [JOB_RULE])
+    for path in abandoned_files(broken):
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+    jobs = []
+    for path, job in valid:
+        if os.path.basename(path) != f"{job['id']}.json":
+            continue
+        kept = settle_dead_job(job, now_dt) if is_runner_gone(job["id"]) else job
+        if kept is not None:
+            jobs.append(kept)
+    known = {job["id"] for job in jobs}
+    for path in abandoned_files(glob.glob(os.path.join(glob.escape(cpu_root()), "jobs", "*.lock"))):
+        job_id = os.path.basename(path)[: -len(".lock")]
+        if job_id not in known and JOB_ID_RE.match(job_id) and is_runner_gone(job_id):
+            remove_job(job_id)
+    return sorted(jobs, key=lambda job: (job["ticket"], job["id"]))
+
+
+def live_emulator_leases(now_dt: dt.datetime) -> list[dict[str, Any]]:
+    own = [lease for _, lease in scan_agent_world_leases()[0] if not is_lease_stale(lease, now_dt)]
+    pool = [lease for lease in read_emu_pool_leases(now_dt) if not lease["stale"]]
+    return [lease for lease in own + pool if lease["class"] == "emulators"]
+
+
+def read_cpu_queue(jobs: list[dict[str, Any]], now_dt: dt.datetime) -> CpuQueue:
+    jobs = [job for job in jobs if job["state"] != "left"]
+    in_queue = {job["device"] for job in jobs if job["device"] is not None}
+    outside = [lease for lease in live_emulator_leases(now_dt) if lease.get("device") not in in_queue]
+    return CpuQueue(cpu_limits(cpu_settings()), jobs, len(outside))
+
+
+def admissions(queue: CpuQueue) -> dict[str, int]:
+    """Who can start now and with how many threads, strictly in the order of the line.
+
+    Nobody overtakes the first one that does not fit, so a large job gets its turn. Only an emulator
+    that waits for another emulator to stop lets others pass: that can take hours, and those others
+    are not what it waits for.
+    """
+    limits, services, aside = queue.limits, queue.services, queue.set_aside
+    free = limits.capacity - queue.used - aside
+    granted: dict[str, int] = {}
+    for job in queue.waiting:
+        if is_suspended(job["pid"]):
+            continue  # it keeps its place, and holds nobody up meanwhile
+        # What a job can have at most while the emulators stay. Who wants more gets that, and not never.
+        room = limits.services if is_service(job) else max(1, limits.capacity - services - aside)
+        want, least = min(job["want"], room), min(job["least"], room)
+        if is_service(job):
+            left = limits.services - services - aside
+            if least > left:
+                continue
+            want = min(want, left)
+        if least > free:
+            break
+        threads = min(want, free)
+        granted[job["id"]] = threads
+        free -= threads
+        services += threads if is_service(job) else 0
+    return granted
+
+
+def pick_cpus(queue: CpuQueue, threads: int) -> list[int]:
+    """CPUs that no other job has, or none when there are not enough."""
+    taken = {cpu for job in queue.running for cpu in job["cpus"]}
+    free = [cpu for cpu in range(os.cpu_count() or 0) if cpu not in taken]
+    return free[:threads] if len(free) >= threads else []
+
+
+def user_manager_cgroup(own: str) -> str:
+    found = re.match(r"(.*/user@[0-9]+\.service)(?:/|\Z)", own)
+    uid = os.getuid()
+    return found[1] if found else f"/user.slice/user-{uid}.slice/user@{uid}.service"
+
+
+def memory_limits(own: str) -> list[str]:
+    """The limits of the session that starts the job. The job leaves its scope, and must not leave them."""
+    found = []
+    for name, option in (("max", "MemoryMax"), ("high", "MemoryHigh"), ("swap.max", "MemorySwapMax")):
+        limits = []
+        folder = own
+        while folder.strip("/"):
+            text = first_line(f"{CGROUP_ROOT}{folder}/memory.{name}")
+            limits += [int(text)] if text.isdigit() else []
+            folder = os.path.dirname(folder)
+        if limits:
+            found += ["-p", f"{option}={min(limits)}"]
+    return found
+
+
+def job_slice(own: str) -> str:
+    """Jobs of T3 Code sessions stay below its slice, so its limit for all of them still counts."""
+    return JOB_SLICES[f"/{T3_SLICE}.slice/" in own]
+
+
+def slice_path(name: str) -> str:
+    """Where systemd puts a slice: a-b.slice is in a.slice."""
+    parts = name[: -len(".slice")].split("-")
+    return "/".join("-".join(parts[: end + 1]) + ".slice" for end in range(len(parts)))
+
+
+def ceiling_problem(own: str) -> Optional[str]:
+    """Why the kernel cannot hold a job to its threads on this host, or None when it can."""
+    if not sys.platform.startswith("linux"):
+        return "only Linux has cgroups"
+    missing = [name for name in ("systemd-run", "setsid", "flock") if shutil.which(name) is None]
+    if missing:
+        return f"{' and '.join(missing)} cannot be found"
+    controllers = first_line(f"{CGROUP_ROOT}{user_manager_cgroup(own)}/cgroup.subtree_control")
+    if "cpu" not in controllers.split():
+        return "systemd does not let this user limit CPU time (no cgroup v2 with the cpu controller)"
+    if not os.path.exists(os.path.join(user_runtime_dir(), "systemd", "private")):
+        return "the systemd user manager cannot be reached"
+    return None
+
+
+def user_runtime_dir() -> str:
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def tell(text: str) -> None:
+    """Only to stderr: stdout belongs to the job."""
+    sys.stderr.write(f"epic-gate: {text}\n")
+    sys.stderr.flush()
+
+
+def outer_job() -> Optional[dict[str, Any]]:
+    """The running job that this process is a part of."""
+    found = JOB_SCOPE_RE.search(own_cgroup())
+    job_id = found[1] if found else os.environ.get(JOB_ENV, "")
+    job = read_job(job_id) if JOB_ID_RE.match(job_id) else None
+    if job is None or job["state"] != "running":
+        return None
+    # A shell can keep the variable of a job that is over, or whose scope it never was in.
+    if found is None and (job["ceiling"] == "cgroup" or is_runner_gone(job_id)):
+        return None
+    return job
+
+
+def refuse_wait_in_job(blocked: Blocked) -> None:
+    """A job that waits keeps threads, and who holds what it waits for can be in the line for them."""
+    job = outer_job()
+    if job is None or is_service(job):
+        return
+    problem = (
+        f"{blocked.problem}. This is inside of `epic-gate run` (job {job['id']}), which has to come last: "
+        "never wait here. End the job, take the lease or claim first, and then run the job again"
+    )
+    raise check_failure(blocked.name, problem, {**blocked.data, "deadlock": None}, EXIT_DEADLOCK)
+
+
+def job_name(command: list[str]) -> str:
+    """The program and a plain word behind it. Anything else can be private, and the record is shown."""
+    words = [last_segment(command[0])]
+    if len(command) > 1 and re.match(r"\A[a-z][a-z0-9:_-]{0,30}\Z", command[1]):
+        words.append(command[1])
+    return clean_name(" ".join(words)) or "unknown"
+
+
+def job_folder() -> str:
+    """The checkout, without the home directory, which would name the job after a person."""
+    try:
+        folder = os.getcwd()
+    except OSError:
+        return "unknown"
+    with contextlib.suppress(GateError):  # without git, the directory has to do
+        root = run_git(folder, "rev-parse", "--show-toplevel")
+        folder = root.stdout.strip() if root.returncode == 0 else folder
+    return workload_name([], folder)
+
+
+def owner_from_tmpdir() -> tuple[Optional[str], Optional[str]]:
+    """Who works in the workspace of `tmp init` that TMPDIR names."""
+    relative = os.path.relpath(os.environ.get("TMPDIR") or "/", tmp_root_dir()).split(os.sep)
+    if len(relative) < 2 or not all(EPIC_ID_RE.match(part) for part in relative[:2]):
+        return None, None
+    return f"child:{relative[1]}", relative[0]
+
+
+def job_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    """Validate the arguments of run, and return the job as it starts to wait."""
+    if not args.command:
+        raise GateError("nothing to run. Use `epic-gate run --class <class> -- <command>`")
+    if args.owner is not None:
+        require_owner(args.owner)
+    require_match(EPIC_ID_RE, args.epic, "--epic")
+    require_match(DEVICE_RE, args.device, "--device")
+    kind = CPU_CLASSES[args.job_class]
+    for option, value in (("--threads", args.threads), ("--min", args.min)):
+        if value is not None and value < 1:
+            raise GateError(f"{option} must be an integer >= 1")
+    if args.max_wait is not None and args.max_wait < 0:
+        raise GateError("--max-wait must be a number of minutes >= 0")
+    want = args.threads or max(kind.want, args.min or 0)
+    least = args.min or args.threads or kind.least
+    if least > want:
+        raise GateError(f"--min {least} is more than --threads {want}")
+    if kind.service != (args.device is not None):
+        raise GateError("--class emulator takes --device emulator-<port>, and no other class does")
+    owner, epic = (args.owner, args.epic) if args.owner or args.epic else owner_from_tmpdir()
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = ""
+    key = json.dumps([owner, epic, cwd, args.job_class, args.command])
+    return {
+        "v": 1,
+        "id": secrets.token_hex(6),
+        "state": "waiting",
+        "class": args.job_class,
+        "name": clean_name(args.label or "") or job_name(args.command),
+        "folder": job_folder(),
+        "owner": owner,
+        "epic_id": epic,
+        "device": args.device,
+        "key": hashlib.sha256(key.encode("utf-8", "surrogateescape")).hexdigest(),
+        "ticket": 1,
+        "want": want,
+        "least": least,
+        "threads": None,
+        "cpus": [],
+        "ceiling": None,
+        "cgroup": None,
+        "pid": os.getpid(),
+        "pid_start": process_start(os.getpid()),
+        "boot_id": first_line("/proc/sys/kernel/random/boot_id") or None,
+        "since": now_iso(),
+        "started_at": None,
+        "left_at": None,
+    }
+
+
+def check_emulator_lease(job: dict[str, Any], now_dt: dt.datetime) -> None:
+    if job["device"] is None:
+        return
+    if any(lease.get("device") == job["device"] for lease in live_emulator_leases(now_dt)):
+        return
+    raise check_failure("run", (
+        f"nobody has a lease for {job['device']}. Take it first: "
+        f"`epic-gate lease acquire emulators --device {job['device']} --owner <owner>`. "
+        "One of emu-pool counts when AGENT_WORLD_EMU_POOL_DIR names its directory"
+    ))
+
+
+def join_line(job: dict[str, Any]) -> Any:
+    """Write the job down as waiting, and return its open lock file. Call while holding CpuLock."""
+    jobs = read_cpu_jobs(utc_now())
+    before = next((old for old in jobs if old["state"] == "left" and old["key"] == job["key"]), None)
+    if before is None:
+        job["ticket"] = max([old["ticket"] for old in jobs], default=0) + 1
+    else:
+        job.update(ticket=before["ticket"], since=before["since"])
+        remove_job(before["id"])
+    os.makedirs(os.path.dirname(job_path(job["id"], "lock")), exist_ok=True)
+    held = open(job_path(job["id"], "lock"), "a+b")
+    fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+    write_job(job)
+    return held
+
+
+def publish_limits(limits: CpuLimits) -> None:
+    """Write down for Kaiba how much there is, so that only this program decides it."""
+    facts = {"v": 1, **limits._asdict(), "per_emulator": CPU_CLASSES["emulator"].want}
+    path = os.path.join(cpu_root(), "queue.json")
+    if read_json_or(path) != facts:
+        write_json_atomic(path, facts)
+
+
+def start_if_turn(job: dict[str, Any], own: str) -> CpuQueue:
+    """Take the threads when it is the turn of this job. Call while holding CpuLock."""
+    now_dt = utc_now()
+    queue = read_cpu_queue(read_cpu_jobs(now_dt), now_dt)
+    publish_limits(queue.limits)
+    threads = admissions(queue).get(job["id"])
+    if threads is None:
+        return queue
+    has_ceiling = ceiling_problem(own) is None
+    cpus = pick_cpus(queue, threads) if hasattr(os, "sched_setaffinity") else []
+    scope = f"{user_manager_cgroup(own)}/{slice_path(job_slice(own))}/kaiba-job-{job['id']}.scope"
+    job.update(
+        state="running",
+        threads=threads,
+        cpus=cpus,
+        ceiling="cgroup" if has_ceiling else "affinity" if cpus else "none",
+        cgroup=scope if has_ceiling else None,
+        started_at=format_iso(now_dt),
+    )
+    write_job(job)
+    return queue
+
+
+def describe_wait(job: dict[str, Any], queue: CpuQueue) -> str:
+    ahead = sum(1 for other in queue.waiting if other["ticket"] < job["ticket"])
+    limits = queue.limits
+    text = f"{queue.used} of {limits.capacity} threads are in use by {len(queue.running)} job(s)"
+    if queue.set_aside:
+        text += f", and {queue.set_aside} by {queue.outside} emulator(s) outside of the queue"
+    if is_service(job):
+        taken = queue.services + queue.set_aside
+        text += f". Emulators have {taken} of the {limits.services} that they can have together"
+    return f"waits for {min(job['least'], limits.capacity)} threads. {text}. {ahead} job(s) are ahead"
+
+
+def wait_for_turn(job: dict[str, Any], own: str, max_wait: Optional[float]) -> Any:
+    """Return the held lock file once the job has its threads."""
+    began = time.monotonic()
+    told = -JOB_TELL_S
+    held = None
+    while True:
+        with CpuLock():
+            if held is None:
+                check_emulator_lease(job, utc_now())
+                held = join_line(job)
+            queue = start_if_turn(job, own)
+        waited = time.monotonic() - began
+        if job["state"] == "running":
+            break
+        if max_wait is not None and waited >= max_wait * 60:
+            tell(f"still {describe_wait(job, queue)}. Run the same command again within {WAIT_TTL_MIN} "
+                 "minutes to keep the place in the line")
+            sys.exit(EXIT_STILL_WAITING)
+        if waited - told >= JOB_TELL_S:
+            tell(describe_wait(job, queue))
+            told = waited
+        time.sleep(JOB_POLL_S)
+    threads = job["threads"]
+    if job["least"] > queue.limits.capacity:
+        tell(f"asked for {job['least']} threads, and this host gives {queue.limits.capacity} at most")
+    tell(f"job {job['id']} has {threads} thread(s), after {round(waited)} s of waiting")
+    if job["ceiling"] != "cgroup":
+        kept = "CPU affinity only, which a program can undo" if job["cpus"] else "nothing"
+        tell(f"no hard ceiling: {ceiling_problem(own)}. The job is held to its threads by {kept}")
+    return held
+
+
+def job_environment(job: dict[str, Any], threads: int) -> dict[str, str]:
+    workers = max(1, threads // CPU_CLASSES[job["class"]].per_worker)
+    # These tools look at the host and not at what the kernel gives them.
+    counts = ("GOMAXPROCS", "RAYON_NUM_THREADS", "OMP_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL")
+    return {
+        **os.environ,
+        **({"XDG_RUNTIME_DIR": user_runtime_dir()} if job["ceiling"] == "cgroup" else {}),
+        JOB_ENV: job["id"],
+        "KAIBA_THREADS": str(threads),
+        "KAIBA_WORKERS": str(workers),
+        "VITEST_MAX_WORKERS": str(workers),
+        **{name: str(threads) for name in counts},
+    }
+
+
+def fill_counts(command: list[str], env: dict[str, str]) -> list[str]:
+    counts = {"{threads}": env["KAIBA_THREADS"], "{workers}": env["KAIBA_WORKERS"]}
+    return [re.sub(r"\{(?:threads|workers)\}", lambda found: counts[found[0]], word) for word in command]
+
+
+# Runs in the scope before the job. It says in which cgroup it is, and leaves a watchdog behind that gets
+# the lock of the runner as soon as that one is gone, however it ended, and then kills the whole scope.
+# $1 is the path of the files of the job without the suffix, and $2 the name of its scope. It goes on only
+# in that scope and with its note written, as the command is started again without a scope otherwise.
+JOB_SHIM = """
+IFS= read -r line </proc/self/cgroup
+cgroup=${line#0::}
+case $cgroup in */"$2") ;; *) exit 125 ;; esac
+printf '%s' "$cgroup" >"$1.cgroup" || exit 125
+setsid -f flock -x "$1.lock" sh -c 'echo 1 >"$0/cgroup.kill"' "/sys/fs/cgroup$cgroup" </dev/null >/dev/null 2>&1
+shift 2
+exec "$@"
+"""
+
+
+def scope_command(job: dict[str, Any], own: str, command: list[str]) -> list[str]:
+    # From version 254 on, it replaces "$$" and "${NAME}" in the arguments of the job when nobody stops it.
+    option = "--expand-environment"
+    expands = option in run_cmd(["systemd-run", "--help"]).stdout
+    scope = f"kaiba-job-{job['id']}.scope"
+    return [
+        "systemd-run", "--user", "--scope", "--quiet", "--collect", *([f"{option}=no"] if expands else []),
+        f"--slice={job_slice(own)}",
+        f"--unit={scope}",
+        f"--description=Kaiba job {job['id']}",
+        "-p", f"CPUQuota={job['threads'] * 100}%",
+        "-p", f"TasksMax={max(4, job['threads']) * TASKS_PER_THREAD}",
+        *memory_limits(own),
+        "--", "/bin/sh", "-c", JOB_SHIM, "sh", job_path(job["id"], "cgroup")[: -len(".cgroup")], scope,
+        *command,
+    ]
+
+
+def child_setup(cpus: list[int]) -> Callable[[], None]:
+    """What the child does before it becomes the job. It is made before the fork, and imports nothing."""
+    runner = os.getpid()
+    libc = None
+    if sys.platform.startswith("linux"):
+        # Only here: some builds of Python do not have it, and the watchdog does the same.
+        with contextlib.suppress(ImportError):
+            import ctypes
+
+            libc = ctypes.CDLL(None)
+
+    def setup() -> None:
+        if libc is not None:
+            libc.prctl(1, int(signal.SIGKILL))  # PR_SET_PDEATHSIG: it ends with its runner
+            if os.getppid() != runner:
+                os._exit(EXIT_FAIL)
+        if cpus:
+            with contextlib.suppress(OSError):
+                os.sched_setaffinity(0, cpus)
+
+    return setup
+
+
+def start_command(command: list[str], env: dict[str, str], cpus: list[int]) -> subprocess.Popen[bytes]:
+    # Not close_fds: what the caller hands down, such as a job server of make, goes to the command.
+    return subprocess.Popen(command, env=env, close_fds=False, preexec_fn=child_setup(cpus))
+
+
+def wait_for_child(child: subprocess.Popen[bytes], job: dict[str, Any]) -> tuple[int, bool]:
+    """The exit status of the command as a shell has it, and whether it was told to stop.
+
+    Signals go to the command.
+    """
+    told: list[int] = []
+
+    def forward(signum: int, _frame: Any) -> None:
+        told.append(signum)
+        # A terminal sends Ctrl-C to the command, too. Many programs stop at once at the second one.
+        if not (signum == signal.SIGINT and sys.stdin is not None and sys.stdin.isatty()):
+            child.send_signal(signum)
+        signal.alarm(int(JOB_STOP_S))
+
+    def give_up(_signum: int, _frame: Any) -> None:
+        kill_scope(job)
+        child.kill()
+
+    signal.signal(signal.SIGALRM, give_up)
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        # What nohup or a shell in the background made it ignore stays ignored, here and in the command.
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, forward)
+    status = child.wait()
+    signal.alarm(0)
+    return 128 - status if status < 0 else status, bool(told)
+
+
+def strays(job: dict[str, Any]) -> list[int]:
+    """The processes of a job but for its watchdog, which has the lock file in its arguments."""
+    folder = scope_dir(job)
+    listed = (read_text_or_none(os.path.join(folder, "cgroup.procs")) or "") if folder else ""
+    lock = job_path(job["id"], "lock")
+    return [pid for pid in map(int, listed.split())
+            if lock not in (read_text_or_none(f"/proc/{pid}/cmdline") or "").split("\0")]
+
+
+def ask_to_stop(pid: int, job: dict[str, Any]) -> None:
+    """SIGTERM for a process of this job. A handle makes sure that it is still the one that was looked at."""
+    with contextlib.suppress(OSError, AttributeError):  # Python 3.8 has no handles
+        handle = os.pidfd_open(pid)
+        try:
+            if f"/kaiba-job-{job['id']}.scope" in first_line(f"/proc/{pid}/cgroup"):
+                signal.pidfd_send_signal(handle, signal.SIGTERM)
+        finally:
+            os.close(handle)
+
+
+def end_job(job: dict[str, Any]) -> None:
+    """End what the command left behind, as its threads are given to others now."""
+    left = strays(job)
+    if left:
+        names = sorted({first_line(f"/proc/{pid}/comm") or "unknown" for pid in left})
+        tell(f"ends {len(left)} process(es) that the job left behind: {', '.join(names)}")
+        for pid in left:
+            ask_to_stop(pid, job)
+        wait_until(lambda: not strays(job), STRAY_STOP_S)
+    kill_scope(job)
+    if not read_text_or_none(job_path(job["id"], "cgroup")):
+        drop_empty_scope(job)
+    if wait_until(lambda: not is_populated(job), STRAY_STOP_S):
+        with CpuLock():
+            remove_job(job["id"])
+    # Otherwise it still counts, until the next one in the line finds its scope empty.
+
+
+def run_job(job: dict[str, Any], own: str, command: list[str]) -> int:
+    env = job_environment(job, job["threads"])
+    command = fill_counts(command, env)
+    if job["ceiling"] == "cgroup":
+        child = start_command(scope_command(job, own, command), env, job["cpus"])
+        status, was_told = wait_for_child(child, job)
+        if was_told or read_text_or_none(job_path(job["id"], "cgroup")):
+            return status
+        # systemd-run said why on stderr, and the command has not been started.
+        tell("systemd did not make a scope, so the job runs without a hard ceiling")
+        job.update(ceiling="affinity" if job["cpus"] else "none", cgroup=None)
+        write_job(job)
+    try:
+        child = start_command(command, env, job["cpus"])
+    except OSError as exc:
+        tell(f"cannot run {command[0]}: {exc.strerror}")
+        return 127 if isinstance(exc, FileNotFoundError) else 126
+    return wait_for_child(child, job)[0]
+
+
+def run_in_outer_job(outer: dict[str, Any], job: dict[str, Any], command: list[str]) -> NoReturn:
+    """A job in a job takes nothing from the queue: it would wait for threads that its parent has."""
+    threads = min(job["want"], outer["threads"])
+    env = job_environment({**job, "id": outer["id"]}, threads)
+    command = fill_counts(command, env)
+    tell(f"already inside of job {outer['id']}, so this uses {threads} of its {outer['threads']} thread(s)")
+    try:
+        os.execvpe(command[0], command, env)
+    except OSError as exc:
+        tell(f"cannot run {command[0]}: {exc.strerror}")
+        sys.exit(127 if isinstance(exc, FileNotFoundError) else 126)
+
+
+def cmd_run(args: argparse.Namespace) -> NoReturn:
+    job = job_from_args(args)
+    outer = outer_job()
+    if outer is not None:
+        run_in_outer_job(outer, job, args.command)
+    own = own_cgroup()
+    held = wait_for_turn(job, own, args.max_wait)
+    try:
+        status = run_job(job, own, args.command)
+    finally:
+        end_job(job)
+        held.close()
+    sys.exit(status)
+
+
+JOB_LIST_FIELDS = (
+    "id", "state", "class", "name", "folder", "owner", "epic_id", "device", "threads", "want",
+    "least", "ceiling", "cgroup", "pid", "pid_start", "since", "started_at",
+)
+
+
+def cmd_cpu_status(args: argparse.Namespace) -> NoReturn:
+    own = own_cgroup()
+    now_dt = utc_now()
+    with CpuLock():
+        queue = read_cpu_queue(read_cpu_jobs(now_dt), now_dt)
+        publish_limits(queue.limits)
+    problem = ceiling_problem(own)
+    detail = f"{queue.used} of {queue.limits.capacity} threads in use, {len(queue.waiting)} job(s) waiting"
+    emit_pass(args, "cpu_status", detail, {
+        **queue.limits._asdict(),
+        "used": queue.used,
+        "outside": {"emulators": queue.outside, "threads": queue.set_aside},
+        "ceiling": {"kind": "none" if problem else "cgroup", "problem": problem},
+        "guard": guard_facts(),
+        "jobs": [{key: job[key] for key in JOB_LIST_FIELDS} for job in queue.jobs],
+    })
+
+
+def cmd_cpu_set(args: argparse.Namespace) -> NoReturn:
+    if args.threads is None and args.reserve is None:
+        raise GateError("nothing to set. Pass --threads, --reserve or both")
+    given = {}
+    for name, value, least in (("threads", args.threads, 1), ("reserve", args.reserve, 0)):
+        if value is None:
+            continue
+        number = None if value == "auto" else parse_digits(value)
+        if value != "auto" and (number is None or number < least):
+            raise GateError(f"--{name} must be an integer >= {least} or auto")
+        given[name] = number
+    with CpuLock():
+        settings = {**cpu_settings(), **given}
+        limits = cpu_limits(settings)
+        if settings["reserve"] is not None and settings["reserve"] >= limits.threads:
+            raise GateError(f"--reserve must leave at least 1 of {limits.threads} thread(s)")
+        write_json_atomic(os.path.join(cpu_root(), "settings.json"), settings)
+        publish_limits(limits)
+    detail = f"{limits.capacity} of {limits.threads} threads for jobs"
+    if guard_facts()["files"]:
+        detail += ". Run `epic-gate cpu guard on` again to bring the guard in line"
+    emit_pass(args, "cpu_set", detail, limits._asdict())
+
+
+GUARD_MARK = "# Written by `epic-gate cpu guard on`. `epic-gate cpu guard off` removes it.\n"
+
+
+def guard_files(limits: CpuLimits) -> dict[str, str]:
+    """The drop-ins that hold agents to what the queue does not give out, and the jobs to the rest."""
+    folder = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    quotas = {
+        # A name that ends in a dash is for every slice that begins with it: one per T3 Code server.
+        f"{T3_SLICE}-.slice.d/50-kaiba-cpu.conf": max(1, limits.reserve),
+        f"{JOB_SLICES[True]}.d/60-kaiba-cpu.conf": limits.capacity,
+        "kaiba-agents.slice.d/50-kaiba-cpu.conf": max(1, limits.reserve),
+        f"{JOB_SLICES[False]}.d/60-kaiba-cpu.conf": limits.capacity,
+    }
+    return {
+        os.path.join(os.path.abspath(folder), "systemd", "user", path):
+            f"{GUARD_MARK}[Slice]\nCPUQuota={threads * 100}%\n"
+        for path, threads in quotas.items()
+    }
+
+
+def is_guard_file(path: str) -> bool:
+    return not os.path.islink(path) and (read_text_or_none(path) or "").startswith(GUARD_MARK)
+
+
+def systemctl(*words: str) -> subprocess.CompletedProcess[str]:
+    os.environ.setdefault("XDG_RUNTIME_DIR", user_runtime_dir())
+    return run_cmd(["systemctl", "--user", *words])
+
+
+def guarded_slices() -> list[dict[str, Any]]:
+    """The slices of the guard that exist now, with the ceiling that the kernel really has."""
+    if shutil.which("systemctl") is None:
+        return []
+    listed = systemctl(
+        "list-units", "--type=slice", "--plain", "--no-legend", "--no-pager",
+        f"{T3_SLICE}-*.slice", "kaiba-agents.slice", JOB_SLICES[False],
+    )
+    found = []
+    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
+        name = line.split()[0]
+        path = systemctl("show", "-P", "ControlGroup", name).stdout.strip()
+        quota, _, period = first_line(f"{CGROUP_ROOT}{path}/cpu.max").partition(" ") if path else ("", "", "")
+        limited = quota.isdigit() and period.isdigit()
+        found.append({"slice": name, "threads": int(quota) / int(period) if limited else None})
+    return found
+
+
+def guard_facts() -> dict[str, Any]:
+    files = [path for path in guard_files(cpu_limits(cpu_settings())) if is_guard_file(path)]
+    return {"files": files, "slices": guarded_slices() if files else []}
+
+
+def cmd_cpu_guard(args: argparse.Namespace) -> NoReturn:
+    wanted = guard_files(cpu_limits(cpu_settings()))
+    if args.mode == "on":
+        problem = ceiling_problem(own_cgroup())
+        if problem is not None:
+            raise check_failure("cpu_guard", f"no guard on this host: {problem}", code=EXIT_EXT_UNAVAILABLE)
+        foreign = [path for path in wanted if os.path.lexists(path) and not is_guard_file(path)]
+        if foreign:
+            raise check_failure("cpu_guard", f"these files are not from epic-gate: {', '.join(foreign)}")
+    changed = [path for path, text in wanted.items()
+               if (read_text_or_none(path) != text if args.mode == "on" else is_guard_file(path))]
+    if not args.dry_run:
+        for path in changed:
+            if args.mode == "on":
+                write_atomic_text(path, wanted[path])
+            else:
+                os.unlink(path)
+                with contextlib.suppress(OSError):
+                    os.rmdir(os.path.dirname(path))
+        # Also without a change: the files of a run whose reload failed do not count yet.
+        reloaded = systemctl("daemon-reload")
+        if reloaded.returncode != 0:
+            raise check_failure("cpu_guard", (
+                f"the files are written, but systemd did not read them: {reloaded.stderr.strip()}. "
+                f"Run `epic-gate cpu guard {args.mode}` again"
+            ), code=EXIT_EXT_UNAVAILABLE)
+    verb = "would change" if args.dry_run else "changed"
+    files = {path: wanted[path] if args.mode == "on" else None for path in changed}
+    detail = f"guard {args.mode}: {verb} {len(changed)} file(s)"
+    emit_pass(args, "cpu_guard", detail, {"changed": files, "slices": guarded_slices()})
+
+
+# ---------------------------------------------------------------------------
 # CLI Argument Parser (JSON-only stdout even on usage errors)
 # ---------------------------------------------------------------------------
 
@@ -5561,6 +6472,19 @@ COMMANDS: tuple[tuple[str, Callable[..., NoReturn], dict[str, dict[str, Any]]], 
         "--ttl-min": GPU_TTL,
     }),
     ("gpu release", cmd_gpu_release, GPU_TARGET),
+    ("run", cmd_run, {
+        "--class": {"required": True, "choices": tuple(CPU_CLASSES), "dest": "job_class"},
+        "--threads": {"type": int},
+        "--min": {"type": int},
+        "--device": {},
+        "--owner": {},
+        "--epic": {},
+        "--label": {},
+        "--max-wait": {"type": float},
+    }),
+    ("cpu status", cmd_cpu_status, {}),
+    ("cpu set", cmd_cpu_set, {"--threads": {}, "--reserve": {}}),
+    ("cpu guard", cmd_cpu_guard, {"mode": {"choices": ("on", "off")}, "--dry-run": FLAG}),
     ("summary publish", cmd_summary_publish, {
         "--epic": REQUIRED,
         "--input": REQUIRED,
@@ -5597,7 +6521,14 @@ def main(argv: Optional[list[str]] = None) -> NoReturn:
     try:
         # Nested so that a GateError stdout cannot encode still ends in one JSON object.
         try:
-            args = parser.parse_args(argv)
+            words = sys.argv[1:] if argv is None else argv
+            # Behind the first "--" is the command of a job, with options of its own.
+            split = words.index("--") if "--" in words else len(words)
+            command = words[split + 1 :]
+            args = parser.parse_args(words[:split])
+            args.command = command
+            if command and getattr(args, "func", cmd_run) is not cmd_run:
+                raise GateError("only `epic-gate run` takes a command behind --")
             if not hasattr(args, "func"):
                 raise GateError("missing subcommand; run with --help for usage")
             cmd_name = args.cmd_name
