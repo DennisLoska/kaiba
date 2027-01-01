@@ -7,6 +7,9 @@
  *   starts with the latest entries again.
  * - `POST /api/sessions/:id/messages` takes `SendMessageRequest` and answers 202 with
  *   `SendMessageResponse`. It needs a matching `Origin` and `Content-Type: application/json`.
+ * - `POST /api/sessions/:id/interrupt` takes `InterruptRequest` and answers 202 with
+ *   `InterruptResponse`, under the same rules. It withdraws a waiting message, or stops the turn of the
+ *   one that is being sent. 409 says why neither is possible.
  *
  * The server only knows the ID of a session after it listed the node, so a 404 for a known ID means
  * that Kaiba has restarted: list the node again.
@@ -48,6 +51,8 @@ export interface AgentSession extends SendSupport {
   matchType: MatchType;
   branch: string | null;
   updatedAt: string;
+  /** Whether a process holds the session. Null when Kaiba cannot tell. */
+  held: boolean | null;
 }
 
 export interface NodeSessionsResponse {
@@ -67,9 +72,10 @@ export interface SessionEntry {
 
 /**
  * `queued` waits until no process holds the session. `sending` lasts until the resumed turn ends, which
- * can take long. Kaiba keeps deliveries in memory, so a restart drops the queued ones.
+ * can take long. `stopped` was withdrawn or stopped by a user. Kaiba keeps deliveries in memory, so a
+ * restart drops the queued ones.
  */
-export type DeliveryStatus = "queued" | "sending" | "delivered" | "failed";
+export type DeliveryStatus = "queued" | "sending" | "delivered" | "failed" | "stopped";
 
 export interface SessionDelivery {
   id: string;
@@ -83,6 +89,8 @@ export interface SessionState extends SendSupport {
   held: boolean | null;
   /** The latest deliveries of Kaiba to this session, oldest first. */
   deliveries: SessionDelivery[];
+  /** The delivery whose turn can be stopped, or the reason why there is none. One of them is null. */
+  interrupt: { deliveryId: string | null; reason: string | null };
 }
 
 /** The `event:` names of `/api/sessions/:id/stream` and their data. */
@@ -98,5 +106,14 @@ export interface SendMessageRequest {
 }
 
 export interface SendMessageResponse {
+  delivery: SessionDelivery;
+}
+
+export interface InterruptRequest {
+  deliveryId: string;
+}
+
+export interface InterruptResponse {
+  /** `stopped` if the message was still waiting. Else it stays `sending` until its turn has ended. */
   delivery: SessionDelivery;
 }

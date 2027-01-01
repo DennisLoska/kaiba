@@ -61,6 +61,7 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
 
   return {
     provider: "opencode",
+    noInterrupt: "OpenCode runs this turn in its own service, so Kaiba cannot stop it",
     async list(node) {
       const sessions = await readDatabase(path, dataDir, (db) => {
         const rows = db

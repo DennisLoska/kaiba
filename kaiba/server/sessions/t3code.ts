@@ -44,6 +44,7 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
 
   return {
     provider: "t3code",
+    noInterrupt: "T3 Code runs this turn. Stop it there.",
     async resolveThreads(threadIds) {
       const links = await readDatabase(path, userdataDir, (db) => {
         const thread = db.query<ThreadRow, [string]>(

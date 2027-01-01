@@ -6,6 +6,7 @@ import { hostGuard, originGuard, writeGuard } from "../../server/security.ts";
 const HOST = "127.0.0.1:3030";
 const TAILNET_HOST = "flux.example.ts.net";
 const MESSAGES = `/api/sessions/${"a1".repeat(16)}/messages`;
+const INTERRUPT = `/api/sessions/${"a1".repeat(16)}/interrupt`;
 const OPERATOR = "alice@example.com";
 
 function makeApp(operators: readonly string[] = [OPERATOR]) {
@@ -41,58 +42,66 @@ const tailscale = {
 };
 
 describe("writeGuard", () => {
-  test("lets the message route through, and nothing else", async () => {
-    expect((await post()).status).toBe(200);
-    const others: [string, string][] = [
-      ["PUT", MESSAGES],
-      ["PATCH", MESSAGES],
-      ["DELETE", MESSAGES],
-      ["OPTIONS", MESSAGES],
-      ["POST", "/"],
-      ["POST", "/api/epics"],
-      ["POST", `${MESSAGES}/`],
-      ["POST", `${MESSAGES}/more`],
-      ["POST", `/x${MESSAGES}`],
-      ["POST", MESSAGES.replace("a1a1", "A1A1")],
-      ["POST", MESSAGES.replace("a1a1", "%611a1")],
-      ["POST", MESSAGES.replace("a1a1", "")],
-      ["POST", MESSAGES.replace("/messages", "/stream")],
-      ["POST", MESSAGES.replace("/api/", "//api/")],
-    ];
-    for (const [method, path] of others) {
-      const response = await post({}, { method, path });
-      expect(response.status, `${method} ${path}`).toBe(405);
-      expect(response.headers.get("Allow")).toBe("GET, HEAD");
-      expect(await response.json()).toEqual({ error: "Kaiba is read-only" });
-    }
-  });
+  describe.each([
+    ["/messages", MESSAGES],
+    ["/interrupt", INTERRUPT],
+  ])("on %s", (_name, path) => {
+    const write: typeof post = (headers, options) => post(headers, { path, ...options });
 
-  test("rejects a write without a matching Origin", async () => {
-    for (const Origin of [undefined, "", "null", "https://evil.example", "http://127.0.0.1:9999"]) {
-      expect((await post({ Origin })).status, `${Origin}`).toBe(403);
-    }
+    test("lets the route through, and nothing else", async () => {
+      expect((await write()).status).toBe(200);
+      const others: [string, string][] = [
+        ["PUT", path],
+        ["PATCH", path],
+        ["DELETE", path],
+        ["OPTIONS", path],
+        ["POST", "/"],
+        ["POST", "/api/epics"],
+        ["POST", `${path}/`],
+        ["POST", `${path}/more`],
+        ["POST", `${path}s`],
+        ["POST", `/x${path}`],
+        ["POST", path.replace("a1a1", "A1A1")],
+        ["POST", path.replace("a1a1", "%611a1")],
+        ["POST", path.replace("a1a1", "")],
+        ["POST", path.replace(/[a-z]+$/, "stream")],
+        ["POST", path.replace("/api/", "//api/")],
+      ];
+      for (const [method, other] of others) {
+        const response = await write({}, { method, path: other });
+        expect(response.status, `${method} ${other}`).toBe(405);
+        expect(response.headers.get("Allow")).toBe("GET, HEAD");
+        expect(await response.json()).toEqual({ error: "Kaiba is read-only" });
+      }
+    });
+
+    test("rejects a write without a matching Origin", async () => {
+      for (const Origin of [undefined, "", "null", "https://evil.example", "http://127.0.0.1:9999"]) {
+        expect((await write({ Origin })).status, `${Origin}`).toBe(403);
+      }
+    });
+
+    test("rejects a body that is not JSON", async () => {
+      for (const type of [undefined, "text/plain", "application/x-www-form-urlencoded", "application/jsonx"]) {
+        expect((await write({ "Content-Type": type })).status, `${type}`).toBe(415);
+      }
+      expect((await write({ "Content-Type": "Application/JSON; charset=utf-8" })).status).toBe(200);
+    });
+
+    test("over Tailscale, only a listed operator can write", async () => {
+      expect((await write(tailscale)).status).toBe(200);
+      expect((await write({ ...tailscale, "Tailscale-User-Login": "Alice@Example.com" })).status).toBe(200);
+      const strangers = [undefined, "", "mallory@example.com", `${OPERATOR}, mallory@example.com`, "alice"];
+      for (const login of strangers) {
+        const response = await write({ ...tailscale, "Tailscale-User-Login": login });
+        expect(response.status, `${login}`).toBe(403);
+      }
+      expect((await write(tailscale, { app: makeApp([]) })).status).toBe(403);
+    });
   });
 
   test("the host guard still runs first", async () => {
     expect((await post({ Host: "evil.example", Origin: "http://evil.example" })).status).toBe(421);
-  });
-
-  test("rejects a body that is not JSON", async () => {
-    for (const type of [undefined, "text/plain", "application/x-www-form-urlencoded", "application/jsonx"]) {
-      expect((await post({ "Content-Type": type })).status, `${type}`).toBe(415);
-    }
-    expect((await post({ "Content-Type": "Application/JSON; charset=utf-8" })).status).toBe(200);
-  });
-
-  test("over Tailscale, only a listed operator can write", async () => {
-    expect((await post(tailscale)).status).toBe(200);
-    expect((await post({ ...tailscale, "Tailscale-User-Login": "Alice@Example.com" })).status).toBe(200);
-    const strangers = [undefined, "", "mallory@example.com", `${OPERATOR}, mallory@example.com`, "alice"];
-    for (const login of strangers) {
-      const response = await post({ ...tailscale, "Tailscale-User-Login": login });
-      expect(response.status, `${login}`).toBe(403);
-    }
-    expect((await post(tailscale, { app: makeApp([]) })).status).toBe(403);
   });
 
   test("a proxied request cannot pass as a local one", async () => {

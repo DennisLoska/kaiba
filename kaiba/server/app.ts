@@ -15,6 +15,7 @@ import {
   type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import {
+  type InterruptResponse,
   MAX_MESSAGE_CHARS,
   type NodeSessionsResponse,
   SESSION_ID_PATTERN,
@@ -24,6 +25,7 @@ import { allowedHosts, type TailnetAddress } from "./config.ts";
 import type { KaibaDb } from "./db.ts";
 import { assetFilePath, parseBoundedInt, verifyRegularFileInside } from "./fs-util.ts";
 import { ASSET_CSP, hostGuard, originGuard, securityHeaders, writeGuard } from "./security.ts";
+import { parseRecord } from "./sessions/adapter.ts";
 import type { SessionService } from "./sessions/service.ts";
 import type { SessionStreams } from "./sessions/stream.ts";
 import { STREAM_HEADERS, type StreamHub } from "./stream.ts";
@@ -199,6 +201,15 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     return c.json({ delivery } satisfies SendMessageResponse, 202);
   });
 
+  // The client names a delivery and never a process.
+  app.post("/api/sessions/:id/interrupt", async (c) => {
+    const deliveryId = stringField(await c.req.text(), "deliveryId");
+    if (!deliveryId) return fail(c, 400, 'The body must be {"deliveryId": string}');
+    const result = sessions.interrupt(c.req.param("id"), deliveryId);
+    if ("refusal" in result) return fail(c, 409, result.refusal);
+    return c.json({ delivery: result.delivery } satisfies InterruptResponse, 202);
+  });
+
   app.get("/api/world", async (c) => c.json(await getWorld()));
 
   app.get("/api/stream", (c) =>
@@ -266,15 +277,15 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
 
 /** The text of a valid message, or null. */
 function messageText(body: string): string | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(body);
-  } catch {
-    return null;
-  }
-  const text = typeof value === "object" && value !== null && "text" in value ? value.text : null;
-  if (typeof text !== "string" || text.trim() === "" || text.includes("\0")) return null;
+  const text = stringField(body, "text");
+  if (text === null || text.trim() === "" || text.includes("\0")) return null;
   return text.length <= MAX_MESSAGE_CHARS ? text : null;
+}
+
+/** A string field of a JSON body, or null. */
+function stringField(body: string, name: string): string | null {
+  const value = parseRecord(body)?.[name];
+  return typeof value === "string" ? value : null;
 }
 
 function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
