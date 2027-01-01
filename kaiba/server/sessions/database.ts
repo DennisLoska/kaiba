@@ -1,23 +1,34 @@
 import { Database } from "bun:sqlite";
-import { verifyRegularFileInside } from "../fs-util.ts";
+import { lstat } from "node:fs/promises";
+import { isMissing, verifyRegularFileInside } from "../fs-util.ts";
+
+/** Takes the reason why something could not be read, which is not the same as that it is not there. */
+export type OnUnreadable = (error: unknown) => void;
 
 /**
- * Reads a database of a provider, without ever writing to it. Null when it is missing, outside of
- * `root`, or from a version with other tables.
+ * Reads a database of a provider, without ever writing to it. Null when it is missing or outside of
+ * `root`, and also when it is locked or from a version with other tables. Only the last two are reported.
  */
 export async function readDatabase<T>(
   path: string,
   root: string,
   read: (db: Database) => T,
+  onUnreadable?: OnUnreadable,
 ): Promise<T | null> {
   const verified = await verifyRegularFileInside(path, root);
-  if (!verified) return null;
+  if (!verified) {
+    await lstat(path).catch((error) => {
+      if (!isMissing(error)) onUnreadable?.(error);
+    });
+    return null;
+  }
   let db: Database | null = null;
   try {
     db = new Database(verified, { readonly: true });
     db.exec("PRAGMA busy_timeout = 250;");
     return read(db);
-  } catch {
+  } catch (error) {
+    onUnreadable?.(error);
     return null;
   } finally {
     db?.close(false);

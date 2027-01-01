@@ -20,8 +20,11 @@ export type InterruptResult = { delivery: SessionDelivery } | { refusal: string 
 
 /** For a message that only makes sense while something lasts. */
 export interface DeliveryWatch {
-  /** Reads again what `isWanted` goes by. It runs when the message could be sent now. */
-  readonly refresh?: () => Promise<void>;
+  /**
+   * Reads again what `isWanted` goes by. It runs when the message could be sent now, and says whether that
+   * could be read. If not, the message waits.
+   */
+  readonly refresh?: () => Promise<boolean>;
   /** Asked while the message waits, and right before it is sent. Without a reason left, it is withdrawn. */
   readonly isWanted?: () => boolean;
   /** Called with each new status. */
@@ -218,8 +221,7 @@ export class DeliveryQueue {
       const isBusy = async () => sendMode === "when-idle" && (await adapter.isHeld(sessionId)) !== false;
       let busy = await isBusy();
       if (!busy && item.watch.refresh) {
-        await item.watch.refresh();
-        busy = await isBusy();
+        busy = !(await item.watch.refresh()) || (await isBusy());
       }
       if (item.abort.signal.aborted) continue;
       if (busy) {

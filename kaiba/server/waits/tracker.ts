@@ -45,7 +45,9 @@ interface Targets {
   readonly key: string;
   readonly at: number;
   readonly offered: readonly WaitTarget[];
-  /** The only session with the best kind of match, if it takes a message. */
+  /** False when something could not be read, so there can be more sessions. */
+  readonly isComplete: boolean;
+  /** The only session with the best kind of match, if it takes a message and every session is known. */
   readonly sole: WaitTarget | null;
 }
 
@@ -254,9 +256,8 @@ export class WaitTracker {
         nodes.delete(nodeId);
         return;
       }
-      const failed = new Set(found.failed);
-      const kept = before?.reading.sessions.filter(({ provider }) => failed.has(provider)) ?? [];
-      const sessions = [...found.sessions, ...kept];
+      const kept = before?.reading.sessions.filter(({ provider }) => found.failed.includes(provider)) ?? [];
+      const sessions = mergeSessions(found.sessions, kept);
       const memory: NodeMemory = {
         reading: { sessions, question: before?.reading.question ?? null },
         isComplete: found.failed.length === 0,
@@ -318,12 +319,14 @@ export class WaitTracker {
     const now = this.#now();
     if (known?.waitId === waitId && known.key === key && now - known.at < maxAgeMs) return known;
     try {
-      const sessions = (await this.#options.sessions.strongMatches(epicId, nodeId)) ?? [];
+      const found = await this.#options.sessions.strongMatches(epicId, nodeId);
+      const { sessions, isComplete } = found ?? { sessions: [], isComplete: true };
       const offered = sessions.filter(({ sendMode }) => sendMode !== "unsupported");
       const [best, ...others] = sessions.filter(({ matchType }) => matchType === sessions[0]?.matchType);
       // One that takes no message can still be the right one, so it counts, too.
-      const sole = best && others.length === 0 && offered.includes(best) ? toTarget(best) : null;
-      const targets: Targets = { waitId, key, at: now, offered: offered.map(toTarget), sole };
+      const isSole = isComplete && others.length === 0;
+      const sole = best && isSole && offered.includes(best) ? toTarget(best) : null;
+      const targets: Targets = { waitId, key, at: now, offered: offered.map(toTarget), isComplete, sole };
       // A reading can have replaced the memory meanwhile.
       const current = this.#epics.get(epicId)?.nodes.get(nodeId);
       if (current) current.targets = targets;
@@ -404,9 +407,17 @@ export class WaitTracker {
       }
       this.check(epicId);
     };
+    let unreadAt = Number.NEGATIVE_INFINITY;
     const delivery = sessions.send(target.sessionId, text, {
       refresh: async () => {
-        await this.#readFresh(epicId, nodeId, waitId);
+        // The queue asks far more often than a host in trouble should be read.
+        if (this.#now() - unreadAt < settings.pollMs) return false;
+        const targets = await this.#readFresh(epicId, nodeId, waitId);
+        // A user has decided for this session. Without one, all has to be certain.
+        const node = this.#epics.get(epicId)?.nodes.get(nodeId);
+        const isKnown = !automatic || Boolean(targets?.isComplete && node?.isComplete);
+        if (!isKnown) unreadAt = this.#now();
+        return isKnown;
       },
       isWanted: () => textNow() === text,
       onChange: ({ status, error }) => setStatus(status, error),
@@ -473,6 +484,21 @@ const candidatesOf = ({ nodes }: EpicState): string[] =>
   Object.entries(nodes).flatMap(([id, node]) => (canWait(node) ? [id] : []));
 
 const toTarget = ({ id, provider, title }: AgentSession): WaitTarget => ({ sessionId: id, provider, title });
+
+/** For a reading with gaps: each session with its latest change and its best match of both. */
+function mergeSessions(
+  found: readonly SessionActivity[],
+  kept: readonly SessionActivity[],
+): SessionActivity[] {
+  const merged = new Map(kept.map((session) => [session.id, session]));
+  for (const session of found) {
+    const before = merged.get(session.id);
+    const matchType = MATCH_TYPES.find((type) => type === before?.matchType || type === session.matchType);
+    const updatedMs = Math.max(session.updatedMs, before?.updatedMs ?? 0);
+    merged.set(session.id, { ...session, updatedMs, matchType: matchType ?? session.matchType });
+  }
+  return [...merged.values()];
+}
 
 /** The sessions of the node itself. One that mentions it can be that of another agent. */
 const ownOf = (sessions: readonly SessionActivity[]) =>

@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { dirname, join } from "node:path";
 import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
 import { changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
-import { readDatabase } from "./database.ts";
+import { type OnUnreadable, readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
 import { findCommand, runCli } from "./processes.ts";
 import { type AdapterOptions, resume, UNREADABLE, unsupported } from "./resume.ts";
@@ -24,7 +24,7 @@ export interface ThreadLinks {
 }
 
 export interface T3CodeAdapter extends SessionAdapter {
-  resolveThreads(threadIds: ReadonlySet<string>): Promise<ThreadLinks>;
+  resolveThreads(threadIds: ReadonlySet<string>, onUnreadable?: OnUnreadable): Promise<ThreadLinks>;
 }
 
 /** Only for `KAIBA_T3_SESSIONS=1`. Everything else works without T3 Code. */
@@ -45,7 +45,7 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
   return {
     provider: "t3code",
     noInterrupt: "T3 Code runs this turn. Stop it there.",
-    async resolveThreads(threadIds) {
+    async resolveThreads(threadIds, onUnreadable) {
       const links = await readDatabase(path, userdataDir, (db) => {
         const thread = db.query<ThreadRow, [string]>(
           `SELECT ${threadColumns} FROM orchestration_v2_projection_threads WHERE thread_id = ?`,
@@ -64,7 +64,7 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
           // Without a worktree, the branch is that of a checkout that other threads use, too.
           branches: rows.flatMap(({ worktree, branch }) => (worktree && branch ? [branch] : [])),
         };
-      });
+      }, onUnreadable);
       return links ?? { sessions: [], worktrees: [], branches: [] };
     },
     async list(node) {
@@ -86,6 +86,7 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
               updatedMs: Date.parse(row.updated_at),
             }),
           ),
+        node.onUnreadable,
       );
       return matchSessions("t3code", threads ?? [], node);
     },

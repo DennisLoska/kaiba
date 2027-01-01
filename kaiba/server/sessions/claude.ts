@@ -31,7 +31,7 @@ export function createClaudeAdapter(claudeDir: string, options: AdapterOptions):
   return {
     provider: "claudeAgent",
     list: async (node: NodeQuery) =>
-      matchSessions("claudeAgent", (await index.recent(node.sinceMs)).map(toRecord), node),
+      matchSessions("claudeAgent", (await index.recent(node.sinceMs, node.onUnreadable)).map(toRecord), node),
     async tail(sessionId, cursor, onlyLast) {
       const file = await index.find(sessionId);
       return file && tailTranscript(file.path, index.root, cursor, parseClaudeLine, onlyLast);

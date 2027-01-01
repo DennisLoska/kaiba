@@ -109,6 +109,23 @@ export function writeDatabase(path: string, sql: string, rows: readonly [string,
   db.close();
 }
 
+export const OPENCODE_SCHEMA = `
+  CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER,
+    time_busy INTEGER, time_idle INTEGER);
+  CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+  CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+    time_created INTEGER, data TEXT);`;
+
+/** Holds the lock of a writer, so every reader gets an error, until the returned function is called. */
+export function lockDatabase(path: string): () => void {
+  const db = new Database(path);
+  db.exec("BEGIN EXCLUSIVE");
+  return () => {
+    db.exec("ROLLBACK");
+    db.close();
+  };
+}
+
 export type ProtobufField = readonly [number, number | string | Uint8Array];
 
 export function protobuf(...fields: readonly ProtobufField[]): Uint8Array {

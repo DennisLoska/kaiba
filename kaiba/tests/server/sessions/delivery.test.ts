@@ -413,6 +413,7 @@ describe("a message that can stop being wanted", () => {
       isWanted: () => wanted,
       refresh: async () => {
         if (step === "refresh") end();
+        return true;
       },
     });
     await until(() => statuses(queue)[0] === "stopped", "the withdrawal");
@@ -428,6 +429,7 @@ describe("a message that can stop being wanted", () => {
       refresh: async () => {
         refreshed += 1;
         if (refreshed === 1) state.held = true;
+        return true;
       },
     });
     await until(() => refreshed === 1, "the refresh");
@@ -437,6 +439,18 @@ describe("a message that can stop being wanted", () => {
     state.held = false;
     await until(() => state.sent.length === 1, "the message");
     expect(refreshed).toBe(2);
+    await queue.stop();
+  });
+
+  test("waits while the refresh cannot tell", async () => {
+    const { adapter, state } = makeAdapter();
+    const queue = new DeliveryQueue({ retryMs: 5 });
+    let knows = false;
+    queue.add("a", adapter, "s", "one", { refresh: async () => knows });
+    await Bun.sleep(30);
+    expect({ sent: state.sent, statuses: statuses(queue) }).toEqual({ sent: [], statuses: ["queued"] });
+    knows = true;
+    await until(() => state.sent.length === 1, "the message");
     await queue.stop();
   });
 

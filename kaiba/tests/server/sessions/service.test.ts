@@ -1,15 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { KaibaDb } from "../../../server/db.ts";
 import type { MatchedSession, NodeQuery, SessionAdapter, SessionTail } from "../../../server/sessions/adapter.ts";
+import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
 import { createT3CodeAdapter, type T3CodeAdapter } from "../../../server/sessions/t3code.ts";
 import type { EpicState } from "../../../src/shared/contracts.ts";
 import { GOLDEN, readJson } from "../../fixtures.ts";
-import { sessionRecord, uuid } from "./helpers.ts";
+import {
+  lockDatabase,
+  makeHost,
+  makeTempDir,
+  OPENCODE_SCHEMA,
+  sessionRecord,
+  uuid,
+  writeDatabase,
+} from "./helpers.ts";
 
-const dbOf = (state: EpicState) =>
+const dbOf = (state: EpicState, source_dir = "/epic") =>
   ({
-    getEpicMeta: () => ({ state, source_dir: "/epic", last_seq: 1 }),
+    getEpicMeta: () => ({ state, source_dir, last_seq: 1 }),
     getEpicDetail: () => ({ handoffs: [] }),
   }) as unknown as KaibaDb;
 
@@ -118,8 +129,8 @@ describe("what the waits need", () => {
       { list: async () => [record(1, "mention", 9), record(2, "branch", 9), record(3, "thread", 1)] },
     ]);
     const strong = await service.strongMatches("example-app-42", "issue:43");
-    expect(strong?.map(({ matchType }) => matchType)).toEqual(["thread", "branch"]);
-    expect(service.has(strong?.[0]?.id ?? "")).toBe(true);
+    expect(strong?.sessions.map(({ matchType }) => matchType)).toEqual(["thread", "branch"]);
+    expect(service.has(strong?.sessions[0]?.id ?? "")).toBe(true);
   });
 
   test("the last entry asks the adapter for little", async () => {
@@ -147,5 +158,116 @@ describe("what the waits need", () => {
     expect(await service.lastEntry(id)).toBeNull();
     answer.tail = null;
     expect(service.lastEntry(id)).rejects.toThrow("cannot be read");
+  });
+});
+
+describe("what cannot be read is not missing", () => {
+  const EPIC = "example-app-42";
+  const NODE = "issue:43";
+
+  /** Real adapters for OpenCode and T3 Code, and a Codex with one session. */
+  async function setup() {
+    const root = await makeTempDir();
+    const host = await makeHost(root);
+    const repo = join(root, "repo");
+    const source = join(repo, ".git", "info", "epics", EPIC);
+    await mkdir(join(root, "opencode"));
+    await mkdir(join(root, "t3"));
+    const state = (await readJson(`${GOLDEN}/state.json`)) as EpicState;
+    const thread = "0123456789abcdef";
+    Object.assign(state.nodes[NODE] ?? {}, { thread: { url: `t3-thread://v2/here/${thread}`, status: "running" } });
+    const openCode = join(root, "opencode", "opencode.db");
+    writeDatabase(openCode, OPENCODE_SCHEMA, [
+      ["INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?)", thread, null, repo, "Store", Date.now(), 10, 20],
+    ]);
+    const t3Path = join(root, "t3", "statev2.sqlite");
+    writeDatabase(
+      t3Path,
+      `CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, updated_at TEXT,
+         deleted_at TEXT, payload_json TEXT);
+       CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, payload_json TEXT);`,
+      [],
+    );
+    const codex: SessionAdapter = {
+      provider: "codex",
+      list: async () => [{ ...sessionRecord({ updatedMs: 5 }), matchType: "branch" }],
+      tail: async () => null,
+      sendMode: async () => ({ sendMode: "when-idle", sendReason: null }),
+      isHeld: async () => false,
+      send: async () => {},
+    };
+    const t3 = createT3CodeAdapter(join(root, "t3"), host.options);
+    const git = async (script: string) => {
+      await writeFile(join(host.bin, "git"), `#!/bin/sh\n${script}\n`);
+      await chmod(join(host.bin, "git"), 0o755);
+    };
+    await git("exit 0");
+    const clock = { now: 1_000 };
+    const service = new SessionService({
+      db: dbOf(state, source),
+      adapters: [codex, createOpenCodeAdapter(join(root, "opencode"), host.options), t3],
+      t3,
+      env: host.options.env,
+      gitTimeoutMs: 300,
+      now: () => clock.now,
+    });
+    const failed = async () => (await service.activity(EPIC, NODE, 0))?.failed;
+    const providers = async () =>
+      (await service.activity(EPIC, NODE, 0))?.sessions.map(({ provider }) => provider);
+    return { service, openCode, t3Path, git, clock, failed, providers };
+  }
+
+  test("a locked database fails only its own provider", async () => {
+    const { service, openCode, failed, providers } = await setup();
+    expect([await failed(), await providers()]).toEqual([[], ["codex", "opencode"]]);
+    expect(await service.strongMatches(EPIC, NODE)).toMatchObject({ isComplete: true });
+    const unlock = lockDatabase(openCode);
+    expect([await failed(), await providers()]).toEqual([["opencode"], ["codex"]]);
+    const strong = await service.strongMatches(EPIC, NODE);
+    expect(strong).toMatchObject({ isComplete: false, sessions: [{ provider: "codex" }] });
+    // The page still gets the others.
+    expect((await service.list(EPIC, NODE))?.map(({ provider }) => provider)).toEqual(["codex"]);
+    unlock();
+    expect(await failed()).toEqual([]);
+  });
+
+  test("without the links of T3 Code, nobody knows the sessions of a thread", async () => {
+    const { service, t3Path, failed, providers } = await setup();
+    const unlock = lockDatabase(t3Path);
+    expect(await failed()).toEqual(["codex", "opencode", "t3code"]);
+    expect(await providers()).toEqual(["codex", "opencode"]);
+    expect(await service.strongMatches(EPIC, NODE)).toMatchObject({ isComplete: false });
+    unlock();
+    expect(await failed()).toEqual([]);
+  });
+
+  test("a slow Git fails everything, and its answer is not kept", async () => {
+    const { service, git, clock, failed } = await setup();
+    await git("exec /bin/sleep 30");
+    expect(await failed()).toEqual(["codex", "opencode", "t3code"]);
+    expect(await service.strongMatches(EPIC, NODE)).toMatchObject({ isComplete: false });
+    expect(await service.list(EPIC, NODE)).toHaveLength(2);
+    await git("exit 0");
+    expect(await failed()).toEqual([]);
+    // A real answer is kept for some minutes.
+    await git("exit 1");
+    expect(await failed()).toEqual([]);
+    clock.now += 5 * 60_000;
+    expect(await failed()).toEqual(["codex", "opencode", "t3code"]);
+  });
+
+  test("the page gets the other sessions when a provider fails as a whole", async () => {
+    const state = (await readJson(`${GOLDEN}/state.json`)) as EpicState;
+    const good = createT3CodeAdapter("/no-such-folder", { env: {}, procDir: "/no-such-folder" });
+    const thread: MatchedSession = { ...sessionRecord(), matchType: "thread" };
+    const service = new SessionService({
+      db: dbOf(state),
+      adapters: [
+        { ...good, provider: "codex", list: () => Promise.reject(new Error("broken")) },
+        { ...good, list: async () => [thread] },
+      ],
+    });
+    expect(await service.list(EPIC, NODE)).toHaveLength(1);
+    expect(await service.strongMatches(EPIC, NODE)).toMatchObject({ isComplete: false });
   });
 });

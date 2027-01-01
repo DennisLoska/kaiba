@@ -85,7 +85,7 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
           const { id: nativeId, directory: cwd, title, time_updated: updatedMs } = row;
           return { nativeId, cwd, branch: null, title, prompt, updatedMs };
         });
-      });
+      }, node.onUnreadable);
       return matchSessions("opencode", sessions ?? [], node);
     },
     async tail(sessionId, cursor, onlyLast) {

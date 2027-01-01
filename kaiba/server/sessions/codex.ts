@@ -31,7 +31,7 @@ export function createCodexAdapter(codexHome: string, options: AdapterOptions): 
   return {
     provider: "codex",
     list: async (node) =>
-      matchSessions("codex", (await index.recent(node.sinceMs)).map(toRecord), node),
+      matchSessions("codex", (await index.recent(node.sinceMs, node.onUnreadable)).map(toRecord), node),
     async tail(sessionId, cursor, onlyLast) {
       const file = await index.find(sessionId);
       return file && tailTranscript(file.path, index.root, cursor, parseCodexLine, onlyLast);

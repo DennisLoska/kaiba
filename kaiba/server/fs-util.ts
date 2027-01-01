@@ -39,6 +39,12 @@ export async function verifyRegularFileInside(path: string, rootDir: string): Pr
   }
 }
 
+/** Whether a path does not exist, in contrast to one that cannot be read. */
+export function isMissing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 /** The sorted names in a directory. An unreadable directory has none. */
 export async function listDir(path: string): Promise<string[]> {
   return (await readdir(path).catch(() => [])).sort();

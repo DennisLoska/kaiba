@@ -4,6 +4,7 @@ import type {
   SessionEntry,
   SessionProvider,
 } from "../../src/shared/sessions.ts";
+import type { OnUnreadable } from "./database.ts";
 import { redactSecrets } from "./redact.ts";
 
 /** What Kaiba knows of a node to find its sessions. */
@@ -30,6 +31,8 @@ export interface NodeQuery {
    * search through its prompt. All of them can match by a mention without it.
    */
   readonly mentionsSinceMs?: number;
+  /** Called by `list` for each thing that it could not read, as sessions can be missing then. */
+  readonly onUnreadable?: OnUnreadable;
 }
 
 /** A session as its provider stores it. It never leaves the server in this form. */

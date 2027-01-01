@@ -21,6 +21,7 @@ import { createAntigravityAdapter } from "./antigravity.ts";
 import { findCheckouts, isOwnBranch, type NodeCheckouts } from "./checkouts.ts";
 import { createClaudeAdapter } from "./claude.ts";
 import { createCodexAdapter } from "./codex.ts";
+import type { OnUnreadable } from "./database.ts";
 import {
   DeliveryQueue,
   type DeliveryQueueOptions,
@@ -60,6 +61,7 @@ export interface SessionServiceOptions {
   readonly env?: AdapterOptions["env"];
   readonly delivery?: DeliveryQueueOptions;
   readonly now?: () => number;
+  readonly gitTimeoutMs?: number;
 }
 
 /** Clients only see its IDs. It knows a session after it listed the node of that session. */
@@ -82,43 +84,72 @@ export class SessionService {
     return node && this.#describe(node);
   }
 
-  /** As `list`, without the sessions that only mention the node. */
-  async strongMatches(epicId: string, nodeId: string): Promise<AgentSession[] | null> {
-    const node = await this.#query(epicId, nodeId);
-    return node && this.#describe({ ...node, mentionsSinceMs: Number.POSITIVE_INFINITY }, STRONG_TYPES);
+  /**
+   * As `list`, without the sessions that only mention the node. `isComplete` is false when something could
+   * not be read, so there can be more of them.
+   */
+  async strongMatches(
+    epicId: string,
+    nodeId: string,
+  ): Promise<{ sessions: AgentSession[]; isComplete: boolean } | null> {
+    let isComplete = true;
+    const onUnreadable = () => {
+      isComplete = false;
+    };
+    const node = await this.#query(epicId, nodeId, { onUnreadable });
+    if (!node) return null;
+    const query = { ...node, mentionsSinceMs: Number.POSITIVE_INFINITY, onUnreadable };
+    const sessions = await this.#describe(query, STRONG_TYPES);
+    return { sessions, isComplete };
   }
 
   /**
-   * When each session last changed, and the providers that could not be read. One that only mentions the
-   * node has to have changed since `mentionsSinceMs`. It looks at no process, so it can run all the time.
-   * Null without such a node.
+   * When each session last changed, and the providers that could not be read completely. One that only
+   * mentions the node has to have changed since `mentionsSinceMs`. It looks at no process, so it can run
+   * all the time. Null without such a node.
    */
   async activity(
     epicId: string,
     nodeId: string,
     mentionsSinceMs: number,
   ): Promise<{ sessions: SessionActivity[]; failed: SessionProvider[] } | null> {
-    const node = await this.#query(epicId, nodeId, CHECKOUTS_TTL_MS);
-    if (!node) return null;
     const { adapters } = this.#options;
-    const lists = await Promise.allSettled(
-      adapters.map(async (adapter) => adapter.list({ ...node, mentionsSinceMs })),
-    );
-    const sessions: SessionActivity[] = [];
-    const failed: SessionProvider[] = [];
-    for (const [index, adapter] of adapters.entries()) {
-      const { provider } = adapter;
-      const result = lists[index];
-      if (result?.status !== "fulfilled") failed.push(provider);
-      else {
-        for (const session of result.value) {
-          const { matchType, updatedMs } = session;
-          if (!Number.isFinite(updatedMs)) continue;
-          sessions.push({ id: this.#remember({ adapter, session }), provider, matchType, updatedMs });
+    const failed = new Set<SessionProvider>();
+    const node = await this.#query(epicId, nodeId, {
+      maxAgeMs: CHECKOUTS_TTL_MS,
+      // Worktrees, branches and threads are those of all providers.
+      onUnreadable: () => {
+        for (const { provider } of adapters) failed.add(provider);
+      },
+    });
+    if (!node) return null;
+    const found = await this.#find({ ...node, mentionsSinceMs }, ({ provider }) => failed.add(provider));
+    const sessions = found.flatMap(({ adapter, session }): SessionActivity[] => {
+      const { matchType, updatedMs } = session;
+      if (!Number.isFinite(updatedMs)) return [];
+      return [{ id: this.#remember({ adapter, session }), provider: adapter.provider, matchType, updatedMs }];
+    });
+    return { sessions, failed: [...failed] };
+  }
+
+  /** The matches of every provider. One that fails does not hide the others. */
+  async #find(node: NodeQuery, onFailure?: (adapter: SessionAdapter) => void): Promise<FoundSession[]> {
+    const lists = await Promise.all(
+      this.#options.adapters.map(async (adapter): Promise<FoundSession[]> => {
+        const onUnreadable: OnUnreadable = (error) => {
+          node.onUnreadable?.(error);
+          onFailure?.(adapter);
+        };
+        try {
+          const sessions = await adapter.list({ ...node, onUnreadable });
+          return sessions.map((session) => ({ adapter, session }));
+        } catch (error) {
+          onUnreadable(error);
+          return [];
         }
-      }
-    }
-    return { sessions, failed };
+      }),
+    );
+    return lists.flat();
   }
 
   /** The last entry of a known session, or null when there is none. Throws when it cannot be read. */
@@ -137,13 +168,7 @@ export class SessionService {
   }
 
   async #describe(node: NodeQuery, types: readonly MatchType[] = MATCH_TYPES): Promise<AgentSession[]> {
-    const lists = await Promise.all(
-      this.#options.adapters.map(async (adapter) =>
-        (await adapter.list(node)).map((session): FoundSession => ({ adapter, session })),
-      ),
-    );
-    const matches = lists
-      .flat()
+    const matches = (await this.#find(node))
       .filter(({ session }) => types.includes(session.matchType))
       .sort(
         ({ session: a }, { session: b }) =>
@@ -210,7 +235,11 @@ export class SessionService {
   }
 
   /** `maxAgeMs` is how old the answers of Git can be. */
-  async #query(epicId: string, nodeId: string, maxAgeMs = 0): Promise<NodeQuery | null> {
+  async #query(
+    epicId: string,
+    nodeId: string,
+    { maxAgeMs = 0, onUnreadable }: { maxAgeMs?: number; onUnreadable?: OnUnreadable } = {},
+  ): Promise<NodeQuery | null> {
     const { db, t3 } = this.#options;
     const meta = db.getEpicMeta(epicId);
     const node = meta && Object.hasOwn(meta.state.nodes, nodeId) ? meta.state.nodes[nodeId] : null;
@@ -224,9 +253,10 @@ export class SessionService {
     );
     const defaultBranch = epic.default_branch ?? null;
     const [links, own] = await Promise.all([
-      t3 && threadIds.size > 0 ? t3.resolveThreads(threadIds) : null,
+      t3 && threadIds.size > 0 ? t3.resolveThreads(threadIds, onUnreadable) : null,
       this.#findCheckouts(meta.source_dir, node.pr?.head_sha ?? null, defaultBranch, maxAgeMs),
     ]);
+    if (own.error !== undefined) onUnreadable?.(own.error);
     const linkedBranches = links?.branches.filter((branch) => isOwnBranch(branch, defaultBranch));
     const startedMs = epic.started_at ? Date.parse(epic.started_at) - DAY_MS : null;
     return {
@@ -246,14 +276,19 @@ export class SessionService {
   }
 
   #findCheckouts(dir: string, headSha: string | null, defaultBranch: string | null, maxAgeMs: number) {
-    const find = () => findCheckouts(dir, headSha, defaultBranch, this.#options.env ?? {});
+    const { env = {}, gitTimeoutMs } = this.#options;
+    const find = () => findCheckouts(dir, headSha, defaultBranch, env, gitTimeoutMs);
     if (maxAgeMs === 0) return find();
     const now = this.#now();
     for (const [key, { at }] of this.#checkouts) if (now - at >= maxAgeMs) this.#checkouts.delete(key);
     const key = JSON.stringify([dir, headSha, defaultBranch]);
     const known = this.#checkouts.get(key) ?? { at: now, found: find() };
     this.#checkouts.set(key, known);
-    return known.found;
+    return known.found.then((found) => {
+      // Only an answer of Git is worth keeping.
+      if (found.error !== undefined && this.#checkouts.get(key) === known) this.#checkouts.delete(key);
+      return found;
+    });
   }
 }
 

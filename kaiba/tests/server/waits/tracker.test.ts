@@ -1,15 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KaibaDb } from "../../../server/db.ts";
 import type { MatchedSession, SessionAdapter } from "../../../server/sessions/adapter.ts";
+import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
 import { type WaitTracker, type WaitTrackerOptions, createWaitTracker } from "../../../server/waits/tracker.ts";
 import type { EpicEvent, EpicStatus, WorldLease } from "../../../src/shared/contracts.ts";
 import type { MatchType, SendMode } from "../../../src/shared/sessions.ts";
 import type { NodeWait } from "../../../src/shared/waits.ts";
-import { sessionRecord, until, uuid } from "../sessions/helpers.ts";
+import {
+  lockDatabase,
+  makeHost,
+  makeTempDir,
+  OPENCODE_SCHEMA,
+  sessionRecord,
+  until,
+  uuid,
+  writeDatabase,
+} from "../sessions/helpers.ts";
 import { at, type Draft, EPIC, history, iso, MINUTE, patch43, stateOf } from "./helpers.ts";
 
 const cleanups: (() => unknown)[] = [];
@@ -91,6 +101,7 @@ async function setup({
       await host.send();
     },
   };
+  const hostWithAdapter = Object.assign(host, { adapter });
 
   const events: Draft[] = [...drafts];
   const ingest = (status: EpicStatus = "active") => {
@@ -153,7 +164,7 @@ async function setup({
     events.push(...more);
     ingest();
   };
-  return { ...main, db, connect, clock, host, ingest, add, published, track, view, wait, passTo };
+  return { ...main, db, connect, clock, host: hostWithAdapter, ingest, add, published, track, view, wait, passTo };
 }
 
 /** The current wait, asked for with its best target. */
@@ -295,6 +306,84 @@ describe("automatic messages", () => {
     host.noTail = false;
     await passTo(71);
     await until(() => host.sent.length === 1, "the message");
+  });
+
+  test("do not go out when nobody knows every session that could take them", async () => {
+    const { host, service, track, passTo, wait } = await setup({ autoMessage: true });
+    let isComplete = false;
+    const { tracker } = track({
+      sessions: {
+        activity: (...args) => service.activity(...args),
+        lastEntry: (id) => service.lastEntry(id),
+        strongMatches: async (...args) => {
+          const found = await service.strongMatches(...args);
+          return found && { ...found, isComplete };
+        },
+        hasRoom: (id) => service.hasRoom(id),
+        send: (...args) => service.send(...args),
+      },
+    });
+    await passTo(70, tracker);
+    expect(wait(tracker)?.offer?.targets).toHaveLength(1);
+    expect(host.sent).toEqual([]);
+    isComplete = true;
+    await passTo(80, tracker);
+    await until(() => host.sent.length === 1, "the message");
+  });
+
+  test("wait in the queue while the host cannot be read", async () => {
+    const { host, clock, passTo, view } = await setup({ autoMessage: true });
+    host.held = true;
+    await passTo(63);
+    expect(view().wait_messages).toMatchObject([{ status: "queued" }]);
+    host.noTail = true;
+    (host.sessions[1] as FakeSession).min = 2.5;
+    host.held = false;
+    const reads = () => host.calls.filter((call) => call === "list issue:43").length;
+    const before = reads();
+    await Bun.sleep(60);
+    expect(host.sent).toEqual([]);
+    expect(view().wait_messages).toMatchObject([{ status: "queued" }]);
+    // The queue tries every 5 ms here, and the host is read no more often than by the loop.
+    expect(reads() - before).toBe(2);
+    host.noTail = false;
+    clock.min = 64;
+    await until(() => host.sent.length === 1, "the message");
+  });
+
+  test("do not reach an agent that asks the user when its database is locked", async () => {
+    const root = await makeTempDir();
+    const dir = join(root, "opencode");
+    await mkdir(dir);
+    const path = join(dir, "opencode.db");
+    const thread = "ses_0123456789abcdef";
+    writeDatabase(path, OPENCODE_SCHEMA, [
+      ["INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?)", thread, null, root, "Store", at(2), 10, 20],
+      ["INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)", "m1", thread, "assistant", 1, at(2), "{}"],
+      ["INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?)", "m1", thread, 0, "tool", at(2), JSON.stringify({ name: "question" })],
+    ]);
+    const { options } = await makeHost(root);
+    const url = `t3-thread://v2/here/${thread}`;
+    const { db, host, clock, track, passTo, wait } = await setup({
+      autoMessage: true,
+      drafts: [{ min: 1, patch: patch43({ status: "waiting", thread: { url, status: "completed" } }) }],
+    });
+    const sessions = new SessionService({
+      db,
+      adapters: [createOpenCodeAdapter(dir, options), host.adapter],
+      now: () => at(clock.min),
+    });
+    const { tracker } = track({ sessions });
+    await passTo(12, tracker);
+    expect(wait(tracker)?.on).toBe("user");
+    const unlock = lockDatabase(path);
+    clock.min = 13;
+    await tracker.refresh();
+    expect(wait(tracker)).toMatchObject({ on: "user", offer: null });
+    clock.min = 14;
+    unlock();
+    await tracker.refresh();
+    expect(wait(tracker)?.on).toBe("user");
   });
 
   test("count no session that only mentions the node", async () => {
@@ -602,6 +691,32 @@ describe("reading the host", () => {
     (host.sessions[1] as FakeSession).min = 40;
     await passTo(41);
     expect(wait()?.last_activity_at).toBe(iso(40));
+  });
+
+  test("a session keeps its better match while the links to it cannot be read", async () => {
+    const { host, service, track, passTo, wait } = await setup();
+    host.lastText = "AskUserQuestion";
+    let isBroken = false;
+    const { tracker } = track({
+      sessions: {
+        activity: async (...args) => {
+          const found = await service.activity(...args);
+          if (!isBroken || !found) return found;
+          const sessions = found.sessions.map((each) => ({ ...each, matchType: "mention" as const }));
+          return { sessions, failed: ["codex"] };
+        },
+        lastEntry: (id) => service.lastEntry(id),
+        strongMatches: (...args) => service.strongMatches(...args),
+        hasRoom: (id) => service.hasRoom(id),
+        send: (...args) => service.send(...args),
+      },
+    });
+    await passTo(12, tracker);
+    expect(wait(tracker)?.on).toBe("user");
+    isBroken = true;
+    (host.sessions[1] as FakeSession).min = 12;
+    await passTo(13, tracker);
+    expect(wait(tracker)).toMatchObject({ on: "user", agents: 1 });
   });
 
   test("the last activity does not go back when a session or a lease is gone", async () => {

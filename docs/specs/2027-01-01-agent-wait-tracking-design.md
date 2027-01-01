@@ -111,7 +111,8 @@ else `waiting`. The server refuses to start unless warn < stuck. A wait for the 
 
 `WaitTracker` refreshes the readings every 30 s, one node after the other, never twice at once, and only for
 candidates. It looks at the last entry of a session only when that session has changed. A failed reading
-keeps the last one. `waits_ready` is false from the start of the server until every candidate of the epic
+keeps the last one: a locked database, a folder without access, or a Git that does not answer is not the same
+as no session. Until all of it could be read again, no automatic message goes out. `waits_ready` is false from the start of the server until every candidate of the epic
 was read once. Before that no level is raised, as an agent that reports rarely would look stuck. It publishes `waits.changed` only when something other than `last_activity_at` has
 changed.
 
