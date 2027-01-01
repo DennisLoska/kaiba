@@ -2837,7 +2837,8 @@ def cycle_lease_gpu():
     later(1)
     told = release_lock("b", code=4)
     assert circle(told) == (["b repo-release", "a change x"], ["use x"]), told
-    for text in ("a waits for", "epic-gate gpu release", "--target x", "--owner b", "inish or release"):
+    for text in ("a waits for", "epic-gate gpu release", "--target x", "--owner b", "inish or release",
+                 "in this order: emulators, heavy-tmp-db, GPU workloads by card and then name, repo-migration, repo-release"):
         assert text in told["error"], told["error"]
     assert "later" not in told["error"], told["error"]
     stored = wait("b")

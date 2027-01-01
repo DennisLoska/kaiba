@@ -48,8 +48,9 @@ Skip any step = lying, not verifying
 ### Ownership & Scope Rules
 
 - Before launching or acquiring a runtime resource, establish ownership by the current session, worktree, or run and identify a scoped teardown or release mechanism.
-- Shared emulator leases: every path that starts an emulator takes the lease first, whether you boot it by hand, through a script of the repo or a test runner, or with a device tool. Run `epic-gate lease acquire emulators --device emulator-<port> --owner <thread id>` (resolve `epic-gate` as in `skills/babysit`: `command -v epic-gate`, then `../../bin/epic-gate` relative to the skill directory), renew it while the emulator runs (it expires after 30 minutes), and release it only after you stopped the emulator, with `epic-gate lease release emulators --device emulator-<port> --owner <thread id>`; exit 3 means wait. Pick a free port yourself, lease that device, and only then boot on it (`-port <port>`). Only when a tool picks the port and you have no emulator lease yet, not even an expired one, acquire without `--device`, boot, and acquire again with `--device` as soon as `adb devices` shows the serial. With an emulator lease, acquiring without `--device` only renews that one and reserves nothing for a second emulator. An emulator already leased through a repo's own pool tool needs no second lease. One that you find running without a holder is not yours: report it, never stop it.
-- Shared GPU workloads: follow the GPU memory claims rules below before running, loading, unloading, reconfiguring or restarting a GPU workload.
+- Shared emulators: every path that starts one takes its lease first, whether you boot it by hand, through a script of the repo or a test runner, or with a device tool. Follow the rules for leases and claims below.
+- Shared temp databases, migrations and merges: take the lease first, by the same rules.
+- Shared GPU workloads: follow the same rules and those for GPU memory claims before running, loading, unloading, reconfiguring or restarting one.
 - Record sufficient identity to stop, release, and verify the resource (task handles, process identities, daemon instances, lease identifiers, device session identifiers, browser tab identifiers).
 - Persist `runtime_resource:` handle records outside the working tree under `$(git rev-parse --git-dir)/info/runtime-resources/` scoped per run as `$(git rev-parse --git-dir)/info/runtime-resources/<run-id>/<task-id>.log` (or a driver-supplied durable absolute path outside the working tree, which is **required** when dispatching isolated worktree children with `isolation: "worktree"` so handles stay in the driver's git dir; never inside the repository working tree and never committed or `git add -f`'d). Define `<run-id>` as the persisted `run_id:` from `oneshot-state.md` during a pipeline run, or a session-/worktree-scoped identifier (such as a session ID or timestamp-slug) during standalone `verify` runs. Include run/session/worktree identity, resource class, handle/identity, and the scoped teardown and status-check mechanism before/upon acquisition, record release/reconciliation status, remove reconciled per-run handle files on verified final cleanup while preserving any blocked or explicitly retained records, and on resume positively re-establish ownership and current identity before teardown (never trust a stale PID or release a reassigned resource).
 - Discover project-native lifecycle and teardown hooks from target-repository documentation, manifests, scripts, or build-tool configuration. Never assume a fixed OS, language, framework, or build tool.
@@ -58,34 +59,51 @@ Skip any step = lying, not verifying
 - If ownership cannot be positively established, do not terminate the resource; report the uncertainty as a cleanup blocker.
 - Prefer graceful shutdown/release. If graceful teardown fails, use only permitted, targeted escalation against a positively identified run-owned resource. A failing cleanup hook never authorizes broader termination, and a project-documented command never overrides the ownership boundary.
 
+### Leases and claims
+
+Resolve `epic-gate` with `command -v epic-gate`, then `../../bin/epic-gate` relative to the skill directory.
+
+- **One identity** for every lease and claim: in an epic `child:<key>` or `coordinator` with `--epic <epic-id>`, else your thread ID without `--epic`. Who uses the same pair can change and release what is yours.
+- **Order:** take several resources in this order: `emulators`, `heavy-tmp-db`, GPU workloads by card and then name, `repo-migration`, `repo-release`.
+- **Exit 3:** wait, and ask again at least every 5 minutes. That keeps your place in the line.
+- **Exit 4:** never wait, it would never end. Finish or release what the error names, and also all that comes later in the order than the first thing you still need. Then take it again in the order.
+- **Give up** what you no longer want, also when you only wait for it: `epic-gate lease release <class> --owner <owner> [--epic <epic-id>]` with the same `--scope` or `--device`, or `epic-gate gpu release` as below.
+- **Renew** a lease by acquiring it again. It expires after 30 minutes. Release it right after use.
+- **`heavy-tmp-db`:** `--need` is the total of all your databases. Only `/tmp` (or `AGENT_WORLD_TMP_PATH`) is measured, so a database in a `TMPDIR` on another file system needs no lease.
+- **`emulators`:** pick a free port, lease that device, and only then boot on it (`-port <port>`). Release it only after you stopped the emulator. Only when a tool picks the port and you have no emulator lease yet, not even an expired one, acquire without `--device`, boot, and acquire again with `--device` as soon as `adb devices` shows the serial. With an emulator lease, acquiring without `--device` only renews that one. An emulator leased through a repo's own pool tool, such as `emu-pool`, needs no second lease. One that you find running without a holder is not yours: report it, never stop it.
+
+```bash
+epic-gate lease acquire emulators --device emulator-<port> --owner <owner> [--epic <epic-id>]
+epic-gate lease release emulators --device emulator-<port> --owner <owner> [--epic <epic-id>]
+```
+
 ### GPU memory claims
 
-A workload is a program that holds GPU memory. Claim a `use` to work with it or to load it. Claim a `change` to unload, reload or restart it, or to free its memory. Resolve `epic-gate` as above.
+A workload is a program that holds GPU memory. Claim a `use` to work with it or to load it. Claim a `change` to unload, reload or restart it, or to free its memory.
 
-- `--owner` is your thread ID, or another name that is unique on the host. The same owner and epic count as one holder, so with a shared name another agent can change what you are using and release your claims.
 - Claim before using or loading a workload, renew while working (at least every 5 minutes with the default 10-minute TTL), and release right after. Before a single step that takes longer than the TTL, renew with a longer `--ttl-min`.
 - When `gpu status` lists the workload on several cards, claim it on each of them. The gate connects the cards only when one process is on both.
 - When loading, pass `--need` with the size that the whole workload will have, including what it already holds. Then check `epic-gate gpu status` to confirm the workload appears under the name you claimed. If the name differs, release and claim the real one.
 - Take a `change` claim only when what you need does not fit (`no-room`), other settings are needed (`reconfigure`), or the server does not respond (`wedged`). Never as housekeeping.
 - Before a change, check the server's own activity (its status or queue), because people and apps take no claims.
-- Never work around a refusal. Ask again every few minutes, which keeps a pending request alive. If the workload has not drained after 15 minutes, message the holder's thread when the host can (`t3_thread_send` when the owner is a thread ID), else ask the user.
+- Never work around a refusal. If the workload has not drained after 15 minutes, message the holder's thread when the host can (`t3_thread_send`; the owner is a thread ID or a child of that epic), else ask the user.
 - When a `use` renewal says a change is waiting (`data.change`), finish the current batch and release.
 - When a `use` renewal fails with `gone` or `shrunk`, stop, look at `epic-gate gpu status`, release, and claim again before going on. Nobody is blamed for it.
 - A held change expires like every claim, and `gpu use` does not extend it. Renew it by running the same `gpu change` again. Also do that right before every unload, reload, restart or restore, and go on only when it exits with 0.
-- For `no-room`, claim the workload you need with `--need` as soon as the memory is free, then release the change. Never hold a change on one workload while you wait for a claim on another: release it first.
+- For `no-room`, claim the workload you need with `--need` as soon as the memory is free, then release the change. While you hold the change, the gate keeps the freed memory for you.
 - When you are done, restore the previous model and settings. That is a change too: hold one on every workload that has to be unloaded or reloaded for it. If others use one of them by then, leave everything as it is and say so in your report.
 - Claims coordinate agents that follow them. They are not a security boundary.
 
 ```bash
 epic-gate gpu status
-epic-gate gpu use --pool <card> --target <workload> --owner <thread id> --need <size>
-epic-gate gpu change --pool <card> --target <workload> --owner <thread id> --reason no-room --note "<note>"
-epic-gate gpu release --pool <card> --target <workload> --owner <thread id>
+epic-gate gpu use --pool <card> --target <workload> --owner <owner> [--epic <epic-id>] --need <size>
+epic-gate gpu change --pool <card> --target <workload> --owner <owner> [--epic <epic-id>] --reason no-room --note "<note>"
+epic-gate gpu release --pool <card> --target <workload> --owner <owner> [--epic <epic-id>]
 ```
 
-Omit `--need` when the workload is already loaded. `--need 0` frees the rest of a reservation once everything is loaded, and claims a server whose memory cannot be read. Add `--epic <epic-id>` inside an epic and `--ttl-min <minutes>` up to 60 (default 10). `--pool` takes a card ID or a unique part of its name; `--reason` is `no-room`, `reconfigure` or `wedged`.
+Omit `--need` when the workload is already loaded. `--need 0` frees the rest of a reservation once everything is loaded, and claims a server whose memory cannot be read. `--ttl-min <minutes>` is up to 60 (default 10). `--pool` takes a card ID or a unique part of its name; `--reason` is `no-room`, `reconfigure` or `wedged`.
 
-Exit codes: `0` granted or renewed (`gpu change` is `held`), `1` error that waiting will not fix (`gone` or `shrunk` on renewal, missing workload, `--need` larger than the card, or nothing to release: stop and fix or re-claim), `3` busy (another change, another loader, not enough free memory, or `gpu change` queued as `pending`: wait and ask again), `6` GPU or process memory cannot be measured (a new reservation cannot be checked).
+Exit codes: `0` granted or renewed (`gpu change` is `held`), `1` error that waiting will not fix (`gone` or `shrunk` on renewal, missing workload, `--need` larger than the card, or nothing to release: stop and fix or re-claim), `3` busy (another change, another loader, not enough free memory, or `gpu change` queued as `pending`), `4` waiting would never end, `6` GPU or process memory cannot be measured (a new reservation cannot be checked).
 
 ### Four Leak Classes
 

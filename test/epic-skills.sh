@@ -81,6 +81,7 @@ paths = {
 docs = {name: (root / path).read_text(encoding="utf-8") for name, path in paths.items()}
 oneshot = (root / "skills/oneshot/SKILL.md").read_text(encoding="utf-8")
 verify = (root / "skills/verify/SKILL.md").read_text(encoding="utf-8")
+agents = (root / "AGENTS.md").read_text(encoding="utf-8")
 oneshot_epic = section(oneshot, "## Epic Mode")
 contract = (root / "contracts/epic/v1/README.md").read_text(encoding="utf-8")
 fixture = root / "contracts/epic/v1/fixtures/example-app-42"
@@ -264,10 +265,39 @@ def t_gpu_claims():
     """verify has the GPU claim rules and says that claims are not a security boundary"""
     has(verify, r"epic-gate gpu use", r"epic-gate gpu change", r"epic-gate gpu release",
         r"claims[^\n]*not a security boundary")
-    has(verify, r"`--owner` is your thread ID[^\n]*unique on the host", r"`gpu use` does not extend it",
-        r"right before every unload, reload, restart or restore", r"Never hold a change[^\n]*while you wait",
+    has(verify, r"`gpu use` does not extend it", r"right before every unload, reload, restart or restore",
         r"on several cards, claim it on each")
-    require("--owner <owner>" not in section(verify, "### GPU memory claims"), "GPU templates name the thread ID")
+
+
+ORDER = ["`emulators`", "`heavy-tmp-db`", "GPU workloads", "`repo-migration`", "`repo-release`"]
+
+
+def t_waiting_rules():
+    """one identity, the order, renewal, exit 4 and giving up: whole in verify, and the others point there"""
+    rules = section(verify, "### Leases and claims")
+    has(rules, r"in an epic `child:<key>` or `coordinator` with `--epic <epic-id>`, else your thread ID without `--epic`",
+        r"at least every 5 minutes", r"exit 4[^\n]*never wait[^\n]*finish or release what the error names",
+        r"all that comes later in the order than the first thing you still need", r"take it again in the order",
+        r"give up[^\n]*`epic-gate lease release <class>[^\n]*`epic-gate gpu release`",
+        r"`--need` is the total of all your databases", r"`TMPDIR` on another file system needs no lease",
+        r"GPU workloads by card and then name")
+    for name, text in (("verify", rules), ("contract", section(contract, "### 2.7 Wait"))):
+        line = re.search(r"in\s+this\s+order: (.+?)\.", text, re.S)
+        require(line, f"{name}: no order")
+        at = [line[1].find(item) for item in ORDER]
+        require(-1 not in at and at == sorted(at), f"{name}: order {line[1]!r}")
+    calls = re.findall(r"epic-gate (?:lease (?:acquire|release)|gpu (?:use|change|release)) [^`\n]*", verify)
+    require(len(calls) >= 6, f"verify: {len(calls)} calls")
+    for call in calls:
+        require("--owner <owner> [--epic <epic-id>]" in call, f"verify: another identity in {call!r}")
+    require("<thread id>" not in verify.lower(), "verify: an example with the thread ID only")
+    line = next(l for l in agents.splitlines() if l.startswith("- Emulators:"))
+    has(line, r"exit 3 = wait", r"exit 4 = finish or release, never wait", r"one identity", r"fixed order", r"`verify`")
+    leases = section(babysit, "### Shared-resource leases")
+    has(leases, r"`verify`", r"renew", r"`emu-pool`[^\n]*no second lease", r"exit 4[^\n]*never wait")
+    has(babysit, r"exit codes:[^\n]*\b4 ")
+    has(section(epic, "## `epic-gate`"), r"\| 3 \|[^\n]*every 5 minutes", r"\| 4 \|[^\n]*finish or release[^\n]*never wait")
+    has(section(epic_ref, "### Shared resources"), r"give up a wait", r"exit 4[^\n]*never wait")
 
 
 def t_child_order():
@@ -605,7 +635,7 @@ def t_pg_state():
     require(out == "unknown", f"missing tool: {out}")
 
 
-for test in (t_contract_parsed, t_commands, t_gpu_claims, t_replay, t_child_order,
+for test in (t_contract_parsed, t_commands, t_gpu_claims, t_waiting_rules, t_replay, t_child_order,
              t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_kaiba_trigger, t_kaiba_liveness, t_ttls,
              t_turns, t_telemetry, t_standalone, t_fallbacks, t_links, t_hygiene, t_syntax, t_pre_council,
              t_merge_fallback, t_pg_state):

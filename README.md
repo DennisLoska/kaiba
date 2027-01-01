@@ -181,7 +181,7 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 | --- | --- |
 | [`kaiba`](skills/kaiba/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
-| `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims |
+| `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims, in turn, and refuses a request that would make agents wait for each other forever |
 | [Mission control](#kaiba-mission-control) | A web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, the executive summary, and a chat about all of it |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
@@ -206,7 +206,7 @@ The web app for epics. It follows the files that `epic-gate` writes and updates 
 | View | What it shows |
 | --- | --- |
 | **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
-| [**World**](docs/assets/kaiba-resources.png) | What the host shares: who holds which lease and for how long, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
+| [**World**](docs/assets/kaiba-resources.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
 | [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |

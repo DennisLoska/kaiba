@@ -39,13 +39,14 @@ Every command prints one JSON object. Act on the exit code:
 | 0 | Pass | Continue |
 | 1 | Gate failed | Read `checks` and `errors`, fix the cause, run it again |
 | 2 | Bad usage or schema | Correct the command or the document |
-| 3 | Lease held or capacity full | Wait for the next tick; never take the lease by force |
+| 3 | Lease held, capacity full, or a GPU claim has to wait | Ask again on the next tick, at least every 5 minutes to keep the place in the line; never take it by force |
+| 4 | Waiting would never end | Finish or release as the error and `verify` say, then take it again in the order; never wait |
 | 5 | HEAD SHA mismatch | Verify and review the new HEAD first |
 | 6 | External dependency unavailable | Retry on the next tick, then open a hazard |
 
 **A failing gate is never a missing gate.** Use the plain-shell fallback only when the executable cannot be found. State which mode is active once, at the start.
 
-**No GitHub parent issue** means no epic ID, since that needs the issue's number. When `epic-gate` is installed, still use its leases, `pre-council` and `pre-merge` without `--epic`, with an owner that is unique on the host, so that other sessions see the same merge lock. Only events, hazards, handoffs, workspaces, summary and closeout use the fallback.
+**No GitHub parent issue** means no epic ID, since that needs the issue's number. When `epic-gate` is installed, still use its leases, `pre-council` and `pre-merge` without `--epic`, with the thread ID as owner, so that other sessions see the same merge lock. Only events, hazards, handoffs, workspaces, summary and closeout use the fallback.
 
 **Plain-shell fallback:** keep the same boundaries and checks, using the commands in [references/templates.md](references/templates.md) section 7. Track progress in `oneshot-state.md` and the parent ticket. Never write `state.json`, `events.jsonl`, `hazards.jsonl` or a lease by hand: only `epic-gate` writes those files.
 
@@ -172,7 +173,7 @@ Then pass the approval gate of Coordinator Contract Step 2.
 Each child, in its own worktree:
 
 1. Opens its workspace with `epic-gate tmp init` and exports the printed path as `TMPDIR`. A refusal stops it.
-2. Takes a lease before using a shared emulator or database, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`, `emulators` takes `--device emulator-<port>`, and `heavy-tmp-db` takes the size of the database with `--need`. Every path that starts an emulator takes its lease first, as in `verify`. Acquiring again as the same holder renews the lease, which expires after 30 minutes by default. For shared GPU workloads, follow the GPU memory claim rules in `verify` and release claims right after.
+2. Takes a lease before using a shared emulator or database, and releases it right after. Classes: `emulators`, `heavy-tmp-db`, `repo-release` and `repo-migration`. The last two need `--scope <owner>/<repo>`, `emulators` takes `--device emulator-<port>`, and `heavy-tmp-db` takes the total size of its databases with `--need`. Every path that starts an emulator takes its lease first. For these and for shared GPU workloads, follow the rules in `verify` with `--owner child:<key> --epic <epic-id>` everywhere.
 3. Verifies, commits, and opens the PR with a `## Verification evidence` section and a `## Backlog` section. Emits `pr.opened` with the complete `pr` object, then gets CI green. Council comes after CI, because a CI fix moves HEAD and voids a review.
 4. Runs `epic-gate pre-council` on the exact pushed SHA before any reviewer is dispatched.
 5. Emits `council.started` with `"verdict":null`, which clears the verdict of an earlier round, then `council.finished` with verdict and seats. Without that null, an old PASS would stand next to the new SHA.
@@ -197,7 +198,7 @@ Follow `babysit` for the loop. When every gate for a PR is met and merging is au
 6. File the backlog.
 7. Before the next merge in that repo, rebase the PR whose turn it is only when it conflicts, is `BEHIND`, or depends on what just landed. Leave the others alone: every rebase costs a fresh council round, and the round cap still applies. When the cap is used up, stop on that PR and report it.
 
-**Exception 1, no council PASS by rule:** a verified `sizing=tiny` child, or a review recorded as `SKIPPED` with `mode=unavailable`, cannot pass the council check of `pre-merge --epic`. For these alone, acquire, gate and release without `--epic`, with an owner that is unique on the host (`<epic-id>-coordinator`), check the `HARNESS.md` conditions for that exemption yourself, and emit a `note` that names the exemption and SHA. Never use this path for a FAIL or a missing review.
+**Exception 1, no council PASS by rule:** a verified `sizing=tiny` child, or a review recorded as `SKIPPED` with `mode=unavailable`, cannot pass the council check of `pre-merge --epic`. For these alone, acquire, gate and release without `--epic`, with an owner that is unique on the host (`<epic-id>-coordinator`) and while you hold nothing else, because the gate sees another agent. Check the `HARNESS.md` conditions for that exemption yourself and emit a `note` that names the exemption and SHA. Never use this path for a FAIL or a missing review.
 
 **Exception 2, CI blocked from outside:** when CI is the only failing check of `pre-merge` and `make-ci-green` has proven `BLOCKED_EXTERNAL` on this SHA with its local equivalents, keep the lease, merge with the head lock, and emit a `note` with the gate result and the evidence.
 

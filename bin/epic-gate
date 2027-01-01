@@ -117,6 +117,10 @@ CLAIM_STATES = ("pending", "held")
 CHANGE_REASONS = ("no-room", "reconfigure", "wedged")
 GPU_TTL_MAX_MIN = 60
 WAIT_STATES = ("waiting", "deadlock")
+# Who takes several things in this order never closes a circle.
+RESOURCE_ORDER = (
+    "emulators, heavy-tmp-db, GPU workloads by card and then name, repo-migration, repo-release"
+)
 WAIT_REASONS = ("device", "full", "space", "change", "loading", "no-room", "in-use", "turn")
 WAIT_TTL_MIN = 10
 SPACE_TURN_MIN = 15  # from this age on, a wait for space keeps it from others
@@ -2977,7 +2981,8 @@ def deadlock_text(deadlock: dict[str, Any]) -> str:
     commands = " or ".join(release_command(ask) for ask in held)
     return (
         f"Waiting would never end: {steps}. Finish or release what {agent_label(cycle[0].agent)} "
-        f"holds of that, then ask again: {commands}"
+        f"holds of that, then ask again: {commands}. Also release all that comes after the first "
+        f"thing that is still needed in this order: {RESOURCE_ORDER}"
     )
 
 
