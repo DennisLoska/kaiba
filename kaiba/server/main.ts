@@ -87,8 +87,8 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
 
   const sessions = (options.createSessions ?? createSessionService)(config, db);
   const sessionStreams = createSessionStreams(sessions, { heartbeatMs });
-  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, getWorld, system });
   const waits = trackWaits(config, db, sessions, streamHub);
+  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, getWorld, system });
 
   const app = createApp({
     address: config,

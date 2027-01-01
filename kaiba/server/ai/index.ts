@@ -20,6 +20,7 @@ import { MAX_AUDIO_BYTES, MAX_JSON_BYTES, operatorAccess } from "../security.ts"
 import { redactSecrets } from "../sessions/redact.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { KaibaSystemService } from "../system.ts";
+import type { WaitTracker } from "../waits/tracker.ts";
 import { type ActionStore, createActionStore } from "./actions.ts";
 import { validatePage } from "./page.ts";
 import { systemPrompt } from "./prompt.ts";
@@ -37,6 +38,7 @@ export interface KaibaAiOptions {
   readonly config: Pick<Config, "ai" | "env" | "dbPath" | "operators" | "procDir">;
   readonly db: Pick<KaibaDb, "listEpics" | "getEpicMeta" | "getEpicDetail" | "getEpicEvents">;
   readonly sessions: Pick<SessionService, "list" | "tail">;
+  readonly waits: Pick<WaitTracker, "counts" | "view">;
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly system: Pick<KaibaSystemService, "sampler">;
   /** Tests and the fixture server replace these, so they use no key and start no agent. */
@@ -62,14 +64,15 @@ interface Turn {
 }
 
 export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
-  const { config, db, sessions, getWorld, system, starter, principalOf = () => OPERATOR, now, maxRuns } = options;
+  const { config, db, sessions, waits, getWorld, system, starter, principalOf = () => OPERATOR, now, maxRuns } = options;
   const { env, operators, procDir } = config;
   const dataDir = config.dbPath === ":memory:" ? null : dirname(config.dbPath);
   const router = options.router ?? createAiRouter(config.ai);
   const settings = createSettingsStore(dataDir && join(dataDir, "ai-settings.json"));
   const runsDir = dataDir && join(dataDir, "runs");
   const actions = createActionStore({ db, env, runsDir, procDir, starter, now, maxRuns });
-  const tools = createTools({ db, sessions, getWorld, system, actions, onError: (error) => logError("tool", error) });
+  const onError = (error: unknown) => logError("tool", error);
+  const tools = createTools({ db, sessions, waits, getWorld, system, actions, onError });
 
   const server = createPelenServer<Turn>({
     router,

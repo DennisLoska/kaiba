@@ -7,12 +7,14 @@ import { createTestRouter, readChatEvents, reply, type Script, scriptedProvider 
 import { createKaibaAi, type KaibaAiOptions } from "../../../server/ai/index.ts";
 import type { RunRequest, RunStarter } from "../../../server/ai/runs.ts";
 import { createApp } from "../../../server/app.ts";
+import { loadConfig } from "../../../server/config.ts";
 import { KaibaDb } from "../../../server/db.ts";
 import { createLiveIngestor } from "../../../server/ingestor.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
 import { createSessionStreams } from "../../../server/sessions/stream.ts";
 import { createStreamHub } from "../../../server/stream.ts";
 import { createKaibaSystemService } from "../../../server/system.ts";
+import { createWaitTracker } from "../../../server/waits/tracker.ts";
 import type { WorldSnapshot } from "../../../src/shared/contracts.ts";
 import { FIXTURES, GOLDEN, readJson } from "../../fixtures.ts";
 import { writeLines } from "../sessions/helpers.ts";
@@ -119,10 +121,19 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
   const snapshot = (await readJson(`${FIXTURES}/world.json`)) as WorldSnapshot;
   const system = createKaibaSystemService({ baseProbe: { sample: async () => SYSTEM }, drmDir: join(home, "drm") });
   const config = { ai: { keys: {} }, env, dbPath, operators: [OPERATOR], procDir: "/proc" };
+  const waits = createWaitTracker({
+    db,
+    sessions,
+    readLeases: async () => [],
+    readClaims: async () => [],
+    publish: () => {},
+    settings: loadConfig({}).waits,
+  });
   const options: KaibaAiOptions = {
     config,
     db,
     sessions,
+    waits,
     getWorld: async () => snapshot,
     system,
     router: rig.router,
@@ -140,6 +151,7 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
     sessions,
     sessionStreams: createSessionStreams(sessions),
     ai,
+    waits,
     operators: options.config.operators,
   });
 

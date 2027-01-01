@@ -41,6 +41,7 @@ import type {
   SessionEntry,
   SessionStreamEvents,
 } from "../src/shared/sessions.ts";
+import { NO_WAITS } from "../src/shared/waits.ts";
 import { createAiRouter, createKaibaAi, type KaibaAi } from "../server/ai/index.ts";
 import type { RunRequest } from "../server/ai/runs.ts";
 import { KaibaDb } from "../server/db.ts";
@@ -380,6 +381,11 @@ const chatOf = (c: Context): FixtureChat => {
       config: { ai: { keys: {} }, env, dbPath: ":memory:", operators: [], procDir: "/proc" },
       db,
       sessions: new SessionService({ db, adapters: [] }),
+      // As in the details above: nothing waits.
+      waits: {
+        counts: () => NO_WAITS,
+        view: () => ({ waits: [], wait_messages: [], waits_ready: true }),
+      },
       getWorld: () => Promise.resolve(world),
       system: { sampler },
       router: name.startsWith("setup") ? createAiRouter({ keys: {} }) : createTestRouter({ providers }).router,

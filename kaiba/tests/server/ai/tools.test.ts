@@ -5,8 +5,10 @@ import { MAX_RESULT_CHARS } from "../../../server/ai/untrusted.ts";
 import type { AgentSession, SessionEntry } from "../../../src/shared/sessions.ts";
 import { ACTION_PART, type ActionView, MAX_GOAL_CHARS, OPEN_PART, type OpenPart } from "../../../src/shared/ai.ts";
 import type { EpicDetail, EpicEvent, EpicListItem, WorldSnapshot } from "../../../src/shared/contracts.ts";
+import type { NodeWait, WaitCounts, WaitMessage } from "../../../src/shared/waits.ts";
 import { parseRoute } from "../../../src/client/lib/route.ts";
 import { until } from "../sessions/helpers.ts";
+import type { KaibaAiOptions } from "../../../server/ai/index.ts";
 import { EPIC, makeChat, partsOf, removeTempDirs, REPO } from "./helpers.ts";
 
 const SECRET = ["sk-", "ant-api03-", "Ab3dEf6hIj9kLm2nOp5q"].join("");
@@ -41,6 +43,42 @@ const READ_TOOLS: readonly [name: string, args?: object][] = [
   ["analyze_events", { epic_id: EPIC }],
 ];
 
+const SESSION = "c3".repeat(16);
+const COUNTS: WaitCounts = { warning: 2, stuck: 1, quiet_since: "2026-01-05T10:20:00.000Z" };
+
+/** The waits of an epic in which issue 43 is stuck. */
+function stuckWaits({ detail = "Council round 2", isReady = true } = {}): KaibaAiOptions["waits"] {
+  const wait: NodeWait = {
+    id: "child:1",
+    node: "issue:43",
+    since: "2026-01-05T10:00:00.000Z",
+    on: "child",
+    detail,
+    target: "issue:45",
+    last_activity_at: "2026-01-05T10:20:00.000Z",
+    level: "stuck",
+    agents: 0,
+    offer: { text: "The offered text", targets: [{ sessionId: SESSION, provider: "codex", title: detail }] },
+  };
+  const message: WaitMessage = {
+    wait_id: wait.id,
+    node: wait.node,
+    session_id: SESSION,
+    provider: "codex",
+    text: "The sent text",
+    sent_at: "2026-01-05T11:30:00.000Z",
+    automatic: false,
+    status: "failed",
+    error: detail,
+  };
+  const earlier = { ...message, wait_id: "ci:1", node: "issue:45" };
+  const other: NodeWait = { ...wait, id: "ci:2", node: "issue:45", on: "ci", target: null, level: "waiting" };
+  return {
+    counts: () => COUNTS,
+    view: () => ({ waits: [wait, other], wait_messages: [message, earlier], waits_ready: isReady }),
+  };
+}
+
 /** A Kaiba in which every text of others has secrets and an instruction. */
 async function makeHostile(script: ScriptOutcome[]): Promise<Chat> {
   const base = await makeChat();
@@ -62,7 +100,7 @@ async function makeHostile(script: ScriptOutcome[]): Promise<Chat> {
   );
   const world = await options.getWorld();
   const session: AgentSession = {
-    id: "c3".repeat(16),
+    id: SESSION,
     provider: "claudeAgent",
     title: text,
     matchType: "thread",
@@ -84,6 +122,7 @@ async function makeHostile(script: ScriptOutcome[]): Promise<Chat> {
       list: async () => [session],
       tail: async () => ({ entries: [entry("assistant"), entry("tool")], reset: true, cursor: null }),
     },
+    waits: stuckWaits({ detail: text }),
     getWorld: async (): Promise<WorldSnapshot> => ({
       ...world,
       leases: world.leases.map((lease) => ({ ...lease, owner: text })),
@@ -130,6 +169,46 @@ describe("read tools", () => {
     expect(results.get_epic).not.toContain('"cut"');
     expect(results.analyze_node).toContain('"comes_before":[{"node_id":');
     expect(results.analyze_events).toContain('"total":80');
+  });
+
+  test("the epics and their nodes say what their agents wait for", async () => {
+    const tools: [string, object?][] = [
+      ["list_epics"],
+      ["get_epic", { epic_id: EPIC }],
+      ["analyze_node", { epic_id: EPIC, node_id: "issue:43" }],
+      ["analyze_node", { epic_id: EPIC, node_id: "issue:44" }],
+    ];
+    for (const isReady of [true, false]) {
+      const chat = await makeChat(tools.flatMap(([name, args]) => [call(name, args), done()]), {
+        waits: stuckWaits({ isReady }),
+      });
+      const results: unknown[] = [];
+      for (const _ of tools) {
+        await chat.ask("Look");
+        const result = lastResult(chat);
+        // The model cannot send a message, so it learns neither the text nor who could take it.
+        for (const text of [SESSION, "The offered text", "The sent text"]) expect(result).not.toContain(text);
+        results.push((JSON.parse(result) as { untrusted_data: unknown }).untrusted_data);
+      }
+      const stuck = {
+        node_id: "issue:43",
+        level: "stuck",
+        waits_for: "child",
+        detail: "Council round 2",
+        target: "issue:45",
+        since: "2026-01-05T10:00:00.000Z",
+        last_activity_at: "2026-01-05T10:20:00.000Z",
+        message: { sent_at: "2026-01-05T11:30:00.000Z", automatic: false, status: "failed" },
+      };
+      // The message to issue 45 was for an earlier wait.
+      const waiting = { ...stuck, node_id: "issue:45", level: "waiting", waits_for: "ci", target: null, message: null };
+      expect(results).toMatchObject([
+        { waits_ready: isReady, epics: [{ epic_id: EPIC, waits: COUNTS }] },
+        { waits_ready: isReady, waits: [stuck, waiting] },
+        { waits_ready: isReady, wait: stuck },
+        { waits_ready: isReady, wait: null },
+      ]);
+    }
   });
 
   test("get_epic gives the ID, status and label of every node of a large epic", async () => {
@@ -319,6 +398,8 @@ describe("runs", () => {
     const view = (await (await chat.request("GET", `/api/ai/actions/${card?.id}`)).json()) as ActionView;
     expect(view.state).toBe("running");
     expect(Object.keys(view)).not.toContain("pid");
+    // A run is no message to a stuck agent.
+    expect(chat.db.waitMessages(EPIC)).toEqual([]);
     chat.runs[0]?.end(1);
     await until(() => chat.ai.actions.get(card?.id ?? "")?.state === "failed", "the end of the run");
     chat.rig.verify();
