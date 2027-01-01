@@ -31,7 +31,7 @@ const BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
 };
 
 /**
@@ -98,48 +98,93 @@ interface AllowedWrite {
   readonly method: string;
   /** Has to match the whole path. */
   readonly path: RegExp;
+  readonly body: "json" | "audio" | "none";
+  readonly maxBytes: number;
 }
+
+/** A message of MAX_MESSAGE_CHARS characters can need six bytes for each of them in JSON. */
+export const MAX_JSON_BYTES = 64 * 1024;
+/** The largest body that Kaiba takes: about ten minutes of speech. */
+export const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+
+const json = (method: string, path: RegExp): AllowedWrite => ({
+  method,
+  path,
+  body: "json",
+  maxBytes: MAX_JSON_BYTES,
+});
 
 /** Every write that Kaiba accepts. Anything else is answered with 405. */
 export const ALLOWED_WRITES: readonly AllowedWrite[] = [
-  { method: "POST", path: /^\/api\/sessions\/[0-9a-f]{32}\/messages$/ },
-  { method: "POST", path: /^\/api\/sessions\/[0-9a-f]{32}\/interrupt$/ },
+  json("POST", /^\/api\/sessions\/[0-9a-f]{32}\/(?:messages|interrupt)$/),
+  json("POST", /^\/api\/chat$/),
+  { method: "POST", path: /^\/api\/chat\/transcribe$/, body: "audio", maxBytes: MAX_AUDIO_BYTES },
+  json("PUT", /^\/api\/ai\/settings(?:\/(?:ladder|voice|models))?$/),
+  // Both only load the list of a provider again.
+  json("POST", /^\/api\/ai\/settings\/(?:ladder\/)?models$/),
+  { method: "DELETE", path: /^\/api\/ai\/settings(?:\/voice)?$/, body: "none", maxBytes: 0 },
+  json("POST", /^\/api\/ai\/actions\/[0-9a-f]{32}\/(?:confirm|dismiss)$/),
 ];
+
+/** Whether the type of a body is the expected one. No form of another site can send JSON or audio. */
+function hasBodyType(expected: AllowedWrite["body"], contentType: string | undefined): boolean {
+  const mediaType = (contentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (expected === "json") return mediaType === "application/json";
+  return expected === "none" || /^audio\/[a-z0-9.+-]+$/.test(mediaType);
+}
 
 /**
  * Rejects every method other than GET and HEAD with 405, except for `ALLOWED_WRITES`. Those need:
  *
  * - an `Origin`, which `originGuard` has compared with the host by then. A browser sends it with every
  *   POST, so a request without one is no page of Kaiba.
- * - a JSON body, which another site cannot send without a preflight.
  * - over Tailscale, a user that is in `operators`.
+ * - the right type of body, which another site cannot send without a preflight.
+ * - a declared length within the limit. Without `Transfer-Encoding`, a request without a length has no
+ *   body, so nothing gets around the limit.
  */
 export function writeGuard(operators: readonly string[]): MiddlewareHandler {
-  const allowedUsers = new Set(operators.map((operator) => operator.toLowerCase()));
   return async (c, next) => {
     const { method } = c.req;
     if (method === "GET" || method === "HEAD") return next();
     const { pathname } = new URL(c.req.url);
-    if (!ALLOWED_WRITES.some((write) => write.method === method && write.path.test(pathname))) {
+    const write = ALLOWED_WRITES.find((one) => one.method === method && one.path.test(pathname));
+    if (!write) {
       c.header("Allow", "GET, HEAD");
       return c.json({ error: "Kaiba is read-only" } satisfies ErrorResponse, 405);
     }
-    const forbidden = (error: string) => c.json({ error } satisfies ErrorResponse, 403);
+    const reject = (status: 403 | 411 | 413 | 415, error: string) =>
+      c.json({ error } satisfies ErrorResponse, status);
     if (!isSameOriginHost(c.req.header("origin") ?? "", c.req.header("host"))) {
-      return forbidden("This request needs the Origin of Kaiba");
+      return reject(403, "This request needs the Origin of Kaiba");
     }
-    if (isProxied(c.req.raw.headers)) {
-      const user = c.req.header("tailscale-user-login")?.trim().toLowerCase();
-      if (!user || !allowedUsers.has(user)) {
-        return forbidden("Only a user in KAIBA_OPERATORS can send from another device");
-      }
+    if (operatorAccess(c.req.raw.headers, operators) !== "ok") {
+      return reject(403, "Only a user in KAIBA_OPERATORS can send from another device");
     }
-    const [mediaType] = (c.req.header("content-type") ?? "").split(";");
-    if (mediaType?.trim().toLowerCase() !== "application/json") {
-      return c.json({ error: "The body must be application/json" } satisfies ErrorResponse, 415);
+    if (!hasBodyType(write.body, c.req.header("content-type"))) {
+      const expected = write.body === "json" ? "application/json" : "audio";
+      return reject(415, `The body must be ${expected}`);
+    }
+    if (c.req.header("transfer-encoding") !== undefined) {
+      return reject(411, "The body needs a Content-Length");
+    }
+    const length = c.req.header("content-length");
+    if (length !== undefined && parseBoundedInt(length, 0, write.maxBytes) === null) {
+      return reject(413, `The body can have at most ${write.maxBytes} bytes`);
     }
     return next();
   };
+}
+
+/**
+ * Whether a request is from an operator: a direct one from this machine, or one over Tailscale whose
+ * login is in `operators`. 401 is for a request without a login.
+ */
+export function operatorAccess(headers: Headers, operators: readonly string[]): "ok" | 401 | 403 {
+  if (!isProxied(headers)) return "ok";
+  const user = headers.get("tailscale-user-login")?.trim().toLowerCase();
+  if (!user) return 401;
+  return operators.some((operator) => operator.toLowerCase() === user) ? "ok" : 403;
 }
 
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);

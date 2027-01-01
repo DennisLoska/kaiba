@@ -46,9 +46,12 @@ html {
 
 /*
  * The header is one row on every screen. AppShell lets the tabs get narrower before the brand, so here
- * the place of the brand, which has the epic switcher in it, is the one that gives way.
+ * the place of the brand, which has the epic switcher in it, is the one that gives way. Next to an open
+ * chat the header is narrower than the window, so what fits depends on its own width. The limits are a
+ * little below those of the window, because a scrollbar takes some of it.
  */
 .kaiba-shell > header {
+  container: header / inline-size;
   @media (width >= 48rem) {
     > div > :first-child {
       flex: 0 1 auto;
@@ -57,24 +60,132 @@ html {
       flex: none;
     }
   }
-  @media (width < 64rem) {
+  /* The room of six icons is worth more to the title of the epic. */
+  @container header (width < 89rem) {
     nav a {
-      padding-inline: 0.5rem;
+      padding-inline: 0.625rem;
     }
-  }
-  /* The room of five icons is worth more to the title of the epic. */
-  @media (width < 90rem) {
     nav svg {
       display: none;
     }
   }
+  @container header (width < 63rem) {
+    nav a {
+      padding-inline: 0.375rem;
+    }
+  }
+  /* Only next to an open chat. The icons stay, and a screen reader still gets the names. */
+  @container header (width < 47rem) {
+    nav svg {
+      display: block;
+    }
+    nav a > span:not([aria-hidden]) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
 }
 
-/* The bar at the bottom of a small phone. */
-@media (width < 24rem) {
-  .kaiba-shell > nav a {
-    padding-inline: 0;
+/* The bar at the bottom of a phone, where the names of six tabs need the whole width. */
+@media (width < 28rem) {
+  .kaiba-shell > nav {
+    li {
+      min-width: 0;
+    }
+    a {
+      padding-inline: 0;
+      @media (width < 24rem) {
+        font-size: 0.625rem;
+      }
+    }
   }
+}
+
+/*
+ * The button of the chat is at the bottom right, where it covers nothing, and the one for listening is
+ * next to it. Both are below whatever opens over the page. Who drags the button of the chat decides
+ * where it is: its own left and top win over these.
+ */
+.chat-button {
+  --nav: var(--pelen-bottom-nav-inset, 0px);
+  --right: 1rem;
+  --bottom: calc(1rem + var(--nav));
+  z-index: 15;
+  right: calc(var(--right) + var(--inspector, 0px));
+  bottom: var(--bottom);
+  /* On the line of the zoom buttons and to their left. The panels of the canvas end above that line. */
+  :root:has(.canvas-zoom) & {
+    --right: 11.25rem;
+    --bottom: 0.375rem;
+  }
+  :root:has(.inspector[data-open]) & {
+    --inspector: 24.25rem;
+  }
+  /* The kit sets its bottom in the style attribute. */
+  &.is-listen {
+    right: calc(var(--right) + var(--inspector, 0px) + 3.5rem);
+    bottom: var(--bottom) !important;
+    /* Nothing hides that the microphone is on. */
+    &:not([data-vad-state="off"]) {
+      z-index: 26;
+    }
+  }
+  @media (width < 48rem) {
+    :root:has(.canvas-zoom) & {
+      --right: 4rem;
+      --bottom: calc(0.625rem + var(--nav));
+      --title-line: 7.125rem;
+    }
+    /* A small phone has no room next to the alerts, so it goes above the button that fits the view. */
+    @media (width < 24rem) {
+      :root:has(.canvas-zoom) & {
+        --right: 0.625rem;
+        --bottom: calc(4rem + var(--nav));
+      }
+    }
+    /* There is no room for both on the line of the buttons of the canvas. */
+    :root:has(.canvas-zoom) &.is-listen {
+      right: var(--right);
+      bottom: calc(var(--bottom) + 3.5rem) !important;
+    }
+    /* The inspector comes from below and can take all but the line of the title, so both go there. */
+    :root:has(.inspector[data-open]) & {
+      --inspector: 0px;
+      --right: 0.75rem;
+      --bottom: calc(100dvh - var(--title-line, 6.75rem) - 1px);
+      &.is-listen {
+        right: calc(var(--right) + 3.5rem);
+        bottom: var(--bottom) !important;
+      }
+    }
+  }
+}
+
+/* The title leaves that room. */
+@media (width < 48rem) {
+  :root:has(.inspector[data-open]):has(.chat-button) {
+    --chat-buttons: 3.5rem;
+    &:has(.chat-button.is-listen) {
+      --chat-buttons: 7rem;
+    }
+    .canvas-title {
+      right: calc(0.75rem + var(--chat-buttons));
+    }
+    .sequence-bar > :first-child {
+      padding-right: var(--chat-buttons);
+    }
+  }
+}
+
+/* The last line of a page that scrolls ends above the button of the chat. */
+.kaiba-shell > main:not(:has(.canvas, .sequence)) {
+  padding-bottom: 3.5rem;
+}
+.kaiba-shell .sequence-body {
+  padding-bottom: 4.5rem;
 }
 
 .kaiba-shell nav a[aria-disabled="true"] {

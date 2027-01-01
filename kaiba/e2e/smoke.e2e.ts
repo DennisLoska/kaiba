@@ -59,10 +59,10 @@ for (const view of VIEWS) {
   });
 }
 
-test("every page has the same five tabs, and the last three stay with the epic", async ({ page }) => {
+test("every page has the same six tabs, and those of the epic stay with it", async ({ page }) => {
   const tabs = page.getByRole("navigation").getByRole("link");
-  const names = ["Dashboard", "World", "Canvas", "Sequence", "Summary"];
-  for (const path of ["/", "/world", `${EPIC}/summary`]) {
+  const names = ["Dashboard", "World", "Canvas", "Sequence", "Summary", "Settings"];
+  for (const path of ["/", "/world", "/settings", `${EPIC}/summary`]) {
     await page.goto(path);
     await expect(tabs).toHaveText(names);
     await expect(page.getByRole("navigation").locator("[aria-disabled]")).toHaveCount(0);
@@ -81,7 +81,7 @@ test("every page has the same five tabs, and the last three stay with the epic",
 /** Off for everybody: it goes nowhere, is never the current page, and says so to a screen reader. */
 async function expectEpicTabsOff(page: Page): Promise<void> {
   const tabs = page.getByRole("navigation").getByRole("link");
-  await expect(tabs).toHaveText(["Dashboard", "World", "Canvas", "Sequence", "Summary"]);
+  await expect(tabs).toHaveText(["Dashboard", "World", "Canvas", "Sequence", "Summary", "Settings"]);
   const address = page.url();
   if (new URL(address).pathname === "/") {
     await expect(navLink(page, "Dashboard")).toHaveAttribute("aria-current", "page");
@@ -108,10 +108,10 @@ test("without an epic its tabs are off, on the dashboard and on the world", asyn
     await expectEpicTabsOff(page);
     await expectNoOverflow(page);
   }
-  // The keyboard goes from the last tab that works right past the others.
+  // The keyboard goes right past the tabs that are off.
   await navLink(page, "World").focus();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("navigation").getByRole("link").and(page.locator(":focus"))).toHaveCount(0);
+  await expect(navLink(page, "Settings")).toBeFocused();
 });
 
 test("before the first answer the epic tabs are off, and then they come on", async ({ page }) => {

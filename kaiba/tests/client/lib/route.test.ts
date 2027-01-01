@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { safeHref } from "../../../src/client/lib/links.ts";
-import { epicPath, movedTo, parseRoute } from "../../../src/client/lib/route.ts";
+import { epicPath, knownAddress, movedTo, parseRoute } from "../../../src/client/lib/route.ts";
 
 test.each([
   ["/", { name: "dashboard" }],
@@ -8,6 +8,9 @@ test.each([
   ["/world", { name: "world" }],
   ["/world/", { name: "world" }],
   ["/world/gpu", { name: "not-found" }],
+  ["/settings", { name: "settings" }],
+  ["/settings/", { name: "settings" }],
+  ["/settings/keys", { name: "not-found" }],
   ["/epics/example-app-42/canvas", { name: "epic", epicId: "example-app-42", view: "canvas" }],
   ["/epics/a.b_c-1/sequence/", { name: "epic", epicId: "a.b_c-1", view: "sequence" }],
   ["/epics/example-app-42/summary", { name: "epic", epicId: "example-app-42", view: "summary" }],
@@ -52,4 +55,30 @@ test.each([
   [undefined, undefined],
 ])("safeHref(%p)", (url, href) => {
   expect(safeHref(url)).toBe(href);
+});
+
+test.each([
+  ["/", "/"],
+  ["/settings", "/settings"],
+  ["/epics/example-app-42/canvas?node=issue:43", "/epics/example-app-42/canvas?node=issue:43"],
+  ["/epics/example-app-42/canvas?node=issue:43&x=1#top", "/epics/example-app-42/canvas?node=issue:43"],
+  ["/epics/../world", "/world"],
+  // As a link, two slashes at the start would lead to another host.
+  ["/.//world", "/world"],
+  ["/..//world", "/world"],
+  ["/.\\/world?node=issue:43", "/world?node=issue:43"],
+  ["/nowhere", undefined],
+  ["/api/epics", undefined],
+  ["world", undefined],
+  ["//evil.example/world", undefined],
+  ["/\\evil.example/world", undefined],
+  ["/\t/evil.example/world", undefined],
+  ["https://evil.example/world", undefined],
+  ["javascript:alert(1)", undefined],
+  ["", undefined],
+  [null, undefined],
+  [{ address: "/world" }, undefined],
+  [`/world?node=${"x".repeat(600)}`, undefined],
+])("knownAddress(%p)", (address, known) => {
+  expect(knownAddress(address)).toBe(known);
 });

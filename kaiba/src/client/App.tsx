@@ -10,6 +10,7 @@ import {
 } from "@pelen/kit/ui";
 import Globe from "lucide-solid/icons/globe";
 import LayoutDashboard from "lucide-solid/icons/layout-dashboard";
+import Settings from "lucide-solid/icons/settings";
 import {
   createComputed,
   createEffect,
@@ -30,13 +31,15 @@ import { LiveBadge } from "./LiveBadge.tsx";
 import { EpicsProvider, useEpics } from "./lib/epics.tsx";
 import { LiveProvider } from "./lib/live.tsx";
 import { AppLink, currentPath, currentSearch, navigate } from "./lib/navigation.ts";
-import { epicPath, movedTo, parseRoute, WORLD_PATH } from "./lib/route.ts";
+import { epicPath, movedTo, parseRoute, type Route, SETTINGS_PATH, WORLD_PATH } from "./lib/route.ts";
 import { HostStrip } from "./resources/HostStrip.tsx";
 import { HostProvider } from "./resources/host.tsx";
 import { EPIC_VIEW_TABS } from "./ui.tsx";
 
 const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
 const WorldView = lazy(() => import("./world/WorldView.tsx"));
+const SettingsView = lazy(() => import("./settings/SettingsView.tsx"));
+const ChatHost = lazy(() => import("./chat/ChatHost.tsx"));
 /** Each view gets a new instance per epic, so `epicId` never changes while it is mounted. */
 const EPIC_VIEW_COMPONENTS = {
   canvas: lazy(() => import("./canvas/CanvasView.tsx")),
@@ -48,6 +51,10 @@ const EPIC_VIEW_COMPONENTS = {
  * is never the path of the page. The kit reads "#" as "/", and drops an item with an empty address.
  */
 const NOWHERE = "no-epic";
+const PAGE_TITLES: Partial<Record<Route["name"], string>> = {
+  world: "World · Kaiba",
+  settings: "Settings · Kaiba",
+};
 
 export function App() {
   return (
@@ -55,6 +62,12 @@ export function App() {
       <EpicsProvider>
         <HostProvider>
           <Shell />
+          {/* Kaiba is of use without the chat, so neither its loading nor its failure is in the way. */}
+          <ErrorBoundary fallback={(error) => void console.error(error)}>
+            <Suspense>
+              <ChatHost />
+            </Suspense>
+          </ErrorBoundary>
         </HostProvider>
       </EpicsProvider>
     </LiveProvider>
@@ -87,12 +100,13 @@ function Shell() {
       icon,
       match: "exact" as const,
     })),
+    { href: SETTINGS_PATH, label: "Settings", icon: Settings, match: "exact" },
   ];
 
   createEffect(() => {
     const tab = EPIC_VIEW_TABS.find(({ view }) => view === epic()?.view);
     if (tab) document.title = `${tab.label} · ${epicId()} · Kaiba`;
-    else document.title = route().name === "world" ? "World · Kaiba" : "Kaiba";
+    else document.title = PAGE_TITLES[route().name] ?? "Kaiba";
   });
 
   return (
@@ -112,7 +126,11 @@ function Shell() {
           <EpicSwitcher class="w-56 2xl:w-72" />
         </div>
       }
-      statusStrip={<HostStrip />}
+      statusStrip={
+        <div class="@max-[78rem]/header:hidden">
+          <HostStrip />
+        </div>
+      }
       headerActions={
         <>
           <LiveBadge />
@@ -128,6 +146,9 @@ function Shell() {
             </Match>
             <Match when={route().name === "world"}>
               <WorldView />
+            </Match>
+            <Match when={route().name === "settings"}>
+              <SettingsView />
             </Match>
             <Match when={epicId()} keyed>
               {(id) => (
@@ -164,7 +185,7 @@ function Brand() {
     >
       <img src="/favicon.svg" alt="" width="24" height="24" class="size-6" />
       {/* One flex item, so the gap does not split the word. Where it is tight, the icon stands alone. */}
-      <span class="max-[30rem]:sr-only md:max-lg:sr-only">
+      <span class="max-[30rem]:sr-only md:@max-[63rem]/header:sr-only">
         K<span class="kaiba-brand-ai">ai</span>ba
       </span>
     </AppLink>

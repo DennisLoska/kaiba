@@ -5,14 +5,15 @@
 # Tailnet names and addresses belong only on the host machine and must never be committed here.
 
 [Unit]
-Description=Kaiba read-only epic mission control (http://{{KAIBA_HOST}}:{{KAIBA_PORT}})
+Description=Kaiba epic mission control (http://{{KAIBA_HOST}}:{{KAIBA_PORT}})
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
 Type=exec
 WorkingDirectory={{KAIBA_ROOT}}
-Environment="PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+# Last come the tools of mise, as `claude`, which a run from the chat needs, is often only there.
+Environment="PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin:%h/.local/share/mise/shims"
 Environment="KAIBA_HOST={{KAIBA_HOST}}"
 Environment="KAIBA_PORT={{KAIBA_PORT}}"
 Environment="KAIBA_TAILNET_HOST={{KAIBA_TAILNET_HOST}}"
@@ -24,6 +25,10 @@ EnvironmentFile=-%h/.config/kaiba/kaiba.env
 ExecStart={{BUN_BIN}} --no-env-file server/main.ts
 Restart=on-failure
 RestartSec=3
+# A run that the chat started is a child of Kaiba and outlives a restart. Kaiba itself ends the rest.
+KillMode=process
+# A run that needs too much memory must not stop Kaiba.
+OOMPolicy=continue
 # No systemd sandbox options here: in a user unit they imply NoNewPrivileges, which prevents
 # nvidia-smi from creating missing device nodes through its setuid helper after reboot.
 

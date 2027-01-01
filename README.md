@@ -23,7 +23,7 @@
 Kaiba is two things in one repository:
 
 - **The harness:** skills and agent roles for your coding agent. Say "use oneshot" to turn a request into a tested, reviewed pull request, or "use Kaiba" to run a whole epic of them in parallel. By default, you approve the design, approve the implementation plan, and decide whether to merge. Between those decisions, the agent delegates the work and tracks each fix through verification.
-- **[Mission control](#kaiba-mission-control):** an optional, read-only web app that shows your epics while they run.
+- **[Mission control](#kaiba-mission-control):** an optional web app that shows your epics while they run. With a key for a model, you can also [ask it about them](#chat) and let it start new work, which you confirm first.
 
 ## Get started
 
@@ -73,6 +73,8 @@ Then open <http://127.0.0.1:3030>. To keep it running in the background instead,
 # Without Tailscale: only on this machine
 KAIBA_TAILNET_HOST= KAIBA_TAILNET_IP= ./kaiba/scripts/deploy-local.sh
 ```
+
+To add the chat, put a key for a model into `~/.config/kaiba/kaiba.env`. [Chat](#chat) explains how.
 
 Without mission control, epics run just the same. Their history stays on disk, so you can start it later and replay them.
 
@@ -180,7 +182,7 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 | [`kaiba`](skills/kaiba/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
 | `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims |
-| [Mission control](#kaiba-mission-control) | A read-only web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, and the executive summary |
+| [Mission control](#kaiba-mission-control) | A web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, the executive summary, and a chat about all of it |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
 
@@ -190,7 +192,7 @@ Copy a prompt for either one from [Get started](#3-paste-a-prompt). The files, c
 
 ## Kaiba mission control
 
-The read-only web app for epics. It follows the files that `epic-gate` writes and updates every open page by itself, and it never writes to an epic.
+The web app for epics. It follows the files that `epic-gate` writes and updates every open page by itself, and it never writes to an epic. Two things in it can cause changes, both only when you ask for it: a message that you send to the session of an agent, and a run that you start from the [chat](#chat).
 
 <p align="center">
   <a href="docs/assets/kaiba-dashboard-dark.png">
@@ -208,6 +210,7 @@ The read-only web app for epics. It follows the files that `epic-gate` writes an
 | [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, with open hazards. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
+| **Settings** | The models of the chat, and how to speak to it |
 
 The header is the same on every page. Its switcher selects the epic that Canvas, Sequence and Summary show, a dot tells whether the page is live, and wide screens also get CPU, memory and GPU.
 
@@ -224,7 +227,7 @@ The header is the same on every page. Its switcher selects the epic that Canvas,
   <a href="docs/assets/kaiba-summary.png"><img src="docs/assets/kaiba-summary.png" alt="The executive summary: status, key figures and the change of three metrics" width="426"></a>
 </p>
 
-All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures). They are from before the World page and the switcher: there, leases, capacity and quota are still on the dashboard, and the hardware has a page called Resources.
+All pictures show the synthetic epic of the [contract](contracts/epic/v1/README.md#fixtures). They are from before the World page, the switcher and the chat: there, leases, capacity and quota are still on the dashboard, and the hardware has a page called Resources.
 
 [Get started](#2-start-mission-control-optional) shows how to run it on your own epics. To try it with the synthetic epic first:
 
@@ -235,6 +238,79 @@ bun run build:e2e && bun run dev:fixture   # http://127.0.0.1:3030
 ```
 
 The systemd service from `kaiba/scripts/deploy-local.sh` only listens on this machine. The script also offers it to your own tailnet over HTTPS, and never to the public internet. It stops when Tailscale is not running, unless you set `KAIBA_TAILNET_HOST` and `KAIBA_TAILNET_IP` to nothing, as [above](#2-start-mission-control-optional).
+
+### Chat
+
+The round button at the bottom right of every page opens a chat next to the page. Ask it what needs your attention, what an agent is doing, or why an issue is stuck. It can open the right page for you, and it can prepare a new epic or a one-shot change.
+
+**Set it up**
+
+1. Create the file `~/.config/kaiba/kaiba.env`, which only you can read:
+
+   ```bash
+   mkdir -p ~/.config/kaiba
+   touch ~/.config/kaiba/kaiba.env
+   chmod 600 ~/.config/kaiba/kaiba.env
+   ```
+
+2. Open it in an editor and add at least one of these lines:
+
+   | Line | What it is for |
+   | --- | --- |
+   | `KAIBA_ANTHROPIC_API_KEY=...` | Anthropic |
+   | `KAIBA_OPENAI_API_KEY=...` | OpenAI, also for voice |
+   | `KAIBA_GEMINI_API_KEY=...` | Google Gemini, also for voice |
+   | `KAIBA_OPENCODE_GO_API_KEY=...` | OpenCode Go |
+   | `KAIBA_OPENCODE_AUTH=1` | Uses the login that OpenCode has on this machine |
+   | `KAIBA_LMSTUDIO_MODEL=...` | The name of a model in LM Studio on this machine |
+
+3. Restart Kaiba. The service reads the file by itself: `systemctl --user restart kaiba`. If you start Kaiba by hand, load the file first. From the `kaiba` folder:
+
+   ```bash
+   set -a; . ~/.config/kaiba/kaiba.env; set +a
+   bun run start
+   ```
+
+Kaiba uses only keys whose names start with `KAIBA_`, so it does not spend one that belongs to your agents. The exception is `KAIBA_OPENCODE_AUTH=1`: the chat then uses the OpenCode login of your agents, and its quota. Without any of these lines, the chat is off and says what is missing. Everything else works as before.
+
+Choose the model on the **Settings** page. It also has the order in which Kaiba tries other models when one fails. These choices are in `ai-settings.json` next to the database, by default in `~/.local/state/agent-world/kaiba`. Keys are never in that file, and no page shows them. A conversation is only in the memory of Kaiba, so it is gone after a restart.
+
+**Use it from another device**
+
+On the machine itself, the chat works right away. Over Tailscale, it is off until you say who may use it. Add their Tailscale logins to the same file, separated by commas:
+
+```bash
+KAIBA_OPERATORS=alice@example.com,bob@github
+```
+
+Everybody else on your tailnet can still read the pages, but not use the chat or its settings. All users in this list share one conversation and the same settings.
+
+**Start a run**
+
+Ask for it, for example "Add CSV export to the reports page of example/app". The chat answers with a card that shows the repository, the folder and the whole goal. Nothing starts before you click **Start the run**, and the model cannot click it. A card waits for 10 minutes.
+
+Kaiba then starts Claude Code with the [`kaiba`](skills/kaiba/SKILL.md) or [`oneshot`](skills/oneshot/SKILL.md) skill, so `claude` and the harness must be installed on the machine. Good to know before you click:
+
+- The agent works alone. Kaiba tells it to use a new worktree and a new branch. It has the permissions of your own Claude Code settings. Whatever would ask you for permission is denied.
+- It can change files, push, open pull requests and use up your quota.
+- It only works for a repository that already has an epic in Kaiba and a checkout on this machine.
+- At most three of these runs are active at once. A run goes on when you close the page or restart Kaiba. The card can tell you how it ended, but it has no button to stop it.
+
+**Speak to it**
+
+The microphone in the chat writes what you say into the message, and you send it yourself. For talking without a click, turn on **Offer hands-free listening** in the settings. This adds a second button. While it is on, the microphone stays open, and Kaiba sends what you said after a short pause. Alt+V turns it on and off. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
+
+**Where your data goes**
+
+- **To the provider of the chat model:** your messages, the address of the page you are on, and whatever the chat looks up to answer. That can be titles, goals, events and hazards of your epics, the latest words of agent sessions, and the state of this machine. Kaiba removes what looks like a key or a password, but that cannot find everything. With LM Studio, this stays on your machine.
+- **To the provider of the transcription model:** the recording of what you say. This model has its own setting.
+- **To the vendor of your browser:** what you say, if you choose **This browser** in the voice settings. Chrome, for example, can send it to Google. Kaiba has no control over that.
+
+**What it does not protect from**
+
+Programs that run as your own user can read the environment of Kaiba, and the keys in it. They can also use the chat and start a run, because Kaiba cannot tell them from you. This includes your coding agents. Use keys with a spending limit.
+
+Text in an epic or a session can try to give the model orders. It can then at most show you a wrong answer, open another page of Kaiba or prepare a card. So read the whole goal before you start a run.
 
 ## Risk Tiers
 

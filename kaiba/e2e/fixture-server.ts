@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GpuTelemetry, SystemSnapshot } from "@pelen/kit/system";
 import {
@@ -7,6 +8,7 @@ import {
   createSystemSampler,
   createSystemSSEHandler,
 } from "@pelen/kit/system/server";
+import { createTestRouter, fail as failure, reply, type Script, scriptedProvider } from "@pelen/kit/testing";
 import { THEME_INLINE_SCRIPT } from "@pelen/kit/themes";
 import { type Context, Hono } from "hono";
 import {
@@ -38,7 +40,12 @@ import type {
   SessionEntry,
   SessionStreamEvents,
 } from "../src/shared/sessions.ts";
+import { createAiRouter, createKaibaAi, type KaibaAi } from "../server/ai/index.ts";
+import type { RunRequest } from "../server/ai/runs.ts";
+import { KaibaDb } from "../server/db.ts";
+import { createLiveIngestor } from "../server/ingestor.ts";
 import { originGuard, writeGuard } from "../server/security.ts";
+import { SessionService } from "../server/sessions/service.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 
 // The API of contracts/epic/v1/README.md, section 5, over the golden epic: no database, no hardware
@@ -48,6 +55,8 @@ import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 const port = Number(process.argv[2]);
 if (!Number.isInteger(port) || port < 1) throw new Error("Usage: bun e2e/fixture-server.ts <port>");
 const DIST = join(import.meta.dirname, "../.verify/dist-e2e");
+// The chat is the real one, so this makes sure that it reaches no provider.
+globalThis.fetch = (() => Promise.reject(new Error("The fixture has no network"))) as unknown as typeof fetch;
 
 const state = parse(epicStateSchema, await readJson(`${GOLDEN}/state.json`));
 const events = (await readJsonl(`${GOLDEN}/events.jsonl`)).map((line) =>
@@ -302,6 +311,92 @@ app.get("/api/system/stream", (c) => {
   c.env.server.timeout(c.req.raw, 0);
   return systemStream(c.req.raw);
 });
+
+/** The parts of a question that the scripted model understands. Everything else gets an echo. */
+const SCRIPT: Script = ({ request: { messages } }) => {
+  const question = messages.findLast(({ role }) => role === "user")?.content;
+  const text = typeof question === "string" ? question : JSON.stringify(question);
+  const call = (name: string, args: unknown) => reply.toolCalls([{ name, arguments: args }]);
+  const [, command = "", rest = ""] = /^(\w+):\s*([\s\S]*)$/.exec(text) ?? [];
+  if (messages.at(-1)?.role === "tool") return reply.text("Done.");
+  switch (command) {
+    case "open":
+      return call("open_epic", { epic_id: state.epic_id, view: rest });
+    case "node":
+      return call("open_node", { epic_id: state.epic_id, node_id: rest });
+    case "epic":
+      return call("curate_epic", { repo: state.epic.repo, goal: rest });
+    case "oneshot":
+      return call("trigger_oneshot", { repo: state.epic.repo, goal: rest });
+    case "say":
+      return reply.text(rest);
+    case "wait":
+      return failure.hang();
+  }
+  const system = messages.find(({ role }) => role === "system")?.content;
+  const page = /looks at this page of Kaiba: (\S+)/.exec(JSON.stringify(system))?.[1]?.replace(/"$/, "");
+  return reply.text(`You said "${text}" on ${page ?? "no page"}.`);
+};
+
+interface FixtureChat {
+  ai: KaibaAi;
+  /** The runs that a deployed Kaiba would have started. */
+  runs: Pick<RunRequest, "kind" | "goal" | "folder">[];
+  /** How far its clock is ahead. */
+  ahead: number;
+}
+const chats = new Map<string, FixtureChat>();
+const home = await realpath(await mkdtemp(join(tmpdir(), "kaiba-fixture-")));
+const { db, env } = await createCheckout();
+/**
+ * Every test names a chat of its own in this header, so parallel tests share no conversation, no
+ * setting and no run. One whose name starts with "setup" has no key.
+ */
+const chatOf = (c: Context): FixtureChat => {
+  const name = c.req.header("x-kaiba-fixture") ?? "default";
+  const existing = chats.get(name);
+  if (existing) return existing;
+  const providers = [
+    scriptedProvider("anthropic", SCRIPT, { transcription: () => reply.transcript("Spoken words") }),
+    scriptedProvider("openai", SCRIPT),
+  ];
+  const chat: FixtureChat = {
+    ai: createKaibaAi({
+      // In memory, so the settings of one test are not those of another.
+      config: { ai: { keys: {} }, env, dbPath: ":memory:", operators: [], procDir: "/proc" },
+      db,
+      sessions: new SessionService({ db, adapters: [] }),
+      getWorld: () => Promise.resolve(world),
+      system: { sampler },
+      router: name.startsWith("setup") ? createAiRouter({ keys: {} }) : createTestRouter({ providers }).router,
+      // It starts no process. A goal can say how its run ends.
+      starter({ kind, goal, folder }) {
+        if (goal.includes("cannot start")) return Promise.reject(new Error("`claude` is not on the PATH of Kaiba"));
+        chat.runs.push({ kind, goal, folder });
+        const exited = goal.includes("ends soon") ? Promise.resolve(0) : new Promise<never>(() => {});
+        return Promise.resolve({ pid: null, exited });
+      },
+      principalOf: () => name,
+      now: () => Date.now() + chat.ahead,
+      maxRuns: 1,
+    }),
+    runs: [],
+    ahead: 0,
+  };
+  chats.set(name, chat);
+  return chat;
+};
+app.get("/api/fixture/runs", (c) => c.json(chatOf(c).runs));
+app.get("/api/fixture/wait", (c) => {
+  chatOf(c).ahead += (integer(c.req.query("minutes"), 0, 0, 60) ?? 0) * 60_000;
+  return c.json({});
+});
+for (const path of ["/api/chat/*", "/api/ai/*"]) {
+  app.all(path, (c) => {
+    c.env.server.timeout(c.req.raw, 0);
+    return chatOf(c).ai.fetch(c.req.raw);
+  });
+}
 app.all("/api/*", (c) => fail(c, 404, "There is no such route"));
 
 app.get("*", async (c) => {
@@ -322,6 +417,36 @@ async function send(file: Bun.BunFile): Promise<Response> {
   return new Response(await file.bytes(), { headers: { "Content-Type": file.type } });
 }
 
+/**
+ * A proposed run needs a real checkout whose `origin` is the repo of an epic, so this makes one with the
+ * golden epic in it. Its PATH has Git and nothing else, and therefore no agent.
+ */
+async function createCheckout() {
+  const env = { PATH: join(home, "bin"), HOME: home, GIT_CONFIG_GLOBAL: "/dev/null" };
+  const folder = join(home, "app");
+  for (const path of [env.PATH, folder, join(home, "registry")]) await mkdir(path);
+  await symlink("/usr/bin/git", join(env.PATH, "git"));
+  for (const args of [
+    ["init", "-q", "-b", "main"],
+    ["remote", "add", "origin", `https://github.com/${state.epic.repo}.git`],
+  ]) {
+    const { exitCode, stderr } = Bun.spawnSync([join(env.PATH, "git"), ...args], { cwd: folder, env });
+    if (exitCode !== 0) throw new Error(stderr.toString());
+  }
+  const dir = join(folder, ".git/info/epics", state.epic_id);
+  await cp(GOLDEN, dir, { recursive: true });
+  const entry = { v: 1, epic_id: state.epic_id, dir, repo: state.epic.repo, registered_at: state.updated_at };
+  await writeFile(join(home, "registry", `${state.epic_id}.json`), JSON.stringify(entry));
+  // On a busy disk, a file took seconds before the server could answer.
+  const db = new KaibaDb(":memory:");
+  await createLiveIngestor({
+    db,
+    registryDir: join(home, "registry"),
+    assetsDir: join(home, "assets"),
+  }).pollOnce();
+  return { db, env };
+}
+
 function frame<K extends keyof StreamEvents>(event: K, data: StreamEvents[K], id?: number) {
   const idLine = id === undefined ? "" : `id: ${id}\n`;
   return `${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -336,5 +461,9 @@ const server = Bun.serve({
   port,
   fetch: (request, server) => app.fetch(request, { server }),
 });
-process.on("SIGTERM", () => void server.stop(true).then(() => process.exit(0)));
+process.on("SIGTERM", () => {
+  void server.stop(true)
+    .then(() => rm(home, { recursive: true, force: true }))
+    .finally(() => process.exit(0));
+});
 console.log(`Kaiba fixture on ${server.url}`);
