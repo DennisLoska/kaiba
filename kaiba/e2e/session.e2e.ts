@@ -201,8 +201,11 @@ const button = (page: Page, name: string) =>
   panel(page).getByRole("button", { name, exact: true });
 const hint = (page: Page) => page.getByTestId("session-hint");
 const deliveries = (page: Page) => page.getByTestId("delivery");
-const picker = (page: Page) => page.getByRole("combobox", { name: "Session" });
 const details = (page: Page) => page.getByTestId("context-card");
+const notice = (page: Page) => page.getByTestId("chat-notice");
+const more = (page: Page) => button(page, "More about this chat");
+const sessionItem = (page: Page, name: RegExp) => page.getByRole("menuitemradio", { name });
+const threadItem = (page: Page) => page.getByRole("menuitem", { name: "Open thread" });
 
 async function choose(page: Page, id: string) {
   await card(page, id).focus();
@@ -229,10 +232,30 @@ async function start(page: Page, setup: Partial<Setup> = {}) {
   // A state arrives on an open stream only.
   await expect.poll(() => openIds(page)).toHaveLength(1);
 }
+async function openMenu(page: Page) {
+  await more(page).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+}
+async function closeMenu(page: Page) {
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
 async function pick(page: Page, name: RegExp) {
-  await picker(page).click();
-  await page.getByRole("option", { name }).click();
-  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await openMenu(page);
+  await sessionItem(page, name).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+/** Writes one of the beginnings of a message. */
+async function steer(page: Page, name: string) {
+  await button(page, "Start a message").click();
+  await page.getByRole("menuitem", { name }).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+/** The facts of the node, which are behind the menu once there is a chat. */
+async function openDetails(page: Page) {
+  await openMenu(page);
+  await page.getByRole("menuitem", { name: "Details" }).click();
+  await expect(details(page)).toBeVisible();
 }
 
 const openIds = (page: Page) => page.evaluate(() => window.fake.open.map(({ id }) => id));
@@ -337,32 +360,37 @@ test("the agent of the node comes first, and each session keeps its own draft", 
     lists: { "issue:43": [reviewer(), session(AGENT, { title: "Note store" })] },
     logs: { [REVIEWER]: [entry("r", "The transaction covers both tables.")] },
   });
-  await expect(picker(page)).toContainText("Claude Code · Note store");
-  await expect(panel(page)).toContainText("This node's agent");
+  const title = panel(page).getByRole("heading", { level: 3 });
+  await expect(title).toHaveText("Claude Code · Note store");
   await expect(row(page, "2")).toBeVisible();
   expect(await openIds(page)).toEqual([AGENT]);
-  if (!(await details(page).isVisible())) await button(page, "Details").click();
+  await openDetails(page);
   await expect(details(page)).toContainText("implementer");
+  await page.keyboard.press("Escape");
+  await expect(details(page)).toHaveCount(0);
   await field(page).fill("For the author");
 
-  await picker(page).click();
+  await openMenu(page);
   // Nothing says which role the others have.
-  await expect(page.getByRole("option", { name: /Note store/ })).toContainText(
+  await expect(sessionItem(page, /Note store/)).toContainText(
     "This node's agent · implementer · Free",
   );
-  await expect(page.getByRole("option", { name: /Codex/ })).toContainText("Same worktree · Free");
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(sessionItem(page, /Note store/)).toBeChecked();
+  await expect(sessionItem(page, /Codex/)).toContainText("Same worktree · Free");
+  await closeMenu(page);
 
   await pick(page, /Codex/);
-  await expect(panel(page)).toContainText("Same worktree");
+  await expect(title).toHaveText("Codex · Review");
   await expect(row(page, "r")).toBeVisible();
   await expect(row(page, "2")).toHaveCount(0);
   await expect(page.getByLabel("Message to Codex")).toHaveValue("");
   expect(await openIds(page)).toEqual([REVIEWER]);
   // The role of the node says nothing about its reviewer.
+  await openDetails(page);
   await expect(details(page)).toContainText("Codex");
   await expect(details(page)).not.toContainText("implementer");
+  await page.keyboard.press("Escape");
+  await expect(details(page)).toHaveCount(0);
 
   await pick(page, /Note store/);
   await expect(page.getByLabel("Message to Claude Code")).toHaveValue("For the author");
@@ -489,7 +517,12 @@ test("at the cap, the log follows its end, and a reader further up is not moved"
 test("the page says what happens to a message before it is sent", async ({ page }) => {
   await start(page, { lists: { "issue:43": [session(AGENT), reviewer()] } });
   const word = page.getByTestId("session-state");
-  const thread = panel(page).getByRole("link", { name: "Open thread" });
+  const expectThread = async (isThere: boolean) => {
+    await openMenu(page);
+    await expect(threadItem(page)).toHaveCount(isThere ? 1 : 0);
+    if (isThere) await expect(threadItem(page)).toHaveAttribute("href", "t3-thread://v2/example/43");
+    await closeMenu(page);
+  };
   const held: SessionState = { ...FREE, held: true };
   const HELD = "Waits until the other program closes this session. It does not reach the running turn.";
 
@@ -501,16 +534,14 @@ test("the page says what happens to a message before it is sent", async ({ page 
   await setState(page, running("turn"));
   await expect(hint(page)).toHaveText("Waits until the current turn ends.");
   await expect(word).toHaveText("Working on your message");
-  await expect(thread).toHaveCount(0);
   await setState(page, held);
   await expect(hint(page)).toHaveText(HELD);
   await expect(word).toHaveText("In use");
-  await expect(thread).toHaveAttribute("href", "t3-thread://v2/example/43");
+  await expectThread(true);
 
   const reason = "The folder of this session no longer exists";
   await setState(page, { ...FREE, sendMode: "unsupported", sendReason: reason });
-  await expect(hint(page)).toHaveText(reason);
-  await expect(thread).toHaveCount(0);
+  await expect(notice(page)).toHaveText(reason);
   await field(page).fill("Anybody there?");
   await isBlocked(button(page, "Send"));
   await field(page).press("Enter");
@@ -528,7 +559,7 @@ test("the page says what happens to a message before it is sent", async ({ page 
   await pick(page, /Codex/);
   await setState(page, held);
   await expect(hint(page)).toHaveText(HELD);
-  await expect(thread).toHaveCount(0);
+  await expectThread(false);
 });
 
 test("Enter sends with a keyboard and breaks the line on a phone", async ({ page }, testInfo) => {
@@ -569,7 +600,7 @@ test("Enter sends with a keyboard and breaks the line on a phone", async ({ page
   await expect(field(page)).toHaveValue("");
 });
 
-test("a message that did not get through stays in the field", async ({ page }) => {
+test("a message that did not get through comes back to the field", async ({ page }) => {
   await start(page);
   await field(page).fill("Keep me");
   const expectKept = async (text: string) => {
@@ -592,18 +623,24 @@ test("a message that did not get through stays in the field", async ({ page }) =
   // Only a list makes the session known again.
   await expect.poll(() => listed(page)).toBeGreaterThan(before);
 
+  // On its way it is in the log at once, and the field takes the next one.
   await answer(page, "wait");
   await field(page).press("Control+Enter");
-  await expect(field(page)).not.toBeEditable();
-  await field(page).press("Control+Enter");
-  await page.keyboard.type("more");
-  await button(page, "Nudge").click({ force: true });
-  await button(page, "Send").click({ force: true });
-  await expect(field(page)).toHaveValue("Keep me");
-  expect(await calls(page)).toHaveLength(4);
-  await page.evaluate(() => window.fake.finish());
   await expect(field(page)).toHaveValue("");
-  await expect(field(page)).toBeEditable();
+  await expect(deliveries(page)).toHaveText(/Keep me.*Sending/);
+  await page.keyboard.type("more");
+  await isBlocked(button(page, "Send"));
+  await field(page).press("Control+Enter");
+  expect(await calls(page)).toHaveLength(4);
+  await answer(page, "accept");
+  await page.evaluate(() => window.fake.finish());
+  await expect(deliveries(page)).toHaveText(/Keep me.*Waiting/);
+  await expect(field(page)).toHaveValue("more");
+  await isReady(button(page, "Send"));
+  // The log has it now, so it is not there twice.
+  await say(page, [entry("mine", "Keep me", { role: "user", ts: "2026-01-05T10:48:02.000Z" })]);
+  await expect(row(page, "mine")).toBeVisible();
+  await expect(deliveries(page)).toHaveCount(0);
 });
 
 test("the text of a failed delivery comes back once", async ({ page }) => {
@@ -617,11 +654,10 @@ test("the text of a failed delivery comes back once", async ({ page }) => {
   await answer(page, "wait");
   await field(page).fill("First");
   await button(page, "Send").click();
-  await expect(field(page)).not.toBeEditable();
+  await expect(field(page)).toHaveValue("");
   await fail("delivery-1");
-  await expect(deliveries(page)).toContainText("Failed: The agent did not start");
+  await expect(deliveries(page).first()).toContainText("Failed: The agent did not start");
   await page.evaluate(() => window.fake.finish());
-  await expect(field(page)).toBeEditable();
   await expect(field(page)).toHaveValue("First");
   await field(page).fill("");
   await setState(page, { ...FREE, held: true, deliveries: [delivery("delivery-1", "failed", "Again")] });
@@ -662,13 +698,12 @@ test("a failed request does not hide the text of a delivery that failed meanwhil
   await answer(page, "wait");
   await field(page).fill("Second");
   await button(page, "Send").click();
-  await expect(field(page)).not.toBeEditable();
+  await expect(field(page)).toHaveValue("");
   await setState(page, { ...FREE, deliveries: [delivery("delivery-1", "failed", "It did not start")] });
-  await expect(deliveries(page)).toContainText("Failed: It did not start");
+  await expect(deliveries(page).first()).toContainText("Failed: It did not start");
 
   await answer(page, "lose");
   await page.evaluate(() => window.fake.finish());
-  await expect(field(page)).toBeEditable();
   await expect(field(page)).toHaveValue("Second");
   await expect(panel(page)).toContainText("No answer from Kaiba.");
   await button(page, "Put it back").click();
@@ -681,13 +716,13 @@ test("a session that only mentions the node gets nothing before the user agrees"
   await start(page, { lists: { "issue:43": [mention], "issue:44": [session(OTHER), mention] } });
   const agree = button(page, "Use this agent");
   const needsConsent = async () => {
-    await expect(hint(page)).toHaveText("This session only mentions the node.");
+    await expect(notice(page)).toContainText("This session only mentions the node.");
     await expect(agree).toBeVisible();
     await isBlocked(button(page, "Send"));
   };
   await needsConsent();
-  await button(page, "Nudge").click({ force: true });
-  await expect(field(page)).toHaveValue("");
+  await button(page, "Start a message").click({ force: true });
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await field(page).fill("Hello");
   await field(page).press("Control+Enter");
   await button(page, "Send").click({ force: true });
@@ -700,7 +735,7 @@ test("a session that only mentions the node gets nothing before the user agrees"
   await button(page, "Send").click();
   await expect.poll(() => sent(page)).toEqual(["Hello"]);
 
-  // It only holds for the node where the user said so. There, a choice in the picker says it too.
+  // It only holds for the node where the user said so. There, a choice in the menu says it too.
   await choose(page, "issue:44");
   await pick(page, /Antigravity/);
   await expect(hint(page)).toHaveText("Kaiba resumes the session with this message.");
@@ -709,25 +744,25 @@ test("a session that only mentions the node gets nothing before the user agrees"
   await needsConsent();
 });
 
-test("a steering button only writes the text", async ({ page }) => {
+test("the beginnings of a message only write into the field", async ({ page }) => {
   await start(page);
   const NUDGE =
     "Say in two sentences what you are doing and what blocks you. Then continue with the next step.";
-  await button(page, "Nudge").click();
+  await steer(page, "Nudge");
   await expect(field(page)).toHaveValue(NUDGE);
   await expect(field(page)).toBeFocused();
-  await button(page, "Nudge").click();
+  await steer(page, "Nudge");
   await expect(field(page)).toHaveValue(NUDGE);
 
   await field(page).fill("The tests are red.");
-  await button(page, "Pivot").click();
+  await steer(page, "Pivot");
   // The user goes on writing where the text ends.
   await page.keyboard.type(" Use SQLite.");
   await expect(field(page)).toHaveValue(
     "The tests are red.\n\nChange of plan. Drop the current approach and do this instead: Use SQLite.",
   );
   await field(page).fill("");
-  await button(page, "Unblock").click();
+  await steer(page, "Unblock");
   await expect(field(page)).toHaveValue(
     "You are unblocked. This is the decision you were waiting for:",
   );
@@ -739,7 +774,6 @@ test("only the turn that the dialog was opened for is stopped", async ({ page })
   const stop = button(page, "Stop turn");
   const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
   const keep = dialog.getByRole("button", { name: "Keep running" });
-  await isReady(stop);
   await stop.click();
   await expect(keep).toBeFocused();
   await expect(dialog).toContainText("Changes that it already made stay.");
@@ -765,13 +799,10 @@ test("only the turn that the dialog was opened for is stopped", async ({ page })
   await expect(stop).toBeFocused();
   await expect(panel(page).getByText("This turn has already ended.")).toBeVisible();
 
-  // A turn of somebody else: the button says why not.
+  // A turn of somebody else cannot be stopped here, so there is no button for it.
   const reason = "Another program runs this session. Stop it there.";
   await setState(page, { ...FREE, held: true, interrupt: { deliveryId: null, reason } });
-  await isBlocked(stop);
-  await stop.click({ force: true });
-  await expect(panel(page).getByRole("status").getByText(reason)).toBeVisible();
-  await expect(dialog).toHaveCount(0);
+  await expect(stop).toHaveCount(0);
   expect(await calls(page)).toHaveLength(1);
 });
 
@@ -779,7 +810,7 @@ test("a waiting message can be taken back", async ({ page }) => {
   await start(page, {
     states: { [AGENT]: running("turn", delivery("one", "queued"), delivery("two", "queued")) },
   });
-  await expect(deliveries(page)).toHaveText([/^Working on it/, /^Waiting/, /^Waiting/]);
+  await expect(deliveries(page)).toHaveText([/Working on it/, /Waiting/, /Waiting/]);
   // A turn that runs is stopped with its own button, which asks first.
   await expect(deliveries(page).nth(0).getByRole("button")).toHaveCount(0);
   await deliveries(page).nth(2).getByRole("button", { name: "Withdraw" }).click();
@@ -788,7 +819,7 @@ test("a waiting message can be taken back", async ({ page }) => {
     .toEqual([{ path: `/api/sessions/${AGENT}/interrupt`, body: { deliveryId: "two" } }]);
   await setState(page, running("turn", delivery("one", "queued"), delivery("two", "stopped")));
   await expect(inspector(page)).toBeFocused();
-  await expect(deliveries(page)).toHaveText([/^Working on it/, /^Waiting/, /^Stopped/]);
+  await expect(deliveries(page)).toHaveText([/Working on it/, /Waiting/, /Stopped/]);
   await expect(button(page, "Withdraw")).toHaveCount(1);
 });
 
@@ -811,17 +842,8 @@ test("a refused stop is told next to the error of a message that was not sent", 
   await expect(sendError).toBeVisible();
   await expect(field(page)).toHaveValue("Keep me");
 
-  // The reason of a blocked button is told the same way.
-  const reason = "Another program runs this session. Stop it there.";
-  await setState(page, { ...FREE, held: true, interrupt: { deliveryId: null, reason } });
-  await isBlocked(button(page, "Stop turn"));
-  await button(page, "Stop turn").click({ force: true });
-  await expect(status.getByText(reason)).toBeVisible();
-  await expect(sendError).toBeVisible();
-  await expect(status.getByText("This turn has already ended.")).toHaveCount(0);
-
   await field(page).fill("Something else");
-  await expect(status.getByText(reason)).toHaveCount(0);
+  await expect(status.getByText("This turn has already ended.")).toHaveCount(0);
   await expect(sendError).toHaveCount(0);
 });
 
@@ -848,13 +870,15 @@ test("a control that the server takes away leaves the focus in the inspector", a
   await start(page, { states: { [AGENT]: waiting } });
   const before = await resting(page);
   const withdraw = button(page, "Withdraw");
-  const thread = panel(page).getByRole("link", { name: "Open thread" });
-  for (const control of [withdraw, thread]) {
-    await setState(page, waiting);
+  const stop = button(page, "Stop turn");
+  for (const [control, here, gone] of [
+    [withdraw, waiting, running("one")],
+    [stop, running("one"), waiting],
+  ] as const) {
+    await setState(page, here);
     await control.focus();
     await expect(control).toBeFocused();
-    // The turn starts.
-    await setState(page, running("one"));
+    await setState(page, gone);
     await expect(control).toHaveCount(0);
     await expect(inspector(page)).toBeFocused();
     await page.keyboard.type("jl");
@@ -991,7 +1015,7 @@ test("a session that left the list stays chosen", async ({ page }) => {
   await expect(page.getByLabel("Message to Claude Code")).toHaveValue("For the agent");
   await expect(row(page, "2")).toBeVisible();
 
-  await expect(panel(page)).toContainText("Another session of this node is in use.");
+  await expect(notice(page)).toContainText("Another one is in use.");
   await button(page, "Show it").click();
   await expect(page.getByLabel("Message to Codex")).toHaveValue("");
   await expect.poll(() => openIds(page)).toEqual([REVIEWER]);
@@ -999,7 +1023,7 @@ test("a session that left the list stays chosen", async ({ page }) => {
   await expect(inspector(page)).toBeFocused();
 });
 
-test("a session that left the list while the list box was open can still be picked", async ({
+test("a session that left the list while the menu was open can still be picked", async ({
   page,
 }) => {
   const other = session(OTHER, { provider: "opencode", matchType: "worktree" });
@@ -1007,15 +1031,15 @@ test("a session that left the list while the list box was open can still be pick
     lists: { "issue:43": [session(AGENT), reviewer(), other] },
     logs: { [REVIEWER]: [entry("r", "The transaction covers both tables.")] },
   });
-  await picker(page).click();
-  await expect(page.getByRole("option")).toHaveCount(3);
+  await openMenu(page);
+  await expect(page.getByRole("menuitemradio")).toHaveCount(3);
   await reload(page, [session(AGENT), { ...other, held: true }]);
   // Only the new list says so.
-  await expect(panel(page)).toContainText("Another session of this node is in use.");
-  await page.getByRole("option", { name: /Codex/ }).click();
-  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(notice(page)).toContainText("Another session of this node is in use: OpenCode.");
+  await sessionItem(page, /Codex/).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
 
-  await expect(picker(page)).toContainText("Codex · Review");
+  await expect(panel(page).getByRole("heading", { level: 3 })).toHaveText("Codex · Review");
   await expect(panel(page)).toContainText("This session is no longer listed for this node.");
   await expect(row(page, "r")).toBeVisible();
   await expect.poll(() => openIds(page)).toEqual([REVIEWER]);
@@ -1026,46 +1050,60 @@ test("a session that left the list while the list box was open can still be pick
     .toEqual([{ path: `/api/sessions/${REVIEWER}/messages`, body: { text: "For the reviewer" } }]);
 });
 
-test("the list box stays open when only the chosen session is left", async ({ page }) => {
+test("the menu stays open when only the chosen session is left", async ({ page }) => {
   await start(page, { lists: { "issue:43": [session(AGENT), reviewer()] } });
-  await picker(page).click();
-  await expect(page.getByRole("option")).toHaveCount(2);
+  await openMenu(page);
+  await expect(page.getByRole("menuitemradio")).toHaveCount(2);
+  const before = await listed(page);
   await reload(page, [session(AGENT, { matchType: "branch" })]);
-  // Only the new list says so.
-  await expect(panel(page)).toContainText("Same branch");
-  await page.getByRole("option", { name: /Codex/ }).click();
-  await expect(picker(page)).toContainText("Codex · Review");
+  await expect.poll(() => listed(page)).toBeGreaterThan(before);
+  await sessionItem(page, /Codex/).click();
+  await expect(panel(page).getByRole("heading", { level: 3 })).toHaveText("Codex · Review");
   await expect(panel(page)).toContainText("This session is no longer listed for this node.");
   await expect(page.getByLabel("Message to Codex")).toBeVisible();
 });
 
-test("the log has room, and a thumb hits every button", async ({ page }, testInfo) => {
+test("the log has most of the room, and a thumb hits every button", async ({ page }, testInfo) => {
   const phone = isMobile(testInfo);
   await start(page, { logs: { [AGENT]: longTalk } });
-  await expect(details(page)).toBeVisible({ visible: !phone });
-  const names = ["Details", "Nudge", "Unblock", "Pivot", "Stop turn", "Send"];
+  await setState(page, running("turn"));
+  const names = ["More about this chat", "Start a message", "Start voice input", "Stop turn", "Send"];
   const parts = [field(page), ...names.map((name) => button(page, name))];
-  for (const part of parts) await expect(part).toBeInViewport({ ratio: 1 });
+  for (const part of parts) await expect(part).toBeInViewport({ ratio: 0.99 });
   const heightOf = async (part: Locator) => (await part.boundingBox())?.height ?? 0;
-  expect(await heightOf(log(page))).toBeGreaterThanOrEqual(phone ? 120 : 200);
-  if (phone) {
-    for (const part of parts) expect(await heightOf(part)).toBeGreaterThanOrEqual(44);
-    return;
-  }
-  // The card gives way to the deliveries, and the log does not.
+  const share = async () => (await heightOf(log(page))) / (await heightOf(panel(page)));
+  expect(await share()).toBeGreaterThanOrEqual(phone ? 0.5 : 0.6);
+  // Without the scale of a button that is blocked.
+  const size = (part: Locator) => part.evaluate((element: HTMLElement) => element.offsetHeight);
+  if (phone) for (const part of parts) expect(await size(part)).toBeGreaterThanOrEqual(44);
+  // What waits is part of the log, so it takes no room from it.
   await setState(page, running("turn", delivery("one", "queued"), delivery("two", "queued")));
   await expect(deliveries(page)).toHaveCount(3);
   await expect.poll(() => gapBelow(page)).toBeLessThanOrEqual(1);
-  expect(await heightOf(log(page))).toBeGreaterThanOrEqual(200);
-  for (const part of parts) await expect(part).toBeInViewport({ ratio: 1 });
+  expect(await share()).toBeGreaterThanOrEqual(phone ? 0.5 : 0.6);
+});
+
+test("tool calls in a row are one line that opens", async ({ page }) => {
+  const calls = ["Read: src/a.ts", "Edit: src/a.ts", "Bash: bun test"].map((text, index) =>
+    entry(`tool-${index}`, text, { role: "tool" }),
+  );
+  await start(page, { logs: { [AGENT]: [...talk.slice(0, 2), ...calls] } });
+  const fold = log(page).getByRole("button", { name: /^3 steps/ });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(fold).toContainText("Bash bun test");
+  await fold.click();
+  await expect(row(page, "tool-0").getByRole("listitem")).toHaveText([/Read/, /Edit/, /Bash/]);
+  // One more call belongs to them, and they stay open.
+  await say(page, [entry("tool-3", "Write: src/b.ts", { role: "tool" })]);
+  await expect(log(page).getByRole("button", { name: /^4 steps/ })).toHaveAttribute("aria-expanded", "true");
 });
 
 test("during a replay the session still shows the present", async ({ page }) => {
   await start(page);
-  const notice = panel(page).getByText("This is live. The canvas shows an earlier moment.");
+  const live = panel(page).getByText("This is live. The canvas shows an earlier moment.");
   const chips = inspector(page).getByTestId("chips");
   await expect(chips).toContainText("Merged");
-  await expect(notice).toHaveCount(0);
+  await expect(live).toHaveCount(0);
 
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await settings.click();
@@ -1074,12 +1112,14 @@ test("during a replay the session still shows the present", async ({ page }) => 
   // A phone closed the inspector for the settings.
   await choose(page, "issue:43");
   await expect(chips).toContainText("Waiting");
-  await expect(notice).toBeVisible();
-  if (!(await details(page).isVisible())) await button(page, "Details").click();
+  await expect(live).toBeVisible();
+  await openDetails(page);
   await expect(details(page)).toContainText("Merged");
   await expect(details(page)).not.toContainText("Waiting");
+  await page.keyboard.press("Escape");
+  await expect(details(page)).toHaveCount(0);
   // The panel that is closing has one, too.
   await page.getByTestId("replay-chip").getByRole("button", { name: "Jump to live" }).click();
-  await expect(notice).toHaveCount(0);
+  await expect(live).toHaveCount(0);
   await expect(chips).toContainText("Merged");
 });

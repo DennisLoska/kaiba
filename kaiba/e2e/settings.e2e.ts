@@ -25,18 +25,25 @@ test("the model of the chat can be changed and reset", async ({ page }, testInfo
   await expect(route).toContainText("anthropic / test-model");
 });
 
-test("nobody can read or enter a key, and no speech model loads in the browser", async ({ page }) => {
+test("nobody can read or enter a key, and no speech model loads without a click", async ({ page }) => {
+  const foreign: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).hostname !== "127.0.0.1") foreign.push(request.url());
+  });
   await page.goto("/settings");
   await expect(page.getByText("Active chat route")).toBeVisible();
   await expect(page.locator("input[type=password]")).toHaveCount(0);
-  await expect(page.getByRole("main")).not.toContainText(/api key|webgpu|download/i);
+  await expect(page.getByRole("main")).not.toContainText(/api key|webgpu/i);
   const speech = page.getByRole("radiogroup", { name: "Who turns speech into text" });
-  await expect(speech.getByRole("radio")).toHaveCount(2);
+  await expect(speech.getByRole("radio")).toHaveCount(4);
+  // The button names the size of what it loads.
+  await expect(page.getByRole("button", { name: /^Load Whisper Base, \d+ MB$/ })).toBeVisible();
+  expect(foreign).toEqual([]);
 });
 
 test("the choice for voice stays in this browser", async ({ page }) => {
   await page.goto("/settings");
-  const listen = page.getByRole("switch", { name: "Offer hands-free listening" });
+  const listen = page.getByRole("switch", { name: "Listen button on every page" });
   await expect(listen).not.toBeChecked();
   await listen.click();
   await page.getByText("This browser", { exact: true }).click();

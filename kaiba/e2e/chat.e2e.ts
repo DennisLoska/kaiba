@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { fakeMicrophone, fakeSpeech, speech, speechStarts } from "./microphone.ts";
 import { isMobile, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -276,23 +277,7 @@ test.describe("without access", () => {
 });
 
 test.describe("voice", () => {
-  /** A microphone that is quiet, then hears one sound for a second, and is quiet again. */
-  test.beforeEach(({ page }) =>
-    page.addInitScript(() => {
-      const open = () => {
-        const context = new AudioContext();
-        const target = context.createMediaStreamDestination();
-        const tone = new OscillatorNode(context, { frequency: 220 });
-        const volume = new GainNode(context, { gain: 0.001 });
-        volume.gain.setValueAtTime(0.5, context.currentTime + 1);
-        volume.gain.setValueAtTime(0.001, context.currentTime + 2);
-        tone.connect(volume).connect(target);
-        tone.start();
-        return Promise.resolve(target.stream);
-      };
-      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: open, configurable: true });
-    }),
-  );
+  test.beforeEach(({ page }) => fakeMicrophone(page));
 
   test("push-to-talk writes into the composer and sends nothing", async ({ page }) => {
     await page.goto("/");
@@ -385,37 +370,13 @@ test.describe("voice", () => {
   });
 
   test.describe("of the browser", () => {
-    /** Speech recognition that a test drives: `speech(name, detail)` sends an event to the latest one. */
-    test.beforeEach(({ page }) =>
-      page.addInitScript(() => {
+    test.beforeEach(async ({ page }) => {
+      await fakeSpeech(page);
+      await page.addInitScript(() => {
         localStorage.setItem("kaiba:chat:listen", "on");
         localStorage.setItem("kaiba:chat:speech", "browser");
-        let latest: Record<string, ((event: unknown) => void) | null> = {};
-        let starts = 0;
-        class Recognition {
-          start() {
-            latest = this as unknown as typeof latest;
-            starts++;
-          }
-          stop() {
-            latest.onend?.({});
-          }
-          abort() {}
-        }
-        Object.assign(window, {
-          SpeechRecognition: Recognition,
-          webkitSpeechRecognition: Recognition,
-          speech: (name: string, detail: object) => latest[name]?.(detail),
-          speechStarts: () => starts,
-        });
-      }),
-    );
-    const speech = (page: Page, name: string, detail: object) =>
-      page.evaluate(([name, detail]) => {
-        (window as unknown as { speech: (name: string, detail: object) => void }).speech(name, detail);
-      }, [name, detail] as const);
-    const starts = (page: Page) =>
-      page.evaluate(() => (window as unknown as { speechStarts: () => number }).speechStarts());
+      });
+    });
     const listen = (page: Page) => page.locator("[data-floating-vad-button]");
 
     test("goes on listening when the chat is closed", async ({ page }) => {
@@ -427,21 +388,14 @@ test.describe("voice", () => {
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
     });
 
-    test("goes on over the chat page, and stops in the chat with an agent", async ({ page }) => {
+    test("goes on into the chat page, and stops when that page is left", async ({ page }) => {
       await page.goto("/world");
       await listen(page).click();
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
       await page.getByRole("navigation").getByRole("link", { name: "Chat", exact: true }).click();
-      await expect(page.getByRole("heading", { level: 1, name: "Chat" })).toBeVisible();
-      await page.goBack();
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
-      // The words would go to the assistant, which nobody sees there. This keeps the page loaded.
-      await page.evaluate(() => {
-        history.pushState(null, "", "/chat/example-app-42/issue:43");
-        dispatchEvent(new PopStateEvent("popstate"));
-      });
-      await expect(page.getByRole("heading", { level: 1, name: "Add a transactional note store" })).toBeVisible();
-      await expect(listen(page)).toHaveCount(0);
+      const inComposer = page.getByRole("main").getByRole("button", { name: "Stop voice activity detection" });
+      await expect(inComposer).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("group", { name: "Listening" })).toContainText("sends after a pause");
       await page.goBack();
       await expect(listen(page)).toHaveAttribute("aria-pressed", "false");
     });
@@ -451,7 +405,7 @@ test.describe("voice", () => {
       await listen(page).click();
       await speech(page, "onerror", { error: "no-speech" });
       // It listens again by itself.
-      await expect.poll(() => starts(page)).toBe(2);
+      await expect.poll(() => speechStarts(page)).toBe(2);
       await expect(page.getByText("Voice input failed")).toHaveCount(0);
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
 
@@ -477,7 +431,7 @@ test.describe("voice", () => {
     await expect(listen).toHaveCount(0);
 
     await page.goto("/settings");
-    await page.getByRole("switch", { name: "Offer hands-free listening" }).click();
+    await page.getByRole("switch", { name: "Listen button on every page" }).click();
     await page.goto(CANVAS);
     await expect(listen).toBeVisible();
     await expect(root).not.toHaveAttribute("data-worklet");
@@ -681,7 +635,7 @@ test.describe("the button of the chat", () => {
       await openSession(page, "canvas");
       await openChat(page);
       const stop = inspector(page).getByRole("button", { name: "Stop turn" });
-      await expect(stop).toHaveAttribute("aria-disabled", "false");
+      await expect(stop).toBeVisible();
       const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
       // The chat can be in front of the button, and the keyboard still gets there.
       for (const isOnPage of [false, true]) {

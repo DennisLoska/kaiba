@@ -43,8 +43,7 @@ import { EPIC_VIEW_TABS } from "./ui.tsx";
 const DashboardView = lazy(() => import("./dashboard/DashboardView.tsx"));
 const WorldView = lazy(() => import("./world/WorldView.tsx"));
 const SettingsView = lazy(() => import("./settings/SettingsView.tsx"));
-const AssistantPage = lazy(() => import("./chat/ChatPage.tsx").then((page) => ({ default: page.AssistantPage })));
-const NodeChatPage = lazy(() => import("./chat/ChatPage.tsx").then((page) => ({ default: page.NodeChatPage })));
+const ChatPage = lazy(() => import("./chat/ChatPage.tsx"));
 const ChatHost = lazy(() => import("./chat/ChatHost.tsx"));
 /** Each view gets a new instance per epic, so `epicId` never changes while it is mounted. */
 const EPIC_VIEW_COMPONENTS = {
@@ -166,11 +165,9 @@ function Shell() {
             <Match when={route().name === "settings"}>
               <SettingsView />
             </Match>
-            <Match when={route().name === "chat"}>
-              <AssistantPage />
-            </Match>
-            <Match when={nodeChat()} keyed>
-              {({ epicId, nodeId }) => <NodeChatPage epicId={epicId} nodeId={nodeId} />}
+            {/* One page for all chats, so its list stays as it is from one to the next. */}
+            <Match when={route().name === "chat" || nodeChat()}>
+              <ChatPage node={nodeChat()} />
             </Match>
             <Match when={epicId()} keyed>
               {(id) => (

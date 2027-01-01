@@ -207,6 +207,7 @@ The web app for epics. It follows the files that `epic-gate` writes and updates 
 | --- | --- |
 | **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
 | [**World**](docs/assets/kaiba-world.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
+| **Chat** | The assistant with your earlier conversations, and a chat with the agent of every node, over all epics. Those that need you come first |
 | [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, from left to right or from top to bottom, with open hazards, live jobs and alerts. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
@@ -241,7 +242,9 @@ The systemd service from `kaiba/scripts/deploy-local.sh` only listens on this ma
 
 ### Chat
 
-The round button at the bottom right of every page opens a chat next to the page. Ask it what needs your attention, what an agent is doing, or why an issue is stuck. It can open the right page for you, and it can prepare a new epic or a one-shot change.
+The round button at the bottom right of every page opens a chat next to the page. The **Chat** page has the same conversation with more room, and next to it the agents of all epics: pick one to read its session and to write to it. That works without the setup below.
+
+Ask the assistant what needs your attention, what an agent is doing, or why an issue is stuck. It can open the right page for you, and it can prepare a new epic or a one-shot change.
 
 **Set it up**
 
@@ -298,13 +301,22 @@ Kaiba then starts Claude Code with the [`kaiba`](skills/kaiba/SKILL.md) or [`one
 
 **Speak to it**
 
-The microphone in the chat writes what you say into the message, and you send it yourself. For talking without a click, turn on **Offer hands-free listening** in the settings. This adds a second button. While it is on, the microphone stays open, and Kaiba sends what you said after a short pause. Alt+V turns it on and off. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
+Every chat has two buttons for speech. The microphone writes what you say into the message, and you send it yourself. The other one listens hands-free until you click it again: the assistant gets what you said after a short pause, and for an agent the words wait in your draft. Alt+V turns listening on and off on the Chat page. It stops when you leave the page. For a listen button on all other pages, turn on **Listen button on every page** in the settings. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
+
+Three ways turn speech into text, and Kaiba takes the first one that is there:
+
+1. **A provider**, with one of the keys for voice above.
+2. **This device.** A speech model runs in your browser. Kaiba asks before it loads one: 43 MB for the smallest, 79 MB for a good start. It comes from huggingface.co once and stays in the browser.
+3. **This browser**, after you have agreed to it once.
+
+You can choose one of them in the settings, and load or delete the models there.
 
 **Where your data goes**
 
 - **To the provider of the chat model:** your messages, the address of the page you are on, and whatever the chat looks up to answer. That can be titles, goals, events and hazards of your epics, the latest words of agent sessions, and the state of this machine. Kaiba removes what looks like a key or a password, but that cannot find everything. With LM Studio, this stays on your machine.
 - **To the provider of the transcription model:** the recording of what you say. This model has its own setting.
-- **To the vendor of your browser:** what you say, if you choose **This browser** in the voice settings. Chrome, for example, can send it to Google. Kaiba has no control over that.
+- **To the vendor of your browser:** what you say, if you agree to **This browser** for speech. Chrome, for example, can send it to Google. Kaiba has no control over that.
+- **Nowhere:** what you say, when a model on your device turns it into text. Hugging Face only sees that your browser loads the model.
 
 **What it does not protect from**
 

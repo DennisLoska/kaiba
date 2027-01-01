@@ -28,6 +28,8 @@ export default defineConfig(({ mode }) => ({
   plugins: [solid(), tailwindcss(), prepaint, icons],
   // Two copies of solid-js would break the contexts of @pelen/kit.
   resolve: { dedupe: ["solid-js", "@kobalte/core"] },
+  // It finds its WebAssembly next to its own file, which a bundle for development would move.
+  optimizeDeps: { exclude: ["onnxruntime-web"] },
   server: {
     host: "127.0.0.1",
     port: 3031,

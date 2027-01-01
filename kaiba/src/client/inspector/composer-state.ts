@@ -4,6 +4,7 @@ import {
   MAX_MESSAGE_CHARS,
   type SendMode,
   type SessionDelivery,
+  type SessionEntry,
 } from "../../shared/sessions.ts";
 import { ApiError } from "../lib/api.ts";
 
@@ -11,6 +12,8 @@ export interface ComposerState {
   draft: string;
   /** The text of the request that runs now. */
   posting: string | null;
+  /** When it began, in milliseconds since 1970. */
+  postingSince: number;
   /**
    * Delivery ID to text. Nothing is pruned when the server forgets a delivery: after a restart its list
    * is empty, and the text of a message that never arrived would be lost.
@@ -21,24 +24,25 @@ export interface ComposerState {
   error: string | null;
 }
 
-export const EMPTY: ComposerState = { draft: "", posting: null, sent: {}, offered: [], error: null };
+export const EMPTY: ComposerState = { draft: "", posting: null, postingSince: 0, sent: {}, offered: [], error: null };
 
-/** Does nothing while a request runs, because `accept` clears the draft. */
-export function edit(s: ComposerState, draft: string): ComposerState {
-  return s.posting === null ? { ...s, draft, error: null } : s;
-}
+export const edit = (s: ComposerState, draft: string): ComposerState => ({ ...s, draft, error: null });
 
-export function begin(s: ComposerState): ComposerState {
-  return { ...s, posting: s.draft, error: null };
+/** The message leaves the field at once, so the user can go on with the next one. */
+export function begin(s: ComposerState, now = Date.now()): ComposerState {
+  return { ...s, draft: "", posting: s.draft, postingSince: now, error: null };
 }
 
 export function accept(s: ComposerState, delivery: SessionDelivery): ComposerState {
   if (s.posting === null) return s;
-  return { ...s, draft: "", posting: null, sent: { ...s.sent, [delivery.id]: s.posting } };
+  return { ...s, posting: null, sent: { ...s.sent, [delivery.id]: s.posting } };
 }
 
+/** The text comes back, in front of what was written since. */
 export function refuse(s: ComposerState, error: string): ComposerState {
-  return { ...s, posting: null, error };
+  if (s.posting === null) return { ...s, error };
+  const draft = isBlank(s.draft) ? s.posting : `${s.posting}\n\n${s.draft}`;
+  return { ...s, draft, posting: null, error };
 }
 
 /**
@@ -46,7 +50,7 @@ export function refuse(s: ComposerState, error: string): ComposerState {
  * changes, because it runs in an effect that a new object would start again.
  */
 export function settle(s: ComposerState, all: readonly SessionDelivery[]): ComposerState {
-  // The draft is still the text of the request, so it is not free for another one.
+  // The request can still bring its own text back.
   if (s.posting !== null) return s;
   let next = s;
   for (const { id, status } of all) {
@@ -59,7 +63,7 @@ export function settle(s: ComposerState, all: readonly SessionDelivery[]): Compo
   return next;
 }
 
-/** Does nothing while a request runs, like `edit`. */
+/** Does nothing while a request runs, which can still bring its own text back. */
 export function putBack(s: ComposerState, id: string): ComposerState {
   const text = s.sent[id];
   if (text === undefined || s.posting !== null) return s;
@@ -119,6 +123,54 @@ export function deliveryRows(s: ComposerState, all: readonly SessionDelivery[]):
   ];
 }
 
+/** A message that the log does not have yet, with what has become of it. */
+export interface OutboxRow extends Omit<DeliveryRow, "status"> {
+  /** `posting`: Kaiba has not answered yet. */
+  status: DeliveryStatus | "posting";
+}
+
+/** The clock of an agent can be a little behind. */
+const CLOCK_SLACK_MS = 5_000;
+
+/**
+ * What the log shows after its last entry, oldest first. The log of the agent is the better proof, so a
+ * message that it has is in no row, unless something is left to do about it.
+ */
+export function outbox(
+  s: ComposerState,
+  all: readonly SessionDelivery[],
+  entries: readonly Pick<SessionEntry, "role" | "text" | "ts" | "truncated">[],
+): OutboxRow[] {
+  const byId = new Map(all.map((delivery) => [delivery.id, delivery]));
+  /** Without a text, any message since then. */
+  const hasArrived = (since: number, text: string | undefined) =>
+    entries.some(
+      (entry) =>
+        entry.role === "user" &&
+        entry.ts !== null &&
+        Date.parse(entry.ts) >= since &&
+        (text === undefined || isSameText(entry, text)),
+    );
+  const rows: OutboxRow[] = deliveryRows(s, all).filter((row) => {
+    const delivery = byId.get(row.id);
+    if (!delivery || row.status === "failed" || row.status === "stopped") return true;
+    // Nobody here wrote it, so its state says nothing.
+    if (row.status === "delivered" && row.text === undefined) return false;
+    // Without its text, a message that waits cannot be found in the log.
+    if (row.status === "queued" && row.text === undefined) return true;
+    const since = Date.parse(delivery.createdAt) - (row.text === undefined ? 0 : CLOCK_SLACK_MS);
+    return !hasArrived(since, row.status === "delivered" ? undefined : row.text);
+  });
+  // The log can be faster than the answer to the request.
+  if (s.posting !== null && !hasArrived(s.postingSince - CLOCK_SLACK_MS, s.posting)) {
+    rows.push({ id: "posting", status: "posting", error: null, text: s.posting, offered: false });
+  }
+  return rows;
+}
+
+const isSameText = (entry: Pick<SessionEntry, "text" | "truncated">, text: string) =>
+  entry.truncated ? text.trim().startsWith(entry.text.trim()) : entry.text.trim() === text.trim();
+
 /** What happens to a message now, or why there can be none. The first reason that holds counts. */
 export function sendHint(facts: {
   sendMode: SendMode;
@@ -136,6 +188,10 @@ export function sendHint(facts: {
     ? "Waits until the other program closes this session. It does not reach the running turn."
     : "Kaiba resumes the session with this message.";
 }
+
+/** Spoken words go on where the draft ends. */
+export const insertWords = (draft: string, words: string): string =>
+  isBlank(draft) ? words : `${draft.trimEnd()} ${words}`;
 
 // Outside of the components, so a draft survives a change of node or tab. Not a store: setStore merges
 // objects, which would keep the deleted keys of `sent`.

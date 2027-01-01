@@ -8,14 +8,25 @@ function cspHash(script: string): string {
   return `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
 }
 
+/**
+ * Where the speech models for a browser come from, by the two owners of the repos and not for all of
+ * Hugging Face. It redirects to a host of `hf.co`, for which a browser ignores the path.
+ */
+const MODEL_SOURCES = [
+  "https://huggingface.co/istupakov/",
+  "https://huggingface.co/onnx-community/",
+  "https://*.hf.co",
+].join(" ");
+
 export const PAGE_CSP = [
   "default-src 'none'",
   `script-src 'self' ${cspHash(THEME_INLINE_SCRIPT)}`,
+  "worker-src 'self'",
   "style-src 'self'",
   // Solid and Kobalte position elements with inline style attributes.
   "style-src-attr 'unsafe-inline'",
   "img-src 'self'",
-  "connect-src 'self'",
+  `connect-src 'self' ${MODEL_SOURCES}`,
   "font-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",
@@ -23,6 +34,16 @@ export const PAGE_CSP = [
   "form-action 'none'",
   "frame-ancestors 'none'",
 ].join("; ");
+
+/**
+ * For the one worker that runs the speech models. They are WebAssembly, which the page itself must not
+ * run. This allows no "eval" of JavaScript, and the worker gets its models from the page.
+ */
+export const SPEECH_WORKER_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'";
+
+/** A worker has the policy of its own file, and not that of the page. */
+export const cspOf = (path: string): string =>
+  /^\/assets\/ort\.worker-[\w-]+\.js$/.test(path) ? SPEECH_WORKER_CSP : PAGE_CSP;
 
 /** Sandboxed CSP for summary assets so SVGs cannot execute scripts or access the origin. */
 export const ASSET_CSP = "default-src 'none'; img-src 'self'; sandbox";
@@ -45,7 +66,7 @@ export function securityHeaders(): MiddlewareHandler {
       c.res.headers.set(name, value);
     }
     if (!c.res.headers.has("Content-Security-Policy")) {
-      c.res.headers.set("Content-Security-Policy", PAGE_CSP);
+      c.res.headers.set("Content-Security-Policy", cspOf(c.req.path));
     }
   };
 }
