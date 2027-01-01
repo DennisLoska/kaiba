@@ -664,7 +664,7 @@ assert all(x["need_bytes"] is None for x in got.values()), got
 case("capacity-counts-leases")
 for port in (5554, 5556, 5558):
     emu("a", f"emulator-{port}")
-assert "capacity 3" in emu("a", "emulator-5560", code=3)["error"]
+assert "capacity 3" in emu("a", "emulator-5560", code=4)["error"], "it waits for itself"
 assert emu("a", "emulator-5558")["renewed"]
 edit("emulators", 1, expires_at=PAST)
 assert emu("b", "emulator-5560")["lease"]["slot"] == 1
@@ -2589,5 +2589,984 @@ gate("lease", "reap")
 assert events()[3:] == [("lease.reaped", "change", "child:2")], events()
 PY
 pass "16o: --need, reservations, holders, cards without values, sizes, files, and events"
+
+# ---------------------------------------------------------------------------
+# 17. Waits, deadlocks and turns between leases and GPU claims (contract section 2.7)
+# ---------------------------------------------------------------------------
+# The last version without waits. It runs next to this one while hosts update. Shallow clones lack it.
+OLD_GATE="$TMPROOT/epic-gate-old"
+git -C "$ROOT" show 9a37546f:bin/epic-gate >"$OLD_GATE" 2>/dev/null || OLD_GATE=""
+python3 - "$GATE" "$FIXTURES" "$TMPROOT/17" "$OLD_GATE" <<'PY' || fail "17: waits, deadlocks and turns"
+import contextlib, datetime, importlib.machinery, importlib.util, io, json, os, shutil, sys, time, traceback
+from pathlib import Path
+from types import SimpleNamespace
+
+gate_path, fixtures, root, old_path = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+
+
+def load_gate(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    module.utc_now = now
+    return module
+
+
+def now():
+    return clock
+
+
+D, I, E = "0000:01:00.0", "0000:02:00.0", "0000:04:00.0"
+MIB, GIB = 1024 ** 2, 1024 ** 3
+APP, WEB = "example/app", "example/web"
+real_statvfs = os.statvfs
+start = clock = datetime.datetime.now(datetime.timezone.utc)
+new = load_gate("epic_gate", gate_path)
+old = load_gate("epic_gate_old", old_path) if old_path else None
+host = state = None
+tests = []
+
+
+def test(function):
+    tests.append(function)
+    return function
+
+
+def setup(name):
+    global host, state, clock
+    host, state, clock = root / name / "host", root / name / "state", start
+    shutil.copytree(fixtures / "gpu-host", host, symlinks=True)
+    state.mkdir()
+    os.environ.update(XDG_STATE_HOME=str(state), AGENT_WORLD_PROC_DIR=str(host / "proc"),
+                      AGENT_WORLD_DRM_DIR=str(host / "drm"), AGENT_WORLD_NVIDIA_SMI=str(host / "nvidia-smi"),
+                      AGENT_WORLD_EMU_POOL_DIR=str(root / name / "emu-pool"), AGENT_WORLD_TMP_PATH=str(root))
+    disk(0)
+    loaded()
+
+
+def later(minutes):
+    global clock
+    clock += datetime.timedelta(minutes=minutes)
+
+
+def disk(used):
+    """A temp file system of 100 GiB, so with a limit of 80."""
+    sizes = SimpleNamespace(f_frsize=MIB, f_blocks=100 * 1024, f_bfree=(100 - used) * 1024)
+    os.statvfs = lambda path: sizes if str(path) == str(root) else real_statvfs(path)
+
+
+def loaded(*second_card, **sizes):
+    """What is on the card of 32 GiB, as name=GiB, and on a second one if there are rows for it."""
+    rows = [(D, 5000 + i, name, size) for i, (name, size) in enumerate(sizes.items())] + list(second_card)
+    for _, pid, name, _ in rows:
+        (host / f"proc/{pid}").mkdir(exist_ok=True)
+        (host / f"proc/{pid}/cmdline").write_text(f"/usr/bin/serve\0--model\0{name}\0")
+    (host / "apps.csv").write_text("".join(f"00000000:{pool[5:]}, {pid}, {size * 1024}\n" for pool, pid, _, size in rows))
+    used = {pool: sum(r[3] for r in rows if r[0] == pool) * 1024 for pool in (D, E)}
+    cards = (D, E) if second_card else (D,)
+    (host / "gpus.csv").write_text("".join(f"00000000:{p[5:]}, Example {p[5:7]}, 32768, {used[p]}\n" for p in cards))
+
+
+def gate(*argv, code=0, by=new):
+    """The data of a command, with its message as error. Each request comes a second after the last."""
+    out, got = io.StringIO(), None
+    if argv[1] in ("acquire", "use", "change"):
+        later(1 / 60)
+    try:
+        with contextlib.redirect_stdout(out):
+            by.main([str(a) for a in argv])
+    except SystemExit as exc:
+        got = exc.code
+    doc = json.loads(out.getvalue())
+    assert got == code, f"{argv}: exit {got}, expected {code}: {doc['errors'] or doc['checks']}"
+    return {**doc["data"], "error": " ".join(doc["errors"])}
+
+
+def release_lock(owner, repo=APP, verb="acquire", **options):
+    return gate("lease", verb, "repo-release", "--scope", repo, "--owner", owner, *TTL[verb], **options)
+
+
+def migration(owner, repo=APP, verb="acquire", **options):
+    return gate("lease", verb, "repo-migration", "--scope", repo, "--owner", owner, *TTL[verb], **options)
+
+
+def emu(owner, device=None, verb="acquire", **options):
+    named = ("--device", f"emulator-{device}") if device else ()
+    return gate("lease", verb, "emulators", "--owner", owner, *named, *TTL[verb], **options)
+
+
+def db(owner, need=None, verb="acquire", **options):
+    size = ("--need", f"{need}GiB") if need else ()
+    return gate("lease", verb, "heavy-tmp-db", "--owner", owner, *size, *TTL[verb], **options)
+
+
+def use(target, owner, need=None, pool=D, ttl=60, **options):
+    size = ("--need", f"{need}GiB") if need is not None else ()
+    return gate("gpu", "use", "--pool", pool, "--target", target, "--owner", owner, *size, "--ttl-min", ttl, **options)
+
+
+def change(target, owner, pool=D, ttl=60, **options):
+    return gate("gpu", "change", "--pool", pool, "--target", target, "--owner", owner,
+                "--reason", "no-room", "--note", "x", "--ttl-min", ttl, **options)
+
+
+def free(target, owner, pool=D, **options):
+    return gate("gpu", "release", "--pool", pool, "--target", target, "--owner", owner, **options)
+
+
+TTL = {"acquire": ("--ttl-min", 600), "release": ()}
+
+
+def waits(owner=None):
+    return [w for w in gate("lease", "list")["waits"] if owner in (None, w["owner"])]
+
+
+def wait(owner):
+    found = waits(owner)
+    assert len(found) == 1, (owner, found)
+    return found[0]
+
+
+def names(rows):
+    return [row["owner"] for row in rows]
+
+
+def what(resource):
+    """The short form of a resource: what matters in these tests."""
+    if resource["kind"] == "lease":
+        return resource["device"] or resource["class"]
+    return f"{resource['type']} {resource['target']}"
+
+
+def circle(data):
+    found = data["deadlock"]
+    return [f"{step['owner']} {what(step['resource'])}" for step in found["cycle"]], [what(r) for r in found["release"]]
+
+
+def claims():
+    return sorted(f"{c['owner']} {c['type']} {c['target']} {c.get('state', '')}".strip() for c in gate("gpu", "status")["claims"])
+
+
+def turned_away(data, owner, *before):
+    found = wait(owner)
+    assert (found["reason"], found["state"], names(found["blocked_by"])) == ("turn", "waiting", list(before)), found
+    assert all(name in data["error"] for name in before), data["error"]
+
+
+@test
+def golden_waits():
+    shutil.copytree(fixtures / "agent-world", state / "agent-world")
+    global clock
+    clock = new.parse_iso_strict("2026-01-05T11:15:00.000Z")
+    docs = {p.name: json.loads(p.read_text()) for p in (state / "agent-world/waits").glob("*.json")}
+    live = [doc for name, doc in sorted(docs.items()) if doc["expires_at"] > "2026-01-05T11:15"]
+    assert len(docs) == 4 and len(live) == 3 and waits() == live, waits()
+    assert all(new.wait_path(new.ask_of_wait(doc)).endswith(name) for name, doc in docs.items())
+    later(0.5)
+    # The circle in the fixture is the one that the gate finds.
+    stored = next(doc for doc in live if doc["state"] == "deadlock")
+    gate("gpu", "release", "--pool", D, "--target", "example-render", "--owner", "example-batch")
+    use("Example-Chat-35B", "child:44", pool=I, code=3)  # it has a claim with its epic only
+    got = gate("lease", "acquire", "repo-release", "--scope", APP, "--owner", "child:44", "--epic", "example-app-42", code=4)
+    assert got["deadlock"] == stored["deadlock"], got
+
+
+@test
+def wait_file():
+    release_lock("a")
+    later(1)
+    release_lock("b", code=3)
+    first = wait("b")
+    assert first == {
+        "v": 1, "owner": "b", "epic_id": None,
+        "resource": {"kind": "lease", "class": "repo-release", "scope": APP, "device": None, "need_bytes": None},
+        "state": "waiting", "reason": "full", "blocked_by": [{"owner": "a", "epic_id": None}], "deadlock": None,
+        "since": new.format_iso(clock), "asked_at": new.format_iso(clock),
+        "expires_at": new.format_iso(clock + datetime.timedelta(minutes=10))}, first
+    later(9)
+    release_lock("b", code=3)
+    again = wait("b")
+    assert again["since"] == first["since"] and again["asked_at"] == new.format_iso(clock), again
+    release_lock("a", verb="release")
+    release_lock("b")
+    assert waits() == []
+
+
+@test
+def reasons():
+    loaded(x=16, y=8)
+    emu("a", 5554)
+    emu("b", 5554, code=3)
+    assert (wait("b")["reason"], names(wait("b")["blocked_by"]), what(wait("b")["resource"])) == ("device", ["a"], "emulator-5554")
+    emu("a", 5556)
+    emu("c")
+    emu("d", code=3)
+    assert (wait("d")["reason"], names(wait("d")["blocked_by"])) == ("full", ["a", "c"]), wait("d")
+    db("a", 50)
+    db("e", 40, code=3)
+    assert (wait("e")["reason"], names(wait("e")["blocked_by"]), wait("e")["resource"]["need_bytes"]) == ("space", ["a"], 40 * GIB)
+    disk(75)
+    db("f", 20, code=3)
+    assert names(wait("f")["blocked_by"]) == ["a"], "its files may be those of its database"
+    db("a", 1)
+    db("f", 20, code=3)
+    assert wait("f")["blocked_by"] == [], "the disk is full of files that nobody has a lease for"
+    use("x", "g")
+    use("t", "h", 20, code=3)
+    assert (wait("h")["reason"], names(wait("h")["blocked_by"])) == ("no-room", ["g"]), wait("h")
+    use("t", "i", 12, code=3)
+    assert (wait("i")["reason"], wait("i")["blocked_by"]) == ("no-room", []), "it fits once y is unloaded"
+    use("s", "j", 2)
+    use("s", "k", 2, code=3)
+    assert (wait("k")["reason"], names(wait("k")["blocked_by"])) == ("loading", ["j"]), wait("k")
+    change("x", "l", ttl=30, code=3)
+    assert (wait("l")["reason"], names(wait("l")["blocked_by"])) == ("in-use", ["g"]), wait("l")
+    assert wait("l")["expires_at"] == next(c["expires_at"] for c in gate("gpu", "status")["claims"] if c["owner"] == "l")
+    use("x", "m", code=3)
+    assert (wait("m")["reason"], names(wait("m")["blocked_by"])) == ("change", ["l"]), wait("m")
+    change("x", "n", code=3)
+    assert (wait("n")["reason"], names(wait("n")["blocked_by"])) == ("in-use", ["g", "l"]), wait("n")
+
+
+@test
+def cycle_lease_gpu():
+    loaded(x=16)
+    release_lock("a")
+    use("x", "b")
+    change("x", "a", code=3)
+    later(1)
+    told = release_lock("b", code=4)
+    assert circle(told) == (["b repo-release", "a change x"], ["use x"]), told
+    for text in ("a waits for", "epic-gate gpu release", "--target x", "--owner b", "inish or release"):
+        assert text in told["error"], told["error"]
+    assert "later" not in told["error"], told["error"]
+    stored = wait("b")
+    assert (stored["state"], stored["reason"], stored["deadlock"]) == ("deadlock", "full", told["deadlock"]), stored
+    assert wait("a")["state"] == "waiting"
+    later(1)
+    assert release_lock("b", code=4)["deadlock"] == told["deadlock"], "the same answer until it releases"
+    free("x", "b")
+    after = wait("b")
+    assert (after["state"], after["deadlock"], after["since"]) == ("waiting", None, stored["since"]), after
+    assert change("x", "a")["claim"]["state"] == "held"
+    assert waits("a") == []
+    release_lock("b", code=3)
+    free("x", "a")
+    release_lock("a", verb="release")
+    release_lock("b")
+    assert waits() == [] and claims() == []
+
+
+@test
+def cycle_gpu_lease():
+    """The same one, closed by the GPU request."""
+    loaded(x=16)
+    release_lock("a")
+    use("x", "b")
+    release_lock("b", code=3)
+    told = change("x", "a", code=4)
+    assert circle(told) == (["a change x", "b repo-release"], ["repo-release"]), told
+    assert "epic-gate lease release repo-release --scope example/app" in told["error"], told["error"]
+    assert claims() == ["b use x"], "a pending change would keep others out"
+    use("x", "c")
+    release_lock("a", verb="release")
+    release_lock("b")
+    free("x", "b")
+    free("x", "c")
+    assert change("x", "a")["claim"]["state"] == "held"
+
+
+@test
+def cycle_two_workloads():
+    loaded(x=10, y=10)
+    use("x", "a")
+    use("y", "b")
+    change("y", "a", code=3)
+    told = change("x", "b", code=4)
+    assert circle(told) == (["b change x", "a change y"], ["use y"]), told
+    assert claims() == ["a change y pending", "a use x", "b use y"], claims()
+    free("y", "b")
+    change("y", "a")
+    free("y", "a")
+    change("x", "b", code=3)
+    free("x", "a")
+    change("x", "b")
+    assert waits() == []
+
+
+@test
+def cycle_same_workload():
+    loaded(x=10)
+    use("x", "a")
+    use("x", "b")
+    change("x", "a", code=3)
+    told = change("x", "b", code=4)
+    assert circle(told) == (["b change x", "a change x"], ["use x"]), told
+    free("x", "b")
+    assert waits("b") == [], "it let go of the workload that it waited for"
+    assert change("x", "a")["claim"]["state"] == "held"
+    change("x", "b", code=3)
+    free("x", "a")
+    change("x", "b")
+
+
+@test
+def cycle_three():
+    loaded(x=10)
+    release_lock("a")
+    migration("b")
+    use("x", "c")
+    migration("a", code=3)
+    change("x", "b", code=3)
+    told = release_lock("c", code=4)
+    assert circle(told) == (["c repo-release", "a repo-migration", "b change x"], ["use x"]), told
+    free("x", "c")
+    change("x", "b")
+    free("x", "b")
+    migration("b", verb="release")
+    migration("a")
+    migration("a", verb="release")
+    release_lock("a", verb="release")
+    release_lock("c")
+    assert waits() == []
+
+
+@test
+def cycle_memory():
+    loaded(x=16, y=12)
+    use("x", "a")
+    use("y", "b")
+    use("t", "a", 10, code=3)
+    told = use("u", "b", 10, code=4)
+    assert circle(told) == (["b use u", "a use t"], ["use y"]), told
+    assert told["free_bytes"] == 4 * GIB, told
+    free("y", "b")
+    loaded(x=16)
+    use("t", "a", 10)
+
+
+@test
+def cycle_memory_with_a_busy_third():
+    loaded(x=10, y=10, z=10)
+    for name, owner in (("x", "a"), ("y", "b"), ("z", "c")):
+        use(name, owner)
+    use("t", "a", 10, code=3)
+    use("u", "b", 10, code=3)
+    told = change("x", "c", code=4)
+    assert circle(told) == (["c change x", "a use t"], ["use z"]), told
+    free("z", "c")
+    loaded(x=10, y=10)
+    use("t", "a", 10)
+
+
+@test
+def cycle_space():
+    db("a", 30)
+    db("b", 30)
+    disk(60)  # both are filled, which counts twice
+    db("a", 40, code=3)
+    told = db("b", 40, code=4)
+    assert circle(told) == (["b heavy-tmp-db", "a heavy-tmp-db"], ["heavy-tmp-db"]), told
+    db("b", verb="release")
+    disk(30)
+    assert db("a", 40)["renewed"]
+
+
+@test
+def own_memory():
+    loaded(x=20)
+    use("x", "a")
+    use("t", "a", 20, code=3)
+    assert wait("a")["blocked_by"] == [], wait("a")
+    change("x", "a")
+    loaded()
+    use("t", "a", 20)
+
+
+@test
+def own_emulators():
+    for device in (5554, 5556, 5558):
+        emu("a", device)
+    told = emu("a", 5560, code=4)
+    assert circle(told) == (["a emulator-5560"], ["emulator-5554", "emulator-5556", "emulator-5558"]), told
+    assert "capacity 3" in told["error"] and "--device emulator-5554" in told["error"], told["error"]
+    emu("a", 5554, verb="release")
+    emu("a", 5560)
+    assert waits() == []
+
+
+@test
+def busy_holder():
+    """Chains that end at somebody who can go on are no deadlock."""
+    loaded(x=10)
+    release_lock("a")
+    use("x", "b")
+    change("x", "a", code=3)
+    release_lock("c", code=3)
+    migration("b")
+    migration("c", code=3)
+    assert {w["state"] for w in waits()} == {"waiting"}
+
+
+@test
+def circle_of_others():
+    """Two others wait for each other. That is not for d to solve."""
+    loaded(x=10)
+    release_lock("a")
+    use("x", "b")
+    change("x", "a", code=3)
+    release_lock("b", code=4)
+    path = new.wait_path(new.ask_of_wait(wait("b")))  # as if both had asked when it was no circle yet
+    Path(path).write_text(json.dumps({**wait("b"), "state": "waiting", "deadlock": None}))
+    migration("b")
+    migration("d", code=3)
+    change("x", "a", code=4)
+
+
+@test
+def one_slot_busy():
+    release_lock("a")
+    for owner in ("a", "b", "c"):
+        emu(owner)
+    release_lock("b", code=3)
+    emu("a", 5560)  # names the one that it has
+    emu("a", 5562, code=3)
+    assert names(wait("a")["blocked_by"]) == ["a", "b", "c"], wait("a")
+    told = release_lock("c", code=4)
+    assert circle(told) == (["c repo-release", "a emulator-5562"], ["emulators"]), told
+
+
+@test
+def pool_slot_busy():
+    path = root / "pool_slot_busy/emu-pool/leases/slot-1.lock/lease.json"
+    path.parent.mkdir(parents=True)
+    doc = json.loads((fixtures / "emu-pool/leases/slot-1.lock/lease.json").read_text())
+    path.write_text(json.dumps({**doc, "lastHeartbeatAt": "2099-01-01T00:00:00.000Z", "worktree": "/srv/a"}))
+    emu("a", 5556)
+    emu("a", 5558)
+    emu("a", 5560, code=3)
+    emu("a", 5554, code=3)
+    assert names(wait("a")["blocked_by"]) == ["a"], "that of emu-pool, which has the same name"
+
+
+@test
+def directory_without_a_lease():
+    (state / "agent-world/leases/emulators__0.lock").mkdir(parents=True)
+    emu("a", 5554)
+    emu("a", 5556)
+    emu("a", 5558, code=3)
+
+
+@test
+def slot_taken_by_something_else():
+    folder = state / "agent-world/leases"
+    folder.mkdir(parents=True)
+    (folder / "repo-release__example%2Fapp__0.lock").write_text("")
+    assert "no free slot for repo-release:example/app (capacity 1)" in release_lock("a", code=3)["error"]
+    assert (wait("a")["reason"], wait("a")["blocked_by"]) == ("full", [])
+
+
+@test
+def wait_expires():
+    loaded(x=10)
+    release_lock("a")
+    use("x", "b")
+    change("x", "a", ttl=5, code=3)
+    later(6)
+    release_lock("b", code=3)
+    first = wait("b")
+    later(11)
+    assert waits() == []
+    release_lock("b", code=3)
+    assert wait("b")["since"] == new.format_iso(clock) > first["since"]
+    later(11)
+    folder = state / "agent-world/waits"
+    (folder / "broken.json").write_text("{")
+    assert gate("lease", "reap", "--dry-run")["waits_reaped"] and len(list(folder.iterdir())) == 3
+    assert len(gate("lease", "reap")["waits_reaped"]) == 2
+    assert [p.name for p in folder.iterdir()] == ["broken.json"], "it may be written right now"
+    os.utime(folder / "broken.json", (time.time() - 90,) * 2)
+    assert gate("lease", "reap")["waits_reaped"] == ["broken.json"]
+
+
+@test
+def old_pending():
+    """A pending claim of the version without waits."""
+    loaded(x=10)
+    release_lock("a")
+    use("x", "b")
+    change("x", "a", code=3)
+    for path in (state / "agent-world/waits").iterdir():
+        path.unlink()
+    asked = new.format_iso(clock)
+    assert circle(release_lock("b", code=4)) == (["b repo-release", "a change x"], ["use x"])
+    later(2)
+    change("x", "a", code=3)
+    assert wait("a")["since"] == asked, wait("a")
+
+
+@test
+def victim_not_twice():
+    loaded(x=10)
+    release_lock("a")
+    use("x", "b")
+    change("x", "a", code=3)
+    release_lock("b", code=4)
+    later(2)
+    change("x", "a", code=3)
+    migration("b")
+    migration("a", code=3)
+    assert wait("b")["state"] == "deadlock"
+
+
+@test
+def turn_slot():
+    release_lock("a")
+    release_lock("b", code=3)
+    later(1)
+    release_lock("c", code=3)
+    release_lock("a", verb="release")
+    turned_away(release_lock("c", code=3), "c", "b")
+    turned_away(release_lock("d", code=3), "d", "b")
+    assert release_lock("b")["renewed"] is False
+    later(5)
+    assert release_lock("b")["renewed"], "a renewal needs no turn"
+    release_lock("c", code=3)
+    release_lock("d", code=3)
+    release_lock("b", verb="release")
+    later(6)
+    release_lock("d", code=3)
+    later(5)
+    release_lock("d")  # c stopped asking
+    release_lock("x", WEB)
+
+
+@test
+def turn_one_of_two():
+    for owner in ("a", "b", "c"):
+        emu(owner)
+    emu("d", code=3)
+    emu("a", verb="release")
+    emu("b", verb="release")
+    emu("e")
+    turned_away(emu("f", code=3), "f", "d")
+    emu("d")
+
+
+@test
+def turn_device():
+    emu("a", 5554)
+    emu("b", 5554, code=3)
+    emu("c", 5556)
+    emu("d", 5558)
+    assert waits("d") == [], "no slot is kept for one that waits for a device in use"
+    emu("d", verb="release")
+    emu("a", verb="release")
+    turned_away(emu("e", 5554, code=3), "e", "b")
+    emu("e", 5560)
+    turned_away(emu("f", code=3), "f", "b")
+    assert emu("b", 5554)["renewed"] is False
+
+
+@test
+def turn_space():
+    db("a", 70)
+    db("b", 20, code=3)
+    db("c", 2)
+    for _ in range(2):
+        later(8)
+        db("b", 20, code=3)
+    data = db("d", 2, code=3)
+    turned_away(data, "d", "b")
+    assert (data["need_bytes"], data["reserved_bytes"], data["limit_bytes"]) == (2 * GIB, 72 * GIB, 80 * GIB), data
+    assert db("c")["renewed"] and waits("c") == []
+    db("a", verb="release")
+    db("d", 2)  # there is room for both
+    db("b", 20)
+    # Files that nobody has a lease for: nobody knows when they go.
+    disk(78)
+    db("f", 20, code=3)
+    for _ in range(2):
+        later(8)
+        db("f", 20, code=3)
+    db("b", verb="release")
+    db("c", verb="release")
+    db("d", verb="release")
+    db("e", 1)
+
+
+@test
+def turn_memory():
+    loaded(x=26)
+    use("x", "a")
+    use("t", "b", 10, code=3)
+    use("u", "c", 2)
+    for _ in range(2):
+        later(8)
+        use("t", "b", 10, code=3)
+    turned_away(use("v", "d", 2, code=3), "d", "b")
+    use("x", "d")  # what is loaded already takes no room
+    free("x", "a")
+    free("x", "d")
+    loaded(x=10)
+    use("v", "d", 2)
+    use("t", "b", 10)
+
+
+@test
+def turn_circle():
+    """One that could not take its turn while the caller waits does not get it."""
+    release_lock("a")
+    migration("x")
+    migration("p", code=3)
+    release_lock("p", code=3)
+    migration("x", verb="release")
+    later(1)
+    migration("a")
+    migration("a", verb="release")
+    release_lock("a", verb="release")
+    migration("p")
+    release_lock("p")
+
+
+@test
+def turn_circle_over_a_turn():
+    release_lock("a")
+    migration("x")
+    migration("x", WEB)
+    migration("q", WEB, code=3)
+    release_lock("q", code=3)
+    later(1)
+    migration("p", WEB, code=3)
+    migration("p", code=3)
+    migration("x", verb="release")
+    migration("x", WEB, verb="release")
+    later(1)
+    migration("p", WEB, code=3)
+    assert sorted(w["reason"] for w in waits("p")) == ["full", "turn"], waits("p")
+    migration("a")  # p waits for q, and q for a
+
+
+@test
+def turn_program():
+    loaded(x=10)
+    change("x", "a")
+    use("x", "b", code=3)
+    later(1)
+    change("x", "c", code=3)
+    later(1)
+    change("x", "d", code=3)
+    use("x", "e", code=3)
+    free("x", "a")
+    turned_away(change("x", "c", code=3), "c", "b")
+    turned_away(change("x", "d", code=3), "d", "b", "c")
+    assert claims() == [], "it would keep b out"
+    use("x", "b")
+    change("x", "d", code=3)
+    assert claims() == ["b use x"], "d is behind c"
+    turned_away(use("x", "e", code=3), "e", "c")  # d is behind c
+    change("x", "c", code=3)
+    assert claims() == ["b use x", "c change x pending"]
+    free("x", "b")
+    change("x", "c")
+    free("x", "c")
+    change("x", "d")
+    free("x", "d")
+    use("x", "e")
+
+
+@test
+def turn_before_a_pending_change():
+    loaded(x=10, y=18)
+    use("x", "a")
+    use("y", "a")
+    use("x", "b", 15, code=3)
+    later(1)
+    change("x", "c", code=3)
+    later(1)
+    use("x", "d", code=3)
+    assert claims() == ["a use x", "a use y", "c change x pending"], claims()
+    free("y", "a")
+    loaded(x=10)
+    free("x", "a")
+    turned_away(change("x", "c", code=3), "c", "b")
+    assert claims() == ["c change x pending"], "it still keeps others out"
+    assert use("x", "b", 15)["change"]["owner"] == "c"
+    use("x", "d", code=3)
+    change("x", "c", code=3)
+    free("x", "b")
+    change("x", "c")
+
+
+@test
+def two_cards_turn():
+    both = [(D, 4101, "x", 8), (E, 4101, "x", 8)]
+    loaded(*both)
+    change("x", "a")
+    change("x", "b", pool=E, code=3)
+    free("x", "a")
+    turned_away(use("x", "c", code=3), "c", "b")
+    loaded((D, 4101, "x", 8), (E, 4102, "x", 8))
+    use("x", "c")  # those are two programs
+
+
+@test
+def no_room_flow():
+    loaded(x=16, y=12)
+    use("y", "b")
+    use("u", "c", 20, code=3)  # asked first
+    later(1)
+    use("t", "a", 10, code=3)
+    change("y", "a", ttl=40, code=3)
+    free("y", "b")
+    held = change("y", "a", ttl=40)
+    assert (held["claim"]["state"], held["renewed"]) == ("held", False), held
+    turned_away(use("v", "d", 3, code=3), "d", "a")
+    loaded(x=16)
+    later(30)  # longer than a wait lives without a change
+    turned_away(use("v", "d", 7, code=3), "d", "a")
+    use("v", "d", 6)
+    use("t", "a", 10)
+    assert waits("a") == []
+    assert change("y", "a")["renewed"] is True
+
+
+@test
+def renewal_keeps_wait():
+    loaded(x=10)
+    emu("z", 5554)
+    emu("a", 5556)
+    emu("a", 5554, code=3)
+    assert emu("a", 5556)["renewed"] and what(wait("a")["resource"]) == "emulator-5554"
+    emu("z", verb="release")
+    emu("a", 5554)
+    assert waits() == []
+    db("z", 60)
+    db("b", 10)
+    db("b", 30, code=3)
+    assert db("b")["renewed"] and wait("b")["reason"] == "space"
+    db("z", verb="release")
+    db("b", 30)
+    assert waits() == []
+    use("x", "c")
+    use("x", "d")
+    change("x", "c", code=3)
+    assert use("x", "c")["renewed"] and wait("c")["reason"] == "in-use"
+    db("z", 35)
+    db("e", 40, code=3)
+    db("e", 10)
+    assert waits("e") == [], "it took a smaller one instead"
+
+
+@test
+def give_up():
+    loaded(x=30)
+    release_lock("a")
+    release_lock("b", code=3)
+    assert release_lock("b", verb="release")["lease"] is None and waits() == []
+    release_lock("b", verb="release", code=1)
+    use("x", "a")
+    use("x", "b")
+    change("x", "b", code=3)
+    use("t", "b", 10, code=3)
+    assert len(free("x", "b")["released"]) == 2 and what(wait("b")["resource"]) == "use t"
+    assert free("t", "b")["released"] == [] and waits() == []
+    free("t", "b", code=1)
+    emu("a", 5554)
+    emu("a", 5556)
+    emu("b", 5554, code=3)
+    emu("b", 5556, verb="release", code=1)
+    assert emu("b", 5554, verb="release")["lease"] is None and waits() == []
+    emu("c")
+    emu("b", code=3)
+    emu("b", verb="release")
+    assert waits() == []
+    db("a", 50)
+    db("b", 10)
+    db("b", 40, code=3)
+    assert db("b", verb="release")["lease"]["need_bytes"] == 10 * GIB and wait("b")["resource"]["need_bytes"] == 40 * GIB
+    db("b", verb="release")
+    assert waits() == []
+
+
+@test
+def hold_limit():
+    loaded(x=10)
+    migration("z")
+    release_lock("a")
+    db("a", 1)
+    use("x", "a")
+    migration("a", code=3)
+
+    def minutes(count):
+        for _ in range(count // 5):
+            later(5)
+            migration("a", code=3)
+            release_lock("c", code=3)
+
+    minutes(55)
+    assert release_lock("a")["renewed"]
+    use("x", "a")
+    minutes(10)
+    told = release_lock("a", code=4)
+    assert told["deadlock"] is None and "repo-migration" in told["error"], told
+    assert db("a")["renewed"] and use("x", "a")["renewed"], "nobody waits for these"
+    change("x", "d", code=3)
+    use("x", "a", code=4)
+    minutes(60)
+    db("a", code=4)
+    assert len(gate("lease", "list")["leases"]) == 3, "what it holds stays"
+    migration("a", verb="release")
+    assert release_lock("a")["renewed"] and db("a")["renewed"]
+
+
+@test
+def identity():
+    loaded(x=10)
+    epic = ("--epic", "example-app-42")
+    for owner, more, warns in (("child:43", epic, False), ("coordinator", epic, False), ("thread-1", (), False),
+                               ("child:43", (), True), ("coordinator", (), True), ("thread-1", epic, True)):
+        commands = [("lease", "acquire", "heavy-tmp-db", "--need", "1GiB")]
+        commands += [("gpu", verb, "--pool", D, "--target", "x", *rest) for verb, rest in (
+            ("use", ()), ("change", ("--reason", "wedged", "--note", "x")))]
+        for command in commands:
+            data = gate(*command, "--owner", owner, *more)
+            assert bool(data.get("warnings")) is warns, (command, owner, more, data.get("warnings"))
+        gate("gpu", "release", "--pool", D, "--target", "x", "--owner", owner, *more)
+    release_lock("a")
+    assert len(release_lock("coordinator", code=3)["warnings"]) == 1
+
+
+@test
+def release_does_not_measure():
+    seen = host / "seen"
+    script = host / "nvidia-smi"
+    script.write_text(script.read_text().replace("set -eu", f"set -eu\ntouch '{seen}'"))
+    loaded(x=30)
+    release_lock("a")
+    release_lock("b", code=3)
+    release_lock("a", verb="release")
+    release_lock("b")
+    assert not seen.exists()
+    use("x", "b")
+    change("x", "c", code=3)
+    seen.unlink()
+    release_lock("c", code=3)
+    assert not seen.exists(), "who uses what is known without"
+    use("t", "d", 10, code=3)
+    seen.unlink()
+    release_lock("b")
+    release_lock("d", WEB)
+    release_lock("d", WEB, verb="release")
+    assert not seen.exists()
+    release_lock("d", code=3)
+    assert seen.exists()
+
+
+@test
+def card_that_is_not_measured():
+    """A lease command decides about a wait for a card that it did not measure and nobody claims then."""
+    loaded(x=10)
+    change("x", "a")
+    use("x", "b", 12, code=3)
+    release_lock("c")
+    release_lock("b", code=3)
+    release_lock("c", verb="release")
+    release_lock("b")
+
+
+@test
+def hanging_measurement():
+    loaded(x=30)
+    use("x", "a")
+    use("t", "b", 10, code=3)
+    release_lock("b")
+    (host / "nvidia-smi").write_text("#!/bin/sh\nexec sleep 20\n")
+    new.NVIDIA_SMI_TIMEOUT_S = 0.3
+    try:
+        release_lock("a", code=3)  # b cannot be measured, so it can go on
+    finally:
+        new.NVIDIA_SMI_TIMEOUT_S = 5.0
+
+
+@test
+def one_answer_at_a_time():
+    """Everybody closes the same circle at once: exactly one is told to release."""
+    loaded(x=10)
+    release_lock("a")
+    use("x", "b")
+    workers = []
+    for ask in (lambda: change("x", "a"), lambda: release_lock("b")):
+        pid = os.fork()
+        if pid == 0:
+            try:
+                ask()
+            except AssertionError as exc:
+                os._exit(int(str(exc).split(": exit ")[1].split(",")[0]))
+            os._exit(0)
+        workers.append(pid)
+    codes = sorted(os.WEXITSTATUS(os.waitpid(pid, 0)[1]) for pid in workers)
+    assert codes == [3, 4], codes
+
+
+@test
+def old_and_new():
+    if old is None:
+        print("skip: old_and_new, the old version is not in this clone")
+        return
+    loaded(x=10)
+    release_lock("a", by=old)
+    use("x", "b")
+    change("x", "a", by=old, code=3)
+    assert circle(release_lock("b", code=4)) == (["b repo-release", "a change x"], ["use x"])
+    release_lock("b", by=old, code=3)
+    assert gate("lease", "list", by=old)["leases"] == gate("lease", "list")["leases"]
+    assert gate("gpu", "status", by=old)["claims"] == gate("gpu", "status")["claims"]
+    gate("lease", "reap", by=old)
+    assert wait("b")["state"] == "deadlock"
+    # Each renews and releases what the other wrote.
+    assert release_lock("a")["renewed"] and release_lock("a", by=old)["renewed"]
+    free("x", "b", by=old)
+    assert change("x", "a")["claim"]["state"] == "held"
+    assert change("x", "a", by=old)["renewed"] and use("x", "c", by=old, code=3)["change"]["owner"] == "a"
+    free("x", "a", by=old)
+    release_lock("a", verb="release", by=old)
+    # The old version grants what a wait is for, and knows nothing of its place in the line.
+    release_lock("y", WEB)
+    release_lock("b", WEB, code=3)
+    release_lock("y", WEB, verb="release", by=old)
+    release_lock("b", WEB, by=old)
+    release_lock("c", WEB, code=3)
+    assert release_lock("b", WEB)["renewed"] and wait("b")["state"] == "deadlock", "only the other one is left"
+    release_lock("b", WEB, verb="release", by=old)
+    release_lock("c", WEB)
+    emu("a", 5554)
+    db("a", 3)
+    assert emu("a", 5554, by=old)["renewed"] and db("a", by=old)["lease"]["need_bytes"] == 3 * GIB
+    # A circle that the old version closed is found at the next request.
+    loaded(x=10, y=10)
+    use("x", "p")
+    use("y", "q")
+    change("y", "p", code=3)
+    change("x", "q", by=old, code=3)
+    assert circle(change("y", "p", code=4)) == (["p change y", "q change x"], ["use x"])
+
+
+only = os.environ.get("EG_ONLY", "").split()
+failed = []
+for function in tests:
+    if only and function.__name__ not in only:
+        continue
+    setup(function.__name__)
+    try:
+        function()
+    except Exception as exc:
+        line = traceback.extract_tb(exc.__traceback__)
+        where = next(f.lineno for f in line if f.name == function.__name__)
+        failed.append(f"{function.__name__} (line {where}): {exc!r:.700}")
+print(f"{len(tests)} cases, {len(failed)} failed", *failed, sep="\n  ")
+sys.exit(bool(failed))
+PY
+pass "17: waits, deadlocks of two and three agents, turns, limits, and the version before"
 
 printf 'all epic-gate tests passed (%d passed, 0 failed)\n' "$passed"

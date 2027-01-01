@@ -460,6 +460,10 @@ agent that was told to release are ignored when others ask, so only one of a cir
 by this agent sets its waits back to `waiting`. A pending change claim that would close a circle is
 removed.
 
+Who gives back only what the error names can close the next circle with the same agents, again and again.
+So an agent also releases what comes later than the first thing that it still needs, and then takes all of
+it in this order: `emulators`, `heavy-tmp-db`, GPU workloads, `repo-migration`, `repo-release`.
+
 **Turns.** Who asked first is first, by `since`. A request that could be granted is refused with `turn` when it
 could not be any more after those before it were served. This is only for something new, never for a
 renewal.

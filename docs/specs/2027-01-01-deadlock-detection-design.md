@@ -58,7 +58,8 @@ count as agents that are busy.
   takes time, and the agent only repeats the change meanwhile.
 - **It ends** when what was asked is granted, when the agent gives it up, or when it expires. A renewal that
   grants less ends nothing: one of another emulator, of a temp database without the larger `--need`, or of
-  a use while the agent waits to change. A new claim on a workload ends both waits for it.
+  a use while the agent waits to change. A new claim on a workload ends both waits for it, but not that for
+  a change that is still pending.
 - **Giving up:** `gpu release` ends the waits for the workload. `lease release` ends the wait for the class
   and scope if the agent holds nothing there. For emulators, `--device D` ends the wait for D if D is not
   held. Each exits with 0 then. A wait for an emulator without a name, of an agent that holds another
@@ -75,7 +76,7 @@ count as agents that are busy.
 | --- | --- | --- |
 | `device` | The emulator is leased to another holder | That holder |
 | `full` | No slot of the class and scope | Every holder, for emulators also the caller itself |
-| `space` | `--need` of a temp database | The other holders. Nobody, if it does not fit without them either |
+| `space` | `--need` of a temp database | The other holders. Nobody, if it does not fit without them and their databases either |
 | `change` | `gpu use` while another holder changes the program, or is next to | That holder |
 | `loading` | `gpu use` while another holder loads the workload | The holders that load it |
 | `no-room` | `gpu use --need` that does not fit | The other holders on the card. Nobody, if it fits once the workloads are gone that nobody claims |
@@ -89,7 +90,10 @@ A program can be on two cards, see section 2.6 of the contract. Memory is counte
 Agents without a wait can go on. Take away all that they hold. An agent can go on when each of its requests
 would be granted in what is left, turns ignored. Repeat until nothing changes. The others are **stuck**.
 
-- What cannot be measured counts as granted. So does a slot taken by a directory without a valid lease.
+- What cannot be measured counts as granted. So does a slot taken by a directory without a valid lease,
+  and a request that no holder blocks.
+- Nobody knows whose files are on `/tmp`. With a holder of `heavy-tmp-db`, as much of them goes as it
+  reserved. Else the files of a filled database would hide a circle.
 - Without its holders, the memory of a workload counts as free. So does that of a workload that nobody
   claims, or on which the asking agent holds a change. What it only uses itself stays.
 - All waits of an agent that was told to release are ignored: the others wait for it, and it will let go.
@@ -101,7 +105,8 @@ itself gets exit 4 for a lease of `emulators`, and 3 for GPU memory, where `gpu 
 `epic-gate` decides while it holds both locks, `.leases.lock` and then `.gpu.lock`. The installed version
 takes only one at a time, so it can neither change anything in between nor block the other way round.
 A lease command measures the GPUs only after a refusal, and only if somebody waits with `no-room` or
-`loading`. Otherwise a hanging `nvidia-smi` would stop every release on the host.
+`loading`, or for a workload that is claimed on two cards. Otherwise a hanging `nvidia-smi` would stop
+every release on the host.
 
 The refusal exits with 4. Its error names each step of the circle and the command that releases, and says to
 finish or release. `data.deadlock` is `{cycle, release}`: `cycle` has `{owner, epic_id, resource}` for each
@@ -119,12 +124,13 @@ granted otherwise, and never for a renewal.
 - **An older wait has a turn only if it would be granted now.** A free slot is not kept for an agent that waits
   for a device that is in use.
 - **A new request is refused with `turn`** when it would be granted, but not any more after all older waits that
-  have a turn were served.
+  have a turn were served. A change is then not written as pending, as that would keep those out.
 - **Space on `/tmp` and on a card** is kept for an older wait only once that is 15 minutes old, and then even
-  if it does not fit yet. Small loads may fill the gaps until then, and nobody is overtaken forever.
+  if it does not fit yet, as long as another holder is in the way. Small loads may fill the gaps until
+  then, and nobody is overtaken forever.
 - **Memory that an agent frees under a held change** is kept for its `no-room` wait at once, before every other.
 - **GPU program:** a use that was asked for before a change goes first, also when the change is pending.
-  Of two changes, the older one goes first.
+  Of two changes, the older one goes first, unless the other one is pending already.
 - **Never for an agent that is stuck while the caller waits:** it could not take its turn. Here, and only here,
   a stored `turn` also needs those before it to go on.
 - Turns bind only requests of this version. An agent that stops asking loses its place after 10 minutes.
@@ -134,6 +140,7 @@ granted otherwise, and never for a renewal.
 For agents that the gate cannot match: who has asked for something for 60 minutes without a break can no
 longer renew what it holds and another live wait is for, and after 120 minutes nothing that it holds. It gets
 exit 4 and can release that, or stop waiting and renew. What it holds stays valid until it expires.
+`data.deadlock` is null then.
 
 ## Kaiba
 
@@ -158,7 +165,10 @@ exit 4 and can release that, or stop waiting and renew. What it holds stays vali
 
 ## Rules for agents
 
-- Exit 4: finish or release what the error names, then ask again. Never wait.
+- Exit 4: finish or release what the error names, and also all that comes later in the order below than the
+  first thing that is still needed. Then take it again in that order. Never wait. Who gives back only what
+  is named can close one circle after the other with the same agents: a simulation found two that never
+  finished. With this rule each agent is told about once.
 - Take several resources in this order: `emulators`, `heavy-tmp-db`, GPU workloads by card and then name,
   `repo-migration`, `repo-release`. The merge lock is last, as everybody needs it and nobody for long.
 - Ask again at least every 5 minutes. Give up what is no longer needed with a release.
