@@ -37,6 +37,15 @@ const noteTracks = (page: Page) =>
   });
 const openTracks = (page: Page) =>
   page.evaluate(() => (window as unknown as { openTracks: () => number }).openTracks());
+/** The browser asks for the permission until `allowMicrophone`. */
+const holdMicrophone = (page: Page) =>
+  page.addInitScript(() => {
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    const allowed = Promise.withResolvers<void>();
+    const replacement = (constraints?: MediaStreamConstraints) => allowed.promise.then(() => open(constraints));
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: replacement });
+    Object.assign(window, { allowMicrophone: allowed.resolve });
+  });
 /** Another page without a reload. */
 const go = (page: Page, path: string) =>
   page.evaluate((path) => {
@@ -242,6 +251,57 @@ test.describe("a chat that nobody sees", () => {
     await expect(field(page)).toHaveValue("Spoken words");
     await expect(listening(page)).toHaveCount(0);
     await expect(talk(page)).toBeVisible();
+  });
+
+  test("the last sentence also arrives while the one before is still on its way", async ({ page }) => {
+    await fakeMicrophone(page, [1, 3]);
+    await noteTracks(page);
+    const held = Promise.withResolvers<void>();
+    let sounds = 0;
+    await page.route("**/api/chat/transcribe", async (route) => {
+      const text = ++sounds === 1 ? "One." : "Two.";
+      const response = await route.fetch();
+      if (text === "One.") await held.promise;
+      await route.fulfill({ response, json: { ...(await response.json()), text } });
+    });
+    await page.goto(NODE_CHAT);
+    const first = page.waitForRequest("**/api/chat/transcribe");
+    await listen(page).click();
+    await first;
+    await page.getByRole("button", { name: "Hearing you, stop voice activity detection" }).click();
+    await expect(page.getByText("Writing it down")).toBeVisible();
+    await expect.poll(() => openTracks(page)).toBe(0);
+    held.resolve();
+    await expect(field(page)).toHaveValue("One. Two.");
+    await expect(page.getByText("Writing it down")).toHaveCount(0);
+  });
+
+  test("words that take too long can be given up", async ({ page }) => {
+    await fakeMicrophone(page);
+    await page.route("**/api/chat/transcribe", () => {});
+    await page.goto(NODE_CHAT);
+    await talk(page).click();
+    await page.waitForTimeout(500);
+    await page.getByRole("button", { name: "Stop recording" }).click();
+    await page.getByRole("group", { name: "Voice recording" }).getByRole("button", { name: "Cancel" }).click();
+    await talk(page).click();
+    await expect(page.getByRole("button", { name: "Stop recording" })).toBeVisible();
+  });
+
+  test("another click while the browser asks for the microphone takes the start back", async ({ page }) => {
+    await fakeMicrophone(page);
+    await noteTracks(page);
+    await holdMicrophone(page);
+    await page.goto(NODE_CHAT);
+    await talk(page).click();
+    await page.getByRole("button", { name: "Cancel voice input" }).click();
+    await expect(page.getByRole("group", { name: "Starting" })).toHaveCount(0);
+    // The one after that waits for the answer to the first question, and then records.
+    await talk(page).click();
+    await expect(page.getByRole("group", { name: "Starting" })).toBeVisible();
+    await page.evaluate(() => (window as unknown as { allowMicrophone: () => void }).allowMicrophone());
+    await expect(page.getByRole("button", { name: "Stop recording" })).toBeVisible();
+    expect(await openTracks(page)).toBe(1);
   });
 
   test("a start that takes long can be taken back", async ({ page }) => {

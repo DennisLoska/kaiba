@@ -50,12 +50,24 @@ export function createVoice(options: {
   const [error, setError] = createSignal<{ target: string | undefined; message: string }>();
   /** What the user wanted when Kaiba first had to ask how. */
   const [setup, setSetup] = createSignal<{ target: string; wants: "talk" | "listen" }>();
-  /** Waits until Kaiba knows how, and until the words for the composer before have arrived. */
+  /** Until the microphone is open. Before that, the words for the composer before have to arrive. */
   const [starting, setStarting] = createSignal<{ target: string; wants: "talk" | "listen" }>();
   /** Goes up when the user wants something else, so a start that still waits never opens the microphone. */
   let turn = 0;
   /** The last words are on their way, and the microphone is closed already. */
   const [isEnding, setEnding] = createSignal(false);
+  /** The kit opens the microphone. It can start again only after that, also when the user has cancelled it. */
+  let opening: Promise<void> | undefined;
+  /** Of the sound that is being turned into text. The kit does not say so while somebody speaks. */
+  let writing: AbortSignal | undefined;
+  const write = async (signal: AbortSignal, text: Promise<string>) => {
+    writing = signal;
+    try {
+      return { text: await text };
+    } finally {
+      if (writing === signal) writing = undefined;
+    }
+  };
   let microphone: { close: () => void; endSentence: () => void } | undefined;
   /** What the browser has written of a recording. It sends all of it again with every new piece. */
   let written = "";
@@ -99,9 +111,8 @@ export function createVoice(options: {
     defaultMode: "provider",
     localEngine: {
       ...NO_ENGINE,
-      transcribe: async (audio: Blob | Float32Array, { signal }: { signal: AbortSignal }) => ({
-        text: await local.transcribe(audio, signal),
-      }),
+      transcribe: (audio: Blob | Float32Array, { signal }: { signal: AbortSignal }) =>
+        write(signal, local.transcribe(audio, signal)),
     } as unknown as LocalWebGpuEngine,
     language: speechLanguage(),
     vadSensitivity: sensitivity(),
@@ -113,10 +124,11 @@ export function createVoice(options: {
       return opened;
     },
     // Without a language, because that of the browser is often not the one that somebody speaks.
-    async transcribeAudio(audio, { signal }) {
-      const { text } = await transcribeChatAudio(audio, { apiBase: "/api", mode: "raw", signal });
-      return { text };
-    },
+    transcribeAudio: (audio, { signal }) =>
+      write(
+        signal,
+        transcribeChatAudio(audio, { apiBase: "/api", mode: "raw", signal }).then(({ text }) => text),
+      ),
     onTranscript(text, way) {
       const isMore = way === "browser" && written !== "" && text.startsWith(written);
       const fresh = isMore ? text.slice(written.length).trim() : text;
@@ -171,7 +183,8 @@ export function createVoice(options: {
     setEnding(true);
     microphone.close();
     microphone.endSentence();
-    if (controller.vadState() !== "transcribing") controller.stopVad();
+    // Otherwise it ends when nothing is left to write.
+    if (!writing || writing.aborted) controller.stopVad();
   };
   /** Ends what the microphone is used for, without a word getting lost. */
   const end = () => {
@@ -195,14 +208,15 @@ export function createVoice(options: {
     end();
     // Before that, a worse way could look like the only one.
     await prepare();
+    await opening;
     await whenFree();
     if (mine !== turn) return;
-    setStarting();
-    if (targets.get(target.id) !== target) return;
+    if (targets.get(target.id) !== target) return void setStarting();
     setBound(target);
     canReveal = true;
     written = "";
     const current = plan();
+    if (current.kind !== "ready") setStarting();
     if (current.kind === "off") return fail(current.reason);
     if (current.kind === "setup") {
       void local.detect();
@@ -210,13 +224,20 @@ export function createVoice(options: {
       return;
     }
     if (controller.requestedMode() !== current.mode) controller.setMode(current.mode);
-    await (wants === "talk" ? controller.start() : controller.startVad());
+    // The browser can ask for the permission now, or wake a headset.
+    const run = wants === "talk" ? controller.start() : controller.startVad();
+    opening = run;
+    await run;
+    if (opening === run) opening = undefined;
+    if (mine === turn) setStarting();
   };
   const cancelStart = () => {
     turn++;
     setStarting();
+    if (opening) controller.cancel();
   };
-  const isListening = () => controller.vadActive() && !isEnding();
+  const isOff = () => isEnding() || starting() !== undefined;
+  const isListening = () => controller.vadActive() && !isOff();
   const isBound = (id: string) => bound()?.id === id;
 
   return {
@@ -226,9 +247,9 @@ export function createVoice(options: {
     error: (id: string) => (error()?.target === id ? error()?.message : undefined),
     clearError: () => setError(),
     isListening,
-    state: () => (isEnding() ? "off" : controller.vadState()),
+    state: () => (isOff() ? "off" : controller.vadState()),
     /** How loud it is, from 0 to 1. */
-    level: () => (isEnding() ? 0 : controller.vadActive() ? controller.vadLevel() : Math.max(0, ...controller.levels())),
+    level: () => (isOff() ? 0 : controller.vadActive() ? controller.vadLevel() : Math.max(0, ...controller.levels())),
     elapsedMs: controller.elapsedMs,
     /** What the browser has understood so far. The other ways only know it at the end. */
     interim: controller.interimTranscript,
@@ -268,14 +289,10 @@ export function createVoice(options: {
         if (setup()?.target === id) setSetup();
         if (!isBound(id)) return;
         canReveal = false;
-        // A start may have got as far as the permission.
         end();
       }),
-    /** Throws away what was recorded. */
-    cancel() {
-      cancelStart();
-      controller.cancel();
-    },
+    /** Throws away what was recorded, also while it is turned into text. A start that waits for it goes on. */
+    cancel: () => controller.cancel(),
     /** Only for as long as the user can see the composer, or a button for it. */
     add: targets.add,
     /** The user has gone to this composer, so their next words are for it. */

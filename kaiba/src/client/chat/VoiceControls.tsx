@@ -137,6 +137,8 @@ export function VoiceBar(props: { target: string; listens: string }) {
               <span class="shrink-0 font-mono text-muted-foreground tabular-nums">
                 {formatElapsed(voice.elapsedMs())}
               </span>
+            </Show>
+            <Show when={now() === "recording" || now() === "transcribing"}>
               <button
                 type="button"
                 class="shrink-0 rounded-md px-1.5 py-0.5 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-9"
