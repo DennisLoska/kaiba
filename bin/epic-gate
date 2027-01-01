@@ -307,7 +307,7 @@ def read_json(path: str) -> Any:
 def read_json_or(path: str, default: Any = None) -> Any:
     try:
         return read_json(path)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # the last one for thousands of nested arrays
         return default
 
 
@@ -2747,8 +2747,11 @@ def resource_of(ask: Ask) -> dict[str, Any]:
 
 
 def ask_of_record(record: dict[str, Any], since: str = "") -> Ask:
-    """The request that a lease or claim is the answer to."""
-    kind, name = ("gpu", record["type"]) if "pool" in record else ("lease", record["class"])
+    """The request that a lease or claim is the answer to, or that a resource is in."""
+    kind = record.get("kind")
+    if kind not in ("lease", "gpu"):  # leases and claims do not say it
+        kind = "gpu" if "pool" in record else "lease"
+    name = record["type"] if kind == "gpu" else record["class"]
     own = {key: record.get(key) for key in ("scope", "device", "pool", "target")}
     need = record.get("need_bytes")
     return Ask(kind, name, record["owner"], record["epic_id"], **own, need=need, since=since)
@@ -2791,6 +2794,7 @@ def read_waits(claims: list[dict[str, Any]], now_dt: dt.datetime) -> list[Wait]:
             ask = ask_of_record(claim, claim["acquired_at"])
             if tuple(ask.key) not in known:
                 doc = {"state": "waiting", "reason": "in-use", "blocked_by": []}
+                doc["expires_at"] = claim["expires_at"]
                 waits.append(Wait(ask, doc, None))
     return waits
 
@@ -2825,7 +2829,7 @@ def measured(world: World) -> World:
     if world.cards is not None:
         return world
     asks = [wait.ask for wait in world.waits if wait.ask.kind == "gpu"]
-    sizes = any(wait.doc["reason"] in ("no-room", "loading") for wait in world.waits)
+    sizes = any(ask.name == "use" for ask in asks)
     # Whether it is one program on two cards depends on its processes.
     twice = any(
         claim["target"] == ask.target and claim["pool"] != ask.pool
@@ -2910,11 +2914,13 @@ def stuck_agents(
     """
     waiting: dict[Agent, list[Ask]] = {ask.agent: [ask]}
     before: dict[Agent, set[Agent]] = {}
-    for wait in waits_that_count(world, ask.agent):
+    counted = waits_that_count(world, ask.agent)
+    for wait in counted:
         if wait.ask.key != ask.key:
             waiting.setdefault(wait.ask.agent, []).append(wait.ask)
         if behind and wait.doc["reason"] == "turn":
             first = {agent_of(agent) for agent in wait.doc["blocked_by"]}
+            first &= {w.ask.agent for w in counted if competes(wait.ask, w.ask, world)}
             before.setdefault(wait.ask.agent, set()).update(first)
     while True:
         left = what_is_left(world, waiting)
@@ -2949,8 +2955,8 @@ def find_deadlock(ask: Ask, world: World) -> Optional[dict[str, Any]]:
         holders = {agent_of(record) for record in path[-1][1].by}
         if me in holders and len(path) > 1:
             return deadlock_of(path, me)
-        if me in holders:
-            alone = [path]  # only its own leases, unless there is a circle with others
+        if holders == {me}:
+            alone = [path]
         for agent in sorted(holders - seen, key=lambda a: (a[0], a[1] or "")):
             seen.add(agent)
             paths += [[*path, step] for step in stuck.get(agent, [])]
@@ -3002,10 +3008,6 @@ def refuse(
 ) -> GateError:
     """Write down what the caller waits for, and return the refusal. until is that of its claim."""
     now = format_iso(world.now_dt)
-    if until is None:
-        until = format_iso(world.now_dt + dt.timedelta(minutes=WAIT_TTL_MIN))
-        if wants_memory(ask):
-            until = max([until, *(claim["expires_at"] for claim in own_changes(ask, world))])
     doc = {
         "v": 1,
         "owner": ask.owner,
@@ -3017,7 +3019,7 @@ def refuse(
         "deadlock": deadlock,
         "since": ask.since,
         "asked_at": now,
-        "expires_at": until,
+        "expires_at": until or wait_expiry(ask, blocked.reason, now, world),
     }
     write_wait(doc, wait_path(ask))
     if deadlock is None:
@@ -3026,6 +3028,13 @@ def refuse(
     return check_failure(
         blocked.name, problem, {**blocked.data, "deadlock": deadlock}, EXIT_DEADLOCK
     )
+
+
+def wait_expiry(ask: Ask, reason: str, asked_at: str, world: World) -> str:
+    """When a wait ends. One for memory lives as long as the change that makes room for it."""
+    until = format_iso(parse_iso_strict(asked_at) + dt.timedelta(minutes=WAIT_TTL_MIN))
+    changes = own_changes(ask, world) if reason == "no-room" else []
+    return max([until, *(claim["expires_at"] for claim in changes)])
 
 
 def own_waits(agent: Agent, world: World) -> list[Wait]:
@@ -3067,11 +3076,38 @@ def settle_waits(
     end_waits([wait for wait in mine if ends_wait(wait.ask, got, renewed, pending)])
 
 
-def resume_waits(waits: list[Wait]) -> None:
-    """Their agent released something, so it waits again like all others, at its old place."""
+def update_waits(waits: list[Wait], world: World, released: bool = False) -> None:
+    """Bring waits up to date with the changes of their agent in this world.
+
+    After it released something, it waits again like all others, at its old place.
+    """
     for wait in waits:
-        if wait.path is not None and wait.doc["state"] == "deadlock":
-            write_wait({**wait.doc, "state": "waiting", "deadlock": None}, wait.path)
+        if wait.path is None:
+            continue
+        doc = dict(wait.doc)
+        if doc["reason"] == "no-room":
+            doc["expires_at"] = wait_expiry(wait.ask, doc["reason"], doc["asked_at"], world)
+        if released:
+            doc.update(state="waiting", deadlock=None)
+        if doc != wait.doc:
+            write_wait(doc, wait.path)
+
+
+def way_out(wait: Wait, world: World) -> str:
+    """How its agent can stop waiting without releasing anything that it uses."""
+    records = [lease for _, lease in world.leases]
+    records += [claim for claim in world.claims if claim.get("state") != "pending"]
+    held = [ask_of_record(record) for record in records if agent_of(record) == wait.ask.agent]
+    command = release_command(wait.ask)
+    unclear = wait.ask.name == "emulators" and wait.ask.device is None
+    if not unclear and command not in map(release_command, held):
+        return f"Or stop waiting, and then renew it: {command}"
+    left = parse_iso_strict(wait.doc["expires_at"]) - world.now_dt
+    minutes = math.ceil(left / dt.timedelta(minutes=1))
+    return (
+        f"Or do not ask for {resource_label(wait.ask)} any more: that wait ends by itself in "
+        f"{minutes} minutes. Then renew this"
+    )
 
 
 def check_hold_limit(ask: Ask, record: dict[str, Any], world: World) -> None:
@@ -3095,7 +3131,7 @@ def check_hold_limit(ask: Ask, record: dict[str, Any], world: World) -> None:
     problem = (
         f"{agent_label(ask.agent)} waits for {resource_label(wanted)} since {wanted.since}, which is "
         f"too long to keep {resource_label(held)}. Finish or release it: {release_command(held)}. "
-        f"Or stop waiting, and then renew it: {release_command(wanted)}"
+        f"{way_out(longest, world)}"
     )
     name = "lease_acquire" if ask.kind == "lease" else f"gpu_{ask.name}"
     raise check_failure(name, problem, {"deadlock": None}, EXIT_DEADLOCK)
@@ -3151,7 +3187,10 @@ def becomes_pending(blocked: Optional[Blocked]) -> bool:
 
 def has_turn(ask: Ask, other: Ask, world: World) -> bool:
     """Whether this older request of another agent could be served now, or has space kept for it."""
-    blocked = obstacle(other, world)
+    try:
+        blocked = blocked_now(other, world)
+    except GateError:
+        return False  # it gets an answer, but nothing to keep a place for
     if blocked is None or becomes_pending(blocked):
         return True
     if ask.name != other.name or blocked.reason not in ("space", "no-room"):
@@ -3902,7 +3941,7 @@ def cmd_lease_release(args: argparse.Namespace) -> NoReturn:
             end_waits(given_up)
         elif remove_lease_dir_safely(held[0]):
             released = held[1]
-            resume_waits(waits)
+            update_waits(waits, world, released=True)
 
     label = lease_label(cls, scope)
     if given_up:
@@ -4047,7 +4086,10 @@ class GpuTurn:
         self.program_claims.sort(key=lambda c: c["pool"] != self.pool)
         self.others = [c for c in self.program_claims if not self.is_mine(c)]
         self.program_uses = [c for c in self.others if c["type"] == "use"]
-        self.other_change = next((c for c in self.others if c["type"] == "change"), None)
+        # There can be one on each card. What counts is one that this request does not go before.
+        changes = [c for c in self.others if c["type"] == "change"]
+        in_the_way = [c for c in changes if not self.asked_before(c)]
+        self.other_change = next(iter(in_the_way + changes), None)
         self.other_uses = [c for c in self.program_uses if c["pool"] == self.pool]
         mine = {
             c["type"]: c for c in self.program_claims if self.is_mine(c) and c["pool"] == self.pool
@@ -4358,21 +4400,15 @@ def refuse_change(args: argparse.Namespace, turn: GpuTurn, blocked: Blocked) -> 
     if deadlock is not None:
         if mine is not None:
             os.unlink(gpu_claim_path(mine))  # it would keep others out for nothing
+            world = world._replace(claims=[claim for claim in world.claims if claim is not mine])
+            update_waits(own_waits(ask.agent, world), world)
         return refuse(ask, world, blocked, deadlock)
     if not becomes_pending(blocked) and (blocked.reason != "turn" or mine is None):
         return refuse(ask, world, blocked)
     claim = turn.write(args.ttl_min, mine, state="pending", reason=args.reason, note=args.note)
     blocked.data.update(change=claim, gpu=turn.gpu())
-    extend_memory_waits(claim, turn.world)
+    update_waits(own_waits(ask.agent, turn.world), turn.world)
     return refuse(ask, turn.world, blocked, until=claim["expires_at"])
-
-
-def extend_memory_waits(change: dict[str, Any], world: World) -> None:
-    """Keep the waits for what this change makes room for. Only the change is repeated meanwhile."""
-    for wait in own_waits(agent_of(change), world):
-        if wait.path is not None and wants_memory(wait.ask) and wait.ask.pool == change["pool"]:
-            until = max(wait.doc["expires_at"], change["expires_at"])
-            write_wait({**wait.doc, "expires_at": until}, wait.path)
 
 
 def cmd_gpu_change(args: argparse.Namespace) -> NoReturn:
@@ -4389,7 +4425,7 @@ def cmd_gpu_change(args: argparse.Namespace) -> NoReturn:
             assert mine is not None
             check_gpu_hold_limit(turn, mine)
         claim = turn.write(args.ttl_min, mine, state="held", reason=args.reason, note=args.note)
-        extend_memory_waits(claim, turn.world)
+        update_waits(own_waits(turn.ask.agent, turn.world), turn.world)
         settle_waits(claim, is_held, turn.world)
 
     if not is_held:
@@ -4417,7 +4453,9 @@ def cmd_gpu_release(args: argparse.Namespace) -> NoReturn:
                 os.unlink(path)
         end_waits(given_up)
         if released:
-            resume_waits([wait for wait in waits if wait not in given_up])
+            claims = [claim for claim in turn.world.claims if claim not in released]
+            kept = [wait for wait in waits if wait not in given_up]
+            update_waits(kept, turn.world._replace(claims=claims), released=True)
 
     for claim in released:
         emit_lease_event("lease.released", "Lease released", claim, owner_actor(args.owner))

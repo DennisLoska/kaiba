@@ -3553,6 +3553,197 @@ def old_and_new():
     assert circle(change("y", "p", code=4)) == (["p change y", "q change x"], ["use x"])
 
 
+def as_waiting(owner):
+    """As if an agent had asked when it closed no circle yet."""
+    doc = wait(owner)
+    Path(new.wait_path(new.ask_of_wait(doc))).write_text(json.dumps({**doc, "state": "waiting", "deadlock": None}))
+
+
+def minutes_left(found):
+    """How long a wait lives after it was asked for last."""
+    asked, ends = (new.parse_iso_strict(found[key]) for key in ("asked_at", "expires_at"))
+    return (ends - asked).total_seconds() / 60
+
+
+@test
+def change_held_on_the_other_card():
+    """Who goes before a pending change on one card does not go before a held one on the other."""
+    loaded((D, 4101, "x", 8), (D, 4103, "y", 10), (E, 4102, "x", 8))
+    change("x", "h", pool=E)
+    use("x", "u")
+    use("x", "o", 30, code=3)
+    change("x", "p", code=3)
+    loaded((D, 4101, "x", 8), (E, 4101, "x", 8))  # now it is one program
+    assert use("x", "o", 30, code=3)["change"]["owner"] == "h"
+    assert (wait("o")["reason"], names(wait("o")["blocked_by"])) == ("change", ["h"]), wait("o")
+
+
+@test
+def loaded_since_the_claim():
+    """Who has loaded a workload does not count as loading it, whatever the reason of a wait says."""
+    loaded(x=10)
+    release_lock("a")
+    change("x", "b")
+    use("x", "a", code=3)
+    free("x", "b")
+    loaded()
+    use("x", "c", 10)
+    loaded(x=10)
+    release_lock("c", code=3)
+
+
+@test
+def turn_behind_one_that_gave_up():
+    migration("t")
+    migration("a", code=3)
+    migration("t", verb="release")
+    turned_away(migration("b", code=3), "b", "a")
+    release_lock("c")
+    migration("a", verb="release")
+    release_lock("a", code=3)
+    turned_away(migration("c", code=3), "c", "b")
+
+
+@test
+def no_turn_for_what_is_never_granted():
+    loaded(x=10)
+    change("x", "b")
+    use("x", "a", 40, code=3)  # larger than the card
+    free("x", "b")
+    change("x", "c")
+
+
+@test
+def no_turn_for_an_unclear_emulator():
+    """A wait without a device of an agent that has two by now, as the version before leaves it."""
+    for owner in ("x", "y", "z"):
+        emu(owner)
+    emu("b", code=3)
+    doc = wait("b")
+    for owner in ("x", "y", "z"):
+        emu(owner, verb="release")
+    emu("b", 5554)
+    emu("b", 5556)
+    Path(new.wait_path(new.ask_of_wait(doc))).write_text(json.dumps(doc))
+    emu("c")
+
+
+@test
+def wait_ends_with_its_change():
+    loaded(x=26, y=4)
+    use("x", "b")
+    use("t", "a", 10, code=3)
+    change("y", "a")
+    assert minutes_left(wait("a")) > 55, wait("a")
+    free("y", "a")
+    assert minutes_left(wait("a")) == 10, wait("a")
+    later(15)
+    use("v", "d", 2)
+
+
+@test
+def wait_ends_with_its_removed_change():
+    loaded(x=26, y=4)
+    release_lock("a")
+    use("x", "b")
+    use("y", "b")
+    use("t", "a", 10, code=3)
+    change("y", "a", code=3)
+    release_lock("b", code=4)
+    as_waiting("b")
+    assert all(minutes_left(w) > 55 for w in waits("a")), waits("a")
+    change("y", "a", code=4)
+    assert [minutes_left(w) for w in waits("a")] == [10, 10], waits("a")
+
+
+@test
+def only_no_room_lives_with_a_change():
+    loaded(x=10, y=10)
+    change("x", "b")
+    use("x", "a", 12, code=3)
+    change("y", "a")
+    assert (wait("a")["reason"], minutes_left(wait("a"))) == ("change", 10), wait("a")
+    use("x", "a", 12, code=3)
+    assert minutes_left(wait("a")) == 10, wait("a")
+
+
+@test
+def unknown_field_in_a_wait():
+    release_lock("a")
+    release_lock("b", code=3)
+    doc = wait("b")
+    path = Path(new.wait_path(new.ask_of_wait(doc)))
+    path.write_text(json.dumps({**doc, "resource": {**doc["resource"], "pool": None}}))
+    release_lock("c", code=3)
+    release_lock("a", verb="release")
+    turned_away(release_lock("c", code=3), "c", "b")
+    release_lock("b")
+    assert waits("b") == []
+
+
+@test
+def nested_too_deep():
+    deep = "[" * 200_000 + "]" * 200_000
+    try:
+        json.loads(deep)
+    except RecursionError:
+        pass
+    else:
+        raise AssertionError("this is not deep enough for this version of Python")
+    paths = [state / "agent-world" / name for name in
+             ("waits/deep.json", "gpu/deep.json", "leases/emulators__0.lock/lease.json")]
+    for path in paths:
+        path.parent.mkdir(parents=True)
+        path.write_text(deep)
+        os.utime(path, (time.time() - 90,) * 2)
+        os.utime(path.parent, (time.time() - 90,) * 2)
+    release_lock("a")
+    assert waits() == []
+    data = gate("lease", "reap")
+    assert [len(data[key]) for key in ("reaped", "gpu_reaped", "waits_reaped")] == [1, 1, 1], data
+
+
+@test
+def circle_of_the_other_holders():
+    """An own emulator in the way is no deadlock while others hold the other slots."""
+    for owner in ("a", "p", "q"):
+        emu(owner)
+    release_lock("p")
+    migration("q")
+    migration("p", code=3)
+    release_lock("q", code=4)
+    as_waiting("q")
+    emu("a", 5560)  # names the one that it has
+    emu("a", 5562, code=3)
+
+
+@test
+def hold_limit_way_out():
+    """The offer to stop waiting never releases what runs."""
+    loaded(x=10)
+    db("z", 50)
+    db("a", 10)
+    migration("z")
+    for owner in ("x", "y", "w"):
+        emu(owner)
+    release_lock("e")
+    release_lock("m", WEB)
+    for turn in range(26):
+        if turn < 24:  # from then on it is too long
+            use("x", "g")
+        use("x", "z")
+        change("x", "g", code=3)
+        db("a", 40, code=3)
+        emu("e", code=3)
+        migration("m", code=3)
+        later(5)
+    for told, left in ((db("a", code=4), 5), (use("x", "g", code=4), 55), (release_lock("e", code=4), 5)):
+        assert "stop waiting" not in told["error"], told["error"]
+        assert f"ends by itself in {left} minutes" in told["error"], told["error"]
+    told = release_lock("m", WEB, code=4)["error"]
+    assert "stop waiting" in told and "epic-gate lease release repo-migration" in told, told
+
+
 only = os.environ.get("EG_ONLY", "").split()
 failed = []
 for function in tests:

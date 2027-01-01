@@ -104,9 +104,9 @@ itself gets exit 4 for a lease of `emulators`, and 3 for GPU memory, where `gpu 
 
 `epic-gate` decides while it holds both locks, `.leases.lock` and then `.gpu.lock`. The installed version
 takes only one at a time, so it can neither change anything in between nor block the other way round.
-A lease command measures the GPUs only after a refusal, and only if somebody waits with `no-room` or
-`loading`, or for a workload that is claimed on two cards. Otherwise a hanging `nvidia-smi` would stop
-every release on the host.
+A lease command measures the GPUs only after a refusal, and only if somebody waits to use a workload, or
+for one that is claimed on two cards. Otherwise a hanging `nvidia-smi` would stop every release on the
+host.
 
 The refusal exits with 4. Its error names each step of the circle and the command that releases, and says to
 finish or release. `data.deadlock` is `{cycle, release}`: `cycle` has `{owner, epic_id, resource}` for each

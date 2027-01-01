@@ -421,7 +421,7 @@ wait is one file in `waits/`. Only `epic-gate` writes there, atomically and whil
 | `deadlock` | Null, except with the state `deadlock`. `cycle` starts with this agent. The `resource` of each is what it waits for and the next one holds. `release` is what this agent holds and the last one waits for |
 | `since` | When the agent asked first. It stays while the agent keeps asking, and is the place in the line |
 | `asked_at` | When it asked last |
-| `expires_at` | 10 minutes after `asked_at`. For a pending change that of the claim. A wait for GPU memory lives at least as long as a change claim of its agent on that card |
+| `expires_at` | 10 minutes after `asked_at`. For a pending change that of the claim. With the reason `no-room` at least that of the latest live change claim of its agent on that card |
 
 - The file name is made as for claims, from `["lease", class, scope, owner, epic_id]` or
   `["gpu", type, pool, target, owner, epic_id]`. So an agent has one wait per lease class and scope, and
