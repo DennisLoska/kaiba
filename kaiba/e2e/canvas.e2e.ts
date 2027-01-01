@@ -2,6 +2,7 @@ import type { Locator, Page, TestInfo } from "@playwright/test";
 import type { EpicEvent, EpicState, Hazard, WorldSnapshot } from "../src/shared/contracts.ts";
 import { fold } from "../src/shared/fold.ts";
 import { syntheticEpic } from "../tests/client/replay/synthetic.ts";
+import { serveLive } from "./live.ts";
 import { expectNoOverflow, patchJson } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -1462,72 +1463,6 @@ test("new events arrive while the page is open, and a replay stays where it is",
   await expect(card(page, "issue:45")).toHaveAttribute("data-status", "merged");
 });
 
-/** An epic of which the test decides how much has happened, and when the page hears about it. */
-async function serveLive(
-  page: Page,
-  initial: number,
-  change: (event: EpicEvent) => Partial<EpicEvent> = () => ({}),
-) {
-  const live = { served: initial, asked: [] as number[], hazards: undefined as Hazard[] | undefined };
-  const all = "http://127.0.0.1";
-  await page.route("**/api/epics/example-app-42/events?**", async (route) => {
-    const after = Number(new URL(route.request().url(), all).searchParams.get("after"));
-    live.asked.push(after);
-    const body = await (await route.fetch()).json();
-    const events = body.events
-      .filter(({ seq }: EpicEvent) => seq <= live.served)
-      .map((event: EpicEvent) => ({ ...event, ...change(event) }));
-    await route.fulfill({ json: { events, last_seq: live.served, has_more: false } });
-  });
-  await page.route("**/api/epics/example-app-42", async (route) => {
-    const body = await (await route.fetch()).json();
-    const hazards = live.hazards ?? body.hazards;
-    await route.fulfill({ json: { ...body, hazards, state: { ...body.state, seq: live.served } } });
-  });
-  // The page reads the stream with fetch, so a stream that the test can write to replaces it there.
-  await page.addInitScript(() => {
-    const original = window.fetch;
-    const replacement = (input: URL | RequestInfo, init?: RequestInit) => {
-      if (input !== "/api/stream") return original(input, init);
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          Object.assign(window, {
-            say: (text: string) => controller.enqueue(new TextEncoder().encode(text)),
-          });
-        },
-      });
-      const headers = { "Content-Type": "text/event-stream" };
-      return Promise.resolve(new Response(body, { headers }));
-    };
-    window.fetch = Object.assign(replacement, original);
-  });
-  const say = (kind: string, data: object) =>
-    page.evaluate(
-      (text) => (Reflect.get(window, "say") as (text: string) => void)(text),
-      `event: ${kind}\ndata: ${JSON.stringify({ epic_id: "example-app-42", ...data })}\n\n`,
-    );
-  return {
-    asked: live.asked,
-    /** For the next page load, without a word to this one. */
-    reset(to: number) {
-      live.served = to;
-    },
-    /** From the next answer on. */
-    setHazards(hazards: Hazard[]) {
-      live.hazards = hazards;
-    },
-    world: (snapshot: WorldSnapshot) => say("world", snapshot),
-    async grow(to: number) {
-      live.served = to;
-      await say("epic.event", { seq: to });
-    },
-    async rewrite(to: number) {
-      live.served = to;
-      await say("epic.changed", { last_seq: to });
-    },
-  };
-}
-
 test("a new event is added to what is there, also while a card is in the hand", async ({
   page,
 }) => {
@@ -2035,7 +1970,7 @@ test("the live jobs say who works on what, and since when", async ({ page }, tes
   await expect(waiting).toContainText("Waiting");
   await expect(waiting).toContainText("PR #52 opened");
   await expect(waiting).toContainText("9 minutes ago");
-  await expect(waiting).toContainText("36 min");
+  await expect(waiting).toContainText("36m");
   await expect(jobOf(page, "issue:44")).not.toContainText("Running");
   await expect(jobOf(page, "phase:execution")).toContainText("Phase");
   await expectNoOverflow(page);
@@ -2437,24 +2372,24 @@ test("a dismissed alert about /tmp stays away after a reload just below the limi
   page,
 }) => {
   const live = await serveLive(page, 36);
-  await serveWorld(page, { tmp: tmpAt(91) });
+  await serveWorld(page, { tmp: tmpAt(81) });
   await open(page);
   await openAlerts(page);
   await alertOf(page, "host:tmp").getByRole("button", { name: /^Dismiss/ }).click();
   await expect(alertOf(page, "host:tmp")).toHaveCount(0);
-  await serveWorld(page, { tmp: tmpAt(88) });
+  await serveWorld(page, { tmp: tmpAt(78) });
   await page.reload();
   await appears(page, "phase:charter");
   // The quota says that the world arrived.
   await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 1, warning");
-  await live.world(await worldAfter(page, 1, { tmp: tmpAt(90), postgres: "rejecting" }));
+  await live.world(await worldAfter(page, 1, { tmp: tmpAt(80), postgres: "rejecting" }));
   await expect(news(page)).toHaveText("New alert: Postgres rejects connections");
   await expect(alertsButton(page)).toHaveAccessibleName("Alerts: 2, highest warning");
   // Enough space is the end of it, so the next time is a new one.
-  await live.world(await worldAfter(page, 2, { tmp: tmpAt(80) }));
+  await live.world(await worldAfter(page, 2, { tmp: tmpAt(60) }));
   await expect.poll(() => dismissed(page)).toBeNull();
-  await live.world(await worldAfter(page, 3, { tmp: tmpAt(90) }));
-  await expect(news(page)).toHaveText("New alert: /tmp is almost full");
+  await live.world(await worldAfter(page, 3, { tmp: tmpAt(80) }));
+  await expect(news(page)).toHaveText("New alert: Temp space is almost full");
 });
 
 test("a dismissed alert that changed and changed back shows again", async ({ page }) => {
@@ -2523,21 +2458,21 @@ test("a tab forgets only what it knew, and not what another tab just dismissed",
   page,
 }) => {
   const live = await serveLive(page, 36);
-  const tmp = tmpAt(88);
+  const tmp = tmpAt(68);
   await serveWorld(page, { tmp });
   await open(page);
   await openAlerts(page);
   await alertOf(page, QUOTA_ID).getByRole("button", { name: /^Dismiss/ }).click();
   await expect.poll(() => dismissed(page)).toContain(QUOTA_ID);
-  // The other tab was open at 91 %, so there the alert still stood.
+  // The other tab was open at 71 %, so there the alert still stood.
   await page.evaluate(() => {
     const key = "kaiba:alerts:dismissed";
     const all = JSON.parse(localStorage.getItem(key) ?? "{}");
-    localStorage.setItem(key, JSON.stringify({ ...all, "host:tmp": "full" }));
+    localStorage.setItem(key, JSON.stringify({ ...all, "host:tmp": "warning" }));
   });
   await live.world(await worldAfter(page, 1, { tmp, quota: [] }));
-  await expect.poll(() => dismissed(page)).toBe('{"host:tmp":"full"}');
-  await live.world(await worldAfter(page, 2, { tmp: tmpAt(92), quota: [] }));
+  await expect.poll(() => dismissed(page)).toBe('{"host:tmp":"warning"}');
+  await live.world(await worldAfter(page, 2, { tmp: tmpAt(72), quota: [] }));
   await page.waitForTimeout(300);
   await expect(alertsButton(page)).toHaveAccessibleName("No alerts");
 });

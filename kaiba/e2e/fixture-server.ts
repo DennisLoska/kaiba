@@ -20,6 +20,7 @@ import {
   MAX_EVENT_PAGE,
   STREAM_HEARTBEAT_MS,
   type StreamEvents,
+  type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import { currentHazards, toListItem } from "../src/shared/epic-list.ts";
 import {
@@ -83,7 +84,12 @@ const nodeSessions = (await readJson(
   join(import.meta.dirname, "fixtures/sessions/sessions.json"),
 )) as Record<string, FixtureSession[]>;
 const allSessions = Object.values(nodeSessions).flat();
-const world = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+const golden = parse(worldSnapshotSchema, await readJson(`${FIXTURES}/world.json`));
+// Half full, as the 75 percent of the fixture are an alert, which only some tests want.
+const world: WorldSnapshot = {
+  ...golden,
+  tmp: golden.tmp && { ...golden.tmp, used_bytes: golden.tmp.total_bytes / 2, used_percent: 50 },
+};
 
 // What a deployed Kaiba should send, so a view that breaks the policy fails here first.
 const PAGE_CSP = [

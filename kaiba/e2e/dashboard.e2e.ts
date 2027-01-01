@@ -162,8 +162,8 @@ async function troubledEpics(page: Page): Promise<void> {
       epics: [
         epic(70, "Healthy and new", {}),
         epic(71, "Stuck in the queue", {
-          updated_at: ago(125),
           nodes: { ...NONE, passed: 1, running: 2, waiting: 1 },
+          waits: { warning: 3, stuck: 0, quiet_since: ago(125) },
         }),
         epic(72, "Open hazards only", { open_hazards: 2 }),
         epic(73, "Two nodes failed", {
@@ -195,7 +195,7 @@ test("epics with a problem come first, and say why", async ({ page }, testInfo) 
   }
   await expect(problem(74)).toHaveText(/^Needs attention.*Epic blocked$/);
   await expect(problem(71)).toHaveAttribute("data-attention", "warning");
-  await expect(problem(71)).toHaveText(/^Warning.*3 nodes stuck, no update for 2h 0[56]m$/);
+  await expect(problem(71)).toHaveText(/^Warning.*3 long waits, quiet for up to 2h 0[56]m$/);
   await expect(problem(72)).toHaveText(/^Warning.*2 open hazards$/);
   await expect(problem(70)).toHaveCount(0);
   // The reason has said it already. An epic that is over has no reason, so there the badge stays.
@@ -287,7 +287,7 @@ test.describe("the epic switcher", () => {
       "Offline mode for the example app",
     ]);
     await expect(choices(page).nth(0)).toContainText("2 nodes failed");
-    await expect(choices(page).nth(2)).toContainText("3 nodes stuck, no update for 2h 0");
+    await expect(choices(page).nth(2)).toContainText("3 long waits, quiet for up to 2h 0");
     await expect(choices(page).nth(4)).toContainText("Active");
     await expect(choices(page).nth(5)).toContainText("example-app-42");
     await expect(page.getByRole("menuitemradio", { checked: true })).toHaveCount(1);
