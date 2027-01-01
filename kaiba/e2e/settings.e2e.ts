@@ -1,0 +1,69 @@
+import { expectNoOverflow, shot } from "./pages.ts";
+import { expect, test } from "./problems.ts";
+
+/** Every test has settings of its own in the fixture server. */
+let chatName = "";
+test.beforeEach(async ({ page }, { testId, repeatEachIndex, retry }) => {
+  chatName = `${testId}-${repeatEachIndex}-${retry}`;
+  await page.setExtraHTTPHeaders({ "x-kaiba-fixture": chatName });
+});
+
+test("the model of the chat can be changed and reset", async ({ page }, testInfo) => {
+  await page.goto("/settings");
+  await expect(page).toHaveTitle("Settings · Kaiba");
+  const route = page.getByText("Active chat route").locator("xpath=../..");
+  await expect(route).toContainText("anthropic / test-model");
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "settings");
+
+  await page.getByRole("option", { name: /openai/ }).or(page.getByRole("button", { name: /test-model.*openai/ })).first().click();
+  await page.getByRole("button", { name: "Save Override" }).click();
+  await expect(route).toContainText("openai / test-model");
+  await page.reload();
+  await expect(route).toContainText("openai / test-model");
+  await page.getByRole("button", { name: "Reset to Defaults", exact: true }).click();
+  await expect(route).toContainText("anthropic / test-model");
+});
+
+test("nobody can read or enter a key, and no speech model loads in the browser", async ({ page }) => {
+  await page.goto("/settings");
+  await expect(page.getByText("Active chat route")).toBeVisible();
+  await expect(page.locator("input[type=password]")).toHaveCount(0);
+  await expect(page.getByRole("main")).not.toContainText(/api key|webgpu|download/i);
+  const speech = page.getByRole("radiogroup", { name: "Who turns speech into text" });
+  await expect(speech.getByRole("radio")).toHaveCount(2);
+});
+
+test("the choice for voice stays in this browser", async ({ page }) => {
+  await page.goto("/settings");
+  const listen = page.getByRole("switch", { name: "Offer hands-free listening" });
+  await expect(listen).not.toBeChecked();
+  await listen.click();
+  await page.getByText("This browser", { exact: true }).click();
+  await page.reload();
+  await expect(listen).toBeChecked();
+  await expect(page.getByRole("radio", { name: /This browser/ })).toBeChecked();
+});
+
+test.describe("without access", () => {
+  test.use({ allowedProblems: [/status of 403/] });
+
+  test("the page says which key is missing", async ({ page }, testInfo) => {
+    await page.setExtraHTTPHeaders({ "x-kaiba-fixture": `setup-${chatName}` });
+    await page.goto("/settings");
+    await expect(page.getByText("The chat needs a key")).toBeVisible();
+    await expectNoOverflow(page);
+    await shot(page, testInfo, "settings-setup");
+  });
+
+  test("somebody else sees no settings", async ({ page }) => {
+    await page.setExtraHTTPHeaders({
+      "x-kaiba-fixture": chatName,
+      "x-forwarded-for": "100.64.0.1",
+      "tailscale-user-login": "someone@example.com",
+    });
+    await page.goto("/settings");
+    await expect(page.getByText("KAIBA_OPERATORS")).toBeVisible();
+    await expect(page.getByText("Active chat route")).toHaveCount(0);
+  });
+});
