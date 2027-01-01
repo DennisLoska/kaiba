@@ -163,7 +163,8 @@ test("at the limit, the action stays pending", async () => {
   expect(answers.map(({ status }) => status)).toEqual([200, 200, 429]);
   const last = actions[2]?.id ?? "";
   expect(store.get(last)?.state).toBe("pending");
-  fake.runs[0]?.end(0);
+  // The two start at the same time, so either can be the first of the starter.
+  fake.runs.find(({ id }) => id === actions[0]?.id)?.end(0);
   await until(() => store.get(actions[0]?.id ?? "")?.state === "finished", "the end of the run");
   expect((await store.confirm(last)).status).toBe(200);
   expect(fake.runs).toHaveLength(3);
@@ -329,7 +330,8 @@ test("keeps only the latest records and ignores files that are none", async () =
 test("keeps at most 100 proposals", async () => {
   const { store, propose } = await setUp();
   const first = await propose();
-  for (let n = 0; n < 100; n += 1) await propose();
+  // Each one asks Git twice, so ten at a time keep the test short.
+  for (let n = 0; n < 10; n += 1) await Promise.all(Array.from({ length: 10 }, () => propose()));
   expect(store.get(first.id)).toBeNull();
 });
 
