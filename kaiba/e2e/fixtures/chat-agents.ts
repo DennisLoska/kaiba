@@ -1,8 +1,9 @@
 import type { KaibaAiOptions } from "../../server/ai/index.ts";
+import { roleOf } from "../../src/shared/role.ts";
 import type { AgentSession, SessionDelivery, SessionEntry } from "../../src/shared/sessions.ts";
 
 type Nodes = Readonly<
-  Record<string, readonly { session: Omit<AgentSession, "held">; held: boolean | null; entries: SessionEntry[] }[]>
+  Record<string, readonly { session: Omit<AgentSession, "held" | "role">; held: boolean | null; entries: SessionEntry[] }[]>
 >;
 
 /**
@@ -11,7 +12,7 @@ type Nodes = Readonly<
  */
 export function fixtureAgents(nodes: Nodes): KaibaAiOptions["sessions"] {
   const list = async (_epicId: string, nodeId: string) =>
-    (nodes[nodeId] ?? []).map(({ session, held }): AgentSession => ({ ...session, held }));
+    (nodes[nodeId] ?? []).map(({ session, held }): AgentSession => ({ ...session, role: roleOf(session.title), held }));
   return {
     list,
     async strongMatches(epicId, nodeId) {

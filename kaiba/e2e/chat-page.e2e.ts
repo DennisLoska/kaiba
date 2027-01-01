@@ -27,6 +27,7 @@ const thread = (state: NodeThread["state"], minutes: number, question: ThreadQue
   host: "t3code",
   url: "t3-thread://v2/example/43",
   title: null,
+  role: null,
   state,
   since: ago(minutes),
   updated_at: ago(0),

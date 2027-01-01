@@ -157,6 +157,12 @@ export class WaitTracker {
     return this.#running;
   }
 
+  /** A reading that begins after the call. */
+  async refreshNow(): Promise<void> {
+    while (this.#running) await this.#running;
+    await this.refresh();
+  }
+
   /** The waits of an epic, the latest message to each of its nodes, and whether the waits are all known. */
   view(state: EpicState): Pick<EpicDetail, "waits" | "wait_messages" | "waits_ready"> {
     const messages = this.#options.db.waitMessages(state.epic_id);
@@ -506,7 +512,9 @@ export class WaitTracker {
   }
 
   #candidatesOf(stored: EpicState): string[] {
-    return Object.entries(this.#observe(stored).nodes).flatMap(([id, node]) => (canWait(node) ? [id] : []));
+    const state = this.#observe(stored);
+    if (!isOpenEpic(state)) return [];
+    return Object.entries(state.nodes).flatMap(([id, node]) => (canWait(node) ? [id] : []));
   }
 
   #derive(stored: EpicState): DerivedWait[] {

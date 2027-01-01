@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { type Context, Hono } from "hono";
@@ -10,6 +11,7 @@ import {
   type ErrorResponse,
   type EventPage,
   type HealthResponse,
+  type RefreshResponse,
   MAX_EVENT_PAGE,
   STREAM_HEARTBEAT_MS,
   type WorldSnapshot,
@@ -35,6 +37,7 @@ import type { SessionStreams } from "./sessions/stream.ts";
 import { STREAM_HEADERS, type StreamHub } from "./stream.ts";
 import type { KaibaSystemService } from "./system.ts";
 import type { Truth } from "./truth/index.ts";
+import type { IconStore } from "./icons.ts";
 import { nudgeRoute } from "./waits/route.ts";
 import type { WaitTracker } from "./waits/tracker.ts";
 
@@ -57,6 +60,11 @@ export interface KaibaAppOptions {
   readonly waits: WaitTracker;
   readonly truth: Pick<Truth, "view">;
   readonly autopilot: Autopilot;
+  readonly icons: IconStore;
+  /** Reads everything again. */
+  readonly refresh: () => Promise<RefreshResponse>;
+  /** Right after a start: until every source was read once, or that takes too long. */
+  readonly ready?: Promise<unknown>;
   /** Tailscale logins that can write from another device. Nobody by default. */
   readonly operators?: readonly string[];
   readonly heartbeatMs?: number;
@@ -93,6 +101,9 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     waits,
     truth,
     autopilot,
+    icons,
+    refresh,
+    ready,
     operators = [],
     heartbeatMs = STREAM_HEARTBEAT_MS,
     replayBatchSize,
@@ -124,11 +135,22 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     );
   });
 
-  app.get("/api/epics", (c) =>
-    c.json({
-      epics: db.listEpics((state) => ({ waits: waits.counts(state), health: truth.view(state).health })),
-    } satisfies EpicListResponse),
-  );
+  // Nobody should see what the event log alone says, just because Kaiba has restarted.
+  app.use("/api/epics/*", async (_c, next) => {
+    await ready;
+    return next();
+  });
+
+  app.get("/api/epics", async (c) => {
+    await icons.look(db.epicRepos());
+    return c.json({
+      epics: db.listEpics((state) => ({
+        waits: waits.counts(state),
+        ...truth.view(state),
+        icon_url: icons.has(state.epic.repo) ? `/api/epics/${state.epic_id}/icon` : null,
+      })),
+    } satisfies EpicListResponse);
+  });
 
   // This pattern also matches /api/epics/:id itself.
   app.use("/api/epics/:id/*", async (c, next) => {
@@ -140,6 +162,20 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     const detail = db.getEpicDetail(c.req.param("id"));
     if (!detail) return fail(c, 404, "Epic not found");
     return c.json({ ...detail, ...waits.view(detail.state), ...truth.view(detail.state) } satisfies EpicDetail);
+  });
+
+  app.get("/api/epics/:id/icon", async (c) => {
+    const repo = db.getEpicMeta(c.req.param("id"))?.state.epic.repo;
+    const icon = repo ? await icons.read(repo) : null;
+    if (!icon) return fail(c, 404, "This repo has no logo");
+    const etag = `"${createHash("sha256").update(icon.bytes).digest("hex")}"`;
+    // An SVG of a repo must not run as a page of Kaiba.
+    c.header("Content-Security-Policy", ASSET_CSP);
+    c.header("Cache-Control", "no-cache");
+    c.header("ETag", etag);
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) return c.body(null, 304);
+    c.header("Content-Type", icon.type);
+    return c.body(icon.bytes);
   });
 
   app.get("/api/epics/:id/events", (c) => {
@@ -229,6 +265,8 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     if ("refusal" in result) return fail(c, 409, result.refusal);
     return c.json({ delivery: result.delivery } satisfies InterruptResponse, 202);
   });
+
+  app.post("/api/refresh", async (c) => c.json((await refresh()) satisfies RefreshResponse));
 
   app.get("/api/access", (c) => c.json(describeAccess(c.req.raw.headers, operators)));
 

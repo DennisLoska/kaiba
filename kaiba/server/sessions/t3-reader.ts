@@ -89,21 +89,27 @@ export class T3Reader {
   /**
    * The threads with a change since then, and those with one of `ids`. Null when there is no database.
    * Rejects when it cannot be read, also when it is that of another version. Only one reading goes on at a
-   * time, and a caller that it is not enough for waits for the next one.
+   * time, and a caller that it is not enough for waits for the next one. One that began before `notBefore` is
+   * never enough.
    */
-  async read(sinceMs: number, ids: Iterable<string> = []): Promise<T3Reading | null> {
+  async read(
+    sinceMs: number,
+    ids: Iterable<string> = [],
+    notBefore = Number.NEGATIVE_INFINITY,
+  ): Promise<T3Reading | null> {
     const wanted = [...ids];
     for (const id of wanted) this.#wanted.set(id, this.#now());
     for (;;) {
       if (this.#closed.signal.aborted) throw new Error("Kaiba is stopping");
       const last = this.#last;
+      if (last && !last.isRunning && last.startedAt < notBefore) return this.#start(sinceMs).result;
       if (last && last.failedAt !== null) {
         const age = this.#now() - last.failedAt;
         // Below 0, the clock was set back.
         return age >= 0 && age < this.#ttlMs ? last.result : this.#start(sinceMs).result;
       }
       const isFresh = last !== null && (last.isRunning || this.#now() - last.startedAt < this.#ttlMs);
-      if (last && isFresh && (last.isRunning ? isAsked(last, sinceMs, wanted) : this.#hasAll(sinceMs, wanted))) {
+      if (last && isFresh && last.startedAt >= notBefore && (last.isRunning ? isAsked(last, sinceMs, wanted) : this.#hasAll(sinceMs, wanted))) {
         return last.result;
       }
       if (!last?.isRunning) return this.#start(sinceMs).result;

@@ -1,5 +1,6 @@
 import {
   type EpicListItem,
+  type EpicNode,
   type EpicState,
   type EpicStatus,
   type Hazard,
@@ -8,6 +9,7 @@ import {
   PR_STATES,
 } from "./contracts.ts";
 import type { EpicHealth, EpicHealthState } from "./health.ts";
+import type { EpicTruth, NodeTruth } from "./truth.ts";
 import { NO_WAITS, type WaitCounts } from "./waits.ts";
 
 /** The latest line of each hazard, in the order they were opened. */
@@ -21,15 +23,49 @@ export function currentHazards(lines: Iterable<Hazard>): Hazard[] {
 export interface LiveParts {
   waits?: WaitCounts;
   health?: EpicHealth;
+  /** Without it, the row says what the event log says. */
+  truth?: EpicTruth;
+  icon_url?: string | null;
 }
 
-/** The row that `/api/epics` returns for one epic. `hazards` are the current ones. */
+/** The stored state with what was observed in the place of what its events say. The log itself never changes. */
+export function observedState(state: EpicState, truth: EpicTruth): EpicState {
+  const { status, closed_at } = truth.epic;
+  const epic =
+    status === state.epic.status ? state.epic : { ...state.epic, status, ...(closed_at !== null && { closed_at }) };
+  const nodes = Object.entries(state.nodes).map(([id, node]) => [id, observedNode(node, truth.nodes[id])] as const);
+  return { ...state, epic, nodes: Object.fromEntries(nodes) };
+}
+
+function observedNode(node: EpicNode, truth: NodeTruth | undefined): EpicNode {
+  if (!truth) return node;
+  const { status, thread, pr } = truth;
+  const next = { ...node, status };
+  // The word of the events about the thread is often old, and it would count as an agent at work.
+  if (thread && node.thread) next.thread = { ...node.thread, status: thread.state };
+  // The same one can have been read before the event that ended it.
+  const isOlder = pr?.number === node.pr?.number && node.pr?.state !== "open" && pr?.state === "open";
+  if (pr && node.pr && !isOlder) next.pr = { ...node.pr, number: pr.number, url: pr.url, state: pr.state };
+  return next;
+}
+
+/** The link of the agent that runs the epic. */
+export function orchestratorUrl({ epic }: Pick<EpicState, "epic">, truth: EpicTruth | undefined): string | null {
+  const { orchestrator_url: recorded } = epic;
+  return recorded?.startsWith("t3-thread://") ? recorded : (truth?.coordinator?.url ?? null);
+}
+
+/**
+ * The row that `/api/epics` returns for one epic. `hazards` are the current ones. With `truth`, its numbers are
+ * those of the page of the epic.
+ */
 export function toListItem(
-  { epic_id, seq, updated_at, epic, nodes }: EpicState,
+  stored: EpicState,
   hazards: readonly Hazard[],
   hasSummary: boolean,
-  { waits = NO_WAITS, health = eventHealth({ epic, nodes }) }: LiveParts = {},
+  { waits = NO_WAITS, truth, health, icon_url = null }: LiveParts = {},
 ): EpicListItem {
+  const { epic_id, seq, updated_at, epic, nodes } = truth ? observedState(stored, truth) : stored;
   const all = Object.values(nodes);
   return {
     epic_id,
@@ -47,7 +83,9 @@ export function toListItem(
     open_hazards: hazards.filter(({ status }) => status === "open").length,
     has_summary: hasSummary,
     waits,
-    health,
+    health: health ?? eventHealth({ epic, nodes }),
+    orchestrator_url: orchestratorUrl(stored, truth),
+    icon_url,
   };
 }
 

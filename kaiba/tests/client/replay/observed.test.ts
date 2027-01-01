@@ -6,12 +6,14 @@ import type { EpicTruth, NodeThread, NodeTruth } from "../../../src/shared/truth
 import { GOLDEN, readJsonl } from "../../fixtures.ts";
 
 const AT = "2026-01-05T10:00:00.000Z";
+const EPIC = { status: "active", closed_at: null } as const;
 const url = "t3-thread://v2/example/1";
 const node = (extra: Partial<EpicNode> = {}): EpicNode => ({ type: "issue", label: "Issue", status: "blocked", ...extra });
 const thread = (state: NodeThread["state"]): NodeThread => ({
   host: "t3code",
   url,
   title: null,
+  role: null,
   state,
   since: AT,
   updated_at: AT,
@@ -38,7 +40,7 @@ describe("the observed node", () => {
     expect(observedNode(logged, undefined)).toBe(logged);
     expect(observedNode(logged, truth({ status: "blocked", thread: thread("idle") }))).toBe(logged);
     const all = { a: logged };
-    const same: EpicTruth = { nodes: { a: truth({ status: "blocked" }) }, coordinator: null, read_at: AT, unread: [] };
+    const same: EpicTruth = { epic: EPIC, nodes: { a: truth({ status: "blocked" }) }, coordinator: null, read_at: AT, unread: [] };
     expect(observedNodes(all, same)).toBe(all);
     expect(observedNodes(all, undefined)).toBe(all);
   });
@@ -78,7 +80,7 @@ describe("the observed node", () => {
 
   test("leaves the log as it was", () => {
     const logged = node();
-    observedNodes({ a: logged }, { nodes: { a: truth() }, coordinator: null, read_at: AT, unread: [] });
+    observedNodes({ a: logged }, { epic: EPIC, nodes: { a: truth() }, coordinator: null, read_at: AT, unread: [] });
     expect(logged.status).toBe("blocked");
   });
 });

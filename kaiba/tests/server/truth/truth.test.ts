@@ -37,7 +37,7 @@ async function setup({ drafts = [], t3 = true, gh = false, repository = {} }: Op
   const source = join(root, "app/.git/info/epics", EPIC);
   await mkdir(source, { recursive: true });
   const clock = { min: 1 };
-  const github = { repository, calls: 0, isBroken: false };
+  const github = { repository, calls: 0, isBroken: false, asked: "" };
   const now = () => at(clock.min);
   const config = loadConfig({
     HOME: root,
@@ -76,8 +76,9 @@ async function setup({ drafts = [], t3 = true, gh = false, repository = {} }: Op
       publish: (id) => published.push(id),
       now,
       ...(t3 ? { reader: new T3Reader(userdata, { ttlMs: 0, now }) } : {}),
-      runGh: async () => {
+      runGh: async (args) => {
         github.calls += 1;
+        github.asked = args.at(-1) ?? "";
         if (github.isBroken) throw new Error("No network");
         return JSON.stringify({ data: { repository: github.repository } });
       },
@@ -114,7 +115,8 @@ async function setup({ drafts = [], t3 = true, gh = false, repository = {} }: Op
       const shown = { ...truth.view(state()), waits: waits.view(state()).waits };
       const wait43 = shown.waits.find(({ node }) => node === "issue:43");
       const statusOf = (id: string) => [shown.truth.nodes[id]?.status, shown.truth.nodes[id]?.reason];
-      return { ...shown, wait43, statusOf, kinds: shown.health.blockers.map(({ kind, node }) => `${kind} ${node}`) };
+      const [listed] = db.listEpics((stored) => truth.view(stored));
+      return { ...shown, listed, wait43, statusOf, kinds: shown.health.blockers.map(({ kind, node }) => `${kind} ${node}`) };
     };
     return { truth, waits, look, view, published };
   };
@@ -300,10 +302,180 @@ describe("pull requests and issues", () => {
   });
 });
 
+describe("what the list and the page of an epic say is the same", () => {
+  const second = { kind: "pr.opened", actor: "child:43", node: "issue:43" } as const;
+  const url52 = PR.url.replace("51", "52");
+
+  test("also where only GitHub and the threads know it", async () => {
+    const { t3Db, look } = await setup({
+      gh: true,
+      drafts: [
+        linked,
+        { patch: { nodes: issues(45, 46) } },
+        { min: 5, actor: "child:44", patch: { nodes: { "issue:44": { status: "waiting", pr: PR } } } },
+      ],
+      repository: {
+        p51: { state: "MERGED", mergedAt: iso(20), commits: { nodes: [] } },
+        i45: { state: "CLOSED", stateReason: "COMPLETED", closedAt: iso(20) },
+      },
+    });
+    t3Db.thread("a").run("a", { status: "completed", startedAt: iso(1), endedAt: iso(11) });
+    const { listed, truth, health } = await look(30);
+    const counts: Record<string, number> = {};
+    for (const { status } of Object.values(truth.nodes)) counts[status] = (counts[status] ?? 0) + 1;
+    expect(listed?.nodes).toMatchObject(counts);
+    expect(listed?.nodes).toMatchObject({ waiting: 1, merged: 1, passed: 1, pending: 1, running: 1 });
+    expect(listed).toMatchObject({ prs: { open: 0, merged: 1, closed: 0 }, health, status: "active" });
+  });
+
+  test("a closed issue ends the epic, and an open one brings it back", async () => {
+    const { look, github, waits, state } = await setup({
+      t3: false,
+      gh: true,
+      drafts: [{ min: 1, patch: patch43({ status: "waiting" }) }],
+      repository: { i42: { state: "CLOSED", stateReason: "NOT_PLANNED", closedAt: iso(23) } },
+    });
+    const { listed, truth, health } = await look(200);
+    expect(truth.epic).toEqual({ status: "closed", closed_at: iso(23) });
+    expect(listed).toMatchObject({ status: "closed", closed_at: iso(23), health: { state: "done", blockers: [] } });
+    expect(health.state).toBe("done");
+    // Nobody waits there any more.
+    expect(waits.view(state())).toMatchObject({ waits: [], waits_ready: true });
+    github.repository.i42 = { state: "OPEN", stateReason: "REOPENED", closedAt: null };
+    const again = await look(202);
+    expect([again.truth.epic.status, again.listed?.status, again.waits.length > 0]).toEqual(["active", "active", true]);
+  });
+
+  test("a second pull request without a change of the node keeps it open until that is merged, too", async () => {
+    const done = { state: "CLOSED", stateReason: "COMPLETED", closedAt: iso(10) };
+    const { t3Db, look, github } = await setup({
+      gh: true,
+      drafts: [
+        linked,
+        { min: 5, actor: "child:43", patch: patch43({ status: "waiting", pr: PR }) },
+        // The coordinator knows that there is more to come.
+        { min: 11, kind: "pr.merged", patch: patch43({ status: "running", pr: { state: "merged" } }) },
+        { ...second, min: 15, summary: "PR #52: the rest", data: { pr: 52, url: url52 } },
+      ],
+      repository: {
+        p51: { state: "MERGED", mergedAt: iso(10), commits: { nodes: [] } },
+        p52: { state: "OPEN", mergedAt: null, commits: { nodes: [] } },
+        i43: done,
+      },
+    });
+    t3Db.thread("a").run("a", { status: "completed", startedAt: iso(12), endedAt: iso(16) });
+    const open = await look(40);
+    expect(open.statusOf("issue:43")).toEqual(["waiting", "thread"]);
+    expect(open.truth.nodes["issue:43"]?.pr).toMatchObject({ number: 52, url: url52, state: "open" });
+    expect(open.listed?.prs).toEqual({ open: 1, merged: 0, closed: 0 });
+    github.repository.p52 = { state: "MERGED", mergedAt: iso(41), commits: { nodes: [] } };
+    const merged = await look(42);
+    expect(merged.statusOf("issue:43")).toEqual(["merged", "pr"]);
+    expect(merged.listed?.prs).toEqual({ open: 0, merged: 1, closed: 0 });
+  });
+
+  test.each<[string, Draft]>([
+    ["in its summary", { ...second, summary: "PR #52 opened" }],
+    ["by its number", { ...second, data: { number: 52 } }],
+    ["as an object, for the node of the actor", { ...second, node: undefined, data: { pr: { number: 52, url: url52 } } }],
+  ])("an event names a pull request %s", async (_how, draft) => {
+    const { look, github } = await setup({ t3: false, gh: true, drafts: [{ ...draft, min: 2 }] });
+    github.repository.p52 = { state: "MERGED", mergedAt: iso(3), commits: { nodes: [] } };
+    expect((await look(5)).statusOf("issue:43")).toEqual(["merged", "pr"]);
+  });
+
+  test("one that does not exist keeps nothing open", async () => {
+    const { look } = await setup({
+      t3: false,
+      gh: true,
+      drafts: [{ ...second, min: 2, data: { number: 999 } }],
+      repository: { i43: { state: "CLOSED", stateReason: "COMPLETED", closedAt: iso(4) } },
+    });
+    expect((await look(5)).statusOf("issue:43")).toEqual(["passed", "issue"]);
+  });
+});
+
+test("GitHub is asked about all pull requests, and about every issue of a node that is not done", async () => {
+  const { look, github } = await setup({
+    t3: false,
+    gh: true,
+    drafts: [
+      { patch: { nodes: issues(45) } },
+      { min: 5, patch: patch43({ status: "waiting", pr: PR }) },
+      { min: 6, patch: { nodes: { "issue:44": { status: "merged", pr: { ...PR, number: 52, url: PR.url.replace("51", "52"), state: "merged" } } } } },
+    ],
+  });
+  await look(7);
+  expect([...github.asked.matchAll(/([pi]\d+):/g)].map(([, name]) => name)).toEqual(["p51", "p52", "i42", "i43", "i45"]);
+});
+
+describe("the agent that runs the epic", () => {
+  const record = (orchestrator_url: string): Draft => ({ min: 2, patch: { epic: { orchestrator_url } } });
+
+  test("is the one that the epic records, and else the one that started most agents", async () => {
+    const { t3Db, look, add, truth, state } = await setup({ drafts: [linked] });
+    t3Db.thread("boss", { title: "orchestrator: Offline mode" });
+    t3Db.thread("next", { title: "orchestrator: a takeover", updatedAt: iso(-60 * 24 * 90) });
+    t3Db.thread("a", { launchedFrom: "boss", title: "implementer: Store" }).run("a", { startedAt: iso(1) });
+    const found = await look(5);
+    expect(found.truth.coordinator).toMatchObject({ url: "t3-thread://v2/local/boss", role: "orchestrator" });
+    expect(found.truth.nodes["issue:43"]?.thread?.role).toBe("implementer");
+    expect([found.listed?.orchestrator_url, truth.orchestratorThread(state())]).toEqual(["t3-thread://v2/local/boss", "boss"]);
+    add(record(url("next")));
+    const recorded = await look(6);
+    expect(recorded.truth.coordinator).toMatchObject({ url: url("next"), linked_by: "event", title: "orchestrator: a takeover" });
+    expect([recorded.listed?.orchestrator_url, truth.orchestratorThread(state())]).toEqual([url("next"), "next"]);
+  });
+
+  test("is known without T3 Code, and only as the link of a thread", async () => {
+    const { view, add } = await setup({ t3: false, drafts: [record(url("boss"))] });
+    expect(view().listed?.orchestrator_url).toBe(url("boss"));
+    add(record("https://example.com/"));
+    expect(view().listed?.orchestrator_url).toBeNull();
+  });
+});
+
+test("a forced reading asks GitHub at once, and begins after the call", async () => {
+  const { truth, github, clock, t3Db, view } = await setup({ gh: true, drafts: [linked] });
+  await truth.refresh();
+  clock.min += 0.1;
+  await truth.refresh();
+  expect(github.calls).toBe(1);
+  const running = truth.refresh();
+  t3Db.thread("a").run("a", { startedAt: iso(1) });
+  await truth.refreshNow();
+  await running;
+  expect(github.calls).toBe(2);
+  expect(view().truth.nodes["issue:43"]?.thread?.state).toBe("running");
+});
+
+test("after a restart, GitHub has said what it said before", async () => {
+  const { look, start, github } = await setup({
+    t3: false,
+    gh: true,
+    drafts: [{ min: 5, actor: "child:43", patch: patch43({ status: "waiting", pr: PR }) }],
+    repository: { p51: { state: "MERGED", mergedAt: iso(20), commits: { nodes: [] } } },
+  });
+  await look(22);
+  github.isBroken = true;
+  const next = start();
+  expect(next.view().statusOf("issue:43")).toEqual(["merged", "pr"]);
+  const { truth, statusOf } = await next.look(900);
+  expect([truth.unread, truth.read_at, statusOf("issue:43")]).toEqual([["GitHub for example/app"], iso(22), ["merged", "pr"]]);
+});
+
+test("the time of the reading is that of the oldest source", async () => {
+  const { t3Db, look, github } = await setup({ gh: true, drafts: [linked] });
+  t3Db.thread("a");
+  expect((await look(5)).truth.read_at).toBe(iso(5));
+  github.isBroken = true;
+  expect((await look(9)).truth).toMatchObject({ read_at: iso(5), unread: ["GitHub for example/app"] });
+});
+
 describe("a source that cannot be read", () => {
   const blocked = { min: 1, actor: "child:43", patch: patch43({ status: "blocked" }) } as const;
 
-  test("keeps its last answer for ten minutes", async () => {
+  test("keeps the state of its threads for ten minutes, and says how old all is", async () => {
     const { t3Db, look } = await setup({ drafts: [linked, blocked] });
     t3Db.thread("a").run("a", { startedAt: iso(2) });
     expect((await look(5)).truth).toMatchObject({ read_at: iso(5), unread: [] });
@@ -311,7 +483,7 @@ describe("a source that cannot be read", () => {
     const kept = await look(15);
     expect([kept.truth.unread, kept.truth.read_at, kept.statusOf("issue:43")]).toEqual([["T3 Code"], iso(5), ["running", "thread"]]);
     const old = await look(15.1);
-    expect([old.truth.unread, old.truth.read_at, old.statusOf("issue:43")]).toEqual([["T3 Code"], null, ["blocked", "event"]]);
+    expect([old.truth.unread, old.truth.read_at, old.statusOf("issue:43")]).toEqual([["T3 Code"], iso(5), ["blocked", "event"]]);
     expect(old.truth.nodes["issue:43"]?.thread).toBeNull();
     unlock();
     const again = await look(16);

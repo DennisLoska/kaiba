@@ -17,11 +17,14 @@ import {
   type EventPage,
   type HealthResponse,
   MAX_EVENT_PAGE,
+  ORCHESTRATOR_NODE,
+  type RefreshResponse,
   STREAM_HEARTBEAT_MS,
   type StreamEvents,
   type WorldSnapshot,
 } from "../src/shared/contracts.ts";
 import { currentHazards, toListItem } from "../src/shared/epic-list.ts";
+import { roleOf } from "../src/shared/role.ts";
 import {
   epicEventSchema,
   epicStateSchema,
@@ -81,7 +84,7 @@ const summary = parse(
 );
 const observed = fixtureTruth(state);
 interface FixtureSession {
-  session: Omit<AgentSession, "held">;
+  session: Omit<AgentSession, "held" | "role">;
   held: boolean | null;
   entries: SessionEntry[];
 }
@@ -168,8 +171,12 @@ app.use(originGuard(), writeGuard([]));
 app.get("/api/health", (c) =>
   c.json({ ok: true, service: "kaiba", version: "fixture", db: "ok" } satisfies HealthResponse),
 );
-app.get("/api/epics", (c) =>
-  c.json({ epics: [toListItem(state, hazards, true, { health: observed.health })] } satisfies EpicListResponse),
+app.get("/api/epics", (c) => {
+  const item = toListItem(state, hazards, true, { ...observed, icon_url: `/api/epics/${state.epic_id}/icon` });
+  return c.json({ epics: [{ ...item, orchestrator_url: "t3-thread://v2/example/42" }] } satisfies EpicListResponse);
+});
+app.post("/api/refresh", (c) =>
+  c.json({ ok: true, refreshed_at: new Date().toISOString() } satisfies RefreshResponse),
 );
 for (const path of ["/api/epics/:id", "/api/epics/:id/*"]) {
   app.use(path, (c, next) =>
@@ -203,6 +210,11 @@ app.get("/api/epics/:id/events", (c) => {
   } satisfies EventPage);
 });
 app.get("/api/epics/:id/summary", (c) => c.json(summary));
+app.get("/api/epics/:id/icon", (c) => {
+  c.header("Content-Security-Policy", ASSET_CSP);
+  c.header("Content-Type", "image/svg+xml");
+  return c.body(Bun.file(join(import.meta.dirname, "../../favicon.svg")).stream());
+});
 app.get("/api/epics/:id/assets/:name", (c) => {
   // Only names of the summary are served, so the name never becomes a path by itself.
   const asset = summary.assets.find(({ name }) => name === c.req.param("name"));
@@ -213,8 +225,8 @@ app.get("/api/epics/:id/assets/:name", (c) => {
 });
 app.get("/api/epics/:id/nodes/:node/sessions", (c) => {
   const node = c.req.param("node");
-  if (!Object.hasOwn(state.nodes, node)) return fail(c, 404, "Node not found");
-  const sessions = (nodeSessions[node] ?? []).map(({ session, held }) => ({ ...session, held }));
+  if (node !== ORCHESTRATOR_NODE && !Object.hasOwn(state.nodes, node)) return fail(c, 404, "Node not found");
+  const sessions = (nodeSessions[node] ?? []).map(({ session, held }) => ({ ...session, role: roleOf(session.title), held }));
   return c.json({ sessions } satisfies NodeSessionsResponse);
 });
 app.get("/api/access", (c) => c.json(describeAccess(c.req.raw.headers, [])));

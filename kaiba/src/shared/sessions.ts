@@ -2,7 +2,8 @@
  * The agent sessions of an epic node. The page and the server both import this file, so it holds only
  * types and limits.
  *
- * - `GET /api/epics/:id/nodes/:node/sessions` answers with `NodeSessionsResponse`.
+ * - `GET /api/epics/:id/nodes/:node/sessions` answers with `NodeSessionsResponse`. The node `orchestrator`
+ *   has the session of the agent that runs the epic.
  * - `GET /api/sessions/:id/stream` sends `SessionStreamEvents`. It has no event IDs: a new connection
  *   starts with the latest entries again.
  * - `POST /api/sessions/:id/messages` takes `SendMessageRequest` and answers 202 with
@@ -48,6 +49,8 @@ export interface AgentSession extends SendSupport {
   id: string;
   provider: SessionProvider;
   title: string | null;
+  /** From a title such as `scout: the login page`. */
+  role: string | null;
   matchType: MatchType;
   branch: string | null;
   updatedAt: string;

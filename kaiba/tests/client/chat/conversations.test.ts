@@ -8,6 +8,7 @@ const thread = (state: NodeThread["state"], since: number): NodeThread => ({
   host: "t3code",
   url: "t3-thread://v2/example/1",
   title: null,
+  role: null,
   state,
   since: at(since),
   updated_at: at(since),

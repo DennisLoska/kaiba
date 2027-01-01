@@ -21,6 +21,7 @@ const thread = (state: NodeThread["state"], more: Partial<NodeThread> = {}): Nod
   host: "t3code",
   url: "t3-thread://v2/example/44",
   title: "Queue edits while offline",
+  role: null,
   state,
   since: ago(12),
   updated_at: ago(1),

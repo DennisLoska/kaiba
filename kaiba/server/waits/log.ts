@@ -61,12 +61,21 @@ export interface LoggedStatus {
   readonly startedAt: string | null;
 }
 
+/** A pull request that the events name. */
+export interface NamedPr {
+  readonly number: number;
+  /** Null when the event only has the number. */
+  readonly url: string | null;
+}
+
 export interface NodeLog {
   /** Folded from the events, to see what each of them changed. */
   node: Partial<EpicNode>;
   /** The last event that shows life. */
   last: Mark | null;
   status: LoggedStatus | null;
+  /** Every pull request of it, the latest last. An agent can announce one without a change of the node. */
+  readonly prs: Map<number, NamedPr>;
   /** What set the current state of its checks. */
   ci: Mark | null;
   isFinished: boolean;
@@ -106,6 +115,10 @@ export class EpicLog {
       if (!id || !showsLife || patches[id] === null) continue;
       this.#node(id).last = mark;
     }
+
+    const opener = event.node ?? child;
+    const opened = kind === "pr.opened" && opener && patches[opener] !== null ? prIn(event) : null;
+    if (opener && opened) addPr(this.#node(opener), opened);
 
     const known = this.#known();
     /** The activity counts as said again when the event sets it to the same text. */
@@ -147,6 +160,7 @@ export class EpicLog {
         node: {},
         last: null,
         status: null,
+        prs: new Map(),
         ci: null,
         isFinished: false,
         byChild: null,
@@ -186,10 +200,25 @@ export class EpicLog {
       const startedAt = isStart ? ts : (log.status?.startedAt ?? null);
       log.status = { status: after.status, first, last: { ...mark, by: actor, summary }, startedAt };
     }
-    const { ci } = after;
+    const { ci, pr } = after;
+    if (pr?.number !== undefined) addPr(log, { number: pr.number, url: pr.url ?? null });
     // Checks of another commit are others, also when those before never ended.
     if (ci?.state !== before.ci?.state || ci?.head_sha !== before.ci?.head_sha) log.ci = ci ? mark : null;
   }
+}
+
+/** One that is known already keeps its place. */
+function addPr({ prs }: NodeLog, { number, url }: NamedPr): void {
+  prs.set(number, { number, url: url ?? prs.get(number)?.url ?? null });
+}
+
+/** The pull request that a `pr.opened` announces. The fields have several forms, and some only have the text. */
+function prIn({ data, summary }: EpicEvent): NamedPr | null {
+  const fields = asRecord(data.pr) ?? data;
+  const number = [fields.number, data.pr, Number(/\bPR #?(\d{1,9})\b/.exec(summary)?.[1])].find(Number.isSafeInteger);
+  return typeof number === "number" && number > 0
+    ? { number, url: typeof fields.url === "string" ? fields.url : null }
+    : null;
 }
 
 /**
