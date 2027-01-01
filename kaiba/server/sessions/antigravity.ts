@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { MAX_TAIL_ENTRIES, type SessionEntry } from "../../src/shared/sessions.ts";
 import {
   changedEntries,
+  LAST_ROWS,
   parseRecord,
   type SessionAdapter,
   type SessionRecord,
@@ -99,8 +100,8 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
       }
       return matchSessions("antigravity", sessions, node);
     },
-    async tail(sessionId, cursor) {
-      const steps = await readSteps(sessionId, "DESC", MAX_TAIL_ENTRIES);
+    async tail(sessionId, cursor, onlyLast) {
+      const steps = await readSteps(sessionId, "DESC", onlyLast ? LAST_ROWS : MAX_TAIL_ENTRIES);
       if (!steps) return null;
       return changedEntries(
         steps.reverse().map(stepEntry).filter((entry) => entry !== null),

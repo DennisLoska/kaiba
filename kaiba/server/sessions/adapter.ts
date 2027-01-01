@@ -25,6 +25,8 @@ export interface NodeQuery {
   readonly checkouts: readonly string[];
   /** Sessions without a change since then are too old for the epic. */
   readonly sinceMs: number;
+  /** Leaves out mentions, which need a search through every prompt. */
+  readonly strongOnly?: boolean;
 }
 
 /** A session as its provider stores it. It never leaves the server in this form. */
@@ -42,6 +44,15 @@ export interface MatchedSession extends SessionRecord {
   readonly matchType: MatchType;
 }
 
+/** A session that belongs to a node. One that only mentions it is never in here. */
+export interface SessionActivity {
+  /** The opaque ID. */
+  readonly id: string;
+  readonly provider: SessionProvider;
+  readonly matchType: MatchType;
+  readonly updatedMs: number;
+}
+
 export interface SessionTail {
   readonly entries: SessionEntry[];
   /** The entries replace all earlier ones. */
@@ -56,8 +67,11 @@ export interface SessionAdapter {
   /** Why ending the process of `send` does not end the turn. Without it, Kaiba can stop the turn. */
   readonly noInterrupt?: string;
   list(node: NodeQuery): Promise<MatchedSession[]>;
-  /** The latest entries, or those since `cursor`. Null when the session is gone. */
-  tail(sessionId: string, cursor: unknown): Promise<SessionTail | null>;
+  /**
+   * The latest entries, or those since `cursor`. Null when the session is gone. With `onlyLast`, only the
+   * last one matters, so a few are enough.
+   */
+  tail(sessionId: string, cursor: unknown, onlyLast?: boolean): Promise<SessionTail | null>;
   sendMode(sessionId: string): Promise<SendSupport>;
   /** Whether a process holds the session, or null when that is unknown. */
   isHeld(sessionId: string): Promise<boolean | null>;
@@ -75,6 +89,8 @@ export class NotReadyError extends SendError {
   override name = "NotReadyError";
 }
 
+/** So many rows of a database have an entry among them, even when some are empty. */
+export const LAST_ROWS = 20;
 const MAX_ENTRY_CHARS = 8_000;
 const MAX_TOOL_CHARS = 300;
 /** Longer text is cut before the search for secrets, far behind the last character that is sent. */

@@ -1,11 +1,11 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { KaibaDb } from "../../../server/db.ts";
-import type { MatchedSession, NodeQuery } from "../../../server/sessions/adapter.ts";
+import type { MatchedSession, NodeQuery, SessionAdapter } from "../../../server/sessions/adapter.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
 import { createT3CodeAdapter, type T3CodeAdapter } from "../../../server/sessions/t3code.ts";
 import type { EpicState } from "../../../src/shared/contracts.ts";
 import { GOLDEN, readJson } from "../../fixtures.ts";
-import { sessionRecord } from "./helpers.ts";
+import { sessionRecord, uuid } from "./helpers.ts";
 
 const dbOf = (state: EpicState) =>
   ({
@@ -50,5 +50,90 @@ test("a T3 Code thread says where to stop it, also while Kaiba sends nothing", a
   expect((await service.state(session?.id ?? ""))?.interrupt).toEqual({
     deliveryId: null,
     reason: "T3 Code runs this turn. Stop it there.",
+  });
+});
+
+describe("what the waits need", () => {
+  const record = (n: number, matchType: MatchedSession["matchType"], updatedMs: number): MatchedSession => ({
+    ...sessionRecord({ nativeId: uuid(n), updatedMs }),
+    matchType,
+  });
+
+  async function setup(adapters: Partial<SessionAdapter>[]) {
+    const state = (await readJson(`${GOLDEN}/state.json`)) as EpicState;
+    const probes: string[] = [];
+    const service = new SessionService({
+      db: dbOf(state),
+      adapters: adapters.map((adapter) => ({
+        provider: "codex",
+        list: async () => [],
+        tail: async () => null,
+        sendMode: async (id) => {
+          probes.push(id);
+          return { sendMode: "when-idle", sendReason: null };
+        },
+        isHeld: async (id) => {
+          probes.push(id);
+          return false;
+        },
+        send: async () => {},
+        ...adapter,
+      })),
+    });
+    return { service, probes };
+  }
+
+  test("activity reads no process and leaves out mentions", async () => {
+    const queries: NodeQuery[] = [];
+    const { service, probes } = await setup([
+      {
+        list: async (query) => {
+          queries.push(query);
+          return [record(1, "branch", 5), record(2, "mention", 9), record(3, "thread", Number.NaN)];
+        },
+      },
+    ]);
+    const found = await service.activity("example-app-42", "issue:43");
+    expect(found?.sessions.map(({ matchType, updatedMs }) => [matchType, updatedMs])).toEqual([["branch", 5]]);
+    expect(found?.failed).toEqual([]);
+    expect(probes).toEqual([]);
+    expect(queries[0]?.strongOnly).toBe(true);
+    expect(await service.activity("example-app-42", "issue:99")).toBeNull();
+  });
+
+  test("one provider that fails does not hide the others", async () => {
+    const { service } = await setup([
+      { list: async () => Promise.reject(new Error("broken")) },
+      { provider: "opencode", list: async () => [record(1, "thread", 5)] },
+    ]);
+    const found = await service.activity("example-app-42", "issue:43");
+    expect(found).toMatchObject({ failed: ["codex"], sessions: [{ provider: "opencode" }] });
+  });
+
+  test("strong matches have the same order as the list, and no mention", async () => {
+    const { service } = await setup([
+      { list: async () => [record(1, "mention", 9), record(2, "branch", 9), record(3, "thread", 1)] },
+    ]);
+    const strong = await service.strongMatches("example-app-42", "issue:43");
+    expect(strong?.map(({ matchType }) => matchType)).toEqual(["thread", "branch"]);
+    expect(service.has(strong?.[0]?.id ?? "")).toBe(true);
+  });
+
+  test("the last entry asks the adapter for little", async () => {
+    const asked: unknown[] = [];
+    const entry = { id: "7", role: "tool", text: "question", truncated: false, ts: null } as const;
+    const { service } = await setup([
+      {
+        list: async () => [record(1, "thread", 5)],
+        tail: async (...args) => {
+          asked.push(args);
+          return { entries: [{ ...entry, id: "6" }, entry], reset: true, cursor: null };
+        },
+      },
+    ]);
+    const found = await service.activity("example-app-42", "issue:43");
+    expect(await service.lastEntry(found?.sessions[0]?.id ?? "")).toEqual(entry);
+    expect(asked).toEqual([[uuid(1), null, true]]);
+    expect(await service.lastEntry("unknown")).toBeNull();
   });
 });

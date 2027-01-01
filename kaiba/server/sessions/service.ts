@@ -3,16 +3,29 @@ import {
   type AgentSession,
   MATCH_TYPES,
   type SessionDelivery,
+  type SessionEntry,
+  type SessionProvider,
   type SessionState,
 } from "../../src/shared/sessions.ts";
 import type { Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
-import type { NodeQuery, SessionAdapter, SessionTail } from "./adapter.ts";
+import type {
+  MatchedSession,
+  NodeQuery,
+  SessionActivity,
+  SessionAdapter,
+  SessionTail,
+} from "./adapter.ts";
 import { createAntigravityAdapter } from "./antigravity.ts";
-import { findCheckouts, isOwnBranch } from "./checkouts.ts";
+import { findCheckouts, isOwnBranch, type NodeCheckouts } from "./checkouts.ts";
 import { createClaudeAdapter } from "./claude.ts";
 import { createCodexAdapter } from "./codex.ts";
-import { DeliveryQueue, type DeliveryQueueOptions, type InterruptResult } from "./delivery.ts";
+import {
+  DeliveryQueue,
+  type DeliveryQueueOptions,
+  type DeliveryWatch,
+  type InterruptResult,
+} from "./delivery.ts";
 import { createOpenCodeAdapter } from "./opencode.ts";
 import { redactSecrets } from "./redact.ts";
 import type { AdapterOptions } from "./resume.ts";
@@ -23,6 +36,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_AGE_MS = 30 * DAY_MS;
 const MAX_SESSIONS = 50;
 const MAX_TITLE_CHARS = 200;
+/** Git runs at most this often for the activity of a node. */
+const CHECKOUTS_TTL_MS = 5 * 60 * 1000;
+
+interface FoundSession {
+  readonly adapter: SessionAdapter;
+  readonly session: MatchedSession;
+}
 
 interface KnownSession {
   readonly adapter: SessionAdapter;
@@ -45,6 +65,7 @@ export class SessionService {
   readonly #now: () => number;
   readonly #known = new Map<string, KnownSession>();
   readonly #queue: DeliveryQueue;
+  readonly #checkouts = new Map<string, { at: number; found: Promise<NodeCheckouts> }>();
 
   constructor(options: SessionServiceOptions) {
     this.#options = options;
@@ -55,14 +76,68 @@ export class SessionService {
   /** Null without such a node. */
   async list(epicId: string, nodeId: string): Promise<AgentSession[] | null> {
     const node = await this.#query(epicId, nodeId);
+    return node && this.#describe(node);
+  }
+
+  /** As `list`, without the sessions that only mention the node. */
+  async strongMatches(epicId: string, nodeId: string): Promise<AgentSession[] | null> {
+    const node = await this.#query(epicId, nodeId);
+    return node && this.#describe({ ...node, strongOnly: true });
+  }
+
+  /**
+   * When each strong match last changed, and the providers that could not be read. It looks at no process,
+   * so it can run all the time. Null without such a node.
+   */
+  async activity(
+    epicId: string,
+    nodeId: string,
+  ): Promise<{ sessions: SessionActivity[]; failed: SessionProvider[] } | null> {
+    const node = await this.#query(epicId, nodeId, CHECKOUTS_TTL_MS);
     if (!node) return null;
+    const { adapters } = this.#options;
+    const lists = await Promise.allSettled(
+      adapters.map(async (adapter) => adapter.list({ ...node, strongOnly: true })),
+    );
+    const sessions: SessionActivity[] = [];
+    const failed: SessionProvider[] = [];
+    for (const [index, adapter] of adapters.entries()) {
+      const { provider } = adapter;
+      const result = lists[index];
+      if (result?.status !== "fulfilled") failed.push(provider);
+      else {
+        for (const session of result.value) {
+          const { matchType, updatedMs } = session;
+          if (matchType === "mention" || !Number.isFinite(updatedMs)) continue;
+          sessions.push({ id: this.#remember({ adapter, session }), provider, matchType, updatedMs });
+        }
+      }
+    }
+    return { sessions, failed };
+  }
+
+  /** The last entry of a known session, or null when there is none. */
+  async lastEntry(id: string): Promise<SessionEntry | null> {
+    const session = this.#known.get(id);
+    const tail = await session?.adapter.tail(session.nativeId, null, true);
+    return tail?.entries.at(-1) ?? null;
+  }
+
+  #remember({ adapter, session: { nativeId } }: FoundSession): string {
+    const id = opaqueId(adapter.provider, nativeId);
+    this.#known.set(id, { adapter, nativeId });
+    return id;
+  }
+
+  async #describe(node: NodeQuery): Promise<AgentSession[]> {
     const lists = await Promise.all(
       this.#options.adapters.map(async (adapter) =>
-        (await adapter.list(node)).map((session) => ({ adapter, session })),
+        (await adapter.list(node)).map((session): FoundSession => ({ adapter, session })),
       ),
     );
     const matches = lists
       .flat()
+      .filter(({ session }) => !node.strongOnly || session.matchType !== "mention")
       .sort(
         ({ session: a }, { session: b }) =>
           MATCH_TYPES.indexOf(a.matchType) - MATCH_TYPES.indexOf(b.matchType) ||
@@ -72,8 +147,7 @@ export class SessionService {
     return Promise.all(
       matches.map(async ({ adapter, session }) => {
         const { nativeId, title, matchType, branch, updatedMs } = session;
-        const id = opaqueId(adapter.provider, nativeId);
-        this.#known.set(id, { adapter, nativeId });
+        const id = this.#remember({ adapter, session });
         const [support, held] = await Promise.all([adapter.sendMode(nativeId), adapter.isHeld(nativeId)]);
         return {
           id,
@@ -109,9 +183,14 @@ export class SessionService {
   }
 
   /** Null when too many messages already wait for the session. */
-  send(id: string, text: string): SessionDelivery | null {
+  send(id: string, text: string, watch?: DeliveryWatch): SessionDelivery | null {
     const session = this.#known.get(id);
-    return session ? this.#queue.add(id, session.adapter, session.nativeId, text) : null;
+    return session ? this.#queue.add(id, session.adapter, session.nativeId, text, watch) : null;
+  }
+
+  /** Whether `send` would take a message now. */
+  hasRoom(id: string): boolean {
+    return this.#known.has(id) && this.#queue.hasRoom(id);
   }
 
   /** Withdraws a waiting message, or stops the turn that Kaiba runs for it. */
@@ -123,8 +202,9 @@ export class SessionService {
     return this.#queue.stop();
   }
 
-  async #query(epicId: string, nodeId: string): Promise<NodeQuery | null> {
-    const { db, t3, env = {} } = this.#options;
+  /** `maxAgeMs` is how old the answers of Git can be. */
+  async #query(epicId: string, nodeId: string, maxAgeMs = 0): Promise<NodeQuery | null> {
+    const { db, t3 } = this.#options;
     const meta = db.getEpicMeta(epicId);
     const node = meta && Object.hasOwn(meta.state.nodes, nodeId) ? meta.state.nodes[nodeId] : null;
     if (!meta || !node) return null;
@@ -138,7 +218,7 @@ export class SessionService {
     const defaultBranch = epic.default_branch ?? null;
     const [links, own] = await Promise.all([
       t3 && threadIds.size > 0 ? t3.resolveThreads(threadIds) : null,
-      findCheckouts(meta.source_dir, node.pr?.head_sha ?? null, defaultBranch, env),
+      this.#findCheckouts(meta.source_dir, node.pr?.head_sha ?? null, defaultBranch, maxAgeMs),
     ]);
     const linkedBranches = links?.branches.filter((branch) => isOwnBranch(branch, defaultBranch));
     const startedMs = epic.started_at ? Date.parse(epic.started_at) - DAY_MS : null;
@@ -156,6 +236,17 @@ export class SessionService {
       checkouts: own.checkouts,
       sinceMs: startedMs ?? this.#now() - DEFAULT_AGE_MS,
     };
+  }
+
+  #findCheckouts(dir: string, headSha: string | null, defaultBranch: string | null, maxAgeMs: number) {
+    const find = () => findCheckouts(dir, headSha, defaultBranch, this.#options.env ?? {});
+    if (maxAgeMs === 0) return find();
+    const now = this.#now();
+    for (const [key, { at }] of this.#checkouts) if (now - at >= maxAgeMs) this.#checkouts.delete(key);
+    const key = JSON.stringify([dir, headSha, defaultBranch]);
+    const known = this.#checkouts.get(key) ?? { at: now, found: find() };
+    this.#checkouts.set(key, known);
+    return known.found;
   }
 }
 

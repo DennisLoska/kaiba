@@ -16,6 +16,7 @@ export function matchType(
   const { cwd, branch } = session;
   if (cwd !== null && isInsideAny(cwd, node.worktrees)) return "worktree";
   if (branch !== null && node.branches.has(branch) && isOfRepo(cwd, node)) return "branch";
+  if (node.strongOnly) return null;
   return quotesThread(session.prompt, node) || mentionsNode(session.prompt, node) ? "mention" : null;
 }
 

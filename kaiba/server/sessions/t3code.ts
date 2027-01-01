@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { dirname, join } from "node:path";
 import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
-import { changedEntries, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
+import { changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
 import { readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
 import { findCommand, runCli } from "./processes.ts";
@@ -89,7 +89,7 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
       );
       return matchSessions("t3code", threads ?? [], node);
     },
-    async tail(sessionId, cursor) {
+    async tail(sessionId, cursor, onlyLast) {
       const entries = await readDatabase(path, userdataDir, (db) => {
         if (!exists(db, sessionId)) return null;
         return db
@@ -99,7 +99,7 @@ export function createT3CodeAdapter(userdataDir: string, options: AdapterOptions
              WHERE thread_id = ? AND role IN ('user', 'assistant')
              ORDER BY created_at DESC, message_id DESC LIMIT ?`,
           )
-          .all(sessionId, MAX_TAIL_ENTRIES)
+          .all(sessionId, onlyLast ? LAST_ROWS : MAX_TAIL_ENTRIES)
           .reverse()
           .map(({ message_id, role, created_at, text }) =>
             toEntry(message_id, role === "user" ? "user" : "assistant", text ?? "", created_at),

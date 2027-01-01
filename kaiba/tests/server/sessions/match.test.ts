@@ -26,6 +26,8 @@ describe("matchType", () => {
     expect(match(everything, { ...node, threadIds: new Set(), worktrees: [] })).toBe("branch");
     expect(match(everything)).toBe("mention");
     expect(match({ prompt: "Something else" }, node)).toBeNull();
+    expect(match(everything, { strongOnly: true })).toBeNull();
+    expect(match(everything, { ...node, strongOnly: true })).toBe("thread");
   });
 
   test("matches a thread by its own ID or through a link of the same provider", () => {

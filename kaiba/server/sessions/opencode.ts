@@ -4,6 +4,7 @@ import {
   asRecord,
   asString,
   changedEntries,
+  LAST_ROWS,
   parseRecord,
   type SessionAdapter,
   type SessionRecord,
@@ -83,7 +84,7 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
       });
       return matchSessions("opencode", sessions ?? [], node);
     },
-    async tail(sessionId, cursor) {
+    async tail(sessionId, cursor, onlyLast) {
       const entries = await readDatabase(path, dataDir, (db) => {
         if (!db.query("SELECT 1 FROM session_v2 WHERE id = ?").get(sessionId)) return null;
         const messages = db
@@ -91,7 +92,7 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
             `SELECT id, type, time_created, data FROM session_message
              WHERE session_id = ? AND type IN ('user', 'assistant') ORDER BY seq DESC LIMIT ?`,
           )
-          .all(sessionId, MAX_TAIL_ENTRIES)
+          .all(sessionId, onlyLast ? LAST_ROWS : MAX_TAIL_ENTRIES)
           .reverse();
         const parts = db.query<PartRow, [string, string]>(
           `SELECT message_id, ordinal, type, time_created, data FROM session_part

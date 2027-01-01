@@ -18,6 +18,16 @@ const NOTHING_RUNS = "No turn from Kaiba is running";
 /** The delivery after the request, or why there is nothing to stop. */
 export type InterruptResult = { delivery: SessionDelivery } | { refusal: string };
 
+/** For a message that only makes sense while something lasts. */
+export interface DeliveryWatch {
+  /** Reads again what `isWanted` goes by. It runs when the message could be sent now. */
+  readonly refresh?: () => Promise<void>;
+  /** Asked while the message waits, and right before it is sent. Without a reason left, it is withdrawn. */
+  readonly isWanted?: () => boolean;
+  /** Called with each new status. */
+  readonly onChange?: (delivery: SessionDelivery) => void;
+}
+
 interface Item {
   /** The place among all messages, as a withdrawn one can finish before an earlier one. */
   readonly order: number;
@@ -25,6 +35,7 @@ interface Item {
   readonly abort: AbortController;
   readonly text: string;
   readonly queuedAt: number;
+  readonly watch: DeliveryWatch;
   delivery: SessionDelivery;
   /** Since when sending is not possible, or null while it is. */
   blockedAt: number | null;
@@ -59,8 +70,20 @@ export class DeliveryQueue {
     this.#now = now;
   }
 
+  /** Whether `add` would take a message now. */
+  hasRoom(key: string): boolean {
+    return !this.#stop.signal.aborted && (this.#lanes.get(key)?.waiting.length ?? 0) < MAX_QUEUED;
+  }
+
   /** Null when the queue of the session is full. */
-  add(key: string, adapter: SessionAdapter, sessionId: string, text: string): SessionDelivery | null {
+  add(
+    key: string,
+    adapter: SessionAdapter,
+    sessionId: string,
+    text: string,
+    watch: DeliveryWatch = {},
+  ): SessionDelivery | null {
+    if (!this.hasRoom(key)) return null;
     const lane: Lane = this.#lanes.get(key) ?? {
       adapter,
       sessionId,
@@ -68,13 +91,13 @@ export class DeliveryQueue {
       started: [],
       pumping: false,
     };
-    if (lane.waiting.length >= MAX_QUEUED || this.#stop.signal.aborted) return null;
     this.#lanes.set(key, lane);
     const queuedAt = this.#now();
     const createdAt = new Date(queuedAt).toISOString();
     const delivery: SessionDelivery = { id: randomUUID(), status: "queued", createdAt, error: null };
     const order = this.#added++;
-    lane.waiting.push({ order, abort: new AbortController(), text, queuedAt, delivery, blockedAt: null });
+    const abort = new AbortController();
+    lane.waiting.push({ order, abort, text, queuedAt, watch, delivery, blockedAt: null });
     this.#pump(lane);
     return delivery;
   }
@@ -157,17 +180,25 @@ export class DeliveryQueue {
       waiting.splice(at, 1);
       started.push(item);
     }
-    item.delivery = { ...item.delivery, status, error };
+    this.#report(item, status, error);
     // The one that is being sent stays, however many are withdrawn meanwhile.
     if (started.length > MAX_FINISHED) {
       started.splice(started.findIndex(({ delivery }) => delivery.status !== "sending"), 1);
     }
   }
 
+  #report(item: Item, status: DeliveryStatus, error: string | null = null): void {
+    item.delivery = { ...item.delivery, status, error };
+    item.watch.onChange?.(item.delivery);
+  }
+
   async #sendWaiting(lane: Lane): Promise<void> {
     const { adapter, sessionId, waiting, started } = lane;
     const { signal } = this.#stop;
     while (!signal.aborted) {
+      for (const queued of [...waiting]) {
+        if (queued.watch.isWanted?.() === false) this.#move(lane, queued, "stopped");
+      }
       const [item] = waiting;
       if (!item) return;
       /** Whether the problem is new, so the message stays first in the queue for the next try. */
@@ -184,17 +215,25 @@ export class DeliveryQueue {
         continue;
       }
       // Checked last, so the time in which another process can take the session stays short.
-      if (sendMode === "when-idle") {
-        const held = await adapter.isHeld(sessionId);
-        if (item.abort.signal.aborted) continue;
-        if (held !== false) {
-          item.blockedAt = null;
-          if (this.#now() - item.queuedAt < MAX_WAIT_MS) return;
-          this.#move(lane, item, "failed", "A process held the session for too long");
-          continue;
-        }
+      const isBusy = async () => sendMode === "when-idle" && (await adapter.isHeld(sessionId)) !== false;
+      let busy = await isBusy();
+      if (!busy && item.watch.refresh) {
+        await item.watch.refresh();
+        busy = await isBusy();
+      }
+      if (item.abort.signal.aborted) continue;
+      if (busy) {
+        item.blockedAt = null;
+        if (this.#now() - item.queuedAt < MAX_WAIT_MS) return;
+        this.#move(lane, item, "failed", "A process held the session for too long");
+        continue;
       }
       if (signal.aborted) return;
+      // Nothing may come between this and `send`, as the agent can go on at any time.
+      if (item.watch.isWanted?.() === false) {
+        this.#move(lane, item, "stopped");
+        continue;
+      }
       this.#move(lane, item, "sending");
       try {
         await adapter.send(sessionId, item.text, AbortSignal.any([signal, item.abort.signal]));
@@ -208,7 +247,7 @@ export class DeliveryQueue {
         if (error instanceof NotReadyError && waitsOut()) {
           started.splice(started.indexOf(item), 1);
           waiting.unshift(item);
-          item.delivery = { ...item.delivery, status: "queued" };
+          this.#report(item, "queued");
           return;
         }
         if (!(error instanceof SendError)) console.error("kaiba: sending failed:", error);

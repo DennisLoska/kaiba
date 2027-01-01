@@ -70,6 +70,21 @@ describe("Claude Code", () => {
     ]);
   });
 
+  test("the last entry needs only the end of a long transcript", async () => {
+    const { adapter, dir, repo } = await setUpClaude();
+    const line = (n: number) => claudeAssistant({ type: "text", text: `${n} ${"x".repeat(1_000)}` });
+    await writeLines(join(dir, "projects", "-repo", `${uuid(2)}.jsonl`), [
+      claudeUser(PROMPT, { cwd: repo }),
+      ...Array.from({ length: 150 }, (_, n) => line(n)),
+      claudeAssistant({ type: "tool_use", name: "AskUserQuestion", input: { questions: [] } }),
+    ]);
+    const all = (await adapter.tail(uuid(2), null))?.entries ?? [];
+    const few = (await adapter.tail(uuid(2), null, true))?.entries ?? [];
+    expect(few.at(-1)).toEqual(all.at(-1));
+    expect(few.at(-1)?.text).toBe("AskUserQuestion");
+    expect(few.length).toBeLessThan(70);
+  });
+
   test("is held only by a running process with the recorded start time", async () => {
     const { adapter, dir, host } = await setUpClaude();
     expect(await adapter.isHeld(uuid(1))).toBe(false);
@@ -242,6 +257,11 @@ describe("OpenCode", () => {
       "tool: shell: ls",
       "assistant: Done",
     ]);
+  });
+
+  test("finds the last entry without the whole session", async () => {
+    const { adapter } = await setUpOpenCode();
+    expect((await adapter.tail("ses_a", null, true))?.entries.at(-1)).toMatchObject({ id: "m2.2", text: "Done" });
   });
 
   test("sends only changed entries after the first tail", async () => {
