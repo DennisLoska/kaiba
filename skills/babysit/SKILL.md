@@ -43,8 +43,9 @@ Before launching or waiting, establish the matrix and keep it current until ever
 | `<repo>#<pr>` / `<thread>` | Wave 1 / after `<dep>` | pending | pending (cap 3) | required / no | pending | deploy / skip | pending |
 
 1. **Discover existing work first:** scan active threads (`t3_thread_list` where available) and `gh pr list --state open` on every target repo.
-2. **Group and link** where the host supports it: one shared group (`t3_thread_group`), and `link_pull_request` or `link_pull_requests` with the full URL for every PR created, taken over, or pushed.
-3. **Lock scope boundaries** for each target: council and its round cap, merge on green, package release (only if authorized) before downstream upgrades, main-checkout sync and restart (or explicit **no-restart**), and what gets settled at the end.
+2. **Name** every thread and delegate that you launch `<role>: <subject>`, such as `implementer: #<issue> <subject>` or `reviewer: PR #<pr>`, by the title rule of `HARNESS.md`.
+3. **Group and link** where the host supports it: one shared group (`t3_thread_group`), and `link_pull_request` or `link_pull_requests` with the full URL for every PR created, taken over, or pushed.
+4. **Lock scope boundaries** for each target: council and its round cap, merge on green, package release (only if authorized) before downstream upgrades, main-checkout sync and restart (or explicit **no-restart**), and what gets settled at the end.
 
 ---
 

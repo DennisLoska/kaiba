@@ -466,6 +466,54 @@ def t_epic_rules():
             require(not granted.search(line), f"{name}: {line.strip()}")
 
 
+def t_session_titles():
+    """AGENTS.md states the title rule once, and every skill that launches agents applies it"""
+    rules = [line for line in agents.splitlines() if "`<role>: <subject>`" in line]
+    require(len(rules) == 1, f"{len(rules)} title rules in AGENTS.md")
+    for role in ("orchestrator", "implementer", "implementer-deep", "tester", "scout", "patch", "reviewer",
+                 "designer", "planner"):
+        require(f"`{role}`" in rules[0], f"title rule misses {role}")
+    for tool in ("t3_thread_launch", "delegate_task", "create_threads"):
+        require(f"`{tool}`" in rules[0], f"title rule misses {tool}")
+    has(rules[0], r"lowercase role", r"own role", r"leave `generateTitle` unset")
+    path1 = agents.split("1. **T3 Code orchestration tools available.**", 1)[1].split("\n2. ", 1)[0]
+    has(path1, r"Envelope: `role`, `title`")
+
+    skills = {name: (root / f"skills/{name}/SKILL.md").read_text(encoding="utf-8")
+              for name in ("dispatch", "council", "oneshot", "kaiba", "babysit")}
+    # A paragraph that gives the envelope of a launch also gives its title.
+    for name, text in skills.items():
+        for line in text.splitlines():
+            if all(part in line for part in ("`delegate_task`", "fresh `clientRequestId`", "target: {")):
+                require(re.search(r"`title[`:]", line), f"{name}: no title in {line[:90]!r}")
+    has(skills["dispatch"], r"`title: \"designer: <subject>\"`")
+    for name in ("dispatch", "council", "oneshot"):
+        has(skills[name], r"`title: \"reviewer: <subject>\"`")
+    has(section(epic, "## Coordinator Contract"), r"t3_thread_launch` with `title: \"implementer: #<issue> <subject>\"`")
+    has(section(epic, "## Phase 1: Discovery"), r"`scout: <domain>`")
+    has(oneshot_epic, r"`orchestrator: <epic title>`", r"`implementer: #<issue> <subject>`")
+    has(babysit, r"`<role>: <subject>`")
+    has(section(babysit_ref, "## 4. Child-Thread Launch Prompt Template"), r"`<role>: <subject>`")
+    for heading, title in (("## 1. Discovery Scout Prompt", "scout: <Domain Name>"),
+                           ("## 2. Lead Architect Synthesis Prompt", "planner: <Epic Title>"),
+                           ("## 4. Child Worktree Thread Prompt Contract", "implementer: #<num> <subject>")):
+        require(f"Title: `{title}`" in section(epic_ref, heading), f"{heading} has no title")
+
+
+def t_orchestrator_record():
+    """the coordinator names its thread, records it as the orchestrator, and a takeover replaces it"""
+    phase = section(epic, "## Phase 0: Charter and Preflight")
+    has(phase, r"`t3_thread_update`", r"`orchestrator: <epic title>`", r"`epic\.orchestrator_url`", r"`t3_thread_list`",
+        r"`currentThreadId`")
+    require(phase.index("t3_thread_update") < phase.index("Then emit `epic.started`"), "rename before epic.started")
+    has(section(epic, "## Turn and Watchdog Discipline"), r"takes over", r"`epic\.orchestrator_url`")
+    require("orchestrator_url?" in state_section, "the contract misses orchestrator_url")
+    emitted = [json.loads(c[c.index("--patch") + 1]) for c in commands(epic_ref)
+               if c[:2] == ["event", "emit"] and "--patch" in c]
+    links = [patch["epic"]["orchestrator_url"] for patch in emitted if "orchestrator_url" in patch.get("epic", {})]
+    require(len(links) == 2 and len(set(links)) == 2, f"epic.started and a takeover set it: {links}")
+
+
 def t_kaiba_trigger():
     """the skill is called kaiba, and its description answers to that, to epics and to its former name"""
     require(re.search(r"^name: kaiba$", epic, re.M), "skill name")
@@ -656,7 +704,8 @@ def t_pg_state():
 
 
 for test in (t_contract_parsed, t_commands, t_gpu_claims, t_waiting_rules, t_cpu_threads, t_replay, t_child_order,
-             t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_kaiba_trigger, t_kaiba_liveness, t_ttls,
+             t_authorization, t_merge_holder, t_boundaries, t_documents, t_epic_rules, t_session_titles, t_orchestrator_record,
+             t_kaiba_trigger, t_kaiba_liveness, t_ttls,
              t_turns, t_telemetry, t_standalone, t_fallbacks, t_links, t_hygiene, t_syntax, t_pre_council,
              t_merge_fallback, t_pg_state):
     check(test)
