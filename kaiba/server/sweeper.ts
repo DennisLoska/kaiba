@@ -81,9 +81,12 @@ function scheduleTimeout(next: () => void, ms: number): () => void {
   return () => clearTimeout(timer);
 }
 
+/** A sweep that hangs must not be the last one. The next one goes on where it was cut off. */
+const MAX_SWEEP_MS = 120_000;
+
 const runGate = (epicGate: string, args: readonly string[], env: Env): Promise<string> =>
   new Promise((resolve, reject) => {
-    const options = { env: { ...env } as NodeJS.ProcessEnv, maxBuffer: 16 * 1024 * 1024 };
+    const options = { env: { ...env } as NodeJS.ProcessEnv, maxBuffer: 16 * 1024 * 1024, timeout: MAX_SWEEP_MS };
     const child = execFile(epicGate, [...args], options, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr.trim() || stdout.trim() || error.message));
       else resolve(stdout);

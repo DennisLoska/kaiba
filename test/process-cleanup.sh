@@ -249,7 +249,7 @@ def write_record(**change):
     proc_id = os.urandom(6).hex()
     gone = {"pid": 2 ** 22 - 7, "pid_start": 1, "pid_ns": mod.pid_namespace()}
     one = {"v": 1, "kind": "proc", "id": proc_id, "state": "running", "name": "x", "folder": "x", "owner": None,
-           "epic_id": None, **gone, "boot_id": mod.boot_id(), "session": gone, "watcher": None, "cgroup": None,
+           "epic_id": None, **gone, "boot_id": mod.boot_id(), "session": gone, "watcher": None, "cgroup": None, "home": "",
            "started_at": mod.now_iso(), "expires_at": None, "ended_at": None, "reason": None, "processes": [],
            "forced": False, **change}
     assert mod.passes(mod.PROC_RULE, one)
@@ -301,12 +301,12 @@ def a_scope_of_somebody_else():
 
 @test
 def nobody_can_prove_it():
-    """Without a scope, a process that cleared its environment is reported and not ended."""
+    """Without a scope, a process that cleared its environment and lost its parent is reported and not ended."""
     os.environ["PATH"] = bare
     agent = an_agent()
     pids = os.path.join(state, "pids")
     made = data("start", "--session-pid", str(agent.pid), "--", "sh", "-c",
-                'env -i sh -c \'echo $$ >>"$0"; exec sleep 303\' "$0" & echo $! >/dev/null; sleep 304', pids)
+                'sh -c "env -i sh -c \'echo \\$\\$ >>\\"\\$0\\"; exec sleep 303\' \\"\\$0\\" &" "$0"; sleep 304', pids)
     hidden = until(lambda: os.path.exists(pids) and open(pids).read().split() and int(open(pids).read()))
     seen.add(hidden)
     without_watcher(made)
@@ -367,6 +367,104 @@ def a_host_that_shows_nothing():
         mod.boot_id, mod.sees_scopes = real
         vars(mod).pop("open", None)
     assert all(map(is_alive, pids)) and mod.judge(one, now) == ("end", "session")
+
+
+# As Chromium does it: it asks systemd for a scope of its own, and then the script that started it is killed.
+MOVER = """
+import os, subprocess, sys, time
+scope = f"app-kaiba-test-{os.getpid()}.scope"
+subprocess.run(["busctl", "--user", "--quiet", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", scope, "fail", "1",
+                "PIDs", "au", "1", str(os.getpid()), "0"], check=True)
+while scope not in open("/proc/self/cgroup").read():
+    time.sleep(0.02)
+if os.fork() == 0:  # like a renderer, whose environment nobody can read
+    os.execve("/bin/sleep", ["sleep", "315"], {})
+open(sys.argv[1], "w").write(str(os.getpid()))
+os.execvp("sleep", ["sleep", "316"])
+"""
+
+
+def moved(pids):
+    """The process that moved itself, and its child."""
+    first = int(until(lambda: os.path.exists(pids) and open(pids).read()))
+    found = [first, *(pid for pid in mod.own_pids() if mod.process_fields(pid)[1:2] == [str(first)])]
+    assert len(found) == 2 and "app-kaiba-test" in mod.first_line(f"/proc/{first}/cgroup"), found
+    seen.update(found)
+    return found
+
+
+@test
+def one_that_leaves_its_scope():
+    """It is ended as well, by the watcher and by a sweep."""
+    if not HAS_SCOPES:
+        return
+    for has_watcher in (True, False):
+        pids = os.path.join(state, f"pids-{has_watcher}")
+        made = data("start", "--no-session", "--", "sh", "-c", 'setsid python3 -c "$0" "$1" & wait', MOVER, pids)
+        found = moved(pids)
+        if not has_watcher:
+            without_watcher(made)
+        os.kill(made["pid"], signal.SIGKILL)
+        if not has_watcher:
+            until(lambda: not is_alive(made["pid"]))
+            assert all(map(is_alive, found))
+            assert [one["id"] for one in data("procs", "sweep")["ended"]] == [made["id"]]
+        until(lambda: not any(map(is_alive, found)), 10)
+
+
+@test
+def one_that_leaves_the_scope_of_its_job():
+    """At the end of the job, and when its runner is killed, whose watchdog only knows the scope."""
+    if not HAS_SCOPES:
+        return
+    data("cpu", "set", "--threads", "2", "--reserve", "0")
+    for is_killed in (False, True):
+        pids, go = (os.path.join(state, f"{name}-{is_killed}") for name in ("pids", "go"))
+        runner = spawn(gate, "run", "--class", "unit", "--", "sh", "-c",
+                       'setsid python3 -c "$0" "$1" & until [ -e "$2" ]; do sleep 0.05; done', MOVER, pids, go)
+        found = moved(pids)
+        if is_killed:
+            end(runner)
+            data("procs", "sweep")
+        else:
+            open(go, "w").close()
+            assert runner.wait(20) == 0
+        until(lambda: not any(map(is_alive, found)), 10)
+        assert data("cpu", "status")["jobs"] == []
+
+
+@everywhere
+def a_service_with_the_same_mark():
+    """A script copied its environment to systemd. What that one starts later has the mark, and is not ours."""
+    agent = an_agent()
+    made, pids = tree("--session-pid", str(agent.pid))
+    marks = {"KAIBA_PROC": made["id"], "KAIBA_INVOCATION": os.environ.get("INVOCATION_ID", ""), "INVOCATION_ID": "b" * 32}
+    service = spawn("sleep", "317", env={**os.environ, **marks})
+    without_watcher(made)
+    end(agent)
+    assert [one["id"] for one in data("procs", "sweep")["ended"]] == [made["id"]]
+    assert not any(map(is_alive, pids)) and is_alive(service.pid)
+    swept = data("procs", "sweep")
+    assert swept["ended"] == [] and str(service.pid) in swept["reported"][0]["problem"], swept
+    assert is_alive(service.pid)
+
+
+@test
+def limits_of_the_scope():
+    """One process without memory does not end the others, and a job stays within its own limits."""
+    if not HAS_SCOPES:
+        return
+    made = data("start", "--no-session", "--", "sleep", "318")
+    unit = os.path.basename(record(made["id"])["cgroup"])
+    shown = subprocess.run(["systemctl", "--user", "show", "-P", "OOMPolicy", unit], capture_output=True, text=True)
+    assert shown.stdout.strip() == "continue", shown
+    data("cpu", "set", "--threads", "2", "--reserve", "0")
+    got = call("run", "--class", "unit", "--", "sh", "-c",
+               f"'{gate}' start -- sleep 319; exec cat /proc/self/cgroup")
+    answer, own = got.stdout.splitlines()
+    inner = json.loads(answer)["data"]
+    assert inner["tracked_by"] == "environment" and "/kaiba-job-" in own and not is_alive(inner["pid"]), got
 
 
 @everywhere
@@ -531,6 +629,43 @@ def make_job(job):
 
 def cleanup(*words, code=0):
     return data("tmp", "cleanup", "--epic", "example-app-42", *words, code=code)
+
+
+@everywhere
+def the_end_of_a_node_with_one_in_another():
+    home = data("tmp", "init", "--epic", "example-app-42", "--issue", "43")["path"]
+    pids = os.path.join(state, "pids")
+    os.environ["TMPDIR"] = home
+    try:
+        outer = data("start", "--", "sh", "-c", f"'{gate}' start -- sh -c 'echo $$ >\"$0\"; exec sleep 320' '{pids}'; "
+                                                f"'{gate}' run --class unit -- sleep 321")
+    finally:
+        del os.environ["TMPDIR"]
+    inner = int(until(lambda: os.path.exists(pids) and open(pids).read()))
+    job = until(lambda: data("cpu", "status")["jobs"])[0]
+    seen.update((outer["pid"], inner, job["pid"]))
+    got = cleanup("--issue", "43")
+    assert len(got["ended"]) >= 2 and got["still_running"] == [] and got["removed"] == [home], got
+    assert not any(map(is_alive, (outer["pid"], inner, job["pid"])))
+
+
+@test
+def a_finished_node_whose_agent_works():
+    """It can be at its second PR. Only who names the issue ends it."""
+    repo = os.path.join(state, "repo")
+    subprocess.run(["git", "init", "-q", repo], check=True)
+    patch = {"epic": {"title": "x", "repo": "example/app", "issue": 42, "url": "https://github.com/example/app/issues/42",
+                      "status": "active", "phase": "execution", "risk_tier": "T2", "default_branch": "main",
+                      "provenance": "live"},
+             "nodes": {"issue:43": {"type": "issue", "label": "x", "status": "merged"}}}
+    data("event", "emit", "--epic", "example-app-42", "--kind", "epic.started", "--actor", "coordinator", "--summary",
+         "x", "--repo-dir", repo, "--patch", json.dumps(patch))
+    agent = an_agent()
+    made, pids = tree("--session-pid", str(agent.pid), "--owner", "child:43", "--epic", "example-app-42")
+    got = cleanup()
+    assert got["ended"] == [] and [one["id"] for one in got["still_running"]] == [made["id"]]
+    assert all(map(is_alive, pids))
+    assert len(cleanup("--issue", "43")["ended"]) == 1 and not any(map(is_alive, pids))
 
 
 @everywhere

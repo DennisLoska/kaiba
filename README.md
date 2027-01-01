@@ -199,7 +199,7 @@ epic-gate cpu guard on             # `epic-gate cpu guard off` removes them
 
 The guard also slows down an emulator or a test run that an agent starts on its own, and running sessions get it at once. [What it does not cover](docs/specs/2027-01-01-cpu-queue-design.md#work-that-skips-the-queue), such as an agent in a plain terminal, and why.
 
-**Process cleanup.** `epic-gate start -- <command>` runs a dev server, or a script that drives a browser, and ends it with everything that it started as soon as the command or the agent session is gone, however that happened. On Linux with systemd, each command gets a scope of its own, which a detached process cannot leave. Only what provably belongs to a command is ever ended, never by name or age. Kaiba sweeps once a minute for what is left over, and the World page shows what was ended and what is only reported. `KAIBA_SWEEP=dry-run` ends nothing. [How it works](docs/specs/2027-01-01-process-cleanup-design.md).
+**Process cleanup.** `epic-gate start -- <command>` runs a dev server, or a script that drives a browser, and ends it with everything that it started as soon as the command or the agent session is gone, however that happened. On Linux with systemd, each command gets a scope of its own, and a browser that leaves it is still known by a mark that it inherits. Only what provably belongs to a command is ever ended, never by name or age. Kaiba sweeps once a minute for what is left over, and the World page shows what was ended and what is only reported. With `KAIBA_SWEEP=dry-run`, these sweeps only report. The watcher next to each command still ends its own. [How it works](docs/specs/2027-01-01-process-cleanup-design.md).
 
 ```bash
 epic-gate start -- bun dev          # prints its ID, PID and log

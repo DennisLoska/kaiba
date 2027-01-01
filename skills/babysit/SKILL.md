@@ -67,7 +67,7 @@ The worst reading decides the tier.
 - **CPU:** tests, builds and emulators of all agents go through `epic-gate run`, by the rules for CPU threads in `verify`. A high load with a short line in `epic-gate cpu status` means that work skips the queue: find out whose it is before you launch more.
 - **Unavailable readings are unknown, never zero.**
 - **Left-over processes:** `epic-gate procs sweep` ends what belongs to commands and sessions that are gone. Report what it lists as `reported`, and never end a process by its name or age.
-- **Disk pressure:** remove only what this run created. In an epic use `epic-gate tmp cleanup`, which refuses directories that are foreign or in use.
+- **Disk pressure:** remove only what this run created. In an epic use `epic-gate tmp cleanup`, which refuses directories that are foreign or in use, and leaves the processes of sessions that still run.
 
 ### Shared-resource leases
 

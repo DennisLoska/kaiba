@@ -267,6 +267,16 @@ test.skipIf(!isLinux)("a turn through epic-gate has the same input, error and st
   await until(() => !isAlive(pid));
 }, 30_000);
 
+test.skipIf(!isLinux)("a turn is called after its program, without the folder of a person", async () => {
+  const { root, env, gate } = await makeHost();
+  const stop = new AbortController();
+  const call = { command: "/bin/sh", cwd: root, env, ownGroup: true, signal: stop.signal };
+  const turn = createTrackedCli(GATE)({ ...call, args: ["-c", "exec sleep 307"] }).catch(() => {});
+  expect((await until(async () => (await gate("procs", "list")).running[0])).name).toBe("sh turn");
+  stop.abort();
+  await turn;
+}, 30_000);
+
 test.skipIf(!isLinux)("a run of the chat keeps its PID, and outlives Kaiba", async () => {
   const { root, env, gate } = await makeHost();
   await Bun.write(join(root, "claude"), `#!/bin/sh\necho "$@" >${root}/args\ncat >${root}/goal\nsleep 306\nexit 7\n`);

@@ -547,7 +547,7 @@ both for all agents. No environment variable does, as then two agents could coun
 no longer in the scope of that one. This needs no root, and the job cannot undo it. `AllowedCPUs` is not used:
 systemd does not delegate `cpuset` to users. Instead, the job starts with the affinity of as many CPUs that no
 other job has, so that tools which ask for the number of CPUs find the right one. Without systemd, only the
-affinity is left, which a program can undo and which does not end detached processes of a killed runner.
+affinity is left, which a program can undo. Detached processes of a killed runner then end with the next sweep or job.
 Without that, as on macOS, there is only the queue. stderr says so in both cases.
 
 **The guard** is for work that never asks the queue. It is off until `cpu guard on` writes drop-ins for the
@@ -567,7 +567,7 @@ Only `epic-gate` writes to `procs/`, and it ends processes only while it holds `
 {"v":1,"kind":"proc","id":"0123456789ab","state":"running","name":"bun dev","folder":"example-app",
  "owner":"child:43","epic_id":"example-app-42","pid":4711,"pid_start":123456,"pid_ns":"pid:[4026531836]","boot_id":"...",
  "session":{"pid":4200,"pid_start":120000,"pid_ns":"pid:[4026531836]"},"watcher":{"pid":4712,"pid_start":123460},
- "cgroup":"/user.slice/.../kaiba-proc-0123456789ab.scope","started_at":"...","expires_at":null,
+ "cgroup":"/user.slice/.../kaiba-proc-0123456789ab.scope","home":"/user.slice/...","started_at":"...","expires_at":null,
  "ended_at":null,"reason":null,"processes":[],"forced":false}
 ```
 
@@ -578,7 +578,8 @@ Only `epic-gate` writes to `procs/`, and it ends processes only while it holds `
 | `name`, `folder`, `owner`, `epic_id` | As in a job. Without `--owner` and `--epic`, they come from the `TMPDIR` of `tmp init` |
 | `pid`, `pid_start` | The command itself. `boot_id` and `pid_ns` say where the PIDs mean something |
 | `session` | The process that it ends with. Null with `--no-session`: then only the end of its own command counts |
-| `cgroup` | Its systemd scope, or null where systemd cannot be reached |
+| `cgroup` | Its systemd scope, or null where systemd cannot be reached, in another PID namespace, and inside of a job, whose limits it must not leave |
+| `home` | The cgroup that it was started from |
 | `reason` | `session`, `command` or `time` for what was over, `cleanup` for its node, `stopped` for `procs stop` |
 | `processes`, `forced` | The names of what was ended, and whether it had to be killed |
 
@@ -587,12 +588,15 @@ Only `epic-gate` writes to `procs/`, and it ends processes only while it holds `
   When in doubt, it is one that lives longer. `--session-pid` names another one.
 - **A tree lives while its command and its session both live.** A command that puts itself in the background is
   over at once, so start a server in the foreground mode of its own.
-- **What belongs to it** is the whole scope, which no process leaves by detaching itself. Without systemd, it is
-  every process with `KAIBA_PROC=<id>` in its environment, which a child inherits. Both have a random ID.
+- **What belongs to it** is its scope, every process with `KAIBA_PROC=<id>` in its environment, which a child
+  inherits, and the children of all these. The scope has the same random ID in its name. It is not enough alone:
+  Chromium asks systemd to move it to a scope of its own. For a job, the mark is `KAIBA_JOB=<id>`.
+- **A service does not belong to it,** also when it has the mark because a script copied its environment to systemd or
+  D-Bus. `KAIBA_INVOCATION` has the `INVOCATION_ID` of the command, and each service has another one.
 - **Only that is ever signalled.** The start time of a process is compared on a handle (`pidfd`) right before the
   signal, so a PID that was used again is never hit. Names, command lines and ages decide nothing.
-- **Reported, and left alone,** is what nobody can prove: a process without a scope that cleared its
-  environment, a record from another PID namespace, and a record that cannot be read.
+- **Reported, and left alone,** is what nobody can prove: a service with the mark, a process without
+  a scope that cleared its environment and lost its parent, a record from another PID namespace, and a record that cannot be read.
 - **The end:** SIGTERM for all of it, and a kill of what is left after 5 seconds (`--grace`).
 - **Who does it:** a watcher next to each command, which sleeps until the command or the session is gone. When that
   one was killed, too, `procs sweep` does it. Kaiba sweeps at its start and then every minute.
@@ -720,9 +724,9 @@ Every command prints exactly one JSON object on stdout, and nothing else there. 
   `path="$(epic-gate tmp init --epic E --issue N | jq -er .data.path)" && export TMPDIR="$path"`.
 - **`tmp cleanup`** requires a real path under the tmp root, a matching `.owner.json`, no symlinked
   parent, and no live process with its cwd or open files inside. Before that, it ends the processes and jobs of
-  `child:<N>`, or with only `--epic` those of the whole epic. It leaves those of a session that still runs while
-  the node is not finished, and keeps their directory. Only the session itself ends its own at any time, and
-  those of a child only with `--issue`.
+  `child:<N>`, or with only `--epic` those of the whole epic. It leaves those of a session that still runs, and
+  keeps their directory, unless the epic is over. With `--issue`, it also ends those of a finished node, and the
+  session itself ends its own at any time. What they started through `epic-gate` ends with them.
 
 ### GPU claims
 
@@ -1055,7 +1059,8 @@ interface WorldProcess {
 - Unavailable readings are `null` or `unknown`, never zero.
 - `processes` is what the last sweep of section 2.9 found. `ended` are those of the last 24 hours, whoever ended
   them, the last one first. `reported` has the reason in `problem`. Kaiba sweeps every `KAIBA_SWEEP_SECONDS`
-  (60). With `KAIBA_SWEEP=dry-run` it ends nothing, and `orphans` has what it would end. The turns and runs that
+  (60). With `KAIBA_SWEEP=dry-run` these sweeps end nothing, and `orphans` has what they would end. The
+  watchers still do their work. The turns and runs that
   Kaiba starts are processes of section 2.9, too: a turn ends with Kaiba, and a run of the chat goes on without
   it. `processes` is left out before the first sweep, where `epic-gate` cannot follow processes, and when Kaiba
   has another `agent-world` than `epic-gate`.

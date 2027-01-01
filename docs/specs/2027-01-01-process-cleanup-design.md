@@ -21,7 +21,7 @@ A tree lives while its command and its session both live.
 | Sign that was considered | Result |
 | --- | --- |
 | The process of the session, by PID, start time, boot and PID namespace | **Used.** It is a fact of the kernel and cannot be stale |
-| The node of the epic is finished | Used only by `tmp cleanup`, which somebody runs on purpose. A finished node can get a second PR while its agent still works |
+| The node of the epic is finished | Used only by `tmp cleanup --issue`, which somebody runs on purpose. A finished node can get a second PR while its agent still works |
 | A heartbeat or a lease that runs out | Not used. An agent that thinks for an hour would lose its server |
 | Age, CPU use, no open connection | Not used. A guess |
 
@@ -33,11 +33,16 @@ T3 Code the result is exact. In a terminal with an agent host of another name it
 
 | Proof | Result |
 | --- | --- |
-| A systemd scope with a random ID in its name | **Used.** A process cannot leave it by detaching, and the kernel lists and kills it as a whole |
-| A random ID in the environment | **Used without systemd.** Children inherit it. A process that clears its environment is reported |
+| A systemd scope with a random ID in its name | **Used.** A process cannot leave it by detaching, and the kernel lists and kills it as a whole. But it can ask systemd for another scope, and Chromium does: measured, its main process is in `app-org.chromium.Chromium-<pid>.scope` a moment after its start |
+| A random ID in the environment | **Used as well.** Children inherit it, wherever they move to |
+| Being a child of a process that belongs to it | **Used as well.** For a renderer whose environment nobody can read |
 | The process group or the session ID of the terminal | Not used as proof. `setsid` leaves them, and the number can belong to somebody else later |
 | PID and start time of every process | Not enough. A snapshot misses what is started a moment later |
 | Name or command line | Never |
+
+The mark alone could hit too much. A script that runs `systemctl --user import-environment` gives it to every service
+that starts later. So it only counts with the `INVOCATION_ID` that the command had, as systemd gives each service its
+own, and never for a process in the cgroup of a service. Such a one is reported.
 
 Every signal goes through a `pidfd`: open the handle, look again whether the process is the one, signal the
 handle. So there is no moment in which its PID could go to another process.
@@ -58,6 +63,7 @@ next one.
   the command. So Kaiba starts its turns through it, and its own stop works as before.
 - **A scope beside that of the session.** systemd allows none below it. The end of a T3 Code session
   therefore does not take the server along by itself, and the watcher does.
+- **Inside of a job, `start` makes no scope.** It would take the command out of the limits of the job.
 - **The guard of #200 counts it as work outside of the queue.** With the guard on, all commands of `start` share one
   more slice that is held to the reserve.
 - **Jobs of the queue keep their own machinery.** They only got the session, and a sweep stops their runner, which

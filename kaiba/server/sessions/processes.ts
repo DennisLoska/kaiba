@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { listDir, regularDirStat, regularFileStat } from "../fs-util.ts";
 import { parseRecord, SendError } from "./adapter.ts";
 import { redactSecrets } from "./redact.ts";
@@ -181,7 +181,7 @@ export const createTrackedCli = (epicGate: string | null): RunCli =>
     ? runCli
     : (call) => {
         if (!call.ownGroup) return runCli(call);
-        return runCli({ ...call, ...trackedStart(epicGate, process.pid, `${call.command} turn`, call.command, call.args) });
+        return runCli({ ...call, ...trackedStart(epicGate, process.pid, `${basename(call.command)} turn`, call.command, call.args) });
       };
 
 /** A first line that is cut inside a secret no longer looks like one, so it is left out. */
