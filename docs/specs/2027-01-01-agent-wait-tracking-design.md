@@ -39,9 +39,10 @@ happens any more at the thing that it is for. A stuck agent can get one prepared
 Only in an epic that is neither `closed` nor `failed`. Never a `phase`, never a node with a terminal
 status. The node is a candidate when its status is `waiting` or `isActive` (jobs.ts, moved to shared).
 
-What it waits for, the first that fits:
+What it waits for, the first that fits. The third column says where a wait starts that only this source
+has said, see below:
 
-| `on` | When | `since` and `id` |
+| `on` | When | Start, for `since` and `id` |
 | --- | --- | --- |
 | `user` | The last entry of its session is a question tool (`AskUserQuestion`, `ExitPlanMode`, `request_user_input`, `question`) | That entry, `question:<entry id>` |
 | named in an event | The latest event of the child with `data.waits_on = {kind, node?, class?}`, until its next event | The first event that said so, `event:<seq>` |
@@ -57,11 +58,29 @@ What it waits for, the first that fits:
 against the known kinds, node IDs and lease classes, and ignored otherwise. Setting the same status again
 does not start a new wait.
 
-**The same wait, said again, stays the same wait.** It is the same with the same kind, node and lease class,
-whether `data.waits_on`, the text of an event or `activity` says so. What `waits_on` names counts most, then
-the later of the two texts. The wait ends when something else is said, when an event of the child names no
-wait (which also ends an older `activity`), or with `child.launched`. So an agent that answers a message with
-"still waiting for CI" gets no second one.
+**The ID belongs to what the node waits for, and not to the source that says it.** After each event,
+`EpicLog` looks at all sources in the events at once: `waits_on`, `council`, `ci`, `child.finished`, the
+texts and the status. Each says a kind and, if it can, which one: the node, the council round, the lease
+class, or the commit of the checks.
+
+- **Same wait:** the same kind and the same one. A source that does not say which one means the one that is
+  there, and the next source that says it only adds that. So "waiting for CI", `waits_on: {kind: "ci"}` and
+  `ci.state: pending` are one wait in any order. So are a council and a `child` without a valid node.
+- **ID and `since`:** the first event that said it, for as long as any source still says it, also below one
+  that counts more.
+- **End:** no source says it any more. An event of the child replaces what it said before and an older
+  `activity`. `child.launched` ends both. Checks of another commit and another council round are other waits,
+  also when the agent waits for them without a break.
+
+So an agent that answers a message with "still waiting for CI" gets no second one.
+
+**A pending claim on a graphics card is no event**, and its file is gone when it ends. It is one wait with
+what the events say at any time while it is pending, and with the other pending claims of the node. The ID is
+that of whatever came first. Two things keep it after the claim is gone, also over a restart:
+
+- The table `wait_names` stores which names are one wait, as soon as Kaiba has seen both together.
+- After a message about a graphics card, the first thing that the child says or asks for is its answer. If
+  that is a graphics card again, it is the same wait, also with a new claim.
 
 An event is about a node when `node` or `patch.nodes` names it, or its actor is `child:<key>`.
 
@@ -112,9 +131,18 @@ else `waiting`. The server refuses to start unless warn < stuck. A wait for the 
 `WaitTracker` refreshes the readings every 30 s, one node after the other, never twice at once, and only for
 candidates. It looks at the last entry of a session only when that session has changed. A failed reading
 keeps the last one: a locked database, a folder without access, or a Git that does not answer is not the same
-as no session. Until all of it could be read again, no automatic message goes out. `waits_ready` is false from the start of the server until every candidate of the epic
-was read once. Before that no level is raised, as an agent that reports rarely would look stuck. It publishes `waits.changed` only when something other than `last_activity_at` has
-changed.
+as no session. Until all of it could be read again, no automatic message goes out. It publishes
+`waits.changed` only when something other than `last_activity_at` has changed.
+
+**The first reading after a start.** A node counts as read after one complete reading: every provider, the
+last entry, and the leases and claims of the host. Before that its level stays `waiting`, and so does that of
+a node that waits for it, as an agent that reports rarely would look stuck. `waits_ready` is false until every
+candidate of the epic counts as read. A candidate that comes later does not make it false again.
+
+Some readings can never be complete, for example with a database of another version of a provider. So after
+10 tries, which are 5 minutes by default, a node counts as read with what there is. It can then look stuck
+although it works, but the other way round a stuck agent would stay hidden for good. Kaiba still sends it
+nothing by itself.
 
 ## In the app
 

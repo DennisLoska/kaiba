@@ -219,8 +219,8 @@ export interface EpicDetail {
   /** The latest one of each node. */
   wait_messages: WaitMessage[];
   /**
-   * False from the start of the server until it has read the sessions of every node that can wait. Until
-   * then, `level` can be too low, and a wait can be missing.
+   * False from the start of the server until it has read all about every node that can wait, or has tried
+   * that for some minutes. Until then, `level` can be too low, and a wait can be missing.
    */
   waits_ready: boolean;
 }

@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { deriveWaits, type NodeReading, waitKey } from "../../../server/waits/derive.ts";
+import { gpuWaits } from "../../../server/waits/gpu.ts";
 import { EpicLog } from "../../../server/waits/log.ts";
 import type { EpicEvent, GpuClaim, WorldLease } from "../../../src/shared/contracts.ts";
 import { at, type Draft, EPIC, history, iso, MINUTE, patch43, PR, stateOf } from "./helpers.ts";
 
 const LIMITS = { warnMs: 20 * MINUTE, stuckMs: 60 * MINUTE };
-const QUIET: NodeReading = { sessions: [], question: null };
+const QUIET: NodeReading = { isRead: true, sessions: [], question: null };
 
 interface Extra {
   min: number;
@@ -24,7 +25,8 @@ function derive(events: readonly EpicEvent[], { min, readings = {}, leases = [],
     const given = Object.hasOwn(readings, id) ? readings[id] : {};
     if (given) nodes.set(id, { ...QUIET, ...given });
   }
-  return deriveWaits({ state, log, readings: nodes, leases, claims, floors, now: at(min), limits: LIMITS });
+  const gpu = gpuWaits({ state, log, claims, now: at(min), messages: [], names: [] });
+  return deriveWaits({ state, log, readings: nodes, leases, claims, gpu, floors, now: at(min), limits: LIMITS });
 }
 
 /** The wait of `issue:43`, or undefined while it is none. */
@@ -112,9 +114,11 @@ describe("which nodes wait", () => {
   });
 
   test("without a reading, nobody knows whether it is quiet", () => {
-    const readings = { "issue:43": undefined };
-    expect(wait43(history(waiting), { min: 500, readings })?.level).toBe("waiting");
-    expect(wait43(history(), { min: 500, readings })).toBeUndefined();
+    for (const reading of [undefined, { isRead: false }]) {
+      const readings = { "issue:43": reading };
+      expect(wait43(history(waiting), { min: 500, readings })?.level).toBe("waiting");
+      expect(wait43(history(), { min: 500, readings })).toBeUndefined();
+    }
   });
 });
 
@@ -166,9 +170,12 @@ describe("what it waits for", () => {
       detail: "repo-release",
       target: null,
     });
-    // Neither an unknown node nor the node itself is something to wait for.
+    // Neither an unknown node nor the node itself is something to wait for, so only the kind counts.
     for (const node of ["issue:99", "issue:43"]) {
-      expect(wait43(named({ kind: "child", node }), { min: 5 })).toMatchObject({ target: null, detail: null });
+      const waits_on = { kind: "child", node };
+      expect(wait43(named(waits_on), { min: 5 })).toMatchObject({ id: "event:2", target: null, detail: "Council round 2" });
+      const alone = history({ min: 3, actor: "child:43", data: { waits_on } });
+      expect(wait43(alone, { min: 5 })).toMatchObject({ id: "event:2", on: "child", target: null, detail: null });
     }
   });
 
@@ -250,6 +257,17 @@ describe("the last activity", () => {
     expect(wait({ min: 90 }, onOther, { min: 50, node: "issue:44" })?.last_activity_at).toBe(iso(50));
     const readings = { "issue:44": { sessions: [session(70)] } };
     expect(wait({ min: 90, readings }, onOther)).toMatchObject({ last_activity_at: iso(70), agents: 0 });
+  });
+
+  test("no level is raised before the node that it waits for was read", () => {
+    const onOther = named({ kind: "child", node: "issue:44" });
+    const level = (reading: Partial<NodeReading> | undefined, ...more: Draft[]) =>
+      wait({ min: 90, readings: { "issue:44": reading } }, onOther, ...more)?.level;
+    expect(level({ isRead: false })).toBe("waiting");
+    expect(level(undefined)).toBe("waiting");
+    expect(level({})).toBe("stuck");
+    // Nobody reads the sessions of a node that is done.
+    expect(level(undefined, { min: 2, patch: { nodes: { "issue:44": { status: "merged" } } } })).toBe("stuck");
   });
 
   test("checks count as running for two hours", () => {

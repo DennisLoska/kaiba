@@ -127,6 +127,15 @@ CREATE TABLE IF NOT EXISTS wait_messages (
   PRIMARY KEY (epic_id, node, wait_id)
 );
 
+-- Which names are one wait. The claim on a graphics card that shows it is gone when it ends.
+CREATE TABLE IF NOT EXISTS wait_names (
+  epic_id TEXT NOT NULL,
+  node TEXT NOT NULL,
+  name TEXT NOT NULL,
+  wait_id TEXT NOT NULL,
+  PRIMARY KEY (epic_id, node, name)
+);
+
 CREATE INDEX IF NOT EXISTS idx_epics_updated_at ON epics (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_epic_hazards_epic_id ON epic_hazards (epic_id);
 `;
@@ -402,6 +411,21 @@ export class KaibaDb {
     this.db
       .query("UPDATE wait_messages SET status = 'failed', error = ? WHERE status IN ('queued', 'sending')")
       .run(error);
+  }
+
+  /** Stores that `name` is the wait `waitId`. */
+  nameWait(epicId: string, node: string, name: string, waitId: string): void {
+    this.db
+      .query("INSERT OR REPLACE INTO wait_names (epic_id, node, name, wait_id) VALUES (?, ?, ?, ?)")
+      .run(epicId, node, name, waitId);
+  }
+
+  waitNames(epicId: string): { node: string; name: string; wait_id: string }[] {
+    return this.db
+      .query<{ node: string; name: string; wait_id: string }, [string]>(
+        "SELECT node, name, wait_id FROM wait_names WHERE epic_id = ?",
+      )
+      .all(epicId);
   }
 
   /** Every message to the agents of an epic, oldest first. */

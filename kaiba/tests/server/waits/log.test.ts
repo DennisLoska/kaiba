@@ -9,16 +9,20 @@ function logOf(events: readonly EpicEvent[], id = "issue:43") {
   return log.nodes.get(id);
 }
 
+/** The first event of what each source says, by source. */
+const startsOf = (events: readonly EpicEvent[]) =>
+  Object.fromEntries((logOf(events)?.causes ?? []).map(({ source, wait }) => [source, wait.first]));
+
 describe("EpicLog", () => {
   test("setting the same status again does not start a new wait", () => {
     const waiting = patch43({ status: "waiting" });
-    const node = logOf(history({ min: 1, patch: waiting }, { min: 2, patch: waiting }));
-    expect(node?.waiting).toEqual({ seq: 2, ts: iso(1) });
-    expect(node?.last).toEqual({ seq: 3, ts: iso(2) });
-    const again = logOf(
+    const events = history({ min: 1, patch: waiting }, { min: 2, patch: waiting });
+    expect(startsOf(events)).toEqual({ status: { seq: 2, ts: iso(1) } });
+    expect(logOf(events)?.last).toEqual({ seq: 3, ts: iso(2) });
+    const again = startsOf(
       history({ patch: waiting }, { patch: patch43({ status: "running" }) }, { min: 3, patch: waiting }),
     );
-    expect(again?.waiting).toEqual({ seq: 4, ts: iso(3) });
+    expect(again).toEqual({ status: { seq: 4, ts: iso(3) } });
   });
 
   test("a council starts with its round, and not with a repeated start", () => {
@@ -29,15 +33,17 @@ describe("EpicLog", () => {
       { min: 3, kind: "council.finished", patch: patch43({ council: { verdict: "FAIL" } }) },
       { min: 4, kind: "council.started", patch: start(2) },
     );
-    expect(logOf(events.slice(0, 3))?.council).toEqual({ seq: 2, ts: iso(1) });
-    expect(logOf(events)?.council).toEqual({ seq: 5, ts: iso(4) });
+    expect(startsOf(events.slice(0, 3))).toEqual({ council: { seq: 2, ts: iso(1) } });
+    expect(startsOf(events.slice(0, 4))).toEqual({});
+    expect(startsOf(events)).toEqual({ council: { seq: 5, ts: iso(4) } });
   });
 
   test("checks start when they become pending, and again for another commit", () => {
     const pending = (head_sha: string) => patch43({ ci: { state: "pending", head_sha } });
     const [a, b] = ["a".repeat(40), "b".repeat(40)];
     const events = history({ patch: pending(a) }, { patch: pending(a) }, { min: 5, patch: pending(b) });
-    expect(logOf(events.slice(0, 3))?.ci?.seq).toBe(2);
+    expect(startsOf(events.slice(0, 3))).toMatchObject({ ci: { seq: 2 } });
+    expect(startsOf(events)).toEqual({ ci: { seq: 4, ts: iso(5) } });
     expect(logOf(events)?.ci).toEqual({ seq: 4, ts: iso(5) });
   });
 
@@ -144,10 +150,11 @@ describe("EpicLog", () => {
 
   test("a child is done until it says more, but its handoff is no new work", () => {
     const finished = { min: 1, kind: "child.finished", actor: "child:43" } as const;
-    expect(logOf(history(finished))?.finished?.seq).toBe(2);
-    expect(logOf(history(finished, { kind: "handoff.written", actor: "child:43" }))?.finished?.seq).toBe(2);
-    expect(logOf(history(finished, { kind: "child.checkpoint", actor: "child:43" }))?.finished).toBeNull();
-    expect(logOf(history(finished, { kind: "child.launched", node: "issue:43" }))?.finished).toBeNull();
+    const done = { finished: { seq: 2, ts: iso(1) } };
+    expect(startsOf(history(finished))).toEqual(done);
+    expect(startsOf(history(finished, { kind: "handoff.written", actor: "child:43" }))).toEqual(done);
+    expect(startsOf(history(finished, { kind: "child.checkpoint", actor: "child:43" }))).toEqual({});
+    expect(startsOf(history(finished, { kind: "child.launched", node: "issue:43" }))).toEqual({});
   });
 
   test("a deleted node is forgotten", () => {
@@ -176,7 +183,7 @@ describe("syncLog", () => {
   test("starts over when the history was rewritten", () => {
     const first = syncLog(null, reader(rows(history({ patch: patch43({ status: "waiting" }) }), 10)));
     const rewritten = syncLog(first, reader(rows(history({ min: 9 }), 20)));
-    expect(rewritten.nodes.get("issue:43")?.waiting).toBeNull();
+    expect(rewritten.nodes.get("issue:43")?.causes).toEqual([]);
     const shorter = syncLog(rewritten, reader(rows(history(), 30)));
     expect(shorter.nodes.get("issue:43")?.last?.seq).toBe(1);
   });

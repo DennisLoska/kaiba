@@ -7,7 +7,7 @@ import type { MatchedSession, SessionAdapter } from "../../../server/sessions/ad
 import { createOpenCodeAdapter } from "../../../server/sessions/opencode.ts";
 import { SessionService } from "../../../server/sessions/service.ts";
 import { type WaitTracker, type WaitTrackerOptions, createWaitTracker } from "../../../server/waits/tracker.ts";
-import type { EpicEvent, EpicStatus, WorldLease } from "../../../src/shared/contracts.ts";
+import type { EpicEvent, EpicStatus, GpuClaim, WorldLease } from "../../../src/shared/contracts.ts";
 import type { MatchType, SendMode } from "../../../src/shared/sessions.ts";
 import type { NodeWait } from "../../../src/shared/waits.ts";
 import {
@@ -62,6 +62,7 @@ async function setup({
     calls: [] as string[],
     broken: false,
     leases: [] as WorldLease[],
+    claims: [] as GpuClaim[],
     send: async (): Promise<void> => {},
     onList: async (): Promise<void> => {},
   };
@@ -134,7 +135,7 @@ async function setup({
       db: database,
       sessions: service,
       readLeases: async () => host.leases,
-      readClaims: async () => [],
+      readClaims: async () => host.claims,
       publish: (epicId) => published.push(epicId),
       settings: { warnMs: 20 * MINUTE, stuckMs: 60 * MINUTE, pollMs: 5, autoMessage },
       now: () => at(clock.min),
@@ -425,6 +426,133 @@ describe("automatic messages", () => {
     expect(wait()?.level).toBe("stuck");
     expect(host.sent).toEqual([]);
   });
+});
+
+describe("the same wait from another source", () => {
+  const child = (min: number, summary: string, more: Draft = {}): Draft => ({ min, actor: "child:43", summary, ...more });
+  const pending = (min: number): Draft => ({ min, patch: patch43({ ci: { state: "pending", head_sha: "a".repeat(40) } }) });
+  const claim: GpuClaim = {
+    v: 1,
+    type: "change",
+    pool: "0000:01:00.0",
+    target: "example-render",
+    owner: "child:43",
+    epic_id: EPIC,
+    state: "pending",
+    reason: "no-room",
+    note: "Needs room",
+    acquired_at: iso(1),
+    renewed_at: iso(1),
+    expires_at: iso(1000),
+  };
+  interface Flow {
+    drafts: Draft[];
+    claims?: GpuClaim[];
+    answer: (min: number) => Draft[];
+    /** The claims from the answer on, and those after the restart. */
+    answerClaims?: GpuClaim[];
+    laterClaims?: GpuClaim[];
+  }
+  const flows: [string, Flow][] = [
+    [
+      "a: named, and then only the state of the checks",
+      {
+        drafts: [pending(1), child(2, "Pushed", { data: { waits_on: { kind: "ci" } } })],
+        answer: (min) => [child(min, "Still waiting for CI")],
+      },
+    ],
+    [
+      "b: the text, and then the state of the checks",
+      {
+        drafts: [child(1, "PR #51 opened, waiting for CI")],
+        answer: (min) => [child(min, "Still waiting for CI", { patch: pending(min).patch })],
+      },
+    ],
+    [
+      "c: named, and then a claim",
+      {
+        drafts: [child(1, "Rendering next", { data: { waits_on: { kind: "gpu" } } })],
+        answer: (min) => [child(min, "Still waiting for the GPU")],
+        answerClaims: [{ ...claim, acquired_at: iso(64) }],
+      },
+    ],
+    [
+      "c: a claim, and then named",
+      {
+        drafts: [],
+        claims: [claim],
+        answer: (min) => [child(min, "Asked again", { data: { waits_on: { kind: "gpu" } } })],
+        answerClaims: [claim],
+      },
+    ],
+    [
+      "c: a claim, and the text only after the agent has said something else",
+      {
+        drafts: [],
+        claims: [claim],
+        answer: (min) => [child(min - 0.5, "Will look"), child(min, "Waiting for the GPU")],
+        answerClaims: [claim],
+      },
+    ],
+  ];
+
+  for (const autoMessage of [true, false]) {
+    test.each(flows)(`gets one message, ${autoMessage ? "automatic" : "manual"}, %s`, async (_name, flow) => {
+      const { drafts, claims = [], answer, answerClaims = [], laterClaims = [] } = flow;
+      const all = await setup({ autoMessage, drafts });
+      const { host, clock, track, view, wait, add } = all;
+      host.claims = claims;
+      /** As fast as the time of the server may pass. */
+      const passUntilStuck = async (tracker: WaitTracker) => {
+        do {
+          clock.min += 2;
+          await tracker.refresh();
+        } while (wait(tracker)?.level !== "stuck" && clock.min < 1000);
+        // Also past the time in which a node is left alone after a message.
+        for (let n = 0; n < 31; n += 1) {
+          clock.min += 2;
+          await tracker.refresh();
+        }
+      };
+
+      let server = all;
+      do {
+        clock.min += 2;
+        await server.tracker.refresh();
+      } while (wait()?.level !== "stuck" && clock.min < 1000);
+      const first = wait();
+      if (!autoMessage) {
+        expect(first?.offer?.targets).toHaveLength(1);
+        expect(await server.tracker.nudge(EPIC, "issue:43", requestOf(first))).toHaveProperty("message");
+      }
+      await until(() => view().wait_messages[0]?.status === "delivered", "the message");
+
+      clock.min += 1;
+      host.claims = answerClaims;
+      add(...answer(clock.min));
+      await server.tracker.refresh();
+      expect(wait()).toMatchObject({ id: first?.id, since: first?.since, level: "waiting" });
+
+      const expectNone = async (tracker: WaitTracker) => {
+        await passUntilStuck(tracker);
+        const now = wait(tracker);
+        expect(now).toMatchObject({ id: first?.id, since: first?.since, level: "stuck", offer: null });
+        for (const waitId of new Set([now?.id ?? "", ...Array.from({ length: 6 }, (_, seq) => `event:${seq}`)])) {
+          const request = { waitId, sessionId: view(tracker).wait_messages[0]?.session_id ?? "" };
+          expect(await tracker.nudge(EPIC, "issue:43", request)).toHaveProperty("refusal");
+        }
+        await Bun.sleep(10);
+        expect(host.sent).toHaveLength(1);
+      };
+      await expectNone(server.tracker);
+      await server.tracker.stop();
+      await server.service.stop();
+      host.claims = laterClaims;
+      server = { ...server, ...track() };
+      await expectNone(server.tracker);
+      expect(view(server.tracker).wait_messages).toHaveLength(1);
+    }, 20_000);
+  }
 });
 
 describe("a message of the user", () => {
@@ -786,6 +914,82 @@ describe("changes", () => {
     expect(view(next).waits_ready).toBe(false);
     ingest("closed");
     expect(view(next).waits_ready).toBe(true);
+  });
+
+  describe("after a restart", () => {
+    type Host = Awaited<ReturnType<typeof setup>>["host"];
+    const breaks: [string, (host: Host, isBroken: boolean) => void][] = [
+      ["its sessions", (host, isBroken) => void (host.broken = isBroken)],
+      ["its last entry", (host, isBroken) => void (host.noTail = isBroken)],
+    ];
+
+    test.each(breaks)("no agent is stuck before %s could be read", async (_what, set) => {
+      const { host, tracker, view, wait, clock, published } = await setup({ now: 90 });
+      // It works, and only its session shows that.
+      (host.sessions[1] as FakeSession).min = 89;
+      set(host, true);
+      for (let n = 0; n < 3; n += 1) {
+        await tracker.refresh();
+        expect(wait()).toMatchObject({ level: "waiting", offer: null });
+        expect(view().waits_ready).toBe(false);
+        clock.min += 0.5;
+      }
+      set(host, false);
+      await tracker.refresh();
+      expect(wait()).toMatchObject({ level: "waiting", last_activity_at: iso(89) });
+      expect(view().waits_ready).toBe(true);
+      expect(published.length).toBeGreaterThan(0);
+      // One complete reading is enough: the next failure keeps it.
+      set(host, true);
+      clock.min += 0.5;
+      await tracker.refresh();
+      expect(view().waits_ready).toBe(true);
+    });
+
+    test("no agent is stuck before the leases could be read", async () => {
+      const drafts: Draft[] = [{ min: 1, actor: "child:43", summary: "Waiting for an emulator" }];
+      const { track, view, wait } = await setup({ now: 90, drafts });
+      let isBroken = true;
+      const readLeases = () => (isBroken ? Promise.reject(new Error("No access")) : Promise.resolve([]));
+      const { tracker } = track({ readLeases });
+      await tracker.refresh();
+      expect([view(tracker).waits_ready, wait(tracker)?.level]).toEqual([false, "waiting"]);
+      isBroken = false;
+      await tracker.refresh();
+      expect([view(tracker).waits_ready, wait(tracker)?.level]).toEqual([true, "stuck"]);
+    });
+
+    test("a stuck agent shows up as stuck with the first complete reading", async () => {
+      const { host, tracker, view, wait } = await setup({ now: 90 });
+      const before = view().waits_ready;
+      host.broken = true;
+      await tracker.refresh();
+      expect([before, view().waits_ready, wait()?.level]).toEqual([false, false, "waiting"]);
+      host.broken = false;
+      await tracker.refresh();
+      expect(view().waits_ready).toBe(true);
+      expect(wait()).toMatchObject({ id: "event:2", level: "stuck" });
+    });
+
+    test.each(breaks)("%s that never can be read hide a stuck agent only for a while", async (_what, set) => {
+      const { host, tracker, view, wait, clock } = await setup({ now: 90, autoMessage: true });
+      set(host, true);
+      let tries = 0;
+      do {
+        expect(wait()?.level).toBe("waiting");
+        await tracker.refresh();
+        clock.min += 0.5;
+        tries += 1;
+      } while (!view().waits_ready && tries < 100);
+      expect(tries).toBe(10);
+      expect(wait()?.level).toBe("stuck");
+      for (let n = 0; n < 150; n += 1) {
+        clock.min += 1;
+        await tracker.refresh();
+      }
+      // Nothing goes out by itself on such a base.
+      expect(host.sent).toEqual([]);
+    });
   });
 
   test("are published when nothing but the end of the first reading is new", async () => {

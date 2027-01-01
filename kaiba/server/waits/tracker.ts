@@ -6,6 +6,7 @@ import type { KaibaDb } from "../db.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
 import type { SessionService } from "../sessions/service.ts";
 import { canWait, type DerivedWait, deriveWaits, isOpenEpic, type NodeReading, waitKey } from "./derive.ts";
+import { gpuWaits } from "./gpu.ts";
 import { type EpicLog, syncLog } from "./log.ts";
 import { canMessage, messageText } from "./message.ts";
 
@@ -13,6 +14,13 @@ import { canMessage, messageText } from "./message.ts";
 const TARGETS_TTL_MS = 5 * 60 * 1000;
 /** A timer that is this late means that the host was suspended, and its agents with it. */
 const SUSPENDED_MS = 2 * 60 * 1000;
+/**
+ * After a start, a node counts as read from its first complete reading on. Some can never be complete, for
+ * example with a database of another version of a provider. So after this many tries, which are five
+ * minutes by default, what there is has to do: a level that can be wrong is better than one that stays
+ * silent for good.
+ */
+const MAX_FIRST_READINGS = 10;
 /** The tools with which an agent asks the user, as the start of a `tool` entry. */
 const QUESTION = /^(?:AskUserQuestion|ExitPlanMode|request_user_input|question)(?::|$)/;
 
@@ -55,6 +63,8 @@ interface NodeMemory {
   reading: NodeReading;
   /** Whether every provider and the last entry could be read. Without it, nothing is sent by itself. */
   isComplete: boolean;
+  /** How often it was read until `reading.isRead`. */
+  tries: number;
   /** The version of the session whose last entry is in `reading`. */
   looked: string | null;
   targets: Targets | null;
@@ -64,7 +74,7 @@ interface EpicMemory {
   log: EpicLog | null;
   readonly floors: Map<string, number>;
   readonly nodes: Map<string, NodeMemory>;
-  /** Whether the sessions of every node that can wait were read once. A node that comes later is new. */
+  /** Whether every node that can wait has counted as read. A node that comes later is new. */
   isReady: boolean;
 }
 
@@ -81,6 +91,8 @@ export class WaitTracker {
   readonly #problems = new Set<string>();
   #leases: readonly WorldLease[] = [];
   #claims: readonly GpuClaim[] = [];
+  /** Whether the leases and the claims could be read once. */
+  #areHoldersRead = false;
   #running: Promise<void> | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stopped = false;
@@ -153,7 +165,7 @@ export class WaitTracker {
   #isReady(state: EpicState): boolean {
     const memory = this.#epics.get(state.epic_id);
     if (!isOpenEpic(state) || memory?.isReady) return true;
-    return candidatesOf(state).every((id) => memory?.nodes.has(id));
+    return candidatesOf(state).every((id) => memory?.nodes.get(id)?.reading.isRead);
   }
 
   counts(state: EpicState): WaitCounts {
@@ -214,7 +226,8 @@ export class WaitTracker {
         if (this.#stopped) return;
         await this.#readNode(epicId, id);
       }
-      this.#memory(epicId).isReady = true;
+      const memory = this.#memory(epicId);
+      memory.isReady ||= ids.every((id) => memory.nodes.get(id)?.reading.isRead ?? true);
       await this.#readStuck(epicId).then(
         () => this.#report(`the stuck agents of ${epicId}`, null),
         (error) => this.#report(`the stuck agents of ${epicId}`, error),
@@ -242,12 +255,15 @@ export class WaitTracker {
     ]);
     if (leases.status === "fulfilled") this.#leases = leases.value;
     if (claims.status === "fulfilled") this.#claims = claims.value;
+    if (leases.status === "fulfilled" && claims.status === "fulfilled") this.#areHoldersRead = true;
   }
 
   /** Reads what the sessions of a node did. What cannot be read stays as it was. */
   async #readNode(epicId: string, nodeId: string): Promise<void> {
     const { nodes } = this.#memory(epicId);
     const before = nodes.get(nodeId);
+    const tries = (before?.tries ?? 0) + 1;
+    const isRead = before?.reading.isRead || tries >= MAX_FIRST_READINGS;
     try {
       const { sessions: source, settings } = this.#options;
       // An older mention cannot change the level.
@@ -259,8 +275,9 @@ export class WaitTracker {
       const kept = before?.reading.sessions.filter(({ provider }) => found.failed.includes(provider)) ?? [];
       const sessions = mergeSessions(found.sessions, kept);
       const memory: NodeMemory = {
-        reading: { sessions, question: before?.reading.question ?? null },
+        reading: { isRead, sessions, question: before?.reading.question ?? null },
         isComplete: found.failed.length === 0,
+        tries,
         looked: before?.looked ?? null,
         targets: before?.targets ?? null,
       };
@@ -273,13 +290,14 @@ export class WaitTracker {
           this.#report(entryOf, error);
         },
       );
+      if (memory.isComplete && this.#areHoldersRead) memory.reading = { ...memory.reading, isRead: true };
       nodes.set(nodeId, memory);
       this.#report("the sessions of some providers", found.failed.join(", ") || null);
     } catch (error) {
       this.#report(`the sessions of ${nodeId} in ${epicId}`, error);
-      const reading = before?.reading ?? { sessions: [], question: null };
+      const reading = { sessions: [], question: null, ...before?.reading, isRead };
       const { looked, targets } = before ?? { looked: null, targets: null };
-      nodes.set(nodeId, { reading, isComplete: false, looked, targets });
+      nodes.set(nodeId, { reading, isComplete: false, tries, looked, targets });
     }
   }
 
@@ -294,7 +312,7 @@ export class WaitTracker {
     const isQuestion = entry?.role === "tool" && QUESTION.test(entry.text);
     const ms = isQuestion && entry.ts ? Date.parse(entry.ts) : Number.NaN;
     const ts = new Date(Number.isNaN(ms) ? (session?.updatedMs ?? 0) : ms).toISOString();
-    memory.reading = { sessions, question: isQuestion ? { id: entry.id, ts } : null };
+    memory.reading = { ...memory.reading, question: isQuestion ? { id: entry.id, ts } : null };
     memory.looked = version;
   }
 
@@ -453,16 +471,27 @@ export class WaitTracker {
 
   #derive(state: EpicState): DerivedWait[] {
     if (!isOpenEpic(state)) return [];
+    const { db } = this.#options;
     const memory = this.#memory(state.epic_id);
-    memory.log = syncLog(memory.log, (from) => this.#options.db.getEpicEventRows(state.epic_id, from));
+    memory.log = syncLog(memory.log, (from) => db.getEpicEventRows(state.epic_id, from));
+    const now = this.#now();
+    const messages = db.waitMessages(state.epic_id);
+    const names = db.waitNames(state.epic_id);
+    const gpu = gpuWaits({ state, log: memory.log, claims: this.#claims, now, messages, names });
+    for (const [node, { id, parts }] of gpu) {
+      const isKnown = (name: string) =>
+        name === id || names.some((known) => known.node === node && known.name === name && known.wait_id === id);
+      for (const name of parts) if (!isKnown(name)) db.nameWait(state.epic_id, node, name, id);
+    }
     const found = deriveWaits({
       state,
       log: memory.log,
+      gpu,
       readings: new Map([...memory.nodes].map(([id, { reading }]) => [id, reading])),
       leases: this.#leases,
       claims: this.#claims,
       floors: memory.floors,
-      now: this.#now(),
+      now,
       limits: this.#options.settings,
     });
     for (const { node, id, last_activity_at } of found) {

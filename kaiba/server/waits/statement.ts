@@ -10,9 +10,6 @@ export interface Statement {
   readonly leaseClass: LeaseClass | null;
 }
 
-export const isSameStatement = (a: Statement, b: Statement): boolean =>
-  a.kind === b.kind && a.target === b.target && a.leaseClass === b.leaseClass;
-
 /** `data.waits_on` of an event of the node `own`, or null without a valid kind. */
 export function statementInData(
   value: unknown,
