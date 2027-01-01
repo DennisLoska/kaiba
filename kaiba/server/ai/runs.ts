@@ -5,8 +5,8 @@ import type { RunKind } from "../../src/shared/ai.ts";
 import { type Env, findCommand } from "../sessions/processes.ts";
 import { redactSecrets } from "../sessions/redact.ts";
 
-const ERROR_BYTES = 4 * 1024;
-const MAX_ERROR_CHARS = 400;
+const TAIL_BYTES = 4 * 1024;
+const MAX_TAIL_CHARS = 400;
 
 const INSTRUCTION =
   "Kaiba started this run from its chat, and nobody can answer a question. Work in a new worktree and " +
@@ -18,8 +18,8 @@ export interface RunRequest {
   readonly folder: string;
   readonly goal: string;
   readonly sessionId: string;
-  /** The new file for stderr, or null to drop it. */
-  readonly errorPath: string | null;
+  /** The new file for stdout and stderr, or null to drop both. */
+  readonly outputPath: string | null;
 }
 
 export interface StartedRun {
@@ -38,11 +38,11 @@ export type RunStarter = (run: RunRequest) => Promise<StartedRun>;
  * CLI denies whatever would ask for one.
  */
 export function createClaudeStarter(env: Env): RunStarter {
-  return async ({ kind, folder, goal, sessionId, errorPath }) => {
+  return async ({ kind, folder, goal, sessionId, outputPath }) => {
     const command = findCommand("claude", env);
     // A relative folder on the PATH would be one of the checkout.
     if (!command || !isAbsolute(command)) throw new Error("`claude` is not on the PATH of Kaiba");
-    const errorFile = errorPath === null ? null : openSync(errorPath, "wx", 0o600);
+    const outputFile = outputPath === null ? null : openSync(outputPath, "wx", 0o600);
     try {
       const args = ["-p", "--permission-prompts", "none", "--session-id", sessionId];
       const child = spawn(command, args, {
@@ -50,7 +50,8 @@ export function createClaudeStarter(env: Env): RunStarter {
         env: { ...env } as NodeJS.ProcessEnv,
         shell: false,
         detached: true,
-        stdio: ["pipe", "ignore", errorFile ?? "ignore"],
+        // Without a login, Claude Code says so only on stdout.
+        stdio: ["pipe", outputFile ?? "ignore", outputFile ?? "ignore"],
       });
       const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
       await new Promise<void>((resolve, reject) => {
@@ -65,7 +66,7 @@ export function createClaudeStarter(env: Env): RunStarter {
       return { pid: child.pid ?? null, exited };
     } finally {
       // The run has its own copy.
-      if (errorFile !== null) closeSync(errorFile);
+      if (outputFile !== null) closeSync(outputFile);
     }
   };
 }
@@ -86,14 +87,14 @@ export function processStartTime(procDir: string, pid: number): string | null {
   return fields[0] === "Z" || fields[0] === "X" ? null : (fields[19] ?? null);
 }
 
-/** The end of the stderr of a run, without secrets and colors. */
-export function readErrorTail(path: string): string {
+/** The end of what a run wrote, without secrets and colors. */
+export function readOutputTail(path: string): string {
   let text: string;
   try {
     const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const { size } = fstatSync(file);
-      const start = Math.max(0, size - ERROR_BYTES);
+      const start = Math.max(0, size - TAIL_BYTES);
       const buffer = Buffer.alloc(size - start);
       text = buffer.toString("utf8", 0, readSync(file, buffer, 0, buffer.length, start));
       // A first line that is cut inside a secret no longer looks like one.
@@ -104,5 +105,5 @@ export function readErrorTail(path: string): string {
   } catch {
     return "";
   }
-  return redactSecrets(text.replace(/\u001b\[[0-9;]*m/g, "")).trim().slice(-MAX_ERROR_CHARS);
+  return redactSecrets(text.replace(/\u001b\[[0-9;]*m/g, "")).trim().slice(-MAX_TAIL_CHARS);
 }

@@ -10,7 +10,7 @@ Kaiba shows epics, agents and resources, but a question about them means reading
 
 ## Result
 
-- A floating, draggable chat button on every page, also on the canvas. It opens a sidebar (`ChatSidebar`) that stays open and keeps its conversation while the page changes. From 1280 px it is in push mode, next to the page. Below that it covers a part of the page, because World breaks when it gets narrower, and on a phone it has the full width.
+- A floating, draggable chat button on every page, also on the canvas. It opens a sidebar (the `Sidebar` of the kit) that stays open and keeps its conversation while the page changes. From 1280 px it is in push mode, next to the page. Below that it covers a part of the page, because World breaks when it gets narrower, and on a phone it has the full width. Escape closes it when it has the focus or covers the page. A dialog, and the page next to it, keep their own Escape.
 - `/settings` with `AiSettingsPanel` and a Settings tab.
 - Voice: push-to-talk in the composer and continuous voice activity detection. `@pelen/kit` 0.15 ships both (`createVoiceController`, `FloatingVadButton`), so VAD is used now.
 - Tools that read Kaiba, move the page, and propose runs.
@@ -52,7 +52,7 @@ The page moves only for a live tool result, never when an old conversation is lo
 2. The server keeps the exact action under a random 128-bit ID and returns a card. The model gets "waiting for the user" without the ID. No tool confirms.
 3. The card shows kind, repo, folder and the whole goal. Only a click sends `POST /api/ai/actions/:id/confirm`. The ID works once and for 10 minutes, and the server runs what it stored, not what the page sends. Unknown IDs get 404, used, dismissed and expired ones 409. A confirmed action stays used when the start fails.
 4. The server starts `claude` with an argument array, without a shell, in the main checkout of the repo: `-p --permission-prompts none --session-id <uuid>`, and `/kaiba <goal>` or `/oneshot <goal>` on stdin with the instruction to work in a new worktree. Kaiba adds no permission: the run has those of the user's Claude Code settings.
-5. The run is detached and outlives a restart of Kaiba (`KillMode=process` in the unit). At most 3 runs of Kaiba are active at once. The card shows started, failed with the redacted end of stderr, or finished.
+5. The run is detached and outlives a restart of Kaiba (`KillMode=process` in the unit). At most 3 runs of Kaiba are active at once. The card shows started, failed with the redacted end of its output (stdout and stderr), or finished.
 
 Tests and the fixture server replace the starter, so no test can start a real run.
 

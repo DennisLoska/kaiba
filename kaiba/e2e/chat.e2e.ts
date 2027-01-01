@@ -468,6 +468,30 @@ test.describe("voice", () => {
   });
 });
 
+/** Runs in the page. Every session has a turn from Kaiba that can be stopped. */
+function runTurn() {
+  const original = window.fetch;
+  const replacement = async (input: URL | RequestInfo, init?: RequestInit) => {
+    if (!/^\/api\/sessions\/[^/]+\/stream$/.test(String(input))) return original(input, init);
+    const state = {
+      sendMode: "when-idle",
+      sendReason: null,
+      held: true,
+      deliveries: [{ id: "turn", status: "sending", createdAt: "2026-01-05T10:48:00.000Z", error: null }],
+      interrupt: { deliveryId: "turn", reason: null },
+    };
+    const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const text = frame("session.entries", { reset: true, entries: [] }) + frame("session.state", state);
+        controller.enqueue(new TextEncoder().encode(text));
+      },
+    });
+    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+  };
+  window.fetch = Object.assign(replacement, original);
+}
+
 test.describe("the button of the chat", () => {
   /** A node of the canvas can be moved away. */
   const CONTROLS = "a[href], button:not(.node-card), input, [role=switch]";
@@ -588,6 +612,78 @@ test.describe("the button of the chat", () => {
     await page.goto("/");
     await openChat(page);
     await composer(page).press("Escape");
-    await expect(launcher(page)).toBeVisible();
+    await expect(launcher(page)).toBeFocused();
+  });
+
+  test("Escape stops an answer before it closes the chat", async ({ page }) => {
+    await page.goto("/");
+    await openChat(page);
+    await say(page, "wait: for ever");
+    await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();
+    await composer(page).press("Escape");
+    await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+    await expect(composer(page)).toBeVisible();
+    await composer(page).press("Escape");
+    await expect(launcher(page)).toBeFocused();
+  });
+
+  for (const view of ["canvas", "sequence"] as const) {
+    test(`next to the open chat, Escape closes the inspector of the ${view}`, async ({ page }, testInfo) => {
+      test.skip(isMobile(testInfo), "the chat covers a phone");
+      for (const isOnPage of [false, true]) {
+        await openSession(page, view);
+        await openChat(page);
+        await expect(composer(page)).toBeFocused();
+        if (isOnPage) await composer(page).blur();
+        else await inspector(page).focus();
+        await page.keyboard.press("Escape");
+        await expect(inspector(page)).toHaveCount(0);
+        await expect(composer(page)).toBeVisible();
+      }
+      // Nothing is open on the page, and the chat next to it is no part of it.
+      await expect(page.locator("body")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(composer(page)).toBeVisible();
+
+      await openSession(page, view);
+      await openChat(page);
+      await composer(page).press("Escape");
+      await expect(launcher(page)).toBeFocused();
+      await expect(inspector(page)).toBeVisible();
+    });
+  }
+
+  for (const isCovering of [false, true]) {
+    const place = isCovering ? "above" : "next to";
+    test(`Escape leaves a dialog and not the chat ${place} the page`, async ({ page }, testInfo) => {
+      test.skip(isMobile(testInfo) && !isCovering, "the chat covers a phone");
+      if (isCovering && !isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
+      await page.addInitScript(runTurn);
+      await openSession(page, "canvas");
+      await openChat(page);
+      const stop = inspector(page).getByRole("button", { name: "Stop turn" });
+      await expect(stop).toHaveAttribute("aria-disabled", "false");
+      const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
+      // The chat can be in front of the button, and the keyboard still gets there.
+      for (const isOnPage of [false, true]) {
+        await stop.press("Enter");
+        await expect(dialog).toBeVisible();
+        if (isOnPage) await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+        await expect(composer(page)).toBeVisible();
+        await expect(inspector(page)).toBeVisible();
+      }
+    });
+  }
+
+  test("above the page, Escape closes the chat from everywhere", async ({ page }, testInfo) => {
+    if (!isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
+    await openSession(page, "canvas");
+    await openChat(page);
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await page.keyboard.press("Escape");
+    await expect(launcher(page)).toBeFocused();
+    await expect(inspector(page)).toBeVisible();
   });
 });

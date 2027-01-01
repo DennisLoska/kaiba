@@ -1,7 +1,6 @@
 import {
   ChatLauncher,
   ChatPanel,
-  ChatSidebar,
   createPelenChat,
   FloatingVadButton,
   Markdown,
@@ -14,6 +13,7 @@ import { createMediaQuery } from "../inspector/motion.ts";
 import { currentPath, currentSearch, navigate } from "../lib/navigation.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { canTranscribe, createAccess } from "./access.ts";
+import { ChatFrame } from "./ChatFrame.tsx";
 import { createCards } from "./cards.tsx";
 import { withoutImages } from "./markdown.ts";
 import { canListen } from "./preferences.ts";
@@ -133,12 +133,11 @@ export default function ChatHost() {
           class="chat-button is-listen"
         />
       </Show>
-      <ChatSidebar
-        open={isOpen()}
+      <ChatFrame
+        isOpen={isOpen()}
+        isCovering={!isWide()}
         onClose={close}
-        mode={isWide() ? "push" : "overlay"}
         onNewChat={isReady() ? chat.reset : undefined}
-        storageKey="kaiba:chat:width"
       >
         <div ref={panel} class="flex min-h-0 flex-1 flex-col">
           <ChatPanel
@@ -177,7 +176,7 @@ export default function ChatHost() {
             }}
           />
         </div>
-      </ChatSidebar>
+      </ChatFrame>
       {/* Long enough for somebody who speaks and does not look. */}
       <Toaster duration={10_000} />
     </>

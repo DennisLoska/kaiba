@@ -8,7 +8,7 @@ import { redactSecrets } from "../sessions/redact.ts";
 import { readPrivateFile, removeFile, writePrivateFile } from "./files.ts";
 import { type Checked, checkGoal } from "./goal.ts";
 import { type RepoDb, resolveRepo } from "./repos.ts";
-import { createClaudeStarter, processStartTime, readErrorTail, type RunStarter } from "./runs.ts";
+import { createClaudeStarter, processStartTime, readOutputTail, type RunStarter } from "./runs.ts";
 
 const PENDING_MS = 10 * 60_000;
 const MAX_PENDING = 100;
@@ -59,7 +59,7 @@ export function createActionStore(options: ActionStoreOptions): ActionStore {
   const own = new Set<string>();
   for (const record of readRecords(runsDir)) actions.set(record.id, record);
 
-  const pathOf = (id: string, extension: "json" | "err") =>
+  const pathOf = (id: string, extension: "json" | "log") =>
     runsDir === null ? null : join(runsDir, `${id}.${extension}`);
 
   const save = (record: ActionRecord): void => {
@@ -94,7 +94,7 @@ export function createActionStore(options: ActionStoreOptions): ActionStore {
       actions.delete(id);
       own.delete(id);
       if (!sessionId) continue;
-      for (const path of [pathOf(id, "json"), pathOf(id, "err")]) if (path) removeFile(path);
+      for (const path of [pathOf(id, "json"), pathOf(id, "log")]) if (path) removeFile(path);
     }
   };
 
@@ -125,7 +125,7 @@ export function createActionStore(options: ActionStoreOptions): ActionStore {
     record.sessionId = sessionId;
     // Before the start, so a run that Kaiba could not count never starts.
     save(record);
-    const { pid, exited } = await starter({ id, kind, folder, goal, sessionId, errorPath: pathOf(id, "err") });
+    const { pid, exited } = await starter({ id, kind, folder, goal, sessionId, outputPath: pathOf(id, "log") });
     if (pid !== null) {
       record.pid = pid;
       record.startTime = processStartTime(procDir, pid) ?? undefined;
@@ -133,9 +133,9 @@ export function createActionStore(options: ActionStoreOptions): ActionStore {
     settle(record, "running");
     void exited.then((code) => {
       if (code === 0) return settle(record, "finished");
-      const path = pathOf(id, "err");
+      const path = pathOf(id, "log");
       const end = code === null ? "A signal ended Claude Code." : `Claude Code ended with code ${code}.`;
-      settle(record, "failed", `${end} ${path ? readErrorTail(path) : ""}`.trim());
+      settle(record, "failed", `${end} ${path ? readOutputTail(path) : ""}`.trim());
     });
   };
 

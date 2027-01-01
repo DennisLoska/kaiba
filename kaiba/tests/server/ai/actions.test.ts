@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { appendFile, mkdir, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createActionStore, type ActionStoreOptions } from "../../../server/ai/actions.ts";
-import { createClaudeStarter, readErrorTail } from "../../../server/ai/runs.ts";
+import { createClaudeStarter, readOutputTail } from "../../../server/ai/runs.ts";
 import { ACTION_ID_PATTERN, type ActionView } from "../../../src/shared/ai.ts";
 import { until } from "../sessions/helpers.ts";
 import { EPIC, fakeClaude, fakeStarter, git, makeWorld, readText, removeTempDirs, REPO } from "./helpers.ts";
@@ -227,7 +227,7 @@ test("Claude Code gets the goal only on stdin, in the checkout, without a shell"
   expect((await readdir(folder)).sort()).toEqual([".git"]);
   expect(await readText(`${out}.env`)).toContain(`PATH=${env.PATH}`);
   for (const name of await readdir(runsDir)) {
-    expect(name).toMatch(new RegExp(`^${action.id}\\.(?:json|err)$`));
+    expect(name).toMatch(new RegExp(`^${action.id}\\.(?:json|log)$`));
     expect((await stat(join(runsDir, name))).mode & 0o777).toBe(0o600);
   }
 });
@@ -252,6 +252,36 @@ exit 3`,
   expect(error.length).toBeLessThan(500);
 });
 
+test("a run that fails can also say so on stdout, as without a login", async () => {
+  const { store, propose, bin, home, runsDir } = await setUp({ starter: undefined });
+  await fakeClaude(
+    bin,
+    join(home, "out"),
+    `echo "DB_PASSWORD=hunter2"
+echo "Not logged in · Please run /login"
+exit 1`,
+  );
+  const action = await propose();
+  await store.confirm(action.id);
+  await until(() => store.get(action.id)?.state === "failed", "the end of the run");
+  const error = store.get(action.id)?.error ?? "";
+  expect(error).toContain("code 1");
+  expect(error).toContain("Not logged in · Please run /login");
+  expect(error).not.toContain("hunter2");
+  for (const name of await readdir(runsDir)) {
+    expect((await stat(join(runsDir, name))).mode & 0o777).toBe(0o600);
+  }
+});
+
+test("a run that ends well shows nothing of what it wrote", async () => {
+  const { store, propose, bin, home } = await setUp({ starter: undefined });
+  await fakeClaude(bin, join(home, "out"), 'echo "All done"; echo "A warning" >&2');
+  const action = await propose();
+  await store.confirm(action.id);
+  await until(() => store.get(action.id)?.state === "finished", "the end of the run");
+  expect(JSON.stringify(store.get(action.id))).not.toMatch(/All done|A warning/);
+});
+
 test("without Claude Code on the PATH, the start fails", async () => {
   const { store, propose } = await setUp({ starter: undefined });
   const answer = await store.confirm((await propose()).id);
@@ -266,7 +296,7 @@ test("never runs a `claude` from the checkout through a relative folder on the P
   process.chdir(home);
   try {
     const start = createClaudeStarter({ PATH: "." });
-    const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), errorPath: null } as const;
+    const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), outputPath: null } as const;
     const started = await start(run).then(({ exited }) => exited, (error: Error) => error.message);
     expect(started).toContain("PATH of Kaiba");
   } finally {
@@ -310,7 +340,7 @@ test("keeps only the latest records and ignores files that are none", async () =
   const run = async () => {
     const { id } = await propose();
     await store.confirm(id);
-    await appendFile(join(runsDir, `${id}.err`), "");
+    await appendFile(join(runsDir, `${id}.log`), "");
     fake.runs.find((started) => started.id === id)?.end(0);
     await until(() => store.get(id)?.state === "finished", "the end of a run");
     return id;
@@ -322,7 +352,7 @@ test("keeps only the latest records and ignores files that are none", async () =
   expect(store.get(ids[52] ?? "")?.state).toBe("finished");
   const names = await readdir(runsDir);
   expect(names.filter((name) => name.endsWith(".json"))).toHaveLength(51);
-  expect(names.filter((name) => name.endsWith(".err"))).toHaveLength(50);
+  expect(names.filter((name) => name.endsWith(".log"))).toHaveLength(50);
   expect(names).toContain("notes.txt");
   const next = createActionStore(options);
   expect(next.get(UNKNOWN)).toBeNull();
@@ -342,14 +372,14 @@ test("without a folder for the records, runs are only in memory", async () => {
   const store = createActionStore({ ...options, runsDir: null });
   const action = await propose("Fix it", store);
   expect((await store.confirm(action.id)).status).toBe(200);
-  expect(fake.runs[0]?.errorPath).toBeNull();
+  expect(fake.runs[0]?.outputPath).toBeNull();
   await rm(options.runsDir ?? "", { recursive: true, force: true });
 });
 
 test("the real starter needs Claude Code and gives its PID", async () => {
   const { env, bin, home, folder } = await setUp();
   await fakeClaude(bin, join(home, "out"), `/bin/cat "/proc/$$/stat" > "${join(home, "out.stat")}"\nexit 7`);
-  const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), errorPath: null } as const;
+  const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), outputPath: null } as const;
   const started = await createClaudeStarter(env)(run);
   expect(started.pid).toBeGreaterThan(1);
   expect(await started.exited).toBe(7);
@@ -365,22 +395,22 @@ test("the unit lets runs outlive Kaiba, and Kaiba outlive a run without memory",
   expect(unit.filter((line) => line.startsWith("OOMPolicy="))).toEqual(["OOMPolicy=continue"]);
 });
 
-test("a run never writes its stderr to a file that is already there", async () => {
+test("a run never writes its output to a file that is already there", async () => {
   const { env, bin, home, folder } = await setUp();
   await fakeClaude(bin, join(home, "out"), "echo new >&2");
-  const errorPath = join(home, "run.err");
-  await writeFile(errorPath, "old");
-  const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), errorPath } as const;
+  const outputPath = join(home, "run.log");
+  await writeFile(outputPath, "old");
+  const run = { id: UNKNOWN, kind: "kaiba", folder, goal: "x", sessionId: crypto.randomUUID(), outputPath } as const;
   const started = await createClaudeStarter(env)(run).then(({ exited }) => exited, (error: Error) => error.message);
   expect(started).toContain("EEXIST");
-  expect(await readText(errorPath)).toBe("old");
+  expect(await readText(outputPath)).toBe("old");
 });
 
-test("the end of stderr is never read through a symlink", async () => {
+test("the end of the output is never read through a symlink", async () => {
   const { home } = await setUp();
   const target = join(home, "target");
   await writeFile(target, "private");
-  await symlink(target, join(home, "run.err"));
-  expect(readErrorTail(target)).toBe("private");
-  expect(readErrorTail(join(home, "run.err"))).toBe("");
+  await symlink(target, join(home, "run.log"));
+  expect(readOutputTail(target)).toBe("private");
+  expect(readOutputTail(join(home, "run.log"))).toBe("");
 });
