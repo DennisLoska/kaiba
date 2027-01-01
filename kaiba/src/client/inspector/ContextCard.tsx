@@ -17,12 +17,17 @@ export function ContextCard(props: {
   /** Undefined without a session. */
   agent: string | undefined;
   activity: string | undefined;
-  /** Role and model describe the agent of the node, and no other one. */
+  /** Whether `agent` is that of the node. Role and model describe no other one. */
   isNodeAgent: boolean;
   /** Without a log below, the card has the room for itself. */
   isAlone?: boolean;
 }) {
-  const ofAgent = (value: string | undefined) => (props.isNodeAgent ? value : undefined);
+  // Without a session, the node still knows who works on it.
+  const ofAgent = (value: string | undefined) =>
+    props.isNodeAgent || props.agent === undefined ? value : undefined;
+  const role = () => ofAgent(props.context.role);
+  const model = () => ofAgent(props.context.model);
+  const agentOrRole = () => props.agent ?? role();
   return (
     <section
       id={props.id}
@@ -58,13 +63,13 @@ export function ContextCard(props: {
         <ListFact name="Waits on" items={props.context.waitsOn}>
           {(wait) => <WaitLine wait={wait()} />}
         </ListFact>
-        <Fact name="Agent" value={props.agent}>
-          {(agent) => (
+        <Fact name="Agent" value={agentOrRole() ?? model()}>
+          {(first) => (
             <>
-              {agent}
-              <Show when={ofAgent(props.context.role)}>{(role) => <Aside>{role()}</Aside>}</Show>
-              <Show when={ofAgent(props.context.model)}>
-                {(model) => <Aside class="font-mono text-[11px]">{model()}</Aside>}
+              {first}
+              <Show when={props.agent && role()}>{(text) => <Aside>{text()}</Aside>}</Show>
+              <Show when={agentOrRole() && model()}>
+                {(text) => <Aside class="font-mono text-[11px]">{text()}</Aside>}
               </Show>
             </>
           )}

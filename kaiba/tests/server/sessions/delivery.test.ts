@@ -302,8 +302,8 @@ describe("DeliveryQueue", () => {
     expect(queue.interrupt("a", id)).toMatchObject({ delivery: { status: "sending" } });
     expect(queue.interrupt("a", id)).toEqual({ refusal: "Kaiba is stopping this turn" });
     await until(() => statuses(queue)[0] === "stopped", "the stop");
-    expect(queue.interrupt("a", id)).toEqual({ refusal: "This turn has already ended" });
-    expect(queue.interrupt("a", "unknown")).toEqual({ refusal: "This turn has already ended" });
+    expect(queue.interrupt("a", id)).toEqual({ refusal: "This turn has already ended." });
+    expect(queue.interrupt("a", "unknown")).toEqual({ refusal: "This turn has already ended." });
     await queue.stop();
   });
 

@@ -18,7 +18,10 @@ const REVIEWER = "b".repeat(32);
 const MENTION = "c".repeat(32);
 const OTHER = "d".repeat(32);
 
-/** What a request gets: `accept` a new delivery, `lose` no answer, `wait` one when the test says so. */
+/**
+ * What a request gets: `accept` a new delivery, `lose` no answer, `wait` one when the test says so. What
+ * that one is can still change until then.
+ */
 type Answer = "accept" | "lose" | "wait" | { status: number; error: string };
 interface Setup {
   lists: Record<string, AgentSession[]>;
@@ -99,15 +102,15 @@ function install({ free, ...setup }: Setup & { free: SessionState }) {
   };
   const post = async (path: string, body: unknown) => {
     fake.calls.push({ path, body });
-    const { answer } = fake;
     const delivery: SessionDelivery = {
       id: `delivery-${fake.calls.length}`,
       status: "queued",
       createdAt: "2026-01-05T10:48:00.000Z",
       error: null,
     };
+    if (fake.answer === "wait") await new Promise<void>((resolve) => (fake.finish = resolve));
+    const { answer } = fake;
     if (answer === "lose") throw new TypeError("Failed to fetch");
-    if (answer === "wait") await new Promise<void>((resolve) => (fake.finish = resolve));
     if (typeof answer === "object") return json({ error: answer.error }, answer.status);
     return json({ delivery }, 202);
   };
@@ -332,6 +335,15 @@ test("the agent of the node comes first, and each session keeps its own draft", 
   await expect(details(page)).toContainText("implementer");
   await field(page).fill("For the author");
 
+  await picker(page).click();
+  // Nothing says which role the others have.
+  await expect(page.getByRole("option", { name: /Note store/ })).toContainText(
+    "This node's agent · implementer · Free",
+  );
+  await expect(page.getByRole("option", { name: /Codex/ })).toContainText("Same worktree · Free");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+
   await pick(page, /Codex/);
   await expect(panel(page)).toContainText("Same worktree");
   await expect(row(page, "r")).toBeVisible();
@@ -353,6 +365,10 @@ test("a node without a session says so, and a failed list can be tried again", a
   await choose(page, "issue:43");
   await expect(panel(page)).toContainText("No agent session found for this node.");
   await expect(details(page)).toContainText("Merged");
+  // The node knows its agent also without a session.
+  await expect(details(page).locator("dt:text-is('Agent') + dd")).toHaveText(
+    "implementer · example/builder-1",
+  );
   await expect(field(page)).toHaveCount(0);
 
   await page.evaluate(() => void (window.fake.listStatus = 500));
@@ -419,6 +435,45 @@ test("the log follows its end until the reader scrolls up", async ({ page }) => 
   await say(page, [entry("seen", "And it follows again.\n\nTo the end.")]);
   await expect(row(page, "seen")).toBeInViewport();
   await expect.poll(() => gapBelow(page)).toBeLessThanOrEqual(1);
+});
+
+test("at the cap, the log follows its end, and a reader further up is not moved", async ({ page }) => {
+  // As many entries as the page keeps, all with the same height: for each new one, an old one goes.
+  const full = Array.from({ length: 300 }, (_, index) => entry(`full-${index}`, `Step ${index}`));
+  await start(page, { logs: { [AGENT]: full } });
+  const jump = button(page, "Jump to latest");
+  const entries = log(page).locator("[data-entry]");
+  await expect(entries).toHaveCount(300);
+  await expect.poll(() => gapBelow(page)).toBeLessThanOrEqual(1);
+  const more = async (name: string) => {
+    for (let index = 0; index < 5; index += 1) {
+      await say(page, [0, 1].map((part) => entry(`${name}-${index}-${part}`, `Step ${index}`)));
+      await expect(row(page, `${name}-${index}-1`)).toHaveCount(1);
+      // A frame for the scroll event of the browser, and one for what it causes.
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    }
+    await expect(entries).toHaveCount(300);
+  };
+  await more("followed");
+  await expect(jump).toHaveCount(0);
+  await expect(row(page, "followed-4-1")).toBeInViewport();
+  expect(await gapBelow(page)).toBeLessThanOrEqual(1);
+
+  const read = row(page, "full-150");
+  await read.evaluate((element) => element.scrollIntoView());
+  await expect(jump).toBeVisible();
+  const before = (await read.boundingBox())?.y ?? 0;
+  await more("unseen");
+  await expect(jump).toBeVisible();
+  expect(Math.abs(((await read.boundingBox())?.y ?? -1000) - before)).toBeLessThanOrEqual(1);
+
+  await jump.click();
+  await expect(row(page, "unseen-4-1")).toBeInViewport();
+  await more("again");
+  await expect(jump).toHaveCount(0);
+  await expect(row(page, "again-4-1")).toBeInViewport();
 });
 
 test("the page says what happens to a message before it is sent", async ({ page }) => {
@@ -587,6 +642,29 @@ test("the text of a failed delivery comes back once", async ({ page }) => {
   await expect(inspector(page)).toBeFocused();
 });
 
+test("a failed request does not hide the text of a delivery that failed meanwhile", async ({
+  page,
+}) => {
+  await start(page);
+  await field(page).fill("First");
+  await button(page, "Send").click();
+  await expect(field(page)).toHaveValue("");
+  await answer(page, "wait");
+  await field(page).fill("Second");
+  await button(page, "Send").click();
+  await expect(field(page)).not.toBeEditable();
+  await setState(page, { ...FREE, deliveries: [delivery("delivery-1", "failed", "It did not start")] });
+  await expect(deliveries(page)).toContainText("Failed: It did not start");
+
+  await answer(page, "lose");
+  await page.evaluate(() => window.fake.finish());
+  await expect(field(page)).toBeEditable();
+  await expect(field(page)).toHaveValue("Second");
+  await expect(panel(page)).toContainText("No answer from Kaiba.");
+  await button(page, "Put it back").click();
+  await expect(field(page)).toHaveValue("Second\n\nFirst");
+});
+
 test("a session that only mentions the node gets nothing before the user agrees", async ({
   page,
 }) => {
@@ -668,14 +746,14 @@ test("only the turn that the dialog was opened for is stopped", async ({ page })
   await expect(dialog).toContainText(
     "2 more messages wait. Kaiba sends the next one right after this.",
   );
-  await answer(page, { status: 409, error: "This turn has already ended" });
+  await answer(page, { status: 409, error: "This turn has already ended." });
   await dialog.getByRole("button", { name: "Stop turn" }).click();
   await expect(dialog).toHaveCount(0);
   await expect
     .poll(() => calls(page))
     .toEqual([{ path: `/api/sessions/${AGENT}/interrupt`, body: { deliveryId: "turn-1" } }]);
   await expect(stop).toBeFocused();
-  await expect(panel(page).getByText("This turn has already ended")).toBeVisible();
+  await expect(panel(page).getByText("This turn has already ended.")).toBeVisible();
 
   // A turn of somebody else: the button says why not.
   const reason = "Another program runs this session. Stop it there.";
@@ -698,10 +776,37 @@ test("a waiting message can be taken back", async ({ page }) => {
   await expect
     .poll(() => calls(page))
     .toEqual([{ path: `/api/sessions/${AGENT}/interrupt`, body: { deliveryId: "two" } }]);
-  await expect(inspector(page)).toBeFocused();
   await setState(page, running("turn", delivery("one", "queued"), delivery("two", "stopped")));
+  await expect(inspector(page)).toBeFocused();
   await expect(deliveries(page)).toHaveText([/^Working on it/, /^Waiting/, /^Stopped/]);
   await expect(button(page, "Withdraw")).toHaveCount(1);
+});
+
+test("a control that the server takes away leaves the focus in the inspector", async ({ page }) => {
+  const waiting: SessionState = { ...FREE, held: true, deliveries: [delivery("one", "queued")] };
+  await start(page, { states: { [AGENT]: waiting } });
+  const before = await resting(page);
+  const withdraw = button(page, "Withdraw");
+  const thread = panel(page).getByRole("link", { name: "Open thread" });
+  for (const control of [withdraw, thread]) {
+    await setState(page, waiting);
+    await control.focus();
+    await expect(control).toBeFocused();
+    // The turn starts.
+    await setState(page, running("one"));
+    await expect(control).toHaveCount(0);
+    await expect(inspector(page)).toBeFocused();
+    await page.keyboard.type("jl");
+    expect(await resting(page)).toBe(before);
+  }
+
+  // The user has left it before, so the focus stays where it is.
+  await setState(page, waiting);
+  await withdraw.focus();
+  await withdraw.blur();
+  await setState(page, running("one"));
+  await expect(withdraw).toHaveCount(0);
+  await expect(page.locator("body")).toBeFocused();
 });
 
 test("Escape leaves the dialog, the field and the inspector one by one", async ({ page }) => {

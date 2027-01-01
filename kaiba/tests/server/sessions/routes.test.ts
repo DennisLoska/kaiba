@@ -318,7 +318,7 @@ describe("stopping a turn", () => {
     expect(await response.json()).toMatchObject({ delivery: { id: delivery.id, status: "stopped" } });
     const again = await interrupt(id, { deliveryId: delivery.id });
     expect(again.status).toBe(409);
-    expect(await again.json()).toEqual({ error: "This turn has already ended" });
+    expect(await again.json()).toEqual({ error: "This turn has already ended." });
     expect(host.calls).toEqual([]);
   });
 

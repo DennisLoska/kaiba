@@ -11,7 +11,7 @@ export const MAX_QUEUED = 20;
 const MAX_FINISHED = 10;
 
 const STOPPING = "Kaiba is stopping this turn";
-const ENDED = "This turn has already ended";
+const ENDED = "This turn has already ended.";
 const HELD_BY_OTHER = "Another program runs this session. Stop it there.";
 const NOTHING_RUNS = "No turn from Kaiba is running";
 

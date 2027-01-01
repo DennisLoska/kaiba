@@ -86,7 +86,6 @@ export function SessionComposer(props: {
   needsConsent: boolean;
   onConsent: () => void;
   threadUrl: string | undefined;
-  /** For a button that disappears on use. On the body, the next letters would move the canvas. */
   focusInspector: () => void;
   /** Kaiba no longer knows the session. */
   onMissing: () => void;
@@ -142,7 +141,8 @@ export function SessionComposer(props: {
       // Its state can have arrived before this answer.
       composer.update((s) => settle(accept(s, delivery), deliveries()));
     } catch (error) {
-      composer.update((s) => refuse(s, sendFailure(error)));
+      // An older delivery can have failed while this request ran.
+      composer.update((s) => settle(refuse(s, sendFailure(error)), deliveries()));
       if (error instanceof ApiError && error.status === 404) props.onMissing();
     }
   };
@@ -179,11 +179,6 @@ export function SessionComposer(props: {
     event.preventDefault();
     void send();
   };
-  /** For the buttons that are gone after the click. */
-  const andLeave = (action: () => void) => () => {
-    props.focusInspector();
-    action();
-  };
 
   return (
     <>
@@ -199,9 +194,9 @@ export function SessionComposer(props: {
               {(row) => (
                 <Delivery
                   row={row}
-                  onWithdraw={andLeave(() => void interrupt(row.id))}
-                  onPutBack={andLeave(() => composer.update((s) => putBack(s, row.id)))}
-                  onDiscard={andLeave(() => composer.update((s) => discard(s, row.id)))}
+                  onWithdraw={() => void interrupt(row.id)}
+                  onPutBack={() => composer.update((s) => putBack(s, row.id))}
+                  onDiscard={() => composer.update((s) => discard(s, row.id))}
                 />
               )}
             </For>
@@ -230,7 +225,7 @@ export function SessionComposer(props: {
               variant="link"
               size="sm"
               class="h-auto p-0 text-[11px] underline max-md:text-xs"
-              onClick={andLeave(props.onConsent)}
+              onClick={() => props.onConsent()}
             >
               Use this agent
             </Button>

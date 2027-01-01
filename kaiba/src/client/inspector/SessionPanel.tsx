@@ -8,6 +8,7 @@ import {
   createUniqueId,
   on,
   onCleanup,
+  onMount,
   type ParentProps,
   Show,
 } from "solid-js";
@@ -58,9 +59,9 @@ export function SessionPanel(props: {
   isReplay: boolean;
 }) {
   const cardId = createUniqueId();
-  let root: HTMLDivElement | undefined;
-  const focusInspector = () =>
-    root?.closest<HTMLElement>(".inspector")?.focus({ preventScroll: true });
+  let root!: HTMLDivElement;
+  const focusInspector = () => root.closest<HTMLElement>(".inspector")?.focus({ preventScroll: true });
+  onMount(() => onFocusRemoved(root, focusInspector));
 
   const query = createLiveQuery(
     () => sessionApi.list(props.epicId, props.nodeId),
@@ -164,13 +165,7 @@ export function SessionPanel(props: {
   );
   const loadFailed = () => (
     <Show when={query.error() !== undefined}>
-      <Notice
-        action="Try again"
-        onAction={() => {
-          focusInspector();
-          query.refetch();
-        }}
-      >
+      <Notice action="Try again" onAction={query.refetch}>
         The sessions could not be loaded.
       </Notice>
     </Show>
@@ -210,6 +205,7 @@ export function SessionPanel(props: {
                     sessions={sessions()}
                     chosen={session()}
                     activity={activity()}
+                    role={context()?.role}
                     onPick={(id) => {
                       agree(id);
                       choose(id);
@@ -255,14 +251,7 @@ export function SessionPanel(props: {
             </Show>
             <Show when={other()}>
               {(held) => (
-                <Notice
-                  action="Show it"
-                  onAction={() => {
-                    const { id } = held();
-                    focusInspector();
-                    choose(id);
-                  }}
-                >
+                <Notice action="Show it" onAction={() => choose(held().id)}>
                   Another session of this node is in use.
                 </Notice>
               )}
@@ -308,6 +297,30 @@ const Notice = (props: ParentProps<{ action?: string; onAction?: () => void }>) 
     </Show>
   </p>
 );
+
+/**
+ * Calls `onRemoved` when the element with the focus is taken out of `root`, by a click on it or by the
+ * server. The browser then gives the focus to the body, where the next letters move the canvas.
+ */
+function onFocusRemoved(root: HTMLElement, onRemoved: () => void): void {
+  let focused: Element | undefined;
+  root.addEventListener("focusin", ({ target }) => (focused = target as Element));
+  root.addEventListener("focusout", ({ target }) => {
+    // A removal can send this event too, so only the time after it tells whether the user has left.
+    queueMicrotask(() => {
+      if (root.contains(target as Element) && document.activeElement !== target && focused === target) {
+        focused = undefined;
+      }
+    });
+  });
+  const observer = new MutationObserver(() => {
+    if (!focused || root.contains(focused)) return;
+    focused = undefined;
+    if (document.activeElement === document.body) onRemoved();
+  });
+  observer.observe(root, { childList: true, subtree: true });
+  onCleanup(() => observer.disconnect());
+}
 
 function createPageVisible() {
   const isVisible = () => document.visibilityState === "visible";

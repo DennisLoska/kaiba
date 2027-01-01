@@ -121,6 +121,9 @@ a line offers that one.
 
 ## Layout
 
+With several sessions, the picker describes each one with its match type, state and age. The one with
+match type `thread` also gets the role of the node. Nothing is known about the role of the others.
+
 From top to bottom: picker row with a "Details" toggle, context card, log, delivery rows, composer,
 button row. Only the log, the open card and the delivery rows (at most 6rem) scroll. The card takes at most 10rem. At 1280x800 the log
 keeps at least 200px, also with the card open.
@@ -150,7 +153,7 @@ Always the live state (`timeline.latest`, `latestHazards`). Collapsed at first o
 
 | Fact | Source |
 | --- | --- |
-| Agent | Provider of the session. Role and model of the node only for match type `thread`. |
+| Agent | Provider of the session. Role and model of the node only for match type `thread`, or if there is no session. |
 | State | Status of the node, and the state of the session |
 | Place | Epic with link, wave, "Follows" (incoming `feeds`), "Depends on" (`depends_on`, `gates`) |
 | Now | Held or sending, not a mention: latest tool line with its time. Else `activity`, else last event |
@@ -216,6 +219,7 @@ picker. This lasts until the node changes.
 | Pivot | Change of plan. Drop the current approach and do this instead: |
 | Dialog title | Stop this turn? |
 | Dialog text | The agent ends what it is doing. Changes that it already made stay. |
+| Dialog, one waiting | 1 more message waits. Kaiba sends it right after this. |
 | Dialog, more waiting | {n} more messages wait. Kaiba sends the next one right after this. |
 | Dialog buttons | Keep running / Stop turn |
 | Stale stop | This turn has already ended. |

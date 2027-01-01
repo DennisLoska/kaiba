@@ -19,6 +19,8 @@ export function SessionPicker(props: {
   chosen: AgentSession;
   /** What the chosen one does, which is newer than in the list. */
   activity: Activity;
+  /** The role of the node. It describes the agent of the node, and no other one. */
+  role: string | undefined;
   /** Also called for the session that is already chosen, because that choice is a consent. */
   onPick: (id: string) => void;
 }) {
@@ -37,9 +39,12 @@ export function SessionPicker(props: {
       label: nameOf(session),
       description: [
         MATCH_LABELS[session.matchType],
+        session.matchType === "thread" && props.role,
         ACTIVITY_LABELS[activity],
         timeAgo(session.updatedAt, Date.now()),
-      ].join(" · "),
+      ]
+        .filter(Boolean)
+        .join(" · "),
     };
   };
   const options = createMemo<SelectOption[]>(

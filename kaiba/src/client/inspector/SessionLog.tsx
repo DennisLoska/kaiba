@@ -1,7 +1,7 @@
 import { Button, cn, Markdown } from "@pelen/kit/ui";
 import ArrowDown from "lucide-solid/icons/arrow-down";
 import Wrench from "lucide-solid/icons/wrench";
-import { createEffect, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import type { SessionEntry } from "../../shared/sessions.ts";
 import { createReconciledList } from "../lib/live.tsx";
 import type { SessionStreamStatus } from "../lib/sessions.ts";
@@ -22,9 +22,8 @@ export function SessionLog(props: {
 }) {
   let scroller!: HTMLDivElement;
   let inner!: HTMLDivElement;
-  let follows = true;
   let lastTop = 0;
-  const [atEnd, setAtEnd] = createSignal(true);
+  const [follows, setFollows] = createSignal(true);
   // Copies, because the list changes its rows in place.
   const rows = createReconciledList(() => props.entries.map((entry) => ({ ...entry })), "id");
   /** The entries that the log opens with are not news, so they do not move. */
@@ -41,14 +40,15 @@ export function SessionLog(props: {
     const { scrollTop: top, scrollHeight, clientHeight } = scroller;
     // The event of `toEnd` comes a frame later, when the next entry may already be there. So only a way
     // up is the user leaving the end.
-    if (scrollHeight - top - clientHeight <= NEAR_END) follows = true;
-    else if (top < lastTop) follows = false;
+    if (scrollHeight - top - clientHeight <= NEAR_END) setFollows(true);
+    else if (top < lastTop) setFollows(false);
     lastTop = top;
-    setAtEnd(follows);
   };
+  // At the cap, old rows go as new ones come. The height can stay the same, and then no observer fires.
+  createEffect(on(() => props.entries, () => follows() && toEnd()));
   onMount(() => {
     const observer = new ResizeObserver(() => {
-      if (follows) toEnd();
+      if (follows()) toEnd();
       else onScroll();
     });
     // The log also gets lower, when the composer grows.
@@ -57,10 +57,9 @@ export function SessionLog(props: {
     onCleanup(() => observer.disconnect());
   });
   const jump = () => {
-    follows = true;
+    setFollows(true);
     // Not smooth, because its steps would count as scrolling away from the end.
     toEnd();
-    setAtEnd(true);
     // The button is about to disappear.
     scroller.focus({ preventScroll: true });
   };
@@ -73,6 +72,9 @@ export function SessionLog(props: {
         aria-label="Session log"
         tabindex="0"
         onScroll={onScroll}
+        // The anchor keeps the text in place when rows above go. While the log follows, that would be a
+        // way up that no user took.
+        style={{ "overflow-anchor": follows() ? "none" : "auto" }}
         class="pelen-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
       >
         <div ref={inner} class="px-4 py-3 [overflow-wrap:anywhere]">
@@ -110,7 +112,7 @@ export function SessionLog(props: {
           {props.status === "lost" ? "Connection lost. Trying again." : "Connecting"}
         </p>
       </Show>
-      <Show when={!atEnd()}>
+      <Show when={!follows()}>
         <Button
           variant="outline"
           size="sm"
