@@ -623,7 +623,6 @@ function Canvas(props: {
       "=": () => zoom(0.3),
       "-": () => zoom(-0.3),
       "0": actualSize,
-      f: showAll,
       F: showAll,
       g: () => goTo(reachableIds()[0]),
       G: () => goTo(reachableIds().at(-1)),
@@ -706,7 +705,7 @@ function Canvas(props: {
         }}
       >
         <p id="canvas-keys" class="sr-only">
-          Arrow keys or H, J, K and L pan, plus and minus zoom, 0 shows 100 percent and F fits
+          Arrow keys or H, J, K and L pan, plus and minus zoom, 0 shows 100 percent and Shift+F fits
           everything. On a card, the same keys go to the next card, and with Alt they move the card.
           G goes to the first card, Shift with G to the last, and Escape closes the details.
         </p>

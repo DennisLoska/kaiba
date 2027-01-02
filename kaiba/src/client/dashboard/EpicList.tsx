@@ -11,14 +11,21 @@ import {
   For,
   Match,
   on,
+  onCleanup,
+  onMount,
   Show,
   Switch,
 } from "solid-js";
 import type { EpicListItem } from "../../shared/contracts.ts";
+import { isBehindModal } from "../canvas/keys.ts";
 import { browserStore } from "../canvas/storage.ts";
 import { FilterChips } from "../FilterChips.tsx";
+import { ShortcutsButton } from "../kaiba/Shortcuts.tsx";
 import { groupEpics } from "../lib/epic-choice.ts";
 import { useEpics } from "../lib/epics.tsx";
+import { createMotions, focusRow, halfPage, isTyping, moveIn } from "../lib/keys.ts";
+import { navigate } from "../lib/navigation.ts";
+import { epicPath } from "../lib/route.ts";
 import { toggleSet } from "../lib/util.ts";
 import { LoadAlert, SearchField } from "../ui.tsx";
 import { EpicCard } from "./EpicCard.tsx";
@@ -82,9 +89,57 @@ export function EpicList() {
       if (!shown.some(({ epic_id }) => epic_id === epicId)) return;
       const card = [...(list?.querySelectorAll<HTMLElement>("[data-epic]") ?? [])].find((each) => each.dataset.epic === epicId);
       const controls = card && controlsOf(card);
-      (controls ? (controls[place?.control ?? 0] ?? controls[0]) : doneButton)?.focus({ preventScroll: true });
+      const control = place?.control ?? 0;
+      // Minus one is the card itself, which has the focus of the keys.
+      const target = controls ? (control < 0 ? card : (controls[control] ?? controls[0])) : doneButton;
+      target?.focus({ preventScroll: true });
     }),
   );
+
+  let region!: HTMLElement;
+  const motions = createMotions();
+  const toggleEpic = (id: string) => change({ epics: toggleSet(open().epics, id) });
+  /** The keys of Vim, from card to card, also while nothing on the page has the focus. */
+  const onKeyDown = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement;
+    if (event.defaultPrevented || isTyping(target) || (target !== document.body && !region.contains(target))) return;
+    if (isBehindModal(region)) return;
+    // Enter on a card opens its graph. Enter on a control in it is for that control.
+    if (event.key === "Enter" && target.dataset.epic && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      return navigate(epicPath(target.dataset.epic, "canvas"));
+    }
+    const motion = motions(event);
+    if (!motion) return;
+    const stops = [...region.querySelectorAll<HTMLElement>("article[data-epic], [data-stop]")];
+    const row = target.closest<HTMLElement>("article[data-epic]") ?? target;
+    const at = stops.indexOf(row);
+    // Elsewhere in the region, such as at a filter, the arrows left and right keep their meaning.
+    if ((motion === "collapse" || motion === "expand") && at < 0) return;
+    event.preventDefault();
+    if (motion === "pending") return;
+    if (motion !== "collapse" && motion !== "expand") {
+      const next = moveIn(motion, at, stops.length, halfPage(window.innerHeight, row.offsetHeight));
+      const stop = next === undefined ? undefined : stops[next];
+      if (stop) focusRow(stop);
+      return;
+    }
+    const isExpand = motion === "expand";
+    const { epic } = row.dataset;
+    if (epic !== undefined) {
+      if (open().epics.has(epic) !== isExpand) toggleEpic(epic);
+    } else if (hasDone() !== isExpand) change({ done: isExpand });
+    else if (isExpand) {
+      const below = stops[at + 1];
+      if (below) focusRow(below);
+      return;
+    }
+    focusRow(row);
+  };
+  onMount(() => {
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
 
   /** The list is an accessor, so a change draws only what is new. */
   const cards = (list: Accessor<readonly EpicListItem[]>, label: string) => (
@@ -96,7 +151,7 @@ export function EpicList() {
             index={index()}
             now={now()}
             isOpen={open().epics.has(epic.epic_id)}
-            onToggle={() => change({ epics: toggleSet(open().epics, epic.epic_id) })}
+            onToggle={() => toggleEpic(epic.epic_id)}
           />
         )}
       </For>
@@ -104,7 +159,7 @@ export function EpicList() {
   );
 
   return (
-    <section aria-label="Epics" class="min-w-0 space-y-4">
+    <section ref={region} aria-label="Epics" class="min-w-0 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <FilterChips
           label="Filter epics"
@@ -120,14 +175,17 @@ export function EpicList() {
           }))}
           class="max-md:[&>button]:px-3"
         />
-        <SearchField
-          label="Search epics"
-          placeholder="Title, repo or ID"
-          value={search()}
-          onInput={setSearch}
-          class="w-full sm:w-56"
-          inputClass="h-8 max-md:h-11 max-md:text-base"
-        />
+        <div class="flex w-full items-center gap-1 sm:w-auto">
+          <SearchField
+            label="Search epics"
+            placeholder="Title, repo or ID"
+            value={search()}
+            onInput={setSearch}
+            class="min-w-0 flex-1 sm:w-56 sm:flex-none"
+            inputClass="h-8 max-md:h-11 max-md:text-base"
+          />
+          <ShortcutsButton />
+        </div>
       </div>
 
       <Show when={query.error()}>
@@ -199,6 +257,7 @@ export function EpicList() {
                     <button
                       ref={doneButton}
                       type="button"
+                      data-stop=""
                       aria-expanded={hasDone()}
                       onClick={() => change({ done: !hasDone() })}
                       class={cn(

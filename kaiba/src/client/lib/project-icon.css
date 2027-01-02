@@ -2,7 +2,7 @@
  * The order of the layers of Tailwind, said again, as this file can load before the one that says it. The
  * rules are components, so that a utility on the `class` of the icon wins.
  */
-@layer theme, base, components, utilities;
+@layer properties, theme, base, components, utilities;
 
 @layer components {
   /* A small round sign of a project. Tinted with the color of the epic, until its logo is there. */
