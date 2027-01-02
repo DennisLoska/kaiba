@@ -9,7 +9,7 @@ export const NARROWEST = 320;
 /** Longer lines of a chat are hard to read. */
 const WIDEST = 768;
 /** What stays free of the page, so the chosen card fits next to the panel. */
-const FREE = 280;
+const FREE = 300;
 /** Facts need less room than a conversation. */
 const USUAL: Record<NodeView, number> = { overview: 376, chat: 576 };
 

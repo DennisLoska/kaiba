@@ -75,7 +75,7 @@ try {
   });
   await take("canvas", "dark", { width: 1720, height: 800 }, `${EPIC}/canvas`, async (page) => {
     await page.locator('[data-node="issue:43"]').waitFor();
-    // On a window this wide the settings, with the layout and the replay, are open from the start.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     // The moment when the council found that edits could be lost.
     await page.getByLabel("Position in the history").fill(HAZARD_SEQ);
     await page.locator(".node-hazards").waitFor();

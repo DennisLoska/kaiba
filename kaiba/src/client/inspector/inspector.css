@@ -8,6 +8,11 @@
   }
 }
 
+/* The floating button of the chat stays next to a panel of any width. Goes away with it, see #217. */
+@media (width >= 48rem) {
+  :root:has(.inspector[data-open]) .chat-button.chat-button { --inspector: calc(var(--node-panel) + 0.75rem); }
+}
+
 /* Over the edge of the panel, where the text does not begin yet. */
 .resize-handle {
   position: absolute;

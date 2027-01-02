@@ -265,6 +265,10 @@ export function Inspector(props: InspectorProps) {
     onCleanup(() => observer.disconnect());
   });
 
+  // Only for the floating button of the chat, which is outside of the page. Goes away with it, see #217.
+  createEffect(() => document.documentElement.style.setProperty("--node-panel", `${width()}px`));
+  onCleanup(() => document.documentElement.style.removeProperty("--node-panel"));
+
   createEffect(() => {
     if (!props.selection) setTall(false);
   });

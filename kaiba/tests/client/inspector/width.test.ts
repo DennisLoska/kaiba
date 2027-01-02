@@ -19,7 +19,7 @@ test("a chat is wider than the overview until the user says otherwise", () => {
 test("the panel leaves room for the page next to it, and never gets too narrow to read", () => {
   expect(fitWidth(5_000, "chat", 2_560)).toBe(widestIn(2_560));
   expect(fitWidth(10, "chat", 1_600)).toBe(320);
-  expect(fitWidth(undefined, "chat", 768)).toBeLessThanOrEqual(768 - 280);
+  expect(fitWidth(undefined, "chat", 768)).toBeLessThanOrEqual(768 - 300);
   // There is no room for both, and then the panel is the one that somebody reads.
   expect(fitWidth(700, "chat", 400)).toBe(320);
 });

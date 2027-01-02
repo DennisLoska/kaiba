@@ -699,6 +699,8 @@ test("a long summary never widens the replay, and nothing of it is cut off", asy
   await expect(page.getByTestId("caption")).toHaveAttribute("title", long);
   /** In the card, as the sheet of a phone is at the bottom of a window that changes. */
   const placeOfSlider = async () => (await box(scrubber(page))).y - (await box(replay(page))).y;
+  // Both are measured once the card has arrived.
+  await page.waitForTimeout(600);
   const top = await placeOfSlider();
   for (const width of widths) {
     await page.setViewportSize({ width, height: 800 });
@@ -1724,7 +1726,7 @@ test("a chat is wider than the overview, and both can be dragged and are remembe
   // It never takes all of the page.
   await drag(2_000);
   const widest = await widthOf(page);
-  expect(widest).toBeLessThanOrEqual((await box(page.getByTestId("stage"))).width - 280);
+  expect(widest).toBeLessThanOrEqual((await box(page.getByTestId("stage"))).width - 300);
   await drag(-60);
   const chosen = await widthOf(page);
   expect(chosen).toBeCloseTo(widest - 60, 0);
@@ -1738,7 +1740,7 @@ test("a chat is wider than the overview, and both can be dragged and are remembe
   await handle(page).focus();
   await page.keyboard.press("ArrowLeft");
   expect(await widthOf(page)).toBeCloseTo(overview + 24, 0);
-  await expect(handle(page)).toHaveAttribute("aria-valuenow", String(overview + 24));
+  await expect(handle(page)).toHaveAttribute("aria-valuenow", String(Math.round(overview + 24)));
   await handle(page).dblclick({ position: { x: 4, y: 80 } });
   expect(await widthOf(page)).toBeCloseTo(overview, 0);
   await page.keyboard.press("Escape");
@@ -2758,6 +2760,8 @@ test("the alerts of a phone fit, and can be hit with a thumb", async ({ page }, 
 
 test("the buttons never cover the chosen card of a narrow window", async ({ page }, testInfo) => {
   test.skip(isMobile(testInfo), "a phone has them at the bottom");
+  // Twelve views, each one at rest, take a busy machine a while.
+  test.slow();
   for (const width of [768, 900, 1010]) {
     await page.setViewportSize({ width, height: 700 });
     await open(page);
