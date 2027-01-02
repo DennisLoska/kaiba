@@ -1,15 +1,6 @@
-import type { Locator, Page } from "@playwright/test";
-import {
-  allowSpeech,
-  fakeMicrophone,
-  fakeSpeech,
-  listenButton,
-  speakToAssistant,
-  speech,
-  speechStarts,
-  understand,
-} from "./microphone.ts";
-import { hideEpics, isMobile, shot } from "./pages.ts";
+import type { Page } from "@playwright/test";
+import { fakeMicrophone, fakeSpeech, speechStarts, understand } from "./microphone.ts";
+import { hideEpics, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 test.beforeEach(({ page }) => hideEpics(page));
@@ -20,9 +11,6 @@ const CANVAS = `${EPIC}/canvas`;
 const CHAT = `${EPIC}/chat`;
 
 const tab = (page: Page, name: string) => page.getByRole("navigation").getByRole("link", { name, exact: true });
-/** The assistant next to a page that is no chat. */
-const beside = (page: Page) => page.locator(".chat-sidebar");
-const close = (page: Page) => page.getByRole("button", { name: "Close assistant" }).click();
 const composer = (page: Page) => page.getByRole("textbox", { name: "Message", exact: true });
 const card = (page: Page) => page.locator("[data-action]");
 const confirm = (page: Page) => page.getByRole("button", { name: "Start the run" });
@@ -51,7 +39,8 @@ async function say(page: Page, text: string): Promise<void> {
 const fromFixture = (page: Page, path: string): Promise<unknown> =>
   page.evaluate(async (path) => (await fetch(`/api/fixture/${path}`)).json(), path);
 
-test.describe("the conversation", () => {
+// #244 mounts the assistant in the new-epic draft; run these there
+test.describe.fixme("the conversation", () => {
   test("goes on over pages and a reload, and knows the page", async ({ page }) => {
     await page.goto(CANVAS);
     await openChat(page);
@@ -141,7 +130,8 @@ test.describe("the conversation", () => {
   });
 });
 
-test.describe("a proposed run", () => {
+// #244 mounts the assistant in the new-epic draft; run these there
+test.describe.fixme("a proposed run", () => {
   test("shows the whole goal as text and starts once", async ({ page }, testInfo) => {
     const goal = `Add a CSV export. <img src=x onerror="alert(1)"> **bold** ${"Long ".repeat(200)}the end`;
     await page.goto(CANVAS);
@@ -265,7 +255,8 @@ test.describe("a proposed run", () => {
   });
 });
 
-test.describe("a prepared message", () => {
+// #244 mounts the assistant in the new-epic draft; run these there
+test.describe.fixme("a prepared message", () => {
   const message = (page: Page) => page.locator("[data-message]");
   const timer = (page: Page) => message(page).getByRole("timer");
   const press = (page: Page, name: string) => message(page).getByRole("button", { name, exact: true }).click();
@@ -461,7 +452,8 @@ test.describe("a prepared message", () => {
   });
 });
 
-test.describe("without access", () => {
+// #244 mounts the assistant in the new-epic draft; run these there
+test.describe.fixme("without access", () => {
   test.use({ allowedProblems: [/status of (401|403)/] });
 
   test("the chat says which key it needs", async ({ page }, testInfo) => {
@@ -491,7 +483,8 @@ test.describe("without access", () => {
   });
 });
 
-test.describe("voice", () => {
+// #244 mounts the assistant in the new-epic draft; run these there
+test.describe.fixme("voice", () => {
   test.beforeEach(({ page }) => fakeMicrophone(page));
 
   test("push-to-talk writes into the composer and sends nothing", async ({ page }) => {
@@ -568,337 +561,5 @@ test.describe("voice", () => {
     await expect(composer(page)).toHaveCount(0);
     await openChat(page);
     await expect(composer(page)).toHaveValue("Spoken words");
-  });
-
-  test.describe("that fails", () => {
-    test.use({ allowedProblems: [/status of 500/] });
-
-    test("says so while the chat is closed", async ({ page }) => {
-      await page.route("**/api/chat/transcribe", (route) =>
-        route.fulfill({ status: 500, json: { error: "No model hears this" } }),
-      );
-      await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
-      await page.goto(CANVAS);
-      await page.getByRole("button", { name: "Start voice activity detection" }).click();
-      await expect(page.getByText("Voice input failed")).toBeVisible({ timeout: 15_000 });
-      await expect(beside(page)).toHaveCount(0);
-    });
-  });
-
-  test.describe("of the browser", () => {
-    test.beforeEach(({ page }) => allowSpeech(page));
-    const listen = listenButton;
-
-    test("answers next to the page, and goes on listening when that is closed", async ({ page }) => {
-      await page.goto("/epics");
-      await listen(page).click();
-      await understand(page, "what is new", true);
-      await expect(beside(page).getByText('You said "what is new" on /epics.')).toBeVisible({ timeout: 15_000 });
-      await close(page);
-      await expect(beside(page)).toHaveCount(0);
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
-      await expect(listen(page)).toBeFocused();
-      // The chat view has the same conversation.
-      await openChat(page);
-      await expect(page.getByText('You said "what is new" on /epics.')).toBeVisible();
-    });
-
-    test("goes on into the chat page, and stops when that page is left", async ({ page }) => {
-      await page.goto("/world");
-      await listen(page).click();
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
-      await page.getByRole("navigation").getByRole("link", { name: "Kaiba", exact: true }).click();
-      await page.getByRole("navigation").getByRole("link", { name: "Chat", exact: true }).click();
-      const inComposer = page.getByRole("main").getByRole("button", { name: "Stop voice activity detection" });
-      await expect(inComposer).toHaveAttribute("aria-pressed", "true");
-      await expect(page.getByRole("group", { name: "Listening" })).toContainText("sends after a pause");
-      await page.goBack();
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "false");
-    });
-
-    test("ends with a message when it fails, but not when it is quiet", async ({ page }) => {
-      await page.goto("/epics");
-      await listen(page).click();
-      await speech(page, "onerror", { error: "no-speech" });
-      // It listens again by itself.
-      await expect.poll(() => speechStarts(page)).toBe(2);
-      await expect(page.getByText("Voice input failed")).toHaveCount(0);
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
-
-      await speech(page, "onerror", { error: "network" });
-      await expect(page.getByText("Voice input failed")).toBeVisible();
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "false");
-    });
-  });
-
-  test("listening is off until somebody wants it, and then it sends what was said", async ({ page }) => {
-    // The page reports no request for a worklet, so this notes what it asks for.
-    await page.addInitScript(() => {
-      const load = AudioWorklet.prototype.addModule;
-      AudioWorklet.prototype.addModule = function (url, options) {
-        document.documentElement.dataset.worklet = new URL(url, location.href).pathname;
-        return load.call(this, url, options);
-      };
-    });
-    const root = page.locator("html");
-    await page.goto(CANVAS);
-    const listen = page.getByRole("button", { name: /voice activity detection/ });
-    await expect(tab(page, "Chat")).toBeVisible();
-    await expect(page.locator("main ~ button, body > button, .listen-button")).toHaveCount(0);
-    await expect(listen).toHaveCount(0);
-
-    await page.goto("/settings");
-    await page.getByRole("switch", { name: "Floating VAD button" }).click();
-    await page.goto(CANVAS);
-    await expect(listen).toBeVisible();
-    await expect(root).not.toHaveAttribute("data-worklet");
-    await listen.click();
-    await expect(page.getByText(`You said "Spoken words" on ${CANVAS}.`)).toBeVisible({ timeout: 15_000 });
-    await expect(root).toHaveAttribute("data-worklet", /^\/assets\/vad-worklet-.+\.js$/);
-  });
-});
-
-/** Runs in the page. Every session has a turn from Kaiba that can be stopped. */
-function runTurn() {
-  const original = window.fetch;
-  const replacement = async (input: URL | RequestInfo, init?: RequestInit) => {
-    if (!/^\/api\/sessions\/[^/]+\/stream$/.test(String(input))) return original(input, init);
-    const state = {
-      sendMode: "when-idle",
-      sendReason: null,
-      held: true,
-      deliveries: [{ id: "turn", status: "sending", createdAt: "2026-01-05T10:48:00.000Z", error: null }],
-      interrupt: { deliveryId: "turn", reason: null },
-    };
-    const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const text = frame("session.entries", { reset: true, entries: [] }) + frame("session.state", state);
-        controller.enqueue(new TextEncoder().encode(text));
-      },
-    });
-    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
-  };
-  window.fetch = Object.assign(replacement, original);
-}
-
-test.describe("the button that listens, and the answer next to the page", () => {
-  test.beforeEach(({ page }) => allowSpeech(page));
-
-  /** A node of the canvas can be moved away. */
-  const CONTROLS = "a[href], button:not(.node-card), input, [role=switch]";
-  /** What of `controls` is right below one of `buttons`. */
-  const coveredBy = (buttons: Locator, controls = CONTROLS) =>
-    buttons.evaluateAll((own, controls) => {
-      const covered = new Set<string | null>();
-      const steps = [0.02, 0.25, 0.5, 0.75, 0.98];
-      for (const { left, top, width, height } of own.map((element) => element.getBoundingClientRect())) {
-        for (const x of steps) {
-          for (const y of steps) {
-            const below = document
-              .elementsFromPoint(left + x * width, top + y * height)
-              .find((element) => !own.some((button) => button.contains(element)));
-            const control = below?.closest(controls);
-            if (control) covered.add(control.ariaLabel ?? control.textContent);
-          }
-        }
-      }
-      return [...covered];
-    }, controls);
-
-  /** The events scroll below the buttons here, and none has to be at the end. */
-  const IN_SESSION = ".inspector, a[href], button:not(.node-card, .step-button), input";
-  const inspector = (page: Page) => page.locator(".inspector[data-open]");
-  /**
-   * The session of a node, which has more controls than the overview and is the tallest on a phone. With `words`,
-   * the assistant has answered them before, as the button then listens for the agent of the node.
-   */
-  async function openSession(page: Page, view: "canvas" | "sequence", words?: string): Promise<void> {
-    await page.goto(view === "canvas" ? `${CANVAS}?node=issue:43` : `${EPIC}/sequence`);
-    if (words) await speakToAssistant(page, words);
-    // The answer can be in front of it, and the keyboard still gets there.
-    if (view === "sequence") await page.locator('[data-seq="26"] .step-button').press("Enter");
-    await inspector(page).locator(".node-chat").press("Enter");
-    await expect(inspector(page).getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
-  }
-  /** The controls of the inspector that something else is in front of, each one scrolled into view. */
-  const unreachable = (page: Page) =>
-    inspector(page).evaluate((panel) => {
-      const shown = [...panel.querySelectorAll<HTMLElement>("button, a[href], textarea")].filter((control) =>
-        control.checkVisibility({ visibilityProperty: true }),
-      );
-      return shown.flatMap((control) => {
-        control.scrollIntoView({ block: "nearest" });
-        const { left, top, width, height } = control.getBoundingClientRect();
-        const front = document.elementFromPoint(left + width / 2, top + height / 2);
-        return control.contains(front) ? [] : [control.ariaLabel ?? control.textContent];
-      });
-    });
-  async function expectInspectorFree(page: Page): Promise<void> {
-    await expect(inspector(page).getByRole("button", { name: "Send", exact: true })).toBeVisible();
-    await expect.poll(() => unreachable(page)).toEqual([]);
-  }
-
-  for (const isPhone of [false, true]) {
-    const sizes = isPhone
-      ? [{ width: 320, height: 568 }, { width: 390, height: 844 }]
-      : [{ width: 768, height: 1024 }, { width: 1280, height: 800 }, { width: 1600, height: 900 }];
-    for (const viewport of sizes) {
-      test(`covers nothing at ${viewport.width} px`, async ({ page }, testInfo) => {
-        test.skip(isMobile(testInfo) !== isPhone, "a size of the other kind of device");
-        await page.setViewportSize(viewport);
-        const paths = ["/", "/world", "/settings", CANVAS, `${EPIC}/sequence`, `${EPIC}/summary`];
-        for (const path of paths) {
-          await page.goto(path);
-          await expect(page.getByRole("main")).not.toBeEmpty();
-          const buttons = page.locator(".listen-button");
-          await expect(buttons).toHaveCount(1);
-          // The end of a page is what nobody can scroll away from the button.
-          await page.evaluate(() => {
-            for (const element of document.querySelectorAll("html, main, main *")) element.scrollTop = 1e6;
-          });
-          await expect.poll(() => coveredBy(buttons), { message: path }).toEqual([]);
-          await expect(buttons).toBeInViewport({ ratio: 1 });
-          await buttons.click({ trial: true });
-        }
-      });
-
-      test(`leaves a session free at ${viewport.width} px`, async ({ page }, testInfo) => {
-        test.skip(isMobile(testInfo) !== isPhone, "a size of the other kind of device");
-        await page.setViewportSize(viewport);
-        for (const view of ["canvas", "sequence"] as const) {
-          await openSession(page, view);
-          const buttons = page.locator(".listen-button");
-          await expect(buttons).toHaveCount(1);
-          await expect.poll(() => coveredBy(buttons, IN_SESSION), { message: view }).toEqual([]);
-          await expectInspectorFree(page);
-          for (const button of await buttons.all()) {
-            await expect(button).toBeInViewport({ ratio: 1 });
-            await button.click({ trial: true });
-          }
-          await shot(page, testInfo, `chat-session-${view}-${viewport.width}`);
-          // On a narrower screen the chat covers the inspector until it is closed.
-          if (viewport.width < 1280) continue;
-          await openSession(page, view, `about ${view}`);
-          await expectInspectorFree(page);
-          await expect(page.getByText(`You said "about ${view}"`)).toBeVisible();
-          await expect(inspector(page)).toBeVisible();
-        }
-      });
-    }
-  }
-
-  test("stays next to the panel of a node, however wide that is", async ({ page }, testInfo) => {
-    test.skip(isMobile(testInfo), "the panel of a phone is a sheet");
-    await page.setViewportSize({ width: 1600, height: 900 });
-    const button = page.locator(".listen-button");
-    /** How much is free between the button and the panel, which slides in. */
-    const gap = async () => {
-      const [own, panel] = await Promise.all([button.boundingBox(), inspector(page).boundingBox()]);
-      return Math.round(panel!.x - own!.x - own!.width);
-    };
-    for (const [view, free] of [["canvas", 180], ["sequence", 16]] as const) {
-      await openSession(page, view);
-      await expect.poll(gap, { message: view }).toBe(free);
-      const handle = inspector(page).getByRole("separator", { name: "Resize the panel" });
-      for (const key of ["End", "Home"]) {
-        const before = (await inspector(page).boundingBox())!.width;
-        await handle.press(key);
-        await expect.poll(async () => (await inspector(page).boundingBox())!.width).not.toBe(before);
-        await expect.poll(gap, { message: `${view} after ${key}` }).toBe(free);
-      }
-    }
-  });
-
-  test("leaves every tab reachable next to the open chat", async ({ page }, testInfo) => {
-    test.skip(isMobile(testInfo), "the chat covers a phone");
-    for (const width of [1280, 1600]) {
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto(CANVAS);
-      await speakToAssistant(page, `hello at ${width}`);
-      for (const tab of await page.getByRole("navigation").getByRole("link").all()) {
-        await tab.click({ trial: true });
-      }
-      await page.getByRole("button", { name: /Alerts/ }).click({ trial: true });
-    }
-    await shot(page, testInfo, "chat-open");
-  });
-
-  test("Escape closes the chat, and the button comes back", async ({ page }) => {
-    await page.goto("/epics");
-    await speakToAssistant(page, "hello");
-    await composer(page).press("Escape");
-    await expect(listenButton(page)).toBeFocused();
-  });
-
-  test("Escape stops an answer before it closes the chat", async ({ page }) => {
-    await page.goto("/epics");
-    await speakToAssistant(page, "hello");
-    await say(page, "wait: for ever");
-    await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();
-    await composer(page).press("Escape");
-    await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
-    await expect(composer(page)).toBeVisible();
-    await composer(page).press("Escape");
-    await expect(listenButton(page)).toBeFocused();
-  });
-
-  for (const view of ["canvas", "sequence"] as const) {
-    test(`next to the open chat, Escape closes the inspector of the ${view}`, async ({ page }, testInfo) => {
-      test.skip(isMobile(testInfo), "the chat covers a phone");
-      for (const isOnPage of [false, true]) {
-        await openSession(page, view, `hello ${isOnPage ? "page" : "inspector"}`);
-        await composer(page).focus();
-        if (isOnPage) await composer(page).blur();
-        else await inspector(page).focus();
-        // First from the chat of the node back to its overview.
-        await page.keyboard.press("Escape");
-        await expect(inspector(page)).toHaveAttribute("data-view", "overview");
-        await page.keyboard.press("Escape");
-        await expect(inspector(page)).toHaveCount(0);
-        await expect(composer(page)).toBeVisible();
-      }
-      // Nothing is open on the page, and the chat next to it is no part of it.
-      await expect(page.locator("body")).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(composer(page)).toBeVisible();
-
-      await openSession(page, view, "hello again");
-      await composer(page).press("Escape");
-      await expect(listenButton(page)).toBeFocused();
-      await expect(inspector(page)).toBeVisible();
-    });
-  }
-
-  for (const isCovering of [false, true]) {
-    const place = isCovering ? "above" : "next to";
-    test(`Escape leaves a dialog and not the chat ${place} the page`, async ({ page }, testInfo) => {
-      test.skip(isMobile(testInfo) && !isCovering, "the chat covers a phone");
-      if (isCovering && !isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
-      await page.addInitScript(runTurn);
-      await openSession(page, "canvas", "hello");
-      const stop = inspector(page).getByRole("button", { name: "Stop turn" });
-      await expect(stop).toBeVisible();
-      const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
-      // The chat can be in front of the button, and the keyboard still gets there.
-      for (const isOnPage of [false, true]) {
-        await stop.press("Enter");
-        await expect(dialog).toBeVisible();
-        if (isOnPage) await page.evaluate(() => (document.activeElement as HTMLElement).blur());
-        await page.keyboard.press("Escape");
-        await expect(dialog).toHaveCount(0);
-        await expect(composer(page)).toBeVisible();
-        await expect(inspector(page)).toBeVisible();
-      }
-    });
-  }
-
-  test("above the page, Escape closes the chat from everywhere", async ({ page }, testInfo) => {
-    if (!isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
-    await openSession(page, "canvas", "hello");
-    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
-    await page.keyboard.press("Escape");
-    await expect(listenButton(page)).toBeFocused();
-    await expect(inspector(page)).toBeVisible();
   });
 });

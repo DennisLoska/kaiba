@@ -74,7 +74,10 @@ test("what is open stays open after a visit and after a reload", async ({ page }
 test("the links of an open row lead to the epic", async ({ page }) => {
   await page.goto("/epics");
   await title(page, "example-app-42").click();
-  for (const [name, view] of [["Graph", "canvas"], ["Chat", "chat"], ["Sequence", "sequence"], ["Summary", "summary"]]) {
+  // The chat and the summary are the two buttons of the row.
+  await expect(page.getByRole("link", { name: "Chat of example-app-42" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Summary of example-app-42" })).toHaveCount(1);
+  for (const [name, view] of [["Graph", "canvas"], ["Sequence", "sequence"], ["Summary", "summary"]]) {
     await page.getByRole("link", { name: `${name} of example-app-42` }).click();
     await expect(page).toHaveURL(`/epics/example-app-42/${view}`);
     await page.goBack();
@@ -106,34 +109,56 @@ test("the sidebar of the Kaiba page and the card count the same nodes", async ({
   await expect(row).toContainText("4/12 done");
 });
 
-test("the orchestrator is one click away, in Kaiba and in T3 Code", async ({ page }, testInfo) => {
+test("the two buttons of a card lead to the orchestrator and the summary", async ({ page }, testInfo) => {
   await patchJson<EpicListResponse>(page, "/api/epics", ({ epics: [golden] }) => ({
     epics: [
       golden,
-      { ...golden, epic_id: "example-app-50", orchestrator_url: null },
+      { ...golden, epic_id: "example-app-50", orchestrator_url: null, has_summary: false },
       { ...golden, epic_id: "example-app-51", orchestrator_url: "javascript:alert(1)" },
     ],
   }));
   await page.goto("/epics");
-  const first = card(page, "example-app-42");
-  await expect(first.getByRole("link", { name: "Open the orchestrator of example-app-42 in T3 Code" })).toHaveAttribute(
+  const actions = (id: string) => card(page, id).getByRole("group", { name: `Open ${id}` });
+  const first = actions("example-app-42");
+  await expect(first.getByRole("link")).toHaveCount(2);
+  await expect(first.getByRole("link", { name: "Orchestrator of example-app-42", exact: true })).toHaveAttribute(
     "href",
-    "t3-thread://v2/example/42",
+    "/epics/example-app-42/chat/orchestrator",
   );
+  await expect(first.getByRole("link", { name: "Summary of example-app-42", exact: true })).toHaveAttribute(
+    "href",
+    "/epics/example-app-42/summary",
+  );
+  // Nothing on the page opens T3 Code, as a browser cannot.
+  await expect(page.locator('a[href^="t3-thread:"]')).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /in T3 Code/ })).toHaveCount(0);
+
+  const orchestrator = (id: string) => actions(id).getByRole("button", { name: `Orchestrator of ${id}`, exact: true });
   for (const id of ["example-app-50", "example-app-51"]) {
-    const none = card(page, id).getByRole("button", { name: "Orchestrator" });
-    await expect(none).toHaveAttribute("aria-disabled", "true");
-    await expect(none).toHaveAccessibleDescription("No agent is known to run this epic");
-    await expect(card(page, id).getByRole("link")).toHaveCount(0);
+    await expect(orchestrator(id)).toHaveAttribute("aria-disabled", "true");
+    await expect(orchestrator(id)).toHaveAccessibleDescription("No agent is known to run this epic");
     // It is no part of the row, so it does not open it.
-    await none.click({ force: true });
+    await orchestrator(id).click({ force: true });
     await expect(title(page, id)).toHaveAttribute("aria-expanded", "false");
   }
+  const summary = actions("example-app-50").getByRole("button", { name: "Summary of example-app-50", exact: true });
+  await expect(summary).toHaveAttribute("aria-disabled", "true");
+  await expect(summary).toHaveAccessibleDescription("No summary published yet");
+  await expect(actions("example-app-51").getByRole("link", { name: "Summary of example-app-51" })).toHaveCount(1);
+  // The keyboard gets to a disabled one, too, for its reason.
+  await summary.focus();
+  await expect(summary).toBeFocused();
+  // A phone has no pointer for the title of a button, so the open card says why.
   await title(page, "example-app-50").click();
-  await expect(card(page, "example-app-50").getByText("No agent is known to run this epic.", { exact: true })).toBeVisible();
+  await expect(
+    card(page, "example-app-50").getByText("No agent is known to run this epic. No summary published yet.", { exact: true }),
+  ).toBeVisible();
   await shot(page, testInfo, "dashboard-orchestrator");
-  await first.getByRole("link", { name: "Orchestrator of example-app-42", exact: true }).click();
+  await first.getByRole("link", { name: "Orchestrator of example-app-42" }).click();
   await expect(page).toHaveURL("/epics/example-app-42/chat/orchestrator");
+  await page.goBack();
+  await first.getByRole("link", { name: "Summary of example-app-42" }).click();
+  await expect(page).toHaveURL("/epics/example-app-42/summary");
 });
 
 test.describe("the logo of the repo", () => {
@@ -150,12 +175,12 @@ test.describe("the logo of the repo", () => {
     // What fades in is pale for a moment.
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/epics");
-    const logo = (id: number) => card(page, `example-app-${id}`).locator("[data-logo]");
+    const logo = (id: number) => card(page, `example-app-${id}`).locator(".project-icon");
     await expect.poll(() => logo(42).locator("img").evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await expect(logo(50)).toHaveText("N");
     await expect(logo(51)).toHaveText("W");
     await expect(logo(51).locator("img")).toHaveCount(0);
-    const color = (id: number) => logo(id).locator("span").evaluate((element) => getComputedStyle(element).color);
+    const color = (id: number) => logo(id).evaluate((element) => getComputedStyle(element).color);
     expect(await color(50)).not.toBe(await color(51));
     expect(await lowContrast(page.getByRole("main"))).toEqual([]);
   });
@@ -508,7 +533,7 @@ test("on a phone everything to tap is large enough", async ({ page }, testInfo) 
   await page.goto("/epics");
   await expect(cards(page)).toHaveCount(1);
   await title(page, "example-app-42").click();
-  const targets = page.getByRole("main").locator("button:not(.epic-title), input, article a");
+  const targets = page.getByRole("main").locator("button:not(.epic-title), input, article a").filter({ visible: true });
   for (const target of await targets.all()) {
     const box = await target.boundingBox();
     expect(

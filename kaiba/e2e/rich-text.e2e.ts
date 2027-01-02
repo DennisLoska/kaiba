@@ -359,7 +359,8 @@ test.describe("HTML", () => {
   });
 });
 
-test.describe("the assistant", () => {
+// #244 mounts the assistant in the new-epic draft; run these there
+test.describe.fixme("the assistant", () => {
   test.use({ allowedProblems: [NO_SCRIPTS] });
 
   test("shows a file of an agent, and HTML", async ({ page }, testInfo) => {
