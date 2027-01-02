@@ -239,6 +239,9 @@ describe("bare addresses", () => {
     [`\`a\n\n${A}\n\n\``, `\`a\n\n${link(A)}\n\n\``],
     [`- \`a\n- ${A}\n- \``, `- \`a\n- ${link(A)}\n- \``],
     [`> \`\`\`\n> x\n> \`\`\`\n${A}`, `> \`\`\`\n> x\n> \`\`\`\n${link(A)}`],
+    [`**Note**: run \`a\`, see ${A} and \`b\``, `**Note**: run \`a\`, see ${link(A)} and \`b\``],
+    [`*.ts files: ${A} and \`b\``, `*.ts files: ${link(A)} and \`b\``],
+    ["<https://h.test/[>", `<${link("https://h.test/")}[>`],
   ])("become links: %j", (markdown, expected) => {
     expect(text(markdown)).toBe(expected);
   });
@@ -247,7 +250,12 @@ describe("bare addresses", () => {
     ["https://x.test/A_(b)", "[https://x.test/A_(b)](https://x.test/A_%28b%29)"],
     ["https://x.test/a\\_b", "[https://x.test/a_b](https://x.test/a_b)"],
     ["https://x.test/a[1]", "[https://x.test/a\\[1\\]](https://x.test/a%5B1%5D)"],
-    ["https://x.test/*a*~~b~~!c", "[https://x.test/\\*a\\*\\~\\~b\\~\\~\\!c](https://x.test/%2Aa%2A%7E%7Eb%7E%7E%21c)"],
+    ["https://x.test/*a*~~b~~!c", "[https://x.test/\\*a\\*\\~\\~b\\~\\~\\!c](https://x.test/%2Aa%2A%7E%7Eb%7E%7E!c)"],
+    ["http://localhost:8080/#!/login", "[http://localhost:8080/#\\!/login](http://localhost:8080/#!/login)"],
+    ["https://x.test/~u#:~:text=a", "[https://x.test/\\~u#:\\~:text=a](https://x.test/~u#:~:text=a)"],
+    // A browser reads the "\" as "/", and the link has to lead where the address does.
+    ["https://good.test\\@evil.test/", "[https://good.test\\\\@evil.test/](https://good.test/@evil.test/)"],
+    ["https://x.test/a_\\(b\\)", "[https://x.test/a_\\(b\\)](https://x.test/a_%28b%29)"],
     ["http://[::1]:3030/a?b[]=1", "[http://\\[::1\\]:3030/a?b\\[\\]=1](http://[::1]:3030/a?b%5B%5D=1)"],
   ])("keep their own marks: %j", (markdown, expected) => {
     expect(text(markdown)).toBe(expected);
@@ -269,6 +277,11 @@ describe("bare addresses", () => {
     "xhttps://x.test 1http://x.test",
     "https:// and https://. and <https://>",
     "\\https://x.test",
+    // The kit ends the italics, or the struck text, inside the code, and pairs the backticks anew.
+    `Run *.ts through \`a*\`, see ${A}, or \`b\`.`,
+    `~~old \`a~~\`, see ${A}, or \`b\`.`,
+    // A link of a part would change how the kit pairs what is around it.
+    "https://x.test/a(b and https://x.test/a)b",
     "mailto:a@x.test www.x.test ftp://x.test <ftp://x.test> <javascript:alert(1)> <t3-thread://a>",
   ])("stay as they are: %j", (markdown) => {
     expect(text(markdown)).toBe(markdown);
@@ -295,6 +308,24 @@ describe("bare addresses", () => {
     expect(text(markdown)).not.toMatch(/(?<!\\)(?:\\\\)*\\\[https/);
   });
 
+  // The kit cuts a text into blocks and cells. The "[" of an image that may be shown has to keep its "]",
+  // so that in no part of the text it can end at another one.
+  test.each([
+    "![p <https://h.test/[> `q](https://evil.test/p.png?`https://k.test/b\\)c\n\nr](a.png)",
+    "![p <https://h.test/[> `q](/any/path?`https://k.test/b\\)c\n\nr](a.png)",
+    "| ![p <https://h.test/[> `q](https://evil.test/p.png?`https://k.test/b\\)c | r](a.png) |\n|---|---|",
+  ])("keep an image that may be shown on its own address: %j", (markdown) => {
+    const shown = text(markdown);
+    const open: number[] = [];
+    let end = -1;
+    for (let i = shown.indexOf("![") + 1; i < shown.length && end === -1; i += 1) {
+      if (shown[i] === "\\") i += 1;
+      else if (shown[i] === "[") open.push(i);
+      else if (shown[i] === "]" && open.pop() !== undefined && open.length === 0) end = i;
+    }
+    expect(shown.slice(end)).toStartWith(`](${at("a.png")})`);
+  });
+
   test("stop before an image that may be shown", () => {
     expect(text(`${A}![p](a.png) <${A}![p](a.png)>`)).toBe(`${link(A)}![p](${at("a.png")}) <${link(A)}![p](${at("a.png")})>`);
   });
@@ -304,7 +335,7 @@ describe("bare addresses", () => {
   });
 
   test("a long text is read once", () => {
-    for (const piece of ["https://", "<https://", "a)", "https://x.test/[", "`", "> "]) {
+    for (const piece of ["https://", "<https://", "a)", "https://x.test/[", "`", "> ", "*a ", "~~a ", "**`a", "http://x.test/*"]) {
       const started = performance.now();
       parts(piece.repeat(20_000));
       expect(performance.now() - started).toBeLessThan(2_000);

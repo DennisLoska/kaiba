@@ -216,6 +216,21 @@ test("an image of another site is a link, and nothing is asked from there", asyn
   expect(elsewhere.connections).toEqual([]);
 });
 
+test("a bare address next to an image makes no image of another site", async ({ page }) => {
+  await using elsewhere = await listen();
+  // A link of a part of these would leave the "[" of the image to end at the address of the other site.
+  const messages = [`${elsewhere.origin}/p.png?`, "/elsewhere?"].map(
+    (other) => `![p <https://example.com/[> \`q](${other}\`https://example.com/b\\)c\n\nr](shots/list.png)`,
+  );
+  await answer(page, ...messages, "Run *.ts through `a*`, see https://example.com/in-code, or `b`.");
+  await page.goto(AGENT);
+  await expect(log(page).locator("code", { hasText: "see https://example.com/in-code, or" })).toBeVisible();
+  const sources = await log(page).locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src") ?? ""));
+  for (const source of sources) expect(source).toMatch(/^\/api\//);
+  await page.waitForTimeout(300);
+  expect(elsewhere.connections).toEqual([]);
+});
+
 /** Chromium says so about the scripts that Playwright itself puts into a frame. */
 const NO_SCRIPTS = /Blocked script execution in '[^']*\/(?:previews\/|file\?)/;
 

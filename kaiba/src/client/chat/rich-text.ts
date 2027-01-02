@@ -452,8 +452,11 @@ function linkAddresses(text: string): string {
     out += slashes % 2 === 1 ? JOINER + link : link;
     at = end;
   };
-  /** A link for what ends here, unless it runs into code or a link. */
-  const linkUpTo = (url: string, end: number) => (taken.subarray(at, end).includes(1) ? null : linkTo(url));
+  /** A link for what ends here, unless it runs into code or a link, or would cut a pair. */
+  const linkUpTo = (url: string, end: number) => {
+    const source = text.slice(at, end);
+    return taken.subarray(at, end).includes(1) || !isWhole(source) ? null : linkTo(url, /\\[()]/.test(source));
+  };
   while (at < text.length) {
     const char = text.charAt(at);
     ADDRESS.lastIndex = at;
@@ -477,9 +480,8 @@ function linkAddresses(text: string): string {
 }
 
 /**
- * The places of a text where an address stays as it is: in a link, and in code. The kit pairs no backtick
- * across italics or struck text, so a stray one can be paired in two ways, and both count. Rather no link than
- * one in code or in another link.
+ * The places of a text where an address stays as it is: in a link, and in code. Rather no link than one in code
+ * or in another link.
  */
 function takenPlaces(text: string): Uint8Array {
   const taken = new Uint8Array(text.length);
@@ -495,26 +497,155 @@ function takenPlaces(text: string): Uint8Array {
     if (end > filled) taken.fill(1, Math.max(open, filled), end);
     filled = Math.max(filled, end);
   }
-  for (let at = 0; at < text.length; at += 1) {
-    if (text[at] === "\\") at += 1;
-    else if (text[at] === "`") {
-      const end = text.indexOf("`", at + 1);
-      if (end <= at + 1) continue;
-      taken.fill(1, at, end + 1);
-      at = end;
-    }
-  }
-  // The same from right to left. With an even number of them in order, these are the same pairs.
-  for (let end = text.lastIndexOf("`"); end > 0; ) {
-    const start = text.lastIndexOf("`", end - 1);
-    if (start === -1) break;
-    if (end === start + 1) end = start;
-    else {
-      taken.fill(1, start, end + 1);
-      end = start > 0 ? text.lastIndexOf("`", start - 1) : -1;
-    }
-  }
+  markKitPlaces(taken, text);
+  // In a link the "*" and "~" of its address are no marks anymore, so the text can read differently then.
+  const unmarked = /[*~]/.test(text) ? withoutAddressMarks(text) : text;
+  if (unmarked !== text) markKitPlaces(taken, unmarked);
   return taken;
+}
+
+/**
+ * Marks what the kit shows as code, and what is a link or an image to it. Its italics and struck text can end at
+ * a mark in code, and then it pairs the backticks anew, so this reads a text in the way of its parser.
+ */
+function markKitPlaces(taken: Uint8Array, text: string, offset = 0, depth = 0): void {
+  const brackets = pairs(text, "[", "]");
+  const parens = pairs(text, "(", ")");
+  const starCloser = starCloserFinder(text);
+  const strikeCloser = strikeCloserFinder(text);
+  /** Whether italics or struck text can begin here. */
+  const opens = (from: number) => depth < MAX_DEPTH && !isSpace(text.charAt(from));
+  const inner = (from: number, to: number) => markKitPlaces(taken, text.slice(from, to), offset + from, depth + 1);
+  let at = 0;
+  while (at < text.length) {
+    const char = text.charAt(at);
+    const next = text.charAt(at + 1);
+    if (char === "\\" && next !== "" && ESCAPABLE.includes(next)) {
+      at += 2;
+      continue;
+    }
+    if (char === "`") {
+      const end = text.indexOf("`", at + 1);
+      if (end > at + 1) {
+        taken.fill(1, offset + at, offset + end + 1);
+        at = end + 1;
+        continue;
+      }
+    }
+    if (char === "~" && next === "~") {
+      const from = at + 2;
+      const closer = opens(from) ? strikeCloser(from) : -1;
+      at = from;
+      if (closer > from) {
+        inner(from, closer);
+        at = closer + 2;
+      }
+      continue;
+    }
+    if (char === "*") {
+      const run = Math.max(1, starRun(text, at));
+      const from = at + run;
+      at = from;
+      for (let need = opens(from) ? Math.min(run, 3) : 0; need > 0; need -= 1) {
+        const closer = starCloser(from, need);
+        if (closer === -1) continue;
+        inner(from, closer);
+        at = closer + need;
+        break;
+      }
+      continue;
+    }
+    const open = char === "!" && next === "[" ? at + 1 : at;
+    const close = text.charAt(open) === "[" ? brackets.get(open) : undefined;
+    const end = close !== undefined && text.charAt(close + 1) === "(" ? parens.get(close + 1) : undefined;
+    if (end === undefined) {
+      at += 1;
+      continue;
+    }
+    taken.fill(1, offset + at, offset + end + 1);
+    at = end + 1;
+  }
+}
+
+const isSpace = (char: string): boolean => char === "" || /\s/.test(char);
+
+/** How many "*" begin here. */
+function starRun(text: string, start: number): number {
+  let slashes = 0;
+  while (text[start - 1 - slashes] === "\\") slashes += 1;
+  if (slashes % 2 === 1) return 0;
+  let end = start;
+  while (text[end] === "*") end += 1;
+  return end - start;
+}
+
+/** Where italics or bold that begin at `from` end, as the kit finds it. */
+function starCloserFinder(text: string): (from: number, need: number) => number {
+  /** From where there is none, so that a text with many "*" is not read again and again. */
+  const none = [Infinity, Infinity, Infinity, Infinity];
+  return (from, need) => {
+    if (from >= (none[need] ?? 0)) return -1;
+    let at = from;
+    while (at < text.length) {
+      const char = text.charAt(at);
+      if (char === "\\") at += ESCAPABLE.includes(text.charAt(at + 1)) ? 2 : 1;
+      else if (char !== "*") at += 1;
+      else {
+        const run = starRun(text, at);
+        const fits = need === 1 ? run !== 2 : run >= need;
+        if (fits && !isSpace(text.charAt(at - 1))) return at + run - need;
+        at += run;
+      }
+    }
+    none[need] = from;
+    return -1;
+  };
+}
+
+/** Where struck text that begins at `from` ends, as the kit finds it. */
+function strikeCloserFinder(text: string): (from: number) => number {
+  let none = Infinity;
+  return (from) => {
+    if (from >= none) return -1;
+    let at = from;
+    while (at < text.length - 1) {
+      const char = text.charAt(at);
+      if (char === "~" && text[at + 1] === "~" && !isSpace(text.charAt(at - 1))) return at;
+      at += char === "\\" && ESCAPABLE.includes(text.charAt(at + 1)) ? 2 : 1;
+    }
+    none = from;
+    return -1;
+  };
+}
+
+/** The text with another letter for each "*" and "~" of its addresses. */
+function withoutAddressMarks(text: string): string {
+  const chars = text.split("");
+  const starts = /https?:\/\/|mailto:/gi;
+  for (let found = starts.exec(text); found; found = starts.exec(text)) {
+    const { end, next } = readAddress(text, found.index);
+    for (let at = found.index; at < end; at += 1) if (chars[at] === "*" || chars[at] === "~") chars[at] = "x";
+    starts.lastIndex = Math.max(next, starts.lastIndex);
+  }
+  return chars.join("");
+}
+
+/**
+ * Whether each "[" and "(" of it ends in it, and no other one does. Then a link of it leaves the pairs around it
+ * as they are.
+ */
+function isWhole(source: string): boolean {
+  let brackets = 0;
+  let parens = 0;
+  for (let at = 0; at < source.length && brackets >= 0 && parens >= 0; at += 1) {
+    const char = source.charAt(at);
+    if (char === "\\") at += 1;
+    else if (char === "[") brackets += 1;
+    else if (char === "]") brackets -= 1;
+    else if (char === "(") parens += 1;
+    else if (char === ")") parens -= 1;
+  }
+  return brackets === 0 && parens === 0;
 }
 
 /**
@@ -563,12 +694,18 @@ function readAddress(text: string, start: number): { url: string; end: number; n
 }
 
 /** A link of the kit to a bare address, or null for one that it would not link to. */
-function linkTo(url: string): string | null {
+function linkTo(url: string, escapesParens: boolean): string | null {
+  if (!URL.canParse(url)) return null;
+  // A browser reads a "\" as "/". Encoded, it would be part of a name, which can move the host.
+  const target = url.includes("\\") ? new URL(url).href : url;
   // The brackets around an IPv6 host have to stay.
-  const [, host = "", rest = url] = /^([a-z]+:\/\/\[[0-9a-f:.]+\])(.*)$/i.exec(url) ?? [];
+  const [, host = "", rest = target] = /^([a-z]+:\/\/\[[0-9a-f:.]+\])(.*)$/i.exec(target) ?? [];
   // Without what the kit could read as a mark, also from a link or from italics around this one.
-  const href = host + rest.replace(/[\\`*~![\]()<>|]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  return URL.canParse(url) && URL.canParse(href) ? `[${url.replace(/[\\`*~![\]]/g, "\\$&")}](${href})` : null;
+  const encoded = (marks: string) => [...marks].map((mark) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`).join("");
+  const href = host + rest.replace(/[\\`*[\]()<>|]|~~/g, encoded);
+  if (!URL.canParse(href) || new URL(href).host !== new URL(url).host) return null;
+  // The label keeps each "\(" and "\)" an escape, which the kit does not pair.
+  return `[${url.replace(escapesParens ? /[\\`*~![\]()]/g : /[\\`*~![\]]/g, "\\$&")}](${href})`;
 }
 
 /** Where each open bracket ends. The kit pairs them in the same way. */
