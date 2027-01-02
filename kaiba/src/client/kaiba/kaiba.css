@@ -317,11 +317,18 @@
   height: var(--view-bar);
   padding-inline: 0.75rem;
   border-bottom: 1px solid var(--border);
-  /* The smallest phones have just enough room for a button at each side of the toggle. */
-  @media (width < 24rem) {
+}
+/* A phone has just enough room for a button at each side of the toggle, so its segments keep only their words. */
+@media (width < 28rem) {
+  .view-bar {
     gap: 0.25rem;
     padding-inline: 0.375rem;
   }
+  .view-toggle .view-segment-icon { display: none; }
+  .view-toggle > :is(a, button) { padding-inline: 0.75rem; }
+}
+@media (width < 24rem) {
+  .view-toggle > :is(a, button) { padding-inline: 0.5rem; }
 }
 :root {
   --view-bar: 2.75rem;

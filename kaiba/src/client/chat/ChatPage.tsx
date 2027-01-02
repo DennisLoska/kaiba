@@ -24,10 +24,16 @@ export default function ChatPage(props: { node: { epicId: string; nodeId: string
   );
 }
 
-/** Escape in the field goes to the list of epics, or only leaves the field where there is none in sight. */
-const leaveChat = () => {
+const toEpics = () => {
   if (!focusEpics()) (document.activeElement as HTMLElement | null)?.blur();
 };
+
+/**
+ * Escape in the field goes to the list of epics, or only leaves the field where there is none in sight. It is
+ * asked for at each Escape: the card of the world opens over the chat without taking the focus, and then the
+ * field must leave that Escape to the card.
+ */
+const leaveChat = () => (document.querySelector(".world-card-pop") ? undefined : toEpics);
 
 /** The agent of one node, or the one that runs the epic. The epic stays loaded while the user goes from one to another. */
 function NodeChat(props: { epicId: string; nodeId: string }) {
@@ -78,7 +84,7 @@ function NodeChat(props: { epicId: string; nodeId: string }) {
                 thread={thread()}
                 variant="page"
                 whenEmpty={isOrchestrator ? <NoOrchestrator isKnown={safeHref(orchestratorUrl()) !== undefined} /> : undefined}
-                onLeave={leaveChat}
+                onLeave={leaveChat()}
                 // Who picked an agent wants to write to it. The keyboard of a phone would hide the log.
                 ref={(field) => !isPhone() && queueMicrotask(() => field.focus({ preventScroll: true }))}
               />

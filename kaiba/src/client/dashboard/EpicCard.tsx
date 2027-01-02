@@ -170,7 +170,8 @@ function EpicActions(props: { epic: EpicListItem }) {
     <div
       role="group"
       aria-label={`Open ${id}`}
-      class="relative flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-card/60 p-0.5"
+      // No padding on a phone, where the row is as high as these buttons and its placeholder.
+      class="relative flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-card/60 p-0.5 max-md:p-0"
     >
       <Action
         icon={Bot}

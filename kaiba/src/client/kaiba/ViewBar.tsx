@@ -90,7 +90,7 @@ function ViewToggle(props: { epicId: string; view: KaibaView | undefined }) {
           <Show when={other()} fallback={<Ellipsis class="size-4" aria-hidden="true" />}>
             {(tab) => (
               <>
-                <Dynamic component={tab().icon} class="size-3.5" aria-hidden="true" />
+                <Dynamic component={tab().icon} class="view-segment-icon size-3.5" aria-hidden="true" />
                 {tab().label}
               </>
             )}
@@ -117,7 +117,7 @@ const Segment = (props: { href: string; label: string; icon: typeof MessageCircl
     aria-current={props.isHere ? "page" : undefined}
     class={cn(SEGMENT, props.isHere && CHOSEN)}
   >
-    <Dynamic component={props.icon} class="size-3.5" aria-hidden="true" />
+    <Dynamic component={props.icon} class="view-segment-icon size-3.5" aria-hidden="true" />
     {props.label}
   </AppLink>
 );
