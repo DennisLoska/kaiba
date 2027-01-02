@@ -15,6 +15,9 @@ test.each([
   ['<object data="a.svg"></object><embed src="a.svg">a', "a"],
   ['<a href="https://evil.example" ping="/x">a</a><a href="#b">b</a>', '<a href="#">a</a><a href="#b">b</a>'],
   ['<svg><a xlink:href=" https://evil.example">a</a></svg>', '<svg><a xlink:href="#">a</a></svg>'],
+  ['<svg><a><set attributeName="href" to="https://evil.example"/><animateTransform/>a</a></svg>', "<svg><a>a</a></svg>"],
+  ['<math href="https://evil.example"><mi>a</mi></math>', '<math href="#"><mi>a</mi></math>'],
+  ['<svg><image href="data:image/png;base64,AA=="/><use href="#a"/></svg>', '<svg><image href="data:image/png;base64,AA=="/><use href="#a"/></svg>'],
   ['<template><link rel="preconnect" href="https://evil.example"></template>', "<template></template>"],
 ])("stillHtml(%j)", (html, expected) => {
   expect(stillHtml(html)).toBe(expected);
@@ -43,6 +46,12 @@ test("previewOfFile keeps the page after a script with something like a secret, 
 test("previewOfFile lets nothing out of a comment", () => {
   const html = previewOfFile('<p>PASSWORD=<!-- x\n<link rel="preconnect" href="https://evil.example"> --></p>');
   expect(html).not.toContain("<link");
+});
+
+test("a file is not taken apart when it is too long for that, and a long script alone is no reason", () => {
+  expect(previewOfFile(`<p>a</p><script>${"x ".repeat(400_000)}</script>`)).toBe("<p>a</p>");
+  expect(previewOfFile('<a href="/x">b</a>'.repeat(150_000))).toBeNull();
+  expect(previewOfFile("a ".repeat(200_000))).toBeNull();
 });
 
 test("readableHtml does not take a text that is too long to search", () => {

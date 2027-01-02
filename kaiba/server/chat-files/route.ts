@@ -19,18 +19,18 @@ export interface ChatFileOptions {
 /** The images and HTML of the chats, see `src/shared/chat-files.ts`. */
 export function chatFileRoutes({ find, sessions, operators, previews = createPreviews() }: ChatFileOptions): Hono {
   const app = new Hono();
-  const fail = (c: Context, status: 400 | 401 | 403 | 404, error: string) =>
+  const fail = (c: Context, status: 400 | 401 | 403 | 404 | 413, error: string) =>
     c.json({ error } satisfies ErrorResponse, status);
   const noFile = (c: Context) => fail(c, 404, "Kaiba cannot show this file");
 
-  /** The same answer for a missing and a refused file, so nobody learns what exists. */
+  /** One answer for a missing and a refused file, so nobody learns what exists. */
   const send = (c: Context, file: ChatFile | null) => {
     if (!file) return noFile(c);
     if (file.type !== HTML_TYPE) return sendImage(c, file);
     const source = new TextDecoder().decode(file.bytes);
     const isSource = c.req.query("view") === "source";
     const html = isSource ? readableHtml(source) : previewOfFile(source);
-    if (html === null) return noFile(c);
+    if (html === null) return fail(c, 413, "This file is too long to show");
     return isSource ? sendSource(c, html) : sendPreview(c, html);
   };
 

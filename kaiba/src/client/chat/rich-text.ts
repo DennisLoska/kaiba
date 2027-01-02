@@ -164,8 +164,10 @@ function localFile(address: string): { path: string; type: "image" | "html" | "o
   let path = address.trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, "");
   if (path.startsWith("<") && path.endsWith(">")) path = path.slice(1, -1);
   path = path.replace(/^file:\/\/(?:localhost)?(?=\/)/i, "");
-  if (path === "" || /^(?:[a-z][a-z0-9+.-]*:|\/\/|[#?\\])|[\u0000-\u001f]/i.test(path)) return null;
+  if (path === "" || /^(?:[a-z][a-z0-9+.-]*:|\/\/|[#?\\])/i.test(path)) return null;
   path = decoded(path.replace(/\\([\\`*_[\]()#>+.!~|-])/g, "$1"));
+  // Only now, as these can be encoded: a new line would begin a text of its own, in which an image could be.
+  if (/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(path) || path.includes(OWN)) return null;
   if (/\.(?:png|jpe?g|gif|webp|svg)$/i.test(path)) return { path, type: "image" };
   return { path, type: /\.html?$/i.test(path) ? "html" : "other" };
 }

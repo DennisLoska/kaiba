@@ -84,8 +84,22 @@ describe("images", () => {
     expect(text(`[Attached image "a" is saved at: https://x.test/a.png]`)).toBe(`[Attached image "a" is saved at: https://x.test/a.png]`);
   });
 
-  test("no other one reaches the page, for any mix of up to six parts", () => {
-    const pieces = ["!", "[", "]", "(", ")", "`", "\\", "\n", "https://x.test", "a.png"];
+  test.each([
+    "![x](/a%0A%0A%EE%80%80[p](https://x.test/x.png)%0A%0A.txt)",
+    "![x](/a%EE%80%80[p](https://x.test/x.png).html)",
+    "![x](/a%0A~~~%0A.txt)\n\n~~~\n![p](https://x.test/x.png)\n~~~",
+    "[x](/a%0D%0A%0D%0A![p](https://x.test/x.png).html)",
+  ])("a path with encoded marks is no path: %j", (markdown) => {
+    for (const part of parts(markdown)) {
+      expect(part.kind).toBe("text");
+      const shown = part.kind === "text" ? part.text.replace(/^~~~\n[^]*?\n~~~$/gm, "") : "";
+      expect(shown).not.toMatch(/!\[[^\]]*\]\(https/);
+      expect(shown).not.toContain("\n~~~\n.txt");
+    }
+  });
+
+  test("no other one reaches the page, for many mixes of marks", () => {
+    const pieces = ["!", "[", "]", "(", ")", "`", "\\", "\n", "https://x.test", "a.png", "%0A", "%EE%80%80"];
     const failures: string[] = [];
     const check = (markdown: string) => {
       for (const part of parts(markdown)) {
@@ -101,9 +115,7 @@ describe("images", () => {
       check(markdown);
       if (depth > 0) for (const piece of pieces) visit(markdown + piece, depth - 1);
     };
-    visit("", 5);
-    // The sixth one only after what can begin an image.
-    for (const start of ["![", "!["]) visit(start, 5);
+    for (const start of ["", "![", "![a](", "![a](/"]) visit(start, 4);
     for (const a of pieces) for (const b of pieces) check(`![x${a}](https://x.test)${b}![y](a.png)${a}`);
     expect(failures.slice(0, 5)).toEqual([]);
   });

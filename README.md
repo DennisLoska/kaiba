@@ -212,7 +212,7 @@ Copy a prompt for either one from [Get started](#3-paste-a-prompt). The files, c
 
 ## Kaiba mission control
 
-The web app for epics. It follows the files that `epic-gate` writes and updates every open page by itself, and it never writes to an epic. Two things in it can cause changes, both only when you ask for it: a message that you send to the session of an agent, and a run that you start from the [chat](#chat).
+The web app for epics. It follows the files that `epic-gate` writes and updates every open page by itself, and it never writes to an epic. Three things in it can cause changes, each only when you ask for it or turn it on: a message that you send to the session of an agent, a run that you start from the [chat](#chat), and the autopilot, which is off by default. Once you turn it on in the settings, it helps agents that stand still by itself, with a message, an answer or another model.
 
 <p align="center">
   <a href="docs/assets/kaiba-graph-dark.png">

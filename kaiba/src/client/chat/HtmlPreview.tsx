@@ -5,7 +5,7 @@ import FileCode from "lucide-solid/icons/file-code";
 import { createEffect, createSignal, For, type JSX, Match, on, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ApiError } from "../lib/api.ts";
-import { createPreview, readSource } from "./files.ts";
+import { checkPreview, createPreview, readSource } from "./files.ts";
 
 type View = "code" | "preview";
 const VIEWS = [
@@ -22,12 +22,14 @@ export function HtmlBlock(props: { code: string; isComplete: boolean }) {
   const [problem, setProblem] = createSignal<string>();
   const open = async (next: View) => {
     setView(next);
-    if (next === "code" || page()) return;
-    const { code } = props;
+    // A new one each time, as Kaiba keeps a preview only for some minutes.
+    setPage();
     setProblem();
+    if (next === "code") return;
+    const { code } = props;
     try {
       const url = await createPreview(code);
-      if (props.code === code) setPage(url);
+      if (props.code === code && view() === "preview") setPage(url);
     } catch (error) {
       setProblem(reasonOf(error));
     }
@@ -57,28 +59,44 @@ export function HtmlBlock(props: { code: string; isComplete: boolean }) {
 export function HtmlFile(props: { path: string; url: string }) {
   const [view, setView] = createSignal<View>();
   const [source, setSource] = createSignal<string>();
+  const [hasPreview, setHasPreview] = createSignal(false);
   const [problem, setProblem] = createSignal<string>();
-  const open = async (next: View) => {
-    setView(next);
-    if (source() !== undefined) return;
+  const close = () => {
+    setView();
+    setSource();
+    setHasPreview(false);
     setProblem();
+  };
+  const open = async (next: View) => {
+    const { url } = props;
+    close();
+    setView(next);
+    const isCurrent = () => props.url === url && view() === next;
     try {
-      // Also before a preview, as a frame does not tell that there is no file.
-      setSource(await readSource(props.url));
+      if (next === "code") {
+        const text = await readSource(url);
+        if (isCurrent()) setSource(text);
+      } else {
+        // A frame does not tell why it is empty.
+        await checkPreview(url);
+        if (isCurrent()) setHasPreview(true);
+      }
     } catch (error) {
-      setProblem(reasonOf(error));
+      if (isCurrent()) setProblem(reasonOf(error));
     }
   };
+  // The files of a message are kept by place, and one can come before this one while the agent writes.
+  createEffect(on(() => props.url, close, { defer: true }));
   return (
     <Card title={props.path} isFile view={view()} onView={(next) => void open(next)} canPreview>
       <Switch>
-        <Match when={view() && source() === undefined}>
-          <Wait problem={problem()} />
-        </Match>
-        <Match when={view() === "code"}>
+        <Match when={source() !== undefined}>
           <Source code={source() ?? ""} />
         </Match>
-        <Match when={view() === "preview"}>
+        <Match when={view() !== undefined && !hasPreview()}>
+          <Wait problem={problem()} />
+        </Match>
+        <Match when={hasPreview()}>
           <Frame url={props.url} title={`Preview of ${props.path.split("/").at(-1)}`} />
         </Match>
       </Switch>
@@ -149,5 +167,5 @@ const Wait = (props: { problem: string | undefined }) => (
 function reasonOf(error: unknown): string {
   if (!(error instanceof ApiError)) return "Kaiba gave no answer. Try it again.";
   if (error.status === 404) return "File not available.";
-  return error.status === 413 || error.status === 400 ? "This is too long for a preview." : error.message;
+  return error.status === 413 || error.status === 400 ? "This is too long to show here." : error.message;
 }

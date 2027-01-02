@@ -63,13 +63,13 @@ export function createFileFinder(
   const claudeTemp = join(env.CLAUDE_CODE_TMPDIR || "/tmp", `claude-${process.getuid?.() ?? 0}`);
 
   const rootsOf = async ({ sessions, nodes }: SessionPlaces): Promise<Root[]> => {
-    const folders: string[] = [];
+    const folders: Promise<string | null>[] = [];
     const roots: Root[] = [];
     for (const { provider, nativeId, cwd } of sessions) {
       const checkout = cwd && (await checkoutOf(cwd, homeDir));
       if (checkout) roots.push({ path: checkout });
       if (provider === "claudeAgent" && cwd) {
-        folders.push(join(claudeTemp, cwd.replace(/[^A-Za-z0-9]/g, "-"), nativeId));
+        folders.push(ownFolder(claudeTemp, cwd.replace(/[^A-Za-z0-9]/g, "-"), nativeId));
       }
       const attachments = provider === "t3code" && sessionRoots.t3code && (await real(join(sessionRoots.t3code, "attachments")));
       // All threads share this folder, and a name starts with the ID of its thread.
@@ -78,8 +78,8 @@ export function createFileFinder(
         roots.push({ path: attachments, name: new RegExp(`^${thread}-${UUID}(?:-html)?\\.[a-z]+$`) });
       }
     }
-    for (const { epicId, issue } of nodes) folders.push(join(agentWorldDir, "tmp", epicId, issue));
-    const existing = await Promise.all(folders.map(real));
+    for (const { epicId, issue } of nodes) folders.push(ownFolder(agentWorldDir, "tmp", epicId, issue));
+    const existing = await Promise.all(folders);
     return [...roots, ...existing.flatMap((path) => (path ? [{ path }] : []))];
   };
 
@@ -111,6 +111,12 @@ async function typed(path: string): Promise<{ path: string; type: string } | nul
 }
 
 const real = (path: string): Promise<string | null> => realpath(path).catch(() => null);
+
+/** A temp folder, or null if a symlink has taken its place or that of a folder above it. */
+async function ownFolder(base: string, ...names: string[]): Promise<string | null> {
+  const [realBase, folder] = await Promise.all([real(base), real(join(base, ...names))]);
+  return realBase !== null && folder === join(realBase, ...names) ? folder : null;
+}
 
 /** Both without symlinks. */
 function isShownIn({ path, name }: Root, file: string): boolean {

@@ -162,6 +162,11 @@ test.describe("HTML", () => {
     await expect(text).toHaveCSS("background-color", "rgb(200, 230, 255)");
     await expect(frameOf(page)).toHaveAttribute("sandbox", "");
     expect(made).toEqual(["POST", "GET"]);
+    // The first page can be gone by now, so each look makes a new one.
+    await card.getByRole("button", { name: "Code", exact: true }).click();
+    await card.getByRole("button", { name: "Preview" }).click();
+    await expect(text).toBeVisible();
+    expect(made).toEqual(["POST", "GET", "POST", "GET"]);
     await expectNoOverflow(page);
     await shot(page, testInfo, "rich-text-html-preview");
     await card.getByRole("button", { name: "Code", exact: true }).click();

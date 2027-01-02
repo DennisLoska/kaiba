@@ -24,6 +24,11 @@ export async function readSource(url: string): Promise<string> {
   return (await request(`${url}&view=source`)).text();
 }
 
+/** Rejects when an HTML file has no preview. */
+export async function checkPreview(url: string): Promise<void> {
+  await request(url, { method: "HEAD" });
+}
+
 /** The address of a page with this HTML, for a frame. */
 export async function createPreview(html: string): Promise<string> {
   const response = await request("/api/previews", {

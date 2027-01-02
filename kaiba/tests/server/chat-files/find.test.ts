@@ -157,6 +157,21 @@ describe("what no session can show", () => {
     }
   });
 
+  test("what a symlink in the place of a temp folder leads to", async () => {
+    const { home, worktree, places, typeOf } = await setup();
+    const file = await write(join(home, "pictures/a.png"));
+    const claude = join(home, "tmp", `claude-${process.getuid?.()}`, worktree.replace(/[^A-Za-z0-9]/g, "-"));
+    await mkdir(claude, { recursive: true });
+    await symlink(home, join(claude, ID));
+    await mkdir(join(home, "world/tmp"), { recursive: true });
+    await symlink(home, join(home, "world/tmp/example-app-42"));
+    await mkdir(join(home, "43"));
+    await write(join(home, "43/a.png"));
+    const node = places({ nodes: [{ epicId: "example-app-42", issue: "43" }] });
+    expect(await typeOf(file, node)).toBeNull();
+    expect(await typeOf(join(home, "43/a.png"), node)).toBeNull();
+  });
+
   test("a file of another type behind a link with the name of an image", async () => {
     const { worktree, typeOf } = await setup();
     await write(join(worktree, "settings.json"), "{}");

@@ -3,7 +3,7 @@
  *
  * - `GET /api/sessions/:id/file?path=` answers with an image or an HTML file that the session names: one in
  *   its checkout, one of its attachments in T3 Code, or one in its own temp folder. 404 is for a missing and
- *   for a refused one. An HTML file comes as its preview, and with `view=source` as text.
+ *   for a refused one, and 413 for HTML that is too long. An HTML file comes as its preview, and with `view=source` as text.
  * - `GET /api/chat/file?path=` is the same for the assistant, with the files of every session that Kaiba has
  *   listed. Its path has to be a whole one. Like the chat itself, it needs an operator.
  * - `POST /api/previews` takes `PreviewRequest` and answers 201 with `PreviewResponse`. Its page is there for

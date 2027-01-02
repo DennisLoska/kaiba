@@ -17,6 +17,7 @@ async function setup() {
   const repo = join(home, "repo");
   await mkdir(join(repo, ".git"), { recursive: true });
   await writeFile(join(repo, "a.svg"), `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>`);
+  await writeFile(join(repo, "long.html"), "a ".repeat(200_000));
   await writeFile(join(repo, "a.html"), `<p>${KEY}</p><script>alert(1)</script>`);
   const places = { sessions: [{ provider: "claudeAgent" as const, nativeId: uuid(1), cwd: repo }], nodes: [] };
   const app = new Hono();
@@ -86,6 +87,10 @@ test("an HTML file is a still preview in a sandbox, and its source is text", asy
   expect(source.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
   expect(source.headers.get("X-Frame-Options")).toBe("DENY");
   expect(await source.text()).toStartWith("<p>[redacted]");
+
+  // The page asks like this whether there is a preview.
+  const statusOf = async (path: string) => (await request(`/api/sessions/${SESSION}/file?path=${path}`, { method: "HEAD" })).status;
+  expect([await statusOf("a.html"), await statusOf("long.html"), await statusOf("gone.html")]).toEqual([200, 413, 404]);
 });
 
 test("the policy of a preview has no source but what is in the page", () => {
