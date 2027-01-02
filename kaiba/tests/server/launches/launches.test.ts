@@ -225,7 +225,7 @@ describe("starting an epic", () => {
     const { t3, start } = await setup();
     for (let n = 0; n < 3; n++) t3.answers.push(() => new Promise(() => {}));
     for (let n = 0; n < 3; n++) void start({ draft_id: `draft-000${n}` });
-    await Bun.sleep(30);
+    await until(() => t3.calls.length === 3, "the three starts");
     expect((await start({ draft_id: "draft-0003" })).status).toBe(429);
     expect(t3.calls).toHaveLength(3);
   });

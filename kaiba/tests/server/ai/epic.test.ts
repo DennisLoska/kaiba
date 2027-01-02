@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import type { AiSettingsSnapshot } from "@pelen/kit/chat";
 import { reply } from "@pelen/kit/testing";
 import type { KaibaAiOptions } from "../../../server/ai/index.ts";
 import { EPIC_PART, MESSAGE_PART, type MessageView, PROJECT_HEADER } from "../../../src/shared/ai.ts";
@@ -203,8 +204,8 @@ describe("a message that the assistant drafted", () => {
 
 test("the settings name the model that answers, and each answer names its own", async () => {
   const chat = await makeChat([done()]);
-  const settings = (await (await chat.request("GET", "/api/ai/settings")).json()) as { effective: { model: string } | null };
-  expect(settings.effective?.model).toBeString();
+  const settings = (await (await chat.request("GET", "/api/ai/settings")).json()) as AiSettingsSnapshot;
+  expect(settings.capabilities.chat?.effective?.model).toBeString();
   const { events } = await chat.ask("Hi");
   const finished = events.find((event) => event.type === "done");
   expect(finished?.type === "done" ? finished.route?.model : undefined).toBeString();
