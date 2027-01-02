@@ -57,6 +57,8 @@ test("the same holds for the models of Anthropic", async () => {
 
 test("the settings take Gemini 3.8 for speech to text, also before there is a key", async () => {
   const service = createAiSettingsService({ router: createAiRouter({ keys: {} }) });
+  const before = (await service.get(undefined)).capabilities.transcription?.routes ?? [];
+  expect(before.map(({ model }) => model)).toEqual(["gpt-4o-mini-transcribe", "gemini-3.8-flash"]);
   const routes = [
     { provider: "gemini", model: "gemini-3.8-flash" },
     { provider: "openai", model: "gpt-4o-mini-transcribe" },
