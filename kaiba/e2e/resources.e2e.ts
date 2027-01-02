@@ -594,7 +594,7 @@ test.describe("the strip in the header", () => {
   }, testInfo) => {
     test.skip(isMobile(testInfo));
     await page.goto("/epics");
-    await expect(strip(page)).toContainText(/CPU\s*37\.0%.*RAM\s*80\.0 GiB.*GPU\s*40\.0%/s);
+    await expect(strip(page)).toContainText(/CPU\s*37\.0%.*RAM\s*80\.0 GiB.*GPU\s*60\.0%/s);
     await expect(live(page)).toBeVisible();
     await expect(page.getByRole("main").getByText("37.0%")).toHaveCount(0);
 

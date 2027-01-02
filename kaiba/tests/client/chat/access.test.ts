@@ -5,9 +5,8 @@ import { canTranscribe, loadAccess } from "../../../src/client/chat/access.ts";
 type State = "ready" | "cooldown" | "unconfigured";
 const snapshot = (states: State[], voice: State[] = []) =>
   ({
-    effective: null,
     providers: states.map((state, index) => ({ id: `p${index}`, state })),
-    voiceSettings: { providers: voice.map((state, index) => ({ id: `v${index}`, state })) },
+    capabilities: { transcription: { providers: voice.map((state, index) => ({ id: `v${index}`, state })) } },
   }) as unknown as AiSettingsSnapshot;
 const answering = (response: Response) => () => Promise.resolve(response);
 const kindOf = async (response: Response) => (await loadAccess(answering(response))).kind;
@@ -43,5 +42,5 @@ test("everything else is an error, and not a missing key", async () => {
 test("speech goes to a provider only when one that transcribes has a key", () => {
   expect(canTranscribe(snapshot(["ready"], ["unconfigured", "ready"]))).toBe(true);
   expect(canTranscribe(snapshot(["ready"], ["unconfigured"]))).toBe(false);
-  expect(canTranscribe({ ...snapshot(["ready"]), voiceSettings: undefined })).toBe(false);
+  expect(canTranscribe({ ...snapshot(["ready"]), capabilities: {} })).toBe(false);
 });

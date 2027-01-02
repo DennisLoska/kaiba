@@ -13,19 +13,13 @@ const ROUTES: readonly [method: string, path: string, body?: unknown][] = [
   ["GET", "/api/chat/sessions"],
   ["GET", `/api/chat/sessions/${ID}`],
   ["GET", "/api/ai/settings"],
-  ["GET", "/api/ai/settings/models?provider=anthropic"],
-  ["GET", "/api/ai/settings/ladder/models?provider=anthropic"],
+  ["GET", "/api/ai/settings/models?capability=chat&provider=anthropic"],
   ["GET", `/api/ai/actions/${ID}`],
   ["GET", `/api/ai/messages/${ID}`],
   ["POST", "/api/chat", { message: { content: "hi" } }],
-  ["PUT", "/api/ai/settings", { provider: "anthropic", model: "x" }],
-  ["PUT", "/api/ai/settings/ladder", { expectedRevision: "0", routes: null }],
-  ["PUT", "/api/ai/settings/voice", { provider: "openai", model: "x" }],
-  ["POST", "/api/ai/settings/models", { provider: "anthropic" }],
+  ["PUT", "/api/ai/settings/ladders", { capability: "chat", expectedRevision: "0", routes: null }],
+  ["POST", "/api/ai/settings/models", { capability: "chat", provider: "anthropic" }],
   ["PUT", "/api/ai/settings/models", { provider: "anthropic", model: "x", enabled: false }],
-  ["POST", "/api/ai/settings/ladder/models", { provider: "anthropic" }],
-  ["DELETE", "/api/ai/settings"],
-  ["DELETE", "/api/ai/settings/voice"],
   ["POST", `/api/ai/actions/${ID}/confirm`, {}],
   ["POST", `/api/ai/actions/${ID}/dismiss`, {}],
   ["POST", `/api/ai/messages/${ID}/confirm`, {}],
@@ -208,8 +202,12 @@ describe("keys", () => {
       const answers = [
         settings,
         await send("POST", "/api/chat", { message: { content: "hi" } }),
-        await send("PUT", "/api/ai/settings", { provider: "anthropic", model: "claude-sonnet-5-6" }),
-        await send("GET", "/api/ai/settings/models?provider=anthropic"),
+        await send("PUT", "/api/ai/settings/ladders", {
+          capability: "chat",
+          expectedRevision: "0",
+          routes: [{ provider: "anthropic", model: "claude-sonnet-5-6" }],
+        }),
+        await send("GET", "/api/ai/settings/models?capability=chat&provider=anthropic"),
       ];
       expect(answers[1]).toContain('"type":"error"');
       // The kit does not know this model yet, and sends it as it is.
@@ -239,22 +237,24 @@ describe("keys", () => {
 describe("settings", () => {
   test("survive a restart and decide which model answers", async () => {
     const chat = await makeChat([reply.text("a"), reply.text("b")]);
-    const read = async (from: typeof chat.ai): Promise<AiSettingsSnapshot> =>
-      (await from.fetch(new Request(`http://${HOST}/api/ai/settings`, { headers: { Host: HOST } }))).json() as never;
-    const { catalog, ladderSettings } = await read(chat.ai);
-    const model = catalog[0];
-    if (!model || !ladderSettings) throw new Error("There is no model");
+    const read = async (from: typeof chat.ai) => {
+      const request = new Request(`http://${HOST}/api/ai/settings`, { headers: { Host: HOST } });
+      const snapshot = (await (await from.fetch(request)).json()) as AiSettingsSnapshot;
+      return snapshot.capabilities.chat;
+    };
+    const state = await read(chat.ai);
+    const model = state?.catalog[0];
+    if (!model || !state?.ladder) throw new Error("There is no model");
     const route = { provider: model.provider, model: model.model };
 
-    expect((await chat.request("PUT", "/api/ai/settings", { body: route })).status).toBe(200);
-    const ladder = { expectedRevision: ladderSettings.revision, routes: [route] };
-    expect((await chat.request("PUT", "/api/ai/settings/ladder", { body: ladder })).status).toBe(200);
-    expect((await chat.request("PUT", "/api/ai/settings/ladder", { body: ladder })).status).toBe(409);
+    const body = { capability: "chat", expectedRevision: state.ladder.revision, routes: [route] };
+    expect((await chat.request("PUT", "/api/ai/settings/ladders", { body })).status).toBe(200);
+    expect((await chat.request("PUT", "/api/ai/settings/ladders", { body })).status).toBe(409);
 
-    const next = await read(createKaibaAi(chat.options));
-    expect(next.override).toEqual(route);
-    expect(next.ladderSettings?.saved).toEqual([route]);
-    expect((await chat.request("DELETE", "/api/ai/settings")).status).toBe(200);
-    expect((await read(createKaibaAi(chat.options))).override).toBeNull();
+    const saved = await read(createKaibaAi(chat.options));
+    expect(saved?.ladder?.saved).toEqual([route]);
+    const reset = { capability: "chat", expectedRevision: saved?.ladder?.revision, routes: null };
+    expect((await chat.request("PUT", "/api/ai/settings/ladders", { body: reset })).status).toBe(200);
+    expect((await read(createKaibaAi(chat.options)))?.ladder?.saved).toBeNull();
   });
 });

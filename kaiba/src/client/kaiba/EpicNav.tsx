@@ -49,7 +49,7 @@ export function EpicSidebar() {
 export function EpicSheet(props: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
     <Sheet open={props.open} onOpenChange={props.onOpenChange}>
-      <SheetContent side="left" hideCloseButton class="flex w-[min(21rem,88vw)] flex-col p-0">
+      <SheetContent side="left" hideCloseButton class="flex w-[min(21rem,88vw)] flex-col gap-0 p-0">
         <SheetTitle class="sr-only">Epics</SheetTitle>
         <EpicNav onPick={() => props.onOpenChange(false)} />
       </SheetContent>

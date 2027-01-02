@@ -331,7 +331,7 @@ Kaiba then starts Claude Code with the [`kaiba`](skills/kaiba/SKILL.md) or [`one
 
 **Speak to it**
 
-Every chat has two buttons for speech. The microphone writes what you say into the message, and you send it yourself. The other one listens hands-free until you click it again: the assistant gets what you said after a short pause, and for an agent the words wait in your draft. Alt+V turns listening on and off in the Chat view. It stops when you leave the page. For a listen button on all other pages, turn on **Listen button on every page** in the settings. The answer then opens next to the page. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
+Every chat has two buttons for speech. The microphone writes what you say into the message, and you send it yourself. The other one listens hands-free until you click it again: the assistant gets what you said after a short pause, and for an agent the words wait in your draft. Alt+V turns listening on and off in the Chat view. It stops when you leave the page. For a listen button on all other pages, turn on **Floating VAD button** in the settings. The answer then opens next to the page. The settings can also turn off speech to text or hands-free listening, or change the shortcut. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
 
 Three ways turn speech into text, and Kaiba takes the first one that is there:
 

@@ -1,7 +1,8 @@
-import { AiSettingsPanel, PageHeader, Skeleton } from "@pelen/kit/ui";
+import { PageHeader, Skeleton } from "@pelen/kit/ui";
 import { Match, Switch } from "solid-js";
 import { AccessNotice } from "../chat/AccessNotice.tsx";
 import { canTranscribe, createAccess } from "../chat/access.ts";
+import { AiModels } from "./AiModels.tsx";
 import { AutopilotCard } from "./AutopilotCard.tsx";
 import { VoiceCard } from "./VoiceCard.tsx";
 
@@ -28,7 +29,7 @@ export default function SettingsView() {
         <Match when={settings()}>
           {(current) => (
             <>
-              <AiSettingsPanel apiBase="/api" capabilities={["chat", "transcription"]} />
+              <AiModels />
               <VoiceCard canTranscribe={canTranscribe(current())} />
             </>
           )}

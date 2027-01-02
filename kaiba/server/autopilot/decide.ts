@@ -90,7 +90,6 @@ const refuse = (refusal: string): Decision => ({ refusal });
 /** Asks the model of the chat, with the same settings. `router` is only made when it is needed. */
 export function createDecide(router: () => Router, dbPath: string): Decide {
   const path = dbPath === ":memory:" ? null : join(dirname(dbPath), "ai-settings.json");
-  const store = createSettingsStore(path);
   return async ({ goal, question, options, task, context }, signal) => {
     const shown = [question, ...options.flatMap(({ label, description }) => [label, description])];
     const topic = refusedTopic(shown);
@@ -106,12 +105,8 @@ export function createDecide(router: () => Router, dbPath: string): Decide {
 
     let output: Output;
     try {
-      const routing = await createAiSettingsService({
-        router: router(),
-        getOverride: store.getOverride,
-        ladderStore: store.ladder,
-        disabledModelStore: store.models,
-      }).ladder?.resolveRouting(undefined);
+      const store = createSettingsStore(path, router());
+      const ladder = await createAiSettingsService({ router: router(), store }).routes(undefined, "chat");
       signal.throwIfAborted();
       const completion = await router().completeObject({
         messages: [
@@ -122,8 +117,7 @@ export function createDecide(router: () => Router, dbPath: string): Decide {
         reasoning: "strip",
         signal,
         timeoutMs: TIMEOUT_MS,
-        ...(routing?.ladder ? { ladder: routing.ladder } : {}),
-        ...routing?.override,
+        ...(ladder ? { ladder } : {}),
       });
       output = completion.value;
     } catch (error) {

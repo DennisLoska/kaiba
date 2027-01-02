@@ -1,10 +1,10 @@
-import { FloatingVadButton, Toaster } from "@pelen/kit/ui";
+import { ChatSettingsProvider, FloatingVadButton, Toaster } from "@pelen/kit/ui";
 import { Show } from "solid-js";
 import { createMediaQuery } from "../inspector/motion.ts";
 import { AssistantChat } from "./AssistantChat.tsx";
 import { ChatFrame } from "./ChatFrame.tsx";
 import { useAssistant } from "./ChatProvider.tsx";
-import { canListen } from "./preferences.ts";
+import { canListen, chatSettings } from "./preferences.ts";
 import { VoiceSetup } from "./VoiceSetup.tsx";
 
 /**
@@ -26,15 +26,16 @@ export default function ChatHost() {
     <>
       <Show when={page() !== undefined || (canListen() && canSpeak() && voice.plan().kind === "ready")}>
         {/* A chat page has a button in its composer. Hidden, this one is still there for its shortcut. */}
-        <FloatingVadButton
-          state={voice.state()}
-          level={voice.level()}
-          onToggle={voice.listen}
-          hidden={isOpen() || page() !== undefined}
-          position="above-chat"
-          respectSettings={false}
-          class="listen-button"
-        />
+        <ChatSettingsProvider settings={chatSettings}>
+          <FloatingVadButton
+            state={voice.state()}
+            level={voice.level()}
+            onToggle={voice.listen}
+            hidden={isOpen() || page() !== undefined}
+            position="above-chat"
+            class="listen-button"
+          />
+        </ChatSettingsProvider>
       </Show>
       <ChatFrame
         isOpen={isShown()}

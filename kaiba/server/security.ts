@@ -166,10 +166,9 @@ export const ALLOWED_WRITES: readonly AllowedWrite[] = [
   ),
   json("POST", /^\/api\/chat$/),
   { method: "POST", path: /^\/api\/chat\/transcribe$/, body: "audio", maxBytes: MAX_AUDIO_BYTES },
-  json("PUT", /^\/api\/ai\/settings(?:\/(?:ladder|voice|models))?$/),
-  // Both only load the list of a provider again.
-  json("POST", /^\/api\/ai\/settings\/(?:ladder\/)?models$/),
-  { method: "DELETE", path: /^\/api\/ai\/settings(?:\/voice)?$/, body: "none", maxBytes: 0 },
+  json("PUT", /^\/api\/ai\/settings\/(?:ladders|models)$/),
+  // Only loads the list of a provider again.
+  json("POST", /^\/api\/ai\/settings\/models$/),
   json("POST", /^\/api\/ai\/(?:actions|messages)\/[0-9a-f]{32}\/(?:confirm|dismiss)$/),
   json("PUT", /^\/api\/autopilot\/settings$/),
   // Keeps the HTML of a message for a few minutes, for the one who looks at it.

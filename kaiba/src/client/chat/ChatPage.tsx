@@ -65,7 +65,7 @@ export default function ChatPage(props: { node: { epicId: string; nodeId: string
         }
       >
         <Sheet open={hasList()} onOpenChange={setList}>
-          <SheetContent side="left" hideCloseButton class="w-[min(21rem,88vw)] p-0">
+          <SheetContent side="left" hideCloseButton class="w-[min(21rem,88vw)] gap-0 p-0">
             <SheetTitle class="sr-only">All chats</SheetTitle>
             <ChatList onPick={() => setList(false)} />
           </SheetContent>

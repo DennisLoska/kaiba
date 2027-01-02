@@ -1,10 +1,13 @@
-import { createSignal } from "solid-js";
+import { createChatSettings } from "@pelen/kit/ui";
+import { createRoot, createSignal } from "solid-js";
 import { browserStore } from "../canvas/storage.ts";
 import { SPEECH_CHOICES, type SpeechChoice } from "./voice/plan.ts";
 
 const CHOICE_KEY = "kaiba:chat:speech";
 const CONSENT_KEY = "kaiba:chat:browser-speech";
+/** Where Kaiba kept the button for listening before kit 0.16.0. */
 const LISTEN_KEY = "kaiba:chat:listen";
+const SETTINGS_KEY = "kaiba:chat:settings";
 const MODEL_KEY = "kaiba:chat:speech-model";
 const LANGUAGE_KEY = "kaiba:chat:speech-language";
 const AUTO_SEND_KEY = "kaiba:chat:auto-send";
@@ -32,14 +35,32 @@ const [speechChoice, setChoice] = createSignal<SpeechChoice>(
 );
 // Who chose the browser in the settings has read there what it does with their words.
 const [hasConsent, setConsent] = createSignal(read(CONSENT_KEY) === "yes" || speechChoice() === "browser");
-const [canListen, setListen] = createSignal(read(LISTEN_KEY) === "on");
 const [sendsByItself, setAutoSend] = createSignal(read(AUTO_SEND_KEY) === "on");
 const [speechModel, setModel] = createSignal(read(MODEL_KEY));
 const [speechLanguage, setLanguage] = createSignal(read(LANGUAGE_KEY) ?? navigator.language);
 const savedSensitivity = Number(read(SENSITIVITY_KEY) ?? Number.NaN);
 const [sensitivity, setLevel] = createSignal(savedSensitivity >= 0 && savedSensitivity <= 1 ? savedSensitivity : 0.5);
 
-export { canListen, hasConsent, sendsByItself, sensitivity, speechChoice, speechLanguage, speechModel };
+/**
+ * Speech to text, and listening with its button and shortcut. Every composer can listen unless somebody
+ * turns it off. The button on the other pages is there only for who wants it.
+ */
+export const chatSettings = createRoot(() => {
+  const isNew = read(SETTINGS_KEY) === undefined;
+  const settings = createChatSettings({
+    storageKey: SETTINGS_KEY,
+    defaults: { vadEnabled: true, showFloatingVadButton: false },
+  });
+  if (isNew && read(LISTEN_KEY) === "on") settings.setShowFloatingVadButton(true);
+  return settings;
+});
+
+export const canDictate = (): boolean => chatSettings.sttEnabled();
+export const canHandsFree = (): boolean => canDictate() && chatSettings.vadEnabled();
+/** Whether every page has a button for listening. It still waits for a click before it does. */
+export const canListen = (): boolean => canHandsFree() && chatSettings.showFloatingVadButton();
+
+export { hasConsent, sendsByItself, sensitivity, speechChoice, speechLanguage, speechModel };
 
 export function setSpeechChoice(choice: SpeechChoice): void {
   if (choice === "browser") allowBrowserSpeech();
@@ -51,12 +72,6 @@ export function setSpeechChoice(choice: SpeechChoice): void {
 export function allowBrowserSpeech(): void {
   setConsent(true);
   write(CONSENT_KEY, "yes");
-}
-
-/** Whether every page has a button for listening. It still waits for a click before it does. */
-export function setCanListen(on: boolean): void {
-  setListen(on);
-  write(LISTEN_KEY, on ? "on" : "off");
 }
 
 /** Whether a message that the assistant has prepared goes to its agent after a few seconds without a click. */

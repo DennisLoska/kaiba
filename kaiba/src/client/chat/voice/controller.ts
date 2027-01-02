@@ -2,6 +2,7 @@ import { transcribeChatAudio } from "@pelen/kit/chat";
 import {
   createVoiceController,
   detectBrowserSpeechSupport,
+  detectLocalVoiceRuntime,
   type LocalWebGpuEngine,
   type OpenVadMicrophone,
 } from "@pelen/kit/ui";
@@ -9,9 +10,14 @@ import { type Accessor, createEffect, createMemo, createSignal, on, untrack } fr
 import { isRecord } from "../../lib/util.ts";
 import {
   allowBrowserSpeech,
+  canDictate,
+  canHandsFree,
+  chatSettings,
   hasConsent,
   sensitivity,
   setSpeechChoice,
+  setSpeechLanguage,
+  setSpeechModel,
   speechChoice,
   speechLanguage,
 } from "../preferences.ts";
@@ -106,11 +112,16 @@ export function createVoice(options: {
     },
   });
   const controller = createVoiceController({
+    // Turning a setting off releases the microphone.
+    settings: chatSettings,
+    localModels: local.options,
     // `plan` decides, as it also knows what the user has agreed to.
     persistMode: false,
     defaultMode: "provider",
     localEngine: {
       ...NO_ENGINE,
+      getLoadedModelId: local.loadedModelId,
+      unload: local.unload,
       transcribe: (audio: Blob | Float32Array, { signal }: { signal: AbortSignal }) =>
         write(signal, local.transcribe(audio, signal)),
     } as unknown as LocalWebGpuEngine,
@@ -149,6 +160,16 @@ export function createVoice(options: {
     },
   });
 
+  local.attach(controller.localModels);
+  // The list of the kit marks the model in use, and its "Use" changes it.
+  createEffect(() => {
+    const model = local.model();
+    if (model) controller.setLocalModelId(model);
+  });
+  createEffect(
+    on(controller.localModelId, (id) => local.isInstalled(id) && setSpeechModel(id), { defer: true }),
+  );
+  createEffect(on(controller.language, setSpeechLanguage, { defer: true }));
   createEffect(on(speechLanguage, controller.setLanguage, { defer: true }));
   createEffect(on(sensitivity, controller.setVadSensitivity, { defer: true }));
   // Such as a choice in another place of the page. Words must not go another way than the one agreed to.
@@ -202,6 +223,7 @@ export function createVoice(options: {
 
   /** Starts the microphone for `target`, or says what is missing for that. */
   const begin = async (target: VoiceTarget, wants: "talk" | "listen") => {
+    if (wants === "talk" ? !canDictate() : !canHandsFree()) return;
     const mine = ++turn;
     setError();
     setStarting({ target: target.id, wants });
@@ -236,6 +258,14 @@ export function createVoice(options: {
     setStarting();
     if (opening) controller.cancel();
   };
+  // The kit releases its microphone. A start that still waits for it must not open it after that.
+  createEffect(
+    on(
+      () => (starting()?.wants === "listen" ? canHandsFree() : canDictate()),
+      (allowed) => !allowed && starting() !== undefined && cancelStart(),
+      { defer: true },
+    ),
+  );
   const isOff = () => isEnding() || starting() !== undefined;
   const isListening = () => controller.vadActive() && !isOff();
   const isBound = (id: string) => bound()?.id === id;
@@ -243,6 +273,8 @@ export function createVoice(options: {
   return {
     plan,
     local,
+    /** For the blocks of the kit in the settings. */
+    controller,
     setup,
     error: (id: string) => (error()?.target === id ? error()?.message : undefined),
     clearError: () => setError(),
@@ -325,13 +357,11 @@ const HAS_BROWSER_SPEECH = detectBrowserSpeechSupport().supported;
 
 /** `local` has the engine, as only that one knows whether its model is there. */
 const NO_ENGINE = {
-  detectRuntime: () => Promise.resolve({ executionProvider: "wasm", statusMessage: "" }),
+  detectRuntime: () => detectLocalVoiceRuntime(),
   getModel: () => undefined,
   setModel: () => {},
-  getLoadedModelId: () => null,
   getActiveExecutionProvider: () => null,
   downloadModel: () => Promise.resolve(),
-  unload: () => Promise.resolve(),
   dispose: () => Promise.resolve(),
 };
 

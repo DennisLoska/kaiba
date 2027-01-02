@@ -74,7 +74,7 @@ export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
   const { env, operators, procDir, epicGate } = config;
   const dataDir = config.dbPath === ":memory:" ? null : dirname(config.dbPath);
   const router = options.router ?? createAiRouter(config.ai);
-  const settings = createSettingsStore(dataDir && join(dataDir, "ai-settings.json"));
+  const settings = createSettingsStore(dataDir && join(dataDir, "ai-settings.json"), router);
   const runsDir = dataDir && join(dataDir, "runs");
   const actions = createActionStore({ db, env, runsDir, procDir, epicGate, starter, now, maxRuns });
   const onError = (error: unknown) => logError("tool", error);
@@ -108,13 +108,7 @@ export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
       maxBodyBytes: MAX_JSON_BYTES,
       voice: { maxBytes: MAX_AUDIO_BYTES },
     }),
-    settings: aiSettingsFeature<Turn>({
-      getOverride: settings.getOverride,
-      setOverride: (_turn, route) => settings.setOverride(route),
-      voice: { getOverride: settings.getVoice, setOverride: (_turn, route) => settings.setVoice(route) },
-      ladder: { store: settings.ladder },
-      models: { store: settings.models },
-    }),
+    settings: aiSettingsFeature<Turn>({ store: settings }),
     routes: [...cardRoutes("actions", actions), ...cardRoutes("messages", messages)],
   });
   return { fetch: server.fetch, actions, messages };
@@ -135,6 +129,8 @@ export function createAiRouter({ keys, openCodeAuthPath, lmstudioModel }: AiConf
       opencodeGo({
         defaultModel: "glm-5.4",
         apiKey: keys["opencode-go"],
+        // Each model has its own cooldown, so one that fails does not stop the next step of this provider.
+        quotaScope: ({ provider, model }) => `${provider}:${model}`,
         ...(openCodeAuthPath ? { credentialSource: openCodeAuthFile({ path: openCodeAuthPath }) } : {}),
       }),
       // It always counts as set up, so it is only there on request.
