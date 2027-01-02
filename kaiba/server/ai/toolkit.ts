@@ -3,6 +3,7 @@ import type { JsonSchema } from "@pelen/kit/ai";
 import { type ChatTool, toolCustomResult } from "@pelen/kit/chat/server";
 import { OPEN_PART, type OpenPart } from "../../src/shared/ai.ts";
 import { EPIC_ID_PATTERN, NODE_ID_PATTERN } from "../../src/shared/contracts.ts";
+import type { Project } from "../../src/shared/projects.ts";
 import type { KaibaDb } from "../db.ts";
 import { asRecord } from "../sessions/adapter.ts";
 import { redactSecrets } from "../sessions/redact.ts";
@@ -10,6 +11,8 @@ import { untrusted } from "./untrusted.ts";
 
 const MAX_LABEL_CHARS = 120;
 const AFTER_READING = "The assistant has read what agents wrote in this chat.";
+/** A picture can ask for something in its pixels. */
+const AFTER_SEEING = "The assistant has seen an image in this chat.";
 
 export type Args = Readonly<Record<string, unknown>>;
 export type StoredEpic = NonNullable<ReturnType<KaibaDb["getEpicDetail"]>>;
@@ -18,6 +21,10 @@ export type StoredEpic = NonNullable<ReturnType<KaibaDb["getEpicDetail"]>>;
 export interface ToolTurn {
   /** From `validatePage`. */
   readonly page: string | null;
+  /** The project of the epic that the user drafts in this chat. */
+  readonly draft?: Project | null;
+  /** Set when a message of this conversation had an image. */
+  hasImages?: boolean;
   /** Of the conversation. The chat sets it before the first tool runs. */
   sessionId?: string;
 }
@@ -98,8 +105,8 @@ export function createToolkit(options: {
      * could have asked for it. Only the names that `find_node` gives do not count, as no message could find its
      * node without them.
      */
-    whyClick: ({ sessionId }: ToolTurn): string | null =>
-      sessionId === undefined || withData.has(sessionId) ? AFTER_READING : null,
+    whyClick: ({ sessionId, hasImages }: ToolTurn): string | null =>
+      sessionId === undefined || withData.has(sessionId) ? AFTER_READING : hasImages ? AFTER_SEEING : null,
 
     /** Changes the page of the user. */
     open(address: string, label: string) {

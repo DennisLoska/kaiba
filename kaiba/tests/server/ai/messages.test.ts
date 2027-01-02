@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test";
+import { withOrigin } from "../../../src/shared/origin.ts";
 import { agentOf, createMessageStore } from "../../../server/ai/messages.ts";
 import type { DeliveryWatch } from "../../../server/sessions/delivery.ts";
 import type { EpicState } from "../../../src/shared/contracts.ts";
@@ -104,7 +105,7 @@ describe("a prepared message", () => {
     const { id } = await propose();
     const answers = await Promise.all([store.confirm(id), store.confirm(id)]);
     expect(answers.map(({ status }) => status)).toEqual([200, 409]);
-    expect(sent.map(({ id, text }) => [id, text])).toEqual([["a", "Rebase on main"]]);
+    expect(sent.map(({ id, text }) => [id, text])).toEqual([["a", withOrigin("assistant", "Rebase on main")]]);
     expect(store.get(id)?.state).toBe("queued");
     sent[0]?.report("sending");
     expect(store.get(id)?.state).toBe("sending");

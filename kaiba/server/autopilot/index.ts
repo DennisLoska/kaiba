@@ -11,6 +11,7 @@ import type {
 import type { EpicState } from "../../src/shared/contracts.ts";
 import type { Blocker } from "../../src/shared/health.ts";
 import type { EpicTruth, NodeThread } from "../../src/shared/truth.ts";
+import { withOrigin } from "../../src/shared/origin.ts";
 import { createAiRouter } from "../ai/index.ts";
 import type { Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
@@ -443,7 +444,7 @@ class LiveAutopilot implements Autopilot {
     const watch = setInterval(this.#checkSending, ALLOWED_MS);
     try {
       const signal = AbortSignal.any([this.#stop.signal, cancel.signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]);
-      await Promise.race([send(agent, text, signal), failOn(signal)]);
+      await Promise.race([send(agent, withOrigin("automatic", text), signal), failOn(signal)]);
       this.#store.settle(action.id, "sent", null);
     } catch (error) {
       if (!(error instanceof SendError)) console.error("kaiba: the autopilot could not send a message:", error);

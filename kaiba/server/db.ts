@@ -29,6 +29,21 @@ export interface StoredEventRow {
   readonly event: EpicEvent;
 }
 
+/** An epic that was started from Kaiba, see `server/launches/`. */
+export interface StoredLaunch {
+  readonly draft_id: string;
+  readonly project_id: string;
+  readonly name: string;
+  readonly created_at: string;
+  readonly thread_id: string | null;
+  readonly thread_url: string | null;
+  readonly epic_id: string | null;
+  readonly error: string | null;
+  readonly retryable: boolean;
+}
+
+type LaunchRow = Omit<StoredLaunch, "retryable"> & { readonly retryable: number };
+
 export interface StoredAsset {
   readonly sha256: string;
   readonly mime: SummaryAsset["mime"];
@@ -142,6 +157,19 @@ CREATE TABLE IF NOT EXISTS github_answers (
   answer_json TEXT NOT NULL
 );
 
+-- Without a reference to epics, as a launch is before its epic.
+CREATE TABLE IF NOT EXISTS epic_launches (
+  draft_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  thread_id TEXT,
+  thread_url TEXT,
+  epic_id TEXT,
+  error TEXT,
+  retryable INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_epics_updated_at ON epics (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_epic_hazards_epic_id ON epic_hazards (epic_id);
 `;
@@ -199,6 +227,45 @@ export class KaibaDb {
     if (!row) return null;
     const { state_json, ...meta } = row;
     return { ...meta, state: JSON.parse(state_json) as EpicState };
+  }
+
+  getLaunch(draftId: string): StoredLaunch | null {
+    const row = this.db.query<LaunchRow, [string]>("SELECT * FROM epic_launches WHERE draft_id = ?").get(draftId);
+    return row && { ...row, retryable: row.retryable === 1 };
+  }
+
+  /** The oldest first. */
+  listLaunches(): StoredLaunch[] {
+    return this.db
+      .query<LaunchRow, []>("SELECT * FROM epic_launches ORDER BY created_at, rowid")
+      .all()
+      .map((row) => ({ ...row, retryable: row.retryable === 1 }));
+  }
+
+  saveLaunch(launch: StoredLaunch): void {
+    const { draft_id, project_id, name, created_at, thread_id, thread_url, epic_id, error, retryable } = launch;
+    this.db
+      .query(
+        `INSERT INTO epic_launches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(draft_id) DO UPDATE SET project_id = excluded.project_id, name = excluded.name,
+           created_at = excluded.created_at, thread_id = excluded.thread_id, thread_url = excluded.thread_url,
+           epic_id = excluded.epic_id, error = excluded.error, retryable = excluded.retryable`,
+      )
+      .run(draft_id, project_id, name, created_at, thread_id, thread_url, epic_id, error, retryable ? 1 : 0);
+  }
+
+  deleteLaunch(draftId: string): boolean {
+    return this.db.query("DELETE FROM epic_launches WHERE draft_id = ?").run(draftId).changes > 0;
+  }
+
+  /** The epics that record a thread of their orchestrator, the first started first. */
+  orchestratorUrls(): { epic_id: string; url: string }[] {
+    return this.db
+      .query<{ epic_id: string; url: string }, []>(
+        `SELECT epic_id, url FROM (SELECT epic_id, started_at, json_extract(state_json, '$.epic.orchestrator_url') AS url
+           FROM epics) WHERE url IS NOT NULL ORDER BY started_at, epic_id`,
+      )
+      .all();
   }
 
   hasEpic(epicId: string): boolean {

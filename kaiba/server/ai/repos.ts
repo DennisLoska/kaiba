@@ -39,10 +39,15 @@ export async function resolveRepo(db: RepoDb, env: Env, repo: unknown): Promise<
     const [folder] = (await findCheckouts(epicDir, null, null, env)).checkouts;
     // A bare repo is in the list of Git, too, but has no files to work with.
     if (!folder || !existsSync(join(folder, ".git"))) continue;
-    const origin = GITHUB_REMOTE.exec(await readOrigin(folder, env))?.[1];
-    if (origin?.toLowerCase() === name) return { ok: true, value: { repo: name, folder } };
+    if ((await originRepo(folder, env)) === name) return { ok: true, value: { repo: name, folder } };
   }
   return { ok: false, error: "Kaiba has no checkout of this repo whose origin is the repo on GitHub" };
+}
+
+/** The repo of a checkout as `owner/name`, when its origin is on GitHub. */
+export async function originRepo(folder: string, env: Env): Promise<string | null> {
+  const name = GITHUB_REMOTE.exec(await readOrigin(folder, env))?.[1]?.toLowerCase();
+  return name && REPO_PATTERN.test(name) ? name : null;
 }
 
 /** Empty without a checkout or without an origin. */

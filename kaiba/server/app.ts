@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { type Context, Hono } from "hono";
@@ -23,6 +22,8 @@ import {
   SESSION_ID_PATTERN,
   type SendMessageResponse,
 } from "../src/shared/sessions.ts";
+import { withOrigin } from "../src/shared/origin.ts";
+import { MAX_UPLOAD_MESSAGE_BYTES, MAX_UPLOADS_PER_MESSAGE, UPLOAD_ID_PATTERN } from "../src/shared/uploads.ts";
 import { parseRoute } from "../src/client/lib/route.ts";
 import type { KaibaAi } from "./ai/index.ts";
 import type { Autopilot } from "./autopilot/index.ts";
@@ -40,6 +41,12 @@ import { STREAM_HEADERS, type StreamHub } from "./stream.ts";
 import type { KaibaSystemService } from "./system.ts";
 import type { Truth } from "./truth/index.ts";
 import type { IconStore } from "./icons.ts";
+import type { Launches } from "./launches/index.ts";
+import { launchRoutes } from "./launches/route.ts";
+import type { Projects } from "./projects/index.ts";
+import { iconResponse, projectRoutes } from "./projects/route.ts";
+import type { Uploads } from "./uploads/index.ts";
+import { uploadRoutes } from "./uploads/route.ts";
 import { nudgeRoute } from "./waits/route.ts";
 import type { WaitTracker } from "./waits/tracker.ts";
 
@@ -65,6 +72,10 @@ export interface KaibaAppOptions {
   readonly truth: Pick<Truth, "view">;
   readonly autopilot: Autopilot;
   readonly icons: IconStore;
+  /** The projects of T3 Code, the epics started from Kaiba and the files for agents. Without one, its routes are not there. */
+  readonly projects?: Projects;
+  readonly launches?: Launches;
+  readonly uploads?: Uploads;
   /** Reads everything again. */
   readonly refresh: () => Promise<RefreshResponse>;
   /** Right after a start: until every source was read once, or that takes too long. */
@@ -76,7 +87,7 @@ export interface KaibaAppOptions {
   readonly version?: string;
 }
 
-const fail = (c: Context, status: 400 | 404 | 405 | 409 | 429 | 500, error: string) =>
+const fail = (c: Context, status: 400 | 404 | 405 | 409 | 413 | 429 | 500, error: string) =>
   c.json({ error } satisfies ErrorResponse, status);
 
 /** While a stream is open, Bun 1.3 leaves requests unanswered when it sends a Bun.file itself. */
@@ -107,6 +118,9 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     truth,
     autopilot,
     icons,
+    projects,
+    launches,
+    uploads,
     refresh,
     ready,
     operators = [],
@@ -173,14 +187,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     const repo = db.getEpicMeta(c.req.param("id"))?.state.epic.repo;
     const icon = repo ? await icons.read(repo) : null;
     if (!icon) return fail(c, 404, "This repo has no logo");
-    const etag = `"${createHash("sha256").update(icon.bytes).digest("hex")}"`;
-    // An SVG of a repo must not run as a page of Kaiba.
-    c.header("Content-Security-Policy", ASSET_CSP);
-    c.header("Cache-Control", "no-cache");
-    c.header("ETag", etag);
-    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) return c.body(null, 304);
-    c.header("Content-Type", icon.type);
-    return c.body(icon.bytes);
+    return iconResponse(c, icon);
   });
 
   app.get("/api/epics/:id/events", (c) => {
@@ -248,18 +255,38 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
 
   app.route("/", chatFileRoutes({ find: findFile, sessions, operators }));
 
+  if (uploads) app.route("/", uploadRoutes({ uploads, sessions, operators }));
+
   app.post("/api/sessions/:id/messages", async (c) => {
     const id = c.req.param("id");
-    const text = messageText(await c.req.text());
-    if (text === null) {
-      return fail(c, 400, `The body must be {"text": string} with 1 to ${MAX_MESSAGE_CHARS} characters`);
+    const message = readMessage(await c.req.text());
+    if (!message) {
+      return fail(
+        c,
+        400,
+        `The body must be {"text": string, "attachments"?: string[]} with a text of at most ${MAX_MESSAGE_CHARS} characters ` +
+          `or up to ${MAX_UPLOADS_PER_MESSAGE} files`,
+      );
     }
     const state = await sessions.state(id);
     if (!state) return fail(c, 404, "Session not found");
     if (state.sendMode === "unsupported") {
       return fail(c, 409, state.sendReason ?? "This session takes no messages");
     }
-    const delivery = sessions.send(id, text);
+    // The agent reads each file from its path.
+    const lines: string[] = [];
+    let bytes = 0;
+    for (const attachment of message.attachments) {
+      const file = uploads?.find(id, attachment);
+      if (!file) return fail(c, 404, "A file of this message is not there");
+      bytes += file.size;
+      lines.push(`[Attached ${file.image ? "image" : "file"} "${file.name}" is saved at: ${file.path}]`);
+    }
+    if (bytes > MAX_UPLOAD_MESSAGE_BYTES) {
+      return fail(c, 413, `The files of one message can have at most ${MAX_UPLOAD_MESSAGE_BYTES} bytes`);
+    }
+    const text = [message.text.trim() === "" ? "" : message.text, ...lines].filter(Boolean).join("\n\n");
+    const delivery = sessions.send(id, withOrigin("user", text));
     if (!delivery) return fail(c, 429, "Too many messages already wait for this session");
     return c.json({ delivery } satisfies SendMessageResponse, 202);
   });
@@ -278,6 +305,10 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   app.get("/api/access", (c) => c.json(describeAccess(c.req.raw.headers, operators)));
 
   app.route("/api/autopilot", autopilotRoutes(autopilot, operators));
+
+  if (projects) app.route("/", projectRoutes(projects));
+
+  if (launches) app.route("/", launchRoutes(launches));
 
   app.get("/api/world", async (c) => c.json(await getWorld()));
 
@@ -355,11 +386,14 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   return app;
 }
 
-/** The text of a valid message, or null. */
-function messageText(body: string): string | null {
-  const text = stringField(body, "text");
-  if (text === null || text.trim() === "" || text.includes("\0")) return null;
-  return text.length <= MAX_MESSAGE_CHARS ? text : null;
+/** A valid message, or null. */
+function readMessage(body: string): { text: string; attachments: string[] } | null {
+  const { text, attachments = [] } = parseRecord(body) ?? {};
+  if (typeof text !== "string" || text.includes("\0") || text.length > MAX_MESSAGE_CHARS) return null;
+  if (!Array.isArray(attachments) || attachments.length > MAX_UPLOADS_PER_MESSAGE) return null;
+  const ids = attachments.filter((id): id is string => typeof id === "string" && UPLOAD_ID_PATTERN.test(id));
+  if (ids.length !== attachments.length || new Set(ids).size !== ids.length) return null;
+  return text.trim() === "" && ids.length === 0 ? null : { text, attachments: ids };
 }
 
 /** A string field of a JSON body, or null. */

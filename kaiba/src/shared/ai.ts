@@ -21,14 +21,29 @@ export const OPEN_PART = "kaiba.open";
 export const ACTION_PART = "kaiba.action";
 /** The kind of a custom part with the `MessageView` of a prepared message. */
 export const MESSAGE_PART = "kaiba.message";
+/** The kind of a custom part with an `EpicProposal`. */
+export const EPIC_PART = "kaiba.epic";
 /** The page sends its address here with every message: a path with its query. */
 export const PAGE_HEADER = "x-kaiba-page";
+/** The page sends the ID of the project of a draft epic here with every message of its chat. */
+export const PROJECT_HEADER = "x-kaiba-project";
 
 /** The skills that a run can start with. */
 export type RunKind = "kaiba" | "oneshot";
 
 export const ACTION_ID_PATTERN = /^[0-9a-f]{32}$/;
 export const MAX_GOAL_CHARS = 8_000;
+
+/**
+ * An epic that the assistant suggests. Nothing has started: the card shows it, the user can change it, and
+ * only their click sends `POST /api/epic-launches`, see `projects.ts`. Never send one without a click.
+ */
+export interface EpicProposal {
+  project_id: string;
+  project_title: string;
+  name: string;
+  instructions: string;
+}
 
 /** An address of Kaiba that the model wants to show. */
 export interface OpenPart {

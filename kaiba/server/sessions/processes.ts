@@ -77,6 +77,8 @@ export interface CliCall {
   /** Goes to stdin, where no other user of the host can read it and no text is an option. */
   readonly input?: string;
   readonly signal: AbortSignal;
+  /** Gets what the CLI writes to stdout. Without it, that is dropped. */
+  readonly output?: (chunk: string) => void;
   /**
    * Runs the CLI in a process group of its own, so a stop also ends the tools that it has started. Not
    * for a CLI that can start a shared service, as that would be in the group, too.
@@ -86,13 +88,22 @@ export interface CliCall {
 
 export type RunCli = (call: CliCall) => Promise<void>;
 
+/** A CLI that has run and failed. `code` is null when a signal ended it. */
+export class ExitError extends SendError {
+  readonly code: number | null;
+  constructor(code: number | null, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 /** The absolute path of a CLI on the PATH of the server, or null. */
 export function findCommand(name: string, env: Env): string | null {
   return Bun.which(name, { PATH: env.PATH ?? "" });
 }
 
 /** Runs a CLI without a shell until it ends. It throws a SendError with the end of its stderr. */
-export const runCli: RunCli = ({ command, args, cwd, env, input, signal, ownGroup = false }) =>
+export const runCli: RunCli = ({ command, args, cwd, env, input, signal, output, ownGroup = false }) =>
   new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(new SendError("Kaiba is stopping"));
@@ -103,8 +114,9 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal, ownGrou
       env: { ...env } as NodeJS.ProcessEnv,
       shell: false,
       detached: ownGroup,
-      stdio: ["pipe", "ignore", "pipe"],
+      stdio: ["pipe", output ? "pipe" : "ignore", "pipe"],
     });
+    if (output) child.stdout?.setEncoding("utf8").on("data", output);
     let stderr = "";
     let isCut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -135,8 +147,8 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal, ownGrou
       if (error) reject(error);
       else resolve();
     };
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
       stderr += chunk;
       isCut ||= stderr.length > STDERR_BYTES;
       stderr = stderr.slice(-STDERR_BYTES);
@@ -149,11 +161,11 @@ export const runCli: RunCli = ({ command, args, cwd, env, input, signal, ownGrou
       if (signal.aborted) signalGroup("SIGKILL");
       if (signal.aborted) finish(new SendError("Kaiba stopped before the turn ended"));
       else if (code === 0) finish(null);
-      else finish(new SendError(`The agent ended with code ${code}. ${lastLines(stderr, isCut)}`.trim()));
+      else finish(new ExitError(code, `The agent ended with code ${code}. ${lastLines(stderr, isCut)}`.trim()));
     });
     // The agent can end before it reads everything.
-    child.stdin.on("error", () => {});
-    child.stdin.end(input ?? "");
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input ?? "");
   });
 
 /**

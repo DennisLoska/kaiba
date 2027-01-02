@@ -39,7 +39,7 @@ export function createCardState<T extends CardView>(api: CardApi<T>, proposed: T
     if (wait !== undefined && !isUnknown()) timer = setTimeout(look, wait);
   };
   /** Without a click. Only for what the user has allowed to go on by itself. */
-  const act = async (verb: "confirm" | "dismiss") => {
+  const act = async (verb: "confirm" | "autoConfirm" | "dismiss") => {
     if (isBusy() || !isCurrent()) return;
     setBusy(true);
     setProblem(undefined);

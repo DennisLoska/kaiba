@@ -6,6 +6,7 @@ import type { WaitConfig } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
 import { type GateWait, worldWaits } from "../gate-waits.ts";
 import type { CpuJobFile } from "../../src/shared/schemas.ts";
+import { withOrigin } from "../../src/shared/origin.ts";
 import type { SessionActivity } from "../sessions/adapter.ts";
 import type { SessionService } from "../sessions/service.ts";
 import { canWait, type DerivedWait, deriveWaits, isOpenEpic, type NodeReading, waitKey } from "./derive.ts";
@@ -464,7 +465,8 @@ export class WaitTracker {
       this.check(epicId);
     };
     let unreadAt = Number.NEGATIVE_INFINITY;
-    const delivery = sessions.send(target.sessionId, text, {
+    // Kaiba wrote it, also when the user sends it.
+    const delivery = sessions.send(target.sessionId, withOrigin("automatic", text), {
       refresh: async () => {
         // The queue asks far more often than a host in trouble should be read.
         if (this.#now() - unreadAt < settings.pollMs) return false;

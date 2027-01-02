@@ -7,7 +7,8 @@
  * - `GET /api/sessions/:id/stream` sends `SessionStreamEvents`. It has no event IDs: a new connection
  *   starts with the latest entries again.
  * - `POST /api/sessions/:id/messages` takes `SendMessageRequest` and answers 202 with
- *   `SendMessageResponse`. It needs a matching `Origin` and `Content-Type: application/json`.
+ *   `SendMessageResponse`. It needs a matching `Origin` and `Content-Type: application/json`. Files are
+ *   attached as `uploads.ts` says.
  * - `POST /api/sessions/:id/interrupt` takes `InterruptRequest` and answers 202 with
  *   `InterruptResponse`, under the same rules. It withdraws a waiting message, or stops the turn of the
  *   one that is being sent. 409 says why neither is possible.
@@ -56,6 +57,11 @@ export interface AgentSession extends SendSupport {
   updatedAt: string;
   /** Whether a process holds the session. Null when Kaiba cannot tell. */
   held: boolean | null;
+  /**
+   * The model that it runs with, such as `claude-opus-5-6`, or null when that is unknown. The server
+   * always sends it.
+   */
+  model?: string | null;
 }
 
 export interface NodeSessionsResponse {
@@ -90,6 +96,8 @@ export interface SessionDelivery {
 export interface SessionState extends SendSupport {
   /** Whether a process holds the session. Null when Kaiba cannot tell. */
   held: boolean | null;
+  /** As in `AgentSession`. It follows when the agent switches. */
+  model?: string | null;
   /** The latest deliveries of Kaiba to this session, oldest first. */
   deliveries: SessionDelivery[];
   /** The delivery whose turn can be stopped, or the reason why there is none. One of them is null. */
@@ -104,8 +112,10 @@ export interface SessionStreamEvents {
 }
 
 export interface SendMessageRequest {
-  /** 1 to `MAX_MESSAGE_CHARS` characters. */
+  /** 1 to `MAX_MESSAGE_CHARS` characters. It can be empty with `attachments`. */
   text: string;
+  /** IDs of files that were uploaded to this session, see `uploads.ts`. */
+  attachments?: string[];
 }
 
 export interface SendMessageResponse {

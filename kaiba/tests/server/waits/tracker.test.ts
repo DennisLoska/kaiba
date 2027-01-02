@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { withOrigin } from "../../../src/shared/origin.ts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -201,7 +202,11 @@ describe("automatic messages", () => {
     await until(() => view().wait_messages[0]?.status === "delivered", "the delivery");
     expect(host.sent).toMatchObject([{ id: uuid(1) }]);
     expect(view().wait_messages).toMatchObject([
-      { node: "issue:43", wait_id: "event:2", automatic: true, sent_at: iso(62), text: host.sent[0]?.text },
+      { node: "issue:43", wait_id: "event:2", automatic: true, sent_at: iso(62), text: expect.any(String) },
+    ]);
+    expect(host.sent[0]?.text).toBe(withOrigin("automatic", view().wait_messages[0]?.text ?? ""));
+    expect(view().wait_messages).toMatchObject([
+      { status: "delivered" },
     ]);
     expect(wait()).toMatchObject({ level: "stuck", offer: null });
     await passTo(200);
@@ -638,7 +643,8 @@ describe("a message of the user", () => {
       message: { status: "queued", automatic: false, session_id: request.sessionId, sent_at: iso(90) },
     });
     await until(() => view().wait_messages[0]?.status === "delivered", "the delivery");
-    expect(host.sent).toEqual([{ id: uuid(1), text: offered?.offer?.text ?? "" }]);
+    // Kaiba wrote it, so it never claims to be the user.
+    expect(host.sent).toEqual([{ id: uuid(1), text: withOrigin("automatic", offered?.offer?.text ?? "") }]);
     expect(wait()?.offer).toBeNull();
     const again = { refusal: "A message was already sent for this wait" };
     expect(await tracker.nudge(EPIC, "issue:43", request)).toEqual(again);

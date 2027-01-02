@@ -183,7 +183,7 @@ export class SessionService {
     // One that only mentions an issue is not its agent. Another node can have the same session.
     const before = (this.#known.get(id)?.places.nodes ?? []).filter((node) => node.epicId !== epicId || node.issue !== issue);
     const nodes = issue === null || matchType === "mention" ? before : [...before, { epicId, issue }];
-    this.#known.set(id, { adapter, nativeId, places: { sessions, nodes } });
+    this.#known.set(id, { adapter, nativeId, places: { id, sessions, nodes } });
     return id;
   }
 
@@ -210,7 +210,11 @@ export class SessionService {
         const { nativeId, title, matchType, branch, updatedMs } = session;
         const id = this.#remember({ adapter, session }, node);
         const shownTitle = title && redactSecrets(title).slice(0, MAX_TITLE_CHARS);
-        const [support, held] = await Promise.all([adapter.sendMode(nativeId), adapter.isHeld(nativeId)]);
+        const [support, held, model] = await Promise.all([
+          adapter.sendMode(nativeId),
+          adapter.isHeld(nativeId),
+          modelOf(adapter, nativeId),
+        ]);
         return {
           id,
           provider: adapter.provider,
@@ -220,6 +224,7 @@ export class SessionService {
           branch,
           updatedAt: new Date(updatedMs).toISOString(),
           held,
+          model,
           ...support,
         };
       }),
@@ -239,10 +244,14 @@ export class SessionService {
     const session = this.#known.get(id);
     if (!session) return null;
     const { adapter, nativeId } = session;
-    const [support, held] = await Promise.all([adapter.sendMode(nativeId), adapter.isHeld(nativeId)]);
+    const [support, held, model] = await Promise.all([
+      adapter.sendMode(nativeId),
+      adapter.isHeld(nativeId),
+      modelOf(adapter, nativeId),
+    ]);
     // Both after the last `await`, so they describe the same moment.
     const deliveries = this.#queue.list(id);
-    return { ...support, held, deliveries, interrupt: this.#queue.interruptOf(id, adapter, held) };
+    return { ...support, held, model, deliveries, interrupt: this.#queue.interruptOf(id, adapter, held) };
   }
 
   /** Null when too many messages already wait for the session. */
@@ -380,6 +389,10 @@ export function createSessionService(
     orchestratorThread: (state) => more.orchestratorThread?.(state) ?? null,
   });
 }
+
+/** Only shown, so one that cannot be read is unknown and stops nothing. */
+const modelOf = (adapter: SessionAdapter, nativeId: string): Promise<string | null> =>
+  adapter.model?.(nativeId).catch(() => null) ?? Promise.resolve(null);
 
 function opaqueId(provider: string, nativeId: string): string {
   return createHash("sha256").update(`${provider}\0${nativeId}`).digest("hex").slice(0, 32);

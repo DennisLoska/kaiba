@@ -115,11 +115,13 @@ function createCardApi<T extends CardView>(name: "actions" | "messages", parse: 
     return { ok: false, status, error: error ?? `Kaiba answered with status ${status}` };
   };
   // The server has the rest. What the page shows is never sent back.
-  const post = (path: string) =>
-    request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const post = (path: string, body: object = {}) =>
+    request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   return {
     read: (id: string) => request(id),
     confirm: (id: string) => post(`${id}/confirm`),
+    /** Confirms without a click, so the agent does not read it as the word of the user. */
+    autoConfirm: (id: string) => post(`${id}/confirm`, { automatic: true }),
     dismiss: (id: string) => post(`${id}/dismiss`),
   };
 }

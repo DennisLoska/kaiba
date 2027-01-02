@@ -3,6 +3,7 @@ import { THEME_INLINE_SCRIPT } from "@pelen/kit/themes";
 import type { MiddlewareHandler } from "hono";
 import type { AccessResponse, ErrorResponse } from "../src/shared/contracts.ts";
 import { parseBoundedInt } from "./fs-util.ts";
+import { MAX_UPLOAD_BYTES, UPLOAD_NAME_HEADER } from "../src/shared/uploads.ts";
 
 function cspHash(script: string): string {
   return `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
@@ -141,7 +142,8 @@ interface AllowedWrite {
   readonly method: string;
   /** Has to match the whole path. */
   readonly path: RegExp;
-  readonly body: "json" | "audio" | "none";
+  /** `file` is the bytes of one file, with its type and its name in a header. */
+  readonly body: "json" | "audio" | "file" | "none";
   readonly maxBytes: number;
   /** For everybody who can read, as it changes nothing. */
   readonly isForViewers?: boolean;
@@ -158,6 +160,8 @@ const json = (method: string, path: RegExp): AllowedWrite => ({
   body: "json",
   maxBytes: MAX_JSON_BYTES,
 });
+const file = (path: RegExp): AllowedWrite => ({ method: "POST", path, body: "file", maxBytes: MAX_UPLOAD_BYTES });
+const remove = (path: RegExp): AllowedWrite => ({ method: "DELETE", path, body: "none", maxBytes: 0 });
 
 /** Every write that Kaiba accepts. Anything else is answered with 405. */
 export const ALLOWED_WRITES: readonly AllowedWrite[] = [
@@ -173,17 +177,34 @@ export const ALLOWED_WRITES: readonly AllowedWrite[] = [
   json("POST", /^\/api\/ai\/settings\/models$/),
   json("POST", /^\/api\/ai\/(?:actions|messages)\/[0-9a-f]{32}\/(?:confirm|dismiss)$/),
   json("PUT", /^\/api\/autopilot\/settings$/),
+  json("POST", /^\/api\/epic-launches$/),
+  remove(/^\/api\/epic-launches\/[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/),
+  // Files for the agent of a session, and for Kaiba's own chat.
+  file(/^\/api\/sessions\/[0-9a-f]{32}\/attachments$/),
+  remove(/^\/api\/sessions\/[0-9a-f]{32}\/attachments\/att_[0-9a-f]{32}$/),
+  file(/^\/api\/chat\/attachments$/),
+  remove(/^\/api\/chat\/attachments\/att_[0-9a-f]{32}$/),
+  // The chat removes a conversation that never started, which its attachments can cause.
+  remove(/^\/api\/chat\/sessions\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
   // Keeps the HTML of a message for a few minutes, for the one who looks at it.
   { ...json("POST", /^\/api\/previews$/), isForViewers: true },
   // Its body means nothing, so it can have any.
   { method: "POST", path: /^\/api\/refresh$/, body: "none", maxBytes: 1024, isForViewers: true },
 ];
 
-/** Whether the type of a body is the expected one. No form of another site can send JSON or audio. */
-function hasBodyType(expected: AllowedWrite["body"], contentType: string | undefined): boolean {
-  const mediaType = (contentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+const EXPECTED_BODY = {
+  json: "application/json",
+  audio: "audio",
+  file: `a file, with its type and its name in ${UPLOAD_NAME_HEADER}`,
+} as const;
+
+/** Whether the type of a body is the expected one. No form of another site can send one of these. */
+function hasBodyType(expected: keyof typeof EXPECTED_BODY, header: (name: string) => string | undefined): boolean {
+  const mediaType = (header("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   if (expected === "json") return mediaType === "application/json";
-  return expected === "none" || /^audio\/[a-z0-9.+-]+$/.test(mediaType);
+  if (expected === "audio") return /^audio\/[a-z0-9.+-]+$/.test(mediaType);
+  // Any type of file can be a form's, so the header of Kaiba is what forces the preflight.
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mediaType) && header(UPLOAD_NAME_HEADER) !== undefined;
 }
 
 /**
@@ -214,9 +235,8 @@ export function writeGuard(operators: readonly string[]): MiddlewareHandler {
     if (!write.isForViewers && operatorAccess(c.req.raw.headers, operators) !== "ok") {
       return reject(403, "Only a user in KAIBA_OPERATORS can send from another device");
     }
-    if (!hasBodyType(write.body, c.req.header("content-type"))) {
-      const expected = write.body === "json" ? "application/json" : "audio";
-      return reject(415, `The body must be ${expected}`);
+    if (write.body !== "none" && !hasBodyType(write.body, (name) => c.req.header(name))) {
+      return reject(415, `The body must be ${EXPECTED_BODY[write.body]}`);
     }
     if (c.req.header("transfer-encoding") !== undefined) {
       return reject(411, "The body needs a Content-Length");

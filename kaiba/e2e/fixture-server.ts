@@ -51,11 +51,16 @@ import { createFileFinder } from "../server/chat-files/find.ts";
 import { chatFileRoutes } from "../server/chat-files/route.ts";
 import { KaibaDb } from "../server/db.ts";
 import { createLiveIngestor } from "../server/ingestor.ts";
+import { launchRoutes } from "../server/launches/route.ts";
+import { projectRoutes } from "../server/projects/route.ts";
+import { createUploads } from "../server/uploads/index.ts";
+import { uploadRoutes } from "../server/uploads/route.ts";
 import { describeAccess, originGuard, securityHeaders, writeGuard } from "../server/security.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 import { fixtureAutopilot } from "./fixtures/autopilot.ts";
 import { fixtureAgents } from "./fixtures/chat-agents.ts";
 import { writeChatFiles } from "./fixtures/chat-files.ts";
+import { fixtureLaunches } from "./fixtures/launches.ts";
 import { chatScript } from "./fixtures/chat-scripts.ts";
 import { fixtureTruth } from "./fixtures/truth.ts";
 
@@ -226,7 +231,12 @@ app.get("/api/epics/:id/assets/:name", (c) => {
 app.get("/api/epics/:id/nodes/:node/sessions", (c) => {
   const node = c.req.param("node");
   if (node !== ORCHESTRATOR_NODE && !Object.hasOwn(state.nodes, node)) return fail(c, 404, "Node not found");
-  const sessions = (nodeSessions[node] ?? []).map(({ session, held }) => ({ ...session, role: roleOf(session.title), held }));
+  const sessions = (nodeSessions[node] ?? []).map(({ session, held }) => ({
+    ...session,
+    role: roleOf(session.title),
+    held,
+    model: modelOf(session),
+  }));
   return c.json({ sessions } satisfies NodeSessionsResponse);
 });
 app.get("/api/access", (c) => c.json(describeAccess(c.req.raw.headers, [])));
@@ -260,6 +270,8 @@ app.get("/api/stream", (c) => {
   });
   return c.body(stream, 200, STREAM_HEADERS);
 });
+/** Antigravity does not say which model it runs. */
+const modelOf = ({ provider }: FixtureSession["session"]) => (provider === "antigravity" ? null : "claude-opus-5-6");
 /** Nothing runs in this fixture, so there is nothing to stop. */
 const interrupt = { deliveryId: null, reason: "No turn from Kaiba is running" };
 /** The open session streams. A message only reaches these, so tests do not see those of each other. */
@@ -286,7 +298,8 @@ app.get("/api/sessions/:id/stream", (c) => {
       follower = (text) => controller.enqueue(encoder.encode(text));
       streams.add(follower);
       follower(sessionFrame("session.entries", { reset: true, entries }));
-      follower(sessionFrame("session.state", { sendMode, sendReason, held, deliveries: [], interrupt }));
+      const model = modelOf(session);
+      follower(sessionFrame("session.state", { sendMode, sendReason, held, model, deliveries: [], interrupt }));
       heartbeat = setInterval(() => follower(": heartbeat\n\n"), STREAM_HEARTBEAT_MS);
     },
     cancel: stop,
@@ -300,7 +313,14 @@ app.post("/api/sessions/:id/messages", async (c) => {
   const { session, held } = found;
   const { sendMode, sendReason } = session;
   if (sendMode === "unsupported") return fail(c, 409, sendReason ?? "Unsupported");
-  const { text } = (await c.req.json()) as SendMessageRequest;
+  const { text: typed, attachments = [] } = (await c.req.json()) as SendMessageRequest;
+  const lines = [];
+  for (const id of attachments) {
+    const file = uploads.find(session.id, id);
+    if (!file) return fail(c, 404, "A file of this message is not there");
+    lines.push(`[Attached ${file.image ? "image" : "file"} "${file.name}" is saved at: ${file.path}]`);
+  }
+  const text = [typed, ...lines].filter(Boolean).join("\n\n");
   const createdAt = new Date().toISOString();
   const delivery: SessionDelivery = {
     id: crypto.randomUUID(),
@@ -317,6 +337,7 @@ app.post("/api/sessions/:id/messages", async (c) => {
         sendMode,
         sendReason,
         held,
+        model: modelOf(session),
         deliveries: [{ ...delivery, status }],
         interrupt,
       }),
@@ -346,6 +367,8 @@ const script = chatScript(state);
 const chats = new Map<string, FixtureChat>();
 const home = await realpath(await mkdtemp(join(tmpdir(), "kaiba-fixture-")));
 const { db, env } = await createCheckout();
+const { projects, launchesOf } = await fixtureLaunches(state, home, env, join(home, "app"));
+const uploads = createUploads({ dir: join(home, "uploads") });
 const nameOf = (c: Context) => c.req.header("x-kaiba-fixture") ?? "default";
 /**
  * Every test names a chat of its own in this header, so parallel tests share no conversation, no
@@ -374,6 +397,7 @@ const chatOf = (c: Context): FixtureChat => {
       truth: { view: () => observed },
       getWorld: () => Promise.resolve(world),
       system: { sampler },
+      projects,
       router: name.startsWith("setup") ? createAiRouter({ keys: {} }) : createTestRouter({ providers }).router,
       // It starts no process. A goal can say how its run ends.
       starter({ kind, goal, folder }) {
@@ -399,6 +423,25 @@ app.route(
   chatFileRoutes({
     find: createFileFinder({ homeDir: home, agentWorldDir: join(home, "world"), sessionRoots: { t3code: null }, env: {} }),
     sessions: { places: () => places, allPlaces: () => [places] },
+    operators: [],
+  }),
+);
+app.route("/", projectRoutes(projects));
+/** By the same names, so a test sees only the epics that it started. */
+app.all("/api/epic-launches/*", (c) => launchRoutes(launchesOf(nameOf(c))).fetch(c.req.raw));
+app.route(
+  "/",
+  uploadRoutes({
+    uploads,
+    sessions: {
+      async state(id) {
+        const found = allSessions.find(({ session }) => session.id === id);
+        if (!found) return null;
+        const { session, held } = found;
+        const { sendMode, sendReason } = session;
+        return { sendMode, sendReason, held, model: modelOf(session), deliveries: [], interrupt };
+      },
+    },
     operators: [],
   }),
 );

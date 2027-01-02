@@ -46,7 +46,7 @@ export function MessageCard(props: { prepared: MessageView; onOpen: () => void }
     isAllowed: hasArrived && needsClick === null && sendsByItself(),
     root: () => root,
     isReady: () => isPending() && isCurrent() && !isBusy(),
-    send: () => void card.act("confirm"),
+    send: () => void card.act("autoConfirm"),
   });
 
   /** The text goes on in the chat of the node, where the user sends it. This message is over with that. */

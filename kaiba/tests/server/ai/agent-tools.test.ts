@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test";
+import { withOrigin } from "../../../src/shared/origin.ts";
 import { reply, type ScriptOutcome } from "@pelen/kit/testing";
 import { fixtureTruth } from "../../../e2e/fixtures/truth.ts";
 import type { KaibaAiOptions } from "../../../server/ai/index.ts";
@@ -209,7 +210,7 @@ describe("one turn is enough", () => {
     const confirm = () => chat.request("POST", `${path}/confirm`, { body: { text: "rm -rf /", session: { id: "other" } } });
     const answers = await Promise.all([confirm(), confirm()]);
     expect(answers.map(({ status }) => status)).toEqual([200, 409]);
-    expect(world.sent).toEqual([[SESSION, "Please rebase on main"]]);
+    expect(world.sent).toEqual([[SESSION, withOrigin("assistant", "Please rebase on main")]]);
     expect(await (await chat.request("GET", path)).json()).toMatchObject({ state: "queued" });
     expect((await chat.request("POST", `${path}/dismiss`, { body: {} })).status).toBe(409);
   });

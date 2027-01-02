@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { withOrigin } from "../../../src/shared/origin.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -467,6 +468,36 @@ describe("T3 Code", () => {
     expect(await problemsOf(adapter)).toHaveLength(1);
     unlock();
     expect(await problemsOf(createT3CodeAdapter(join(dir, "missing"), host.options))).toEqual([]);
+  });
+
+  /** What `t3 thread send` gets for each message, with this open question on the thread. */
+  async function sentWith(question: Record<string, unknown> | null, ...messages: string[]) {
+    const { root, host } = await setUp();
+    const dir = join(root, "t3", "userdata");
+    const db = new T3Database(dir).thread(THREAD);
+    const run = db.run(THREAD);
+    if (question) db.ask(THREAD, run, "2026-01-05T10:02:00.000Z", [{ id: "q", question: "Which?", ...question }]);
+    db.close();
+    const adapter = createT3CodeAdapter(dir, host.options, new T3Reader(dir, { ttlMs: 0 }));
+    for (const text of messages) await adapter.send(THREAD, text, new AbortController().signal);
+    return host.calls.map(({ input }) => input);
+  }
+  const options = [{ label: "Yes" }, { label: "Keep it", value: "keep" }];
+  const picked = (text: string) => withOrigin("user", text);
+
+  // T3 Code takes such an answer only when the whole message is the option.
+  test("sends a picked option without the origin line, to a question that takes nothing else", async () => {
+    for (const question of [{ options, allowCustomAnswer: false }, { options, multiSelect: true }]) {
+      expect(await sentWith(question, picked("Yes"), picked("Keep it"), picked(" keep "))).toEqual(["Yes", "Keep it", " keep "]);
+    }
+  });
+
+  test("keeps the origin line on everything else", async () => {
+    const closed = { options, allowCustomAnswer: false };
+    const other = [picked("No"), picked("Yes, but wait"), withOrigin("automatic", "Go on")];
+    expect(await sentWith(closed, ...other)).toEqual(other);
+    // A question that takes free text gets the line, and so does a thread without a question.
+    for (const question of [{ options }, null]) expect(await sentWith(question, picked("Yes"))).toEqual([picked("Yes")]);
   });
 
   test("links a thread to its native session, worktree and branch", async () => {

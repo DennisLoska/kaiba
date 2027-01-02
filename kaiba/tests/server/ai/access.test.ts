@@ -87,9 +87,7 @@ describe("access", () => {
     const chat = await makeChat([reply.text("Hello")]);
     const { sessionId } = await chat.ask("hi");
     for (const [method, path] of [
-      ["DELETE", `/api/chat/sessions/${sessionId}`],
       ["PATCH", `/api/chat/sessions/${sessionId}`],
-      ["POST", "/api/chat/attachments"],
       ["PUT", "/api/ai/settings/capabilities"],
     ] as const) {
       expect((await chat.request(method, path, { body: {} })).status, path).toBe(405);

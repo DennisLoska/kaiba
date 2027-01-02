@@ -21,6 +21,9 @@ export const chatScript = ({ epic_id, epic }: EpicState): Script => ({ request: 
       return call("curate_epic", { repo: epic.repo, goal: rest });
     case "oneshot":
       return call("trigger_oneshot", { repo: epic.repo, goal: rest });
+    // In the chat of a draft for the project of the fixture.
+    case "propose":
+      return call("propose_epic", { project_id: "project-example", name: rest, instructions: `Build ${rest}.` });
     case "tell":
       return call("message_node", { epic_id, node_id: "issue:43", text: rest });
     case "read":

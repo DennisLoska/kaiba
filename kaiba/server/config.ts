@@ -22,6 +22,8 @@ export interface Config extends TailnetAddress {
   readonly cpuDir: string;
   readonly dbPath: string;
   readonly assetsDir: string;
+  /** Files that the user attached to messages for agents. */
+  readonly uploadsDir: string;
   readonly emuPoolDir: string | null;
   readonly capacities: Readonly<Record<LeaseClass, number>>;
   readonly pollMs: number;
@@ -172,6 +174,7 @@ export function loadConfig(env: Env = process.env): Config {
   const cpuDir = resolvePath(read("KAIBA_CPU_DIR"), join(agentWorldDir, "cpu"));
   const dbPath = resolvePath(read("KAIBA_DB_PATH"), join(agentWorldDir, "kaiba", "kaiba.sqlite"));
   const assetsDir = resolvePath(read("KAIBA_ASSETS_DIR"), join(agentWorldDir, "kaiba", "assets"));
+  const uploadsDir = resolvePath(read("KAIBA_UPLOADS_DIR"), join(agentWorldDir, "kaiba", "uploads"));
   const emuPoolRaw = read("AGENT_WORLD_EMU_POOL_DIR");
   const emuPoolDir = emuPoolRaw ? resolve(emuPoolRaw) : null;
   const distDir = resolvePath(read("KAIBA_DIST_DIR"), resolve(import.meta.dirname, "../dist"));
@@ -272,6 +275,7 @@ export function loadConfig(env: Env = process.env): Config {
     cpuDir,
     dbPath,
     assetsDir,
+    uploadsDir,
     emuPoolDir,
     capacities,
     pollMs,
