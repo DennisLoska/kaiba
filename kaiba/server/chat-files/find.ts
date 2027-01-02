@@ -82,7 +82,8 @@ export function createFileFinder(
       // All threads share this folder, and a name starts with the ID of its thread.
       if (attachments) {
         const thread = nativeId.replace(/[^A-Za-z0-9_-]+/g, "-");
-        roots.push({ path: attachments, name: new RegExp(`^${thread}-${UUID}(?:-html)?\\.[a-z]+$`) });
+        // Some files have their type before the extension as well, as in `-mp4.mp4`.
+        roots.push({ path: attachments, name: new RegExp(`^${thread}-${UUID}(?:-(?:html|mp4|m4v|webm|mov|ogv))?\\.[a-z0-9]+$`) });
       }
     }
     for (const { epicId, issue } of nodes) folders.push(ownFolder(agentWorldDir, "tmp", epicId, issue));

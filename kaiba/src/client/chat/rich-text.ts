@@ -16,7 +16,9 @@ type Linked = Extract<Part, { kind: "file" | "video" }>;
 // The fence rule of the kit's Markdown, copied exactly. With another one, a line could count as code
 // here and still be rendered as an image there.
 const FENCE = /^\s*(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
-const ATTACHMENT = /(?<=^|\n)\[Attached image "([^\n]*)" is saved at: ([^\n]+)\](?=\n|$)/y;
+const ATTACHMENT = /(?<=^|\n)\[Attached (?:image|file) "([^\n]*)" is saved at: ([^\n]+)\](?=\n|$)/y;
+/** The quote rule of the kit's Markdown. */
+const QUOTE = /^\s{0,3}>\s?(.*)$/;
 /** Stands for the "!" of an image that the kit may show, until all others are gone. */
 const OWN = "\uE000";
 /** A word joiner. It cannot be seen, and parts the two characters that begin an image. */
@@ -74,6 +76,8 @@ export function richParts(markdown: string, urlOf: FileUrl, isMissing: (url: str
       const video = isBlank(all[at - 1]) && isBlank(all[at + 1]) ? videoOf(line, urlOf) : null;
       if (video && !isShown(video.path)) {
         endText();
+        // The text before can name it, and it plays here.
+        files.delete(video.path);
         parts.push(video);
       } else lines.push(line);
       continue;
@@ -102,11 +106,59 @@ function videoOf(line: string, urlOf: FileUrl): Linked | null {
   return file?.type === "video" ? { kind: "video", path: file.path, url: urlOf(file.path), label: plain(label) } : null;
 }
 
-const plain = (label: string): string => label.replace(/[*`\\]|~~/g, "").trim();
+/** The label of a video as words, for its caption. A thumbnail or a link in it says what its own label says. */
+const plain = (label: string): string =>
+  label
+    .replace(/!?\[([^[\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
+    .replace(/[*`\\]|~~/g, "")
+    .trim();
 
 function closes(line: string, marker: string): boolean {
   const trimmed = line.trim();
   return trimmed.length >= marker.length && trimmed === marker.charAt(0).repeat(trimmed.length);
+}
+
+/**
+ * Which of these lines the kit shows as code. Text has no fence of its own here, but the kit also reads one
+ * inside a quote, where a ">" is before it.
+ */
+function codeLines(lines: readonly string[], depth = 0): boolean[] {
+  const isCode = lines.map(() => false);
+  for (let at = 0; at < lines.length; at += 1) {
+    const fence = FENCE.exec(lines[at] ?? "");
+    const marker = fence?.[1] ?? fence?.[3];
+    if (marker !== undefined) {
+      do {
+        isCode[at] = true;
+        at += 1;
+      } while (at < lines.length && !closes(lines[at] ?? "", marker));
+      if (at < lines.length) isCode[at] = true;
+      continue;
+    }
+    const quoted: string[] = [];
+    for (let next = at, quote: RegExpExecArray | null; depth < MAX_DEPTH && (quote = QUOTE.exec(lines[next] ?? "")); next += 1) {
+      quoted.push(quote[1] ?? "");
+    }
+    if (quoted.length === 0) continue;
+    codeLines(quoted, depth + 1).forEach((code, index) => {
+      isCode[at + index] = code;
+    });
+    at += quoted.length - 1;
+  }
+  return isCode;
+}
+
+/** The same for each character of a text. */
+function codeChars(text: string): Uint8Array {
+  const isCode = new Uint8Array(text.length);
+  const lines = text.split("\n");
+  let at = 0;
+  codeLines(lines).forEach((code, index) => {
+    const end = at + (lines[index] ?? "").length;
+    if (code) isCode.fill(1, at, end);
+    at = end + 1;
+  });
+  return isCode;
 }
 
 /** Text without fenced code. */
@@ -115,6 +167,8 @@ function rewriteLinks(text: string, urlOf: FileUrl, isMissing: (url: string) => 
     const url = urlOf(path);
     return isMissing(url) ? `*Image not available:* ${code(path)}` : `${OWN}[${alt}](${url})`;
   };
+
+  const isQuotedCode = codeChars(text);
 
   /** Without the "!" of the images that may be shown, which `OWN` still stands for. */
   const walk = (text: string, depth: number): string => {
@@ -129,9 +183,10 @@ function rewriteLinks(text: string, urlOf: FileUrl, isMissing: (url: string) => 
       onFile(file.type === "video" ? { kind: "video", path, url, label: plain(label) } : { kind: "file", path, url });
       return label.trim() ? inner(label) : code(path);
     };
-    const ofImage = (label: string, address: string): string => {
+    /** Null for one that stays as it is. Code keeps its links, but no image of another site. */
+    const ofImage = (label: string, address: string, isCode: boolean): string | null => {
       const file = localFile(address);
-      if (file?.type === "html" || file?.type === "video") return linked(file, label);
+      if (file?.type === "html" || file?.type === "video") return isCode ? null : linked(file, label);
       if (file?.type === "image") return image(file.path, label);
       if (file) return `${label.trim() ? `${label}: ` : ""}${code(file.path)}`;
       const name = `Image${label.trim() ? `: ${label}` : ""}`;
@@ -178,8 +233,10 @@ function rewriteLinks(text: string, urlOf: FileUrl, isMissing: (url: string) => 
       ATTACHMENT.lastIndex = at;
       const attachment = ATTACHMENT.exec(text);
       const attached = attachment && localFile(attachment[2] ?? "");
-      if (attachment && attached?.type === "image") {
-        out += image(attached.path, (attachment[1] ?? "").replace(/[[\]\\]/g, ""));
+      if (attachment && (attached?.type === "image" || attached?.type === "video")) {
+        const name = (attachment[1] ?? "").replace(/[[\]\\]/g, "");
+        if (attached.type === "image") out += image(attached.path, name);
+        else onFile({ kind: "video", path: attached.path, url: urlOf(attached.path), label: name });
         at += attachment[0].length;
         continue;
       }
@@ -189,7 +246,10 @@ function rewriteLinks(text: string, urlOf: FileUrl, isMissing: (url: string) => 
       if (close !== undefined && end !== undefined) {
         const label = text.slice(open + 1, close);
         const address = text.slice(close + 2, end);
-        shown = isImage ? ofImage(label, address) : ofLink(label, address);
+        // Only the text itself has the places of `isQuotedCode`, and no label of a link in code is walked.
+        const isCode = depth === 0 && isQuotedCode[at] === 1;
+        if (isImage) shown = ofImage(label, address, isCode);
+        else if (!isCode) shown = ofLink(label, address);
       }
       if (shown === null || end === undefined) {
         // What is between the brackets of a link can have an image.
@@ -241,7 +301,8 @@ function targetOf(address: string): string {
 /** Whether a link to a local file is meant as one. `handlers[name](event)` is none. */
 function isPathLike(address: string, path: string): boolean {
   if (/^(?:<|file:)/i.test(address.trim()) || /^(?:~?|\.\.?)\//.test(path)) return true;
-  return !/\s/.test(path) && /\/|\.[a-z0-9]{1,10}(?:[:#].*)?$/i.test(path);
+  // An encoded space is one of a name, a written one is one between words.
+  return !/\s/.test(targetOf(address)) && /\/|\.[a-z0-9]{1,10}(?:[:#].*)?$/i.test(path);
 }
 
 /** The path that the address of a link names, or null for an address of another site. */

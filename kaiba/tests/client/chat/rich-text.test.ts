@@ -141,6 +141,7 @@ describe("links to files", () => {
     ["[![a](a.png)](/repo/a.ts)", `![a](${at("a.png")}): \`/repo/a.ts\``],
     ["[![a](a.png)](b.html)", `![a](${at("a.png")})`],
     ["[the shot](shots/a.png)", "the shot: `shots/a.png`"],
+    ["[notes](docs/My%20notes.md)", "notes: `docs/My notes.md`"],
   ])("show the label and the path: %j", (markdown, expected) => {
     expect(parts(markdown)[0]).toEqual({ kind: "text", text: expected });
   });
@@ -174,6 +175,22 @@ describe("links to files", () => {
     "\\[a](/repo/a.ts)",
   ])("stays as it is: %j", (markdown) => {
     expect(text(markdown)).toBe(markdown);
+  });
+
+  test.each([
+    "> ```ts\n> handlers[type](event.data) [a](t3-thread://b) [c](/repo/c.ts)\n> ```",
+    "> > ~~~\n> > [a](/repo/a.ts)",
+    "> text\n> ```\n> [a](a.html) [b](a.mp4)\n> ```",
+  ])("code in a quote is not changed: %j", (markdown) => {
+    expect(parts(markdown)).toEqual([{ kind: "text", text: markdown }]);
+  });
+
+  test("a quote goes on after its code, and an image of another site is none in it", () => {
+    expect(text("> ```\n> x\n> ```\n> [a](/repo/a.ts)")).toBe("> ```\n> x\n> ```\n> a: `/repo/a.ts`");
+    expect(text("> ```\n> x\n\n[a](/repo/a.ts)")).toBe("> ```\n> x\n\na: `/repo/a.ts`");
+    expect(text("> ```\n> ![p](https://x.test/x.png)\n> ```")).toBe("> ```\n> [Image: p](https://x.test/x.png)\n> ```");
+    // An image of a video or of a page gets no player there, and stays no image, as in code in a line.
+    expect(parts("> ```\n> ![b](a.mp4)\n> ```")).toEqual([{ kind: "text", text: "> ```\n> !\u2060[b](a.mp4)\n> ```" }]);
   });
 
   test("a label cannot become the start of a code block", () => {
@@ -215,6 +232,31 @@ describe("videos", () => {
       video("b.webm", "x"),
     ]);
     expect(parts("[a](a.mp4)\n\nand [again](a.mp4)")).toEqual([video("a.mp4", "a"), { kind: "text", text: "\nand again" }]);
+  });
+
+  test("one named in a text and then alone plays at its place, once", () => {
+    expect(parts("See [the run](/repo/a.mp4).\n\n![The run](/repo/a.mp4)")).toEqual([
+      { kind: "text", text: "See the run.\n" },
+      video("/repo/a.mp4", "The run"),
+    ]);
+  });
+
+  test.each([
+    "[![Demo](shots/a.png)](shots/demo.mp4)",
+    "[**[Demo](https://x.test)**](shots/demo.mp4)",
+    "[![Demo](shots/a (1).png)](shots/demo.mp4)",
+  ])("the caption is words: %j", (markdown) => {
+    expect(parts(markdown).at(-1)).toEqual(video("shots/demo.mp4", "Demo"));
+  });
+
+  test("an attachment of T3 Code plays", () => {
+    const path = "/home/u/.t3/userdata/attachments/t-1-mp4.mp4";
+    expect(parts(`Look\n\n[Attached file "My [1] clip.mp4" is saved at: ${path}]`)).toEqual([
+      { kind: "text", text: "Look\n\n" },
+      video(path, "My 1 clip.mp4"),
+    ]);
+    const other = '[Attached file "a.apk" is saved at: /home/u/a.apk]';
+    expect(text(other)).toBe(other);
   });
 
   test("one of another site stays a link", () => {

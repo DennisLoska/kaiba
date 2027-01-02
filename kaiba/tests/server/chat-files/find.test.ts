@@ -122,11 +122,16 @@ describe("what a session can show", () => {
     const folder = join(home, ".t3/userdata/attachments");
     const mine = await write(join(folder, `${THREAD}-${FILE_ID}.png`));
     const page = await write(join(folder, `${THREAD}-${FILE_ID}-html.html`));
+    // T3 Code puts the type of some files before the extension as well.
+    const clip = await write(join(folder, `${THREAD}-${FILE_ID}-mp4.mp4`));
+    const recording = await write(join(folder, `${THREAD}-${FILE_ID}.m4v`));
     const other = await write(join(folder, `${ID}-${FILE_ID}.png`));
     const longer = await write(join(folder, `${THREAD}-x-${FILE_ID}.png`));
     const thread = places({ sessions: [{ provider: "t3code", nativeId: THREAD, cwd: null }] });
     expect(await typeOf(mine, thread)).toBe("image/png");
     expect(await typeOf(page, thread)).toBe("text/html; charset=utf-8");
+    expect(await typeOf(clip, thread)).toBe("video/mp4");
+    expect(await typeOf(recording, thread)).toBe("video/mp4");
     expect(await typeOf(other, thread)).toBeNull();
     expect(await typeOf(longer, thread)).toBeNull();
     expect(await typeOf(mine)).toBeNull();
