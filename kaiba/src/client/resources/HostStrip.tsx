@@ -7,6 +7,7 @@ import { useEpics } from "../lib/epics.tsx";
 import { useLive } from "../lib/live.tsx";
 import { AppLink } from "../lib/navigation.ts";
 import { WORLD_PATH } from "../lib/route.ts";
+import { tabSearch } from "../world/tabs.ts";
 import { CIRCLE_ALERT_MS, circles } from "../world/waiting.ts";
 import { useHost } from "./host.tsx";
 
@@ -32,7 +33,7 @@ export function HostStrip() {
   return (
     <Show when={telemetry.snapshot() || status() !== "lost"}>
       <AppLink
-        href={WORLD_PATH}
+        href={`${WORLD_PATH}${tabSearch("", "host")}`}
         class="press group relative inline-flex w-fit rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-xl:hidden"
       >
         <span class="sr-only">World, with the resources of the host</span>
