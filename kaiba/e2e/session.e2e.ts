@@ -957,7 +957,8 @@ test("writing a message never moves the canvas", async ({ page }) => {
   await expect.poll(() => resting(page)).not.toBe(before);
 });
 
-test("an image of an agent is a link, and nothing asks for it", async ({ page }) => {
+// For a local image, see rich-text.e2e.ts.
+test("an image of another site is a link for every author, and nothing asks for it", async ({ page }) => {
   const asked: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("picture")) asked.push(request.url());
@@ -966,11 +967,11 @@ test("an image of an agent is a link, and nothing asks for it", async ({ page })
     logs: {
       [AGENT]: [
         entry("remote", "![A chart](https://images.example/picture-1.png)"),
-        entry("relative", "![](/picture-2.png)"),
+        entry("unnamed", "![](https://images.example/picture-2.png)"),
         entry("nested", "![A [small] chart](https://images.example/picture-3.png)"),
         entry("double", "!![Twice](https://images.example/picture-4.png)"),
         entry("html", '<img src="/picture-5.png">'),
-        entry("user", "![Mine](/picture-6.png)", { role: "user" }),
+        entry("user", "![Mine](https://images.example/picture-6.png)", { role: "user" }),
         entry("tool", "Read: ![Tool](/picture-7.png)", { role: "tool" }),
         entry("last", "That was all."),
       ],
