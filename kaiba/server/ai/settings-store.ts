@@ -88,7 +88,7 @@ export function createSettingsStore(path: string | null, router?: Router): AiSet
 
 /**
  * A choice that the router refuses is dropped, and the ladder stays. One that it takes goes in front of the
- * saved steps that it still takes, as one bad step would make the whole ladder invalid.
+ * saved steps. The kit skips a step whose provider is not there, and keeps it.
  */
 function migrate(settings: Settings, router: Router): Settings {
   const ladders = { ...settings.ladders };
@@ -96,26 +96,17 @@ function migrate(settings: Settings, router: Router): Settings {
     chat: (routes: readonly AiRoute[]) => router.ladderSettings?.validateLadder(routes),
     transcription: (routes: readonly AiRoute[]) => router.capabilitySettings?.transcription.validateRoutes(routes),
   };
-  const isTaken = (capability: "chat" | "transcription", routes: readonly AiRoute[]) => {
-    try {
-      check[capability](routes);
-      return true;
-    } catch {
-      return false;
-    }
-  };
   for (const capability of ["chat", "transcription"] as const) {
     const first = settings.old[capability];
     if (!first) continue;
-    if (!isTaken(capability, [first])) {
+    try {
+      check[capability]([first]);
+    } catch {
       console.warn(`kaiba: the saved model for ${capability} is no longer possible, so it is not kept`);
       continue;
     }
-    const routes = [first];
-    for (const route of ladders[capability]?.routes ?? []) {
-      if (!isSame(route, first) && isTaken(capability, [...routes, route])) routes.push(route);
-    }
-    ladders[capability] = { revision: randomUUID(), routes };
+    const others = (ladders[capability]?.routes ?? []).filter((route) => !isSame(route, first));
+    ladders[capability] = { revision: randomUUID(), routes: [first, ...others] };
   }
   return { ...settings, ladders, old: {} };
 }

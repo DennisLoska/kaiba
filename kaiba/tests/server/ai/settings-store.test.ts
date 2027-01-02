@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { chmod, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createAiSettingsService } from "@pelen/kit/chat/server";
 import { createTestRouter, scriptedProvider } from "@pelen/kit/testing";
 import { createSettingsStore } from "../../../server/ai/settings-store.ts";
 import { makeTempDir, removeTempDirs } from "./helpers.ts";
@@ -75,12 +76,14 @@ test("an old model that the router refuses is not kept, and the ladder stays", a
   expect(await readFile(path, "utf8")).not.toContain("gone");
 });
 
-test("a stale step of the saved ladder does not cost the old model", async () => {
+test("a stale step of the saved ladder stays behind the old model, and is skipped", async () => {
   const path = join(await makeTempDir(), "ai-settings.json");
   const gone = { provider: "gone", model: "x" };
   await writeFile(path, JSON.stringify({ override: ONE, ladder: { revision: "r1", routes: [gone, TWO] } }));
-  createSettingsStore(path, routerFor());
-  expect(await routesOf(path)).toEqual([ONE, TWO]);
+  const router = routerFor();
+  const store = createSettingsStore(path, router);
+  expect(await routesOf(path)).toEqual([ONE, gone, TWO]);
+  expect(await createAiSettingsService({ router, store }).routes(undefined, "chat")).toEqual([ONE, TWO]);
 });
 
 test("a newer choice replaces an old model that still waits", async () => {
