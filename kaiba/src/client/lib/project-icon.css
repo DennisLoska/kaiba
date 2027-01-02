@@ -1,0 +1,84 @@
+/*
+ * The order of the layers of Tailwind, said again, as this file can load before the one that says it. The
+ * rules are components, so that a utility on the `class` of the icon wins.
+ */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* A small round sign of a project. Tinted with the color of the epic, until its logo is there. */
+  .project-icon {
+    position: relative;
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: var(--size);
+    height: var(--size);
+    overflow: hidden;
+    border-radius: 9999px;
+    background: color-mix(in oklab, var(--epic) 18%, var(--background));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--epic) 40%, transparent);
+    color: color-mix(in oklab, var(--epic) 40%, var(--foreground));
+    font-size: calc(var(--size) * 0.48);
+    font-weight: 650;
+    line-height: 1;
+    user-select: none;
+    vertical-align: middle;
+
+    &[data-letters="2"] {
+      font-size: calc(var(--size) * 0.4);
+      letter-spacing: -0.02em;
+    }
+
+    /* A logo is made for a plain ground. */
+    &[data-loaded] {
+      background: color-mix(in oklab, var(--foreground) 7%, var(--background));
+      box-shadow: none;
+    }
+
+    /* An edge over the logo, so that one as dark or as light as the page still shows its shape. */
+    &[data-loaded]::after {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent);
+      content: "";
+    }
+
+    > * {
+      grid-area: 1 / 1;
+    }
+
+    /* Centers the capitals and not the line, which has more room below them than above. */
+    .project-icon-initials {
+      text-box: trim-both cap alphabetic;
+    }
+
+    /* A square logo fills the circle, as a round avatar does. A wide one is not cut. */
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      opacity: 0;
+    }
+
+    &[data-loaded] img {
+      opacity: 1;
+    }
+
+    &[data-loaded] .project-icon-initials {
+      opacity: 0;
+    }
+  }
+
+  /* The initials leave as the logo comes, so the circle is never empty in between. */
+  @media (prefers-reduced-motion: no-preference) {
+    .project-icon {
+      transition: background-color 180ms ease-out;
+
+      img,
+      .project-icon-initials {
+        transition: opacity 180ms ease-out;
+      }
+    }
+  }
+}
