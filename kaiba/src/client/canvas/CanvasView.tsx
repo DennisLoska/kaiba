@@ -342,8 +342,10 @@ function Canvas(props: {
   /** Without the panel of a node and the cards at its place. */
   const bareInsets = (): Insets => {
     const side = isPhone() ? 12 : 28;
-    // The tabs are at the top, and on a phone at the bottom. There only a replay has something at the top.
-    const top = isPhone() && replay.live() ? 32 : 68;
+    // The tabs are at the top, and on a phone at the bottom. The chip of a replay is on the line of the tabs,
+    // or below it where there is no room for both, see kaiba.css.
+    const lines = Number(!isPhone()) + Number(!replay.live() && (isPhone() || viewport().width < 992));
+    const top = [32, 68, 112][lines] ?? 68;
     // The buttons for the zoom are at the bottom.
     return { top, right: side, bottom: 64, left: side };
   };

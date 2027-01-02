@@ -322,6 +322,48 @@ for (const width of [900, 1024, 1280, 1440, 1920]) {
   });
 }
 
+test("a replay and the tabs never cover each other next to a wide list of epics", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "there the list is a sheet");
+  test.slow();
+  await serveEpics(page);
+  await page.addInitScript(() => localStorage.setItem("kaiba:epics:width", "384"));
+  for (const width of [870, 900, 1024, 1200, 1280, 1380, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`/epics/${RUNNING[1]}/canvas`);
+    await expect(page.locator('[data-node="phase:charter"]')).toBeVisible();
+    expect((await page.locator(".epic-sidebar").boundingBox())?.width).toBeCloseTo(384, -1);
+    const settings = page.getByRole("button", { name: "Settings", exact: true });
+    await settings.click();
+    await page.getByLabel("Position in the history").fill("30");
+    await settings.click();
+    /** Which two of the things above the canvas are in front of each other. */
+    const covered = () =>
+      page.evaluate(() => {
+        const names = [".replay-chip", ".canvas-tabs", ".view-toggle", ".view-orchestrator", ".inspector[data-open]", '[data-node="phase:charter"]'];
+        const shown = names.flatMap((name) => {
+          const at = document.querySelector(name)?.getBoundingClientRect();
+          return at ? [{ name, at }] : [];
+        });
+        // A card may be below the panel, and nothing else may be.
+        return shown.flatMap((a, index) =>
+          shown
+            .slice(index + 1)
+            .filter(({ name, at }) => !(a.name.startsWith(".inspector") && name.startsWith("[")) &&
+              a.at.left < at.right - 0.5 && at.left < a.at.right - 0.5 && a.at.top < at.bottom - 0.5 && at.top < a.at.bottom - 0.5)
+            .map(({ name }) => `${a.name} and ${name}`),
+        );
+      });
+    await page.getByRole("button", { name: "Fit to screen" }).click();
+    await expect.poll(covered, { message: `${width}px` }).toEqual([]);
+    await page.locator('[data-node="phase:charter"]').focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".inspector[data-open]")).toBeVisible();
+    await expect.poll(covered, { message: `${width}px with a node` }).toEqual([]);
+    await page.getByRole("button", { name: "Jump to live" }).click();
+    await expect(page.locator(".replay-chip")).toHaveCount(0);
+  }
+});
+
 test.describe("a refresh", () => {
   const button = (page: Page) => page.getByRole("banner").getByRole("button", { name: "Refresh", exact: true });
   /** How often the page has asked for each path, and what it has sent to refresh. */

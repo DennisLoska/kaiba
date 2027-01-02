@@ -182,10 +182,15 @@
     > .view-orchestrator { box-shadow: var(--elevation-md); }
   }
 }
-/* On one line with the toggle, the names of the tabs and a replay need more than half of the page. */
+/* On one line with the toggle, the names of the tabs need more than half of the page. */
 @container kaiba-view (54rem <= width < 62rem) {
   .canvas-tab-name { display: none; }
-  .canvas > .replay-chip { top: 3.5rem; }
+}
+/* There a replay goes below that line, for which the camera makes room, see CanvasView.tsx. */
+@media (width >= 48rem) {
+  @container kaiba-view (width < 62rem) {
+    .canvas > .replay-chip { top: 3.5rem; }
+  }
 }
 
 /* As wide as its longest text, so the header stays still while the time goes on. */
