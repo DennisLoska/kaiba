@@ -105,13 +105,14 @@ test.describe("what Kaiba cannot show", () => {
     await answer(
       page,
       "![Gone](shots/gone.png) and ![Linked](shots/link.png) and ![Outside](../outside.png)",
-      "![Here](shots/pixel.png)\n\n[A report](shots/gone.html)",
+      "![Here](shots/pixel.png)\n\n[A report](shots/gone.html)\n\n![A clip](shots/gone.mp4)",
     );
     await page.goto(AGENT);
     for (const path of ["shots/gone.png", "shots/link.png", "../outside.png"]) {
       await expect(log(page).getByText(path, { exact: true })).toBeVisible();
     }
     await expect(log(page).getByText("Image not available:")).toHaveCount(3);
+    await expect(log(page).getByText("Video not available:")).toHaveCount(1);
     await expect(log(page).getByRole("img")).toHaveCount(1);
     await log(page).getByRole("button", { name: "Preview" }).click();
     await expect(log(page).getByText("File not available.")).toBeVisible();
@@ -119,6 +120,76 @@ test.describe("what Kaiba cannot show", () => {
     await shot(page, testInfo, "rich-text-missing");
     expect(new Set(asked).size).toBe(asked.length);
   });
+});
+
+/** Every kind of Markdown that T3 Code shows. */
+const EVERY = [
+  "# Heading one\n## Heading two\n### Heading three",
+  "**bold** *italic* ***both*** ~~struck~~ __under bold__ _under italic_ `inline code`",
+  "A line\nand the next one",
+  "1. first\n2. second\n\n- one\n- two\n  - nested\n\n- [ ] open task\n- [x] done task",
+  "| Left | Middle | Right |\n| :--- | :---: | ---: |\n| a | [server.ts](/repo/server.ts:3) | c |",
+  "> a quote\n> > in a quote",
+  "---",
+  "```ts\nconst answer = 42;\n```",
+  '[a link](https://example.com) [a titled link](https://example.com/t "Title") <https://example.com/angle> https://example.com/bare',
+  "[the server](/repo/src/server.ts:12) [a thread](t3-thread://v2/example/1) [a section](#scope)",
+  "![a picture](shots/pixel.png)",
+  "![a clip](shots/demo.webm)",
+  "A footnote[^1].\n\n[^1]: Its text.",
+].join("\n\n");
+
+test("every kind of Markdown, with local files and other schemes as text", async ({ page }, testInfo) => {
+  // Tall, so that the screenshot has all of it.
+  await page.setViewportSize({ width: page.viewportSize()?.width ?? 1280, height: 2000 });
+  await answer(page, EVERY);
+  await page.goto(AGENT);
+  const shown = log(page);
+  for (const name of ["Heading one", "Heading two", "Heading three"]) await expect(shown.getByRole("heading", { name })).toBeVisible();
+  await expect(shown.locator("strong").first()).toHaveText("bold");
+  await expect(shown.locator("del")).toHaveText("struck");
+  await expect(shown.getByRole("table")).toBeVisible();
+  await expect(shown.getByRole("button", { name: "Copy code" })).toBeVisible();
+  await expect(shown.getByRole("link", { name: "a link", exact: true })).toHaveAttribute("href", "https://example.com");
+  for (const path of ["/repo/server.ts:3", "/repo/src/server.ts:12"]) {
+    await expect(shown.locator("code", { hasText: path })).toBeVisible();
+  }
+  await expect(shown.getByText("a thread a section")).toBeVisible();
+  await expect(shown.getByText("t3-thread")).toHaveCount(0);
+  await expect(shown.getByText("](/repo")).toHaveCount(0);
+  await expect.poll(() => shown.getByRole("img", { name: "a picture" }).evaluate(isLoaded)).toBe(true);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "rich-text-every");
+});
+
+test("a video of the checkout plays in the message", async ({ page }, testInfo) => {
+  const parts: number[] = [];
+  page.on("response", (response) => response.url().includes("demo.webm") && parts.push(response.status()));
+  await answer(page, "The run:\n\n![The run](shots/demo.webm)\n\nAnd [again](shots/demo.webm).");
+  await page.goto(AGENT);
+  const video = log(page).locator("video");
+  await expect(video).toHaveCount(1);
+  await expect(video).toHaveAttribute("controls", "");
+  await expect.poll(() => video.evaluate((one: HTMLVideoElement) => [one.videoWidth, one.paused])).toEqual([160, true]);
+  await video.evaluate(async (one: HTMLVideoElement) => {
+    one.muted = true;
+    await one.play();
+  });
+  await expect.poll(() => video.evaluate((one: HTMLVideoElement) => one.currentTime)).toBeGreaterThan(0);
+  expect(parts).toContain(206);
+  await expectNoOverflow(page);
+  await shot(page, testInfo, "rich-text-video");
+});
+
+test("a video of another site is a link, and nothing is asked from there", async ({ page }) => {
+  await using elsewhere = await listen();
+  await answer(page, `![A film](${elsewhere.origin}/a.mp4)\n\n[A clip](${elsewhere.origin}/b.webm)`);
+  await page.goto(AGENT);
+  await expect(log(page).getByRole("link", { name: "Image: A film" })).toBeVisible();
+  await expect(log(page).getByRole("link", { name: "A clip" })).toBeVisible();
+  await expect(log(page).locator("video")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(elsewhere.connections).toEqual([]);
 });
 
 test("an image of another site is a link, and nothing is asked from there", async ({ page }) => {

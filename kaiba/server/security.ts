@@ -26,6 +26,8 @@ export const PAGE_CSP = [
   // Solid and Kobalte position elements with inline style attributes.
   "style-src-attr 'unsafe-inline'",
   "img-src 'self'",
+  // The videos of a chat.
+  "media-src 'self'",
   `connect-src 'self' ${MODEL_SOURCES}`,
   "font-src 'self'",
   // The preview of HTML from a chat, which comes with `PREVIEW_CSP`.

@@ -6,6 +6,8 @@ import type { Config } from "../config.ts";
 
 /** A long screenshot of a large screen fits, and so does a report with its pictures inside. */
 export const MAX_FILE_BYTES = 16 * 1024 * 1024;
+/** A recording of some minutes. Each part that a player asks for reads all of it. */
+export const MAX_VIDEO_BYTES = 64 * 1024 * 1024;
 const MAX_PATH_CHARS = 4_096;
 export const HTML_TYPE = "text/html; charset=utf-8";
 
@@ -16,6 +18,11 @@ const TYPES: Readonly<Record<string, string>> = {
   ".gif": "image/gif",
   ".webp": "image/webp",
   ".svg": "image/svg+xml",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".ogv": "video/ogg",
   ".html": HTML_TYPE,
   ".htm": HTML_TYPE,
 };
@@ -42,7 +49,7 @@ export interface ChatFile {
   readonly type: string;
 }
 
-/** The image or HTML file at a path that was named in a chat, or null if none of these sessions may show it. */
+/** The image, video or HTML file at a path that was named in a chat, or null if none of these sessions may show it. */
 export type FindFile = (path: string, places: Iterable<SessionPlaces>) => Promise<ChatFile | null>;
 
 interface Root {
@@ -75,7 +82,8 @@ export function createFileFinder(
       // All threads share this folder, and a name starts with the ID of its thread.
       if (attachments) {
         const thread = nativeId.replace(/[^A-Za-z0-9_-]+/g, "-");
-        roots.push({ path: attachments, name: new RegExp(`^${thread}-${UUID}(?:-html)?\\.[a-z]+$`) });
+        // Some files have their type before the extension as well, as in `-mp4.mp4`.
+        roots.push({ path: attachments, name: new RegExp(`^${thread}-${UUID}(?:-(?:html|mp4|m4v|webm|mov|ogv))?\\.[a-z0-9]+$`) });
       }
     }
     for (const { epicId, issue } of nodes) folders.push(ownFolder(agentWorldDir, "tmp", epicId, issue));
@@ -93,13 +101,15 @@ export function createFileFinder(
       const files = absolute ? [absolute] : await Promise.all([...bases].map((base) => typed(resolve(base, path))));
       for (const file of files) {
         if (!file || !roots.some((root) => isShownIn(root, file.path))) continue;
-        const bytes = await readWhole(file.path);
+        const bytes = await readWhole(file.path, isVideo(file.type) ? MAX_VIDEO_BYTES : MAX_FILE_BYTES);
         if (bytes) return { bytes, type: file.type };
       }
     }
     return null;
   };
 }
+
+export const isVideo = (type: string): boolean => type.startsWith("video/");
 
 export const isAbsolutePath = (path: string): boolean => path.startsWith("/") || path.startsWith("~/");
 
@@ -141,12 +151,12 @@ async function checkoutOf(cwd: string, homeDir: string): Promise<string | null> 
 }
 
 /** Not by its path again after the check of its size, and never a pipe that could block. */
-async function readWhole(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
+async function readWhole(path: string, maxBytes: number): Promise<Uint8Array<ArrayBuffer> | null> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
   if (!file) return null;
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_FILE_BYTES) return null;
+    if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
     const bytes = new Uint8Array(stat.size);
     const { bytesRead } = await file.read(bytes, 0, stat.size, 0);
     return bytes.subarray(0, bytesRead);
