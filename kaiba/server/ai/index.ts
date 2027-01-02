@@ -156,8 +156,6 @@ export function createAiRouter({ keys, openCodeAuthPath, lmstudioModel }: AiConf
   return createRouter({
     env: {},
     timeoutMs: TURN_TIMEOUT_MS,
-    // The kit only knows Gemini 2.5 for speech to text, and Google answers that one with 404.
-    transcription: { models: [{ provider: "gemini", id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", default: true }] },
     // Each model has its own cooldown, so one that fails does not stop the next step of its provider.
     providers: [
       anthropic({ defaultModel: "claude-sonnet-5-6", apiKey: keys.anthropic }),
