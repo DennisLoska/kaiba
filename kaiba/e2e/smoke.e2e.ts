@@ -33,7 +33,8 @@ test("a click leads from the epics through every view and back", async ({
   page,
 }, testInfo) => {
   await page.goto("/epics");
-  await page.getByRole("link", { name: /Offline mode for the example app/ }).click();
+  await page.getByRole("button", { name: /Offline mode for the example app/ }).click();
+  await page.getByRole("link", { name: "Graph of example-app-42" }).click();
   for (const view of VIEWS) {
     const label = LABELS[view];
     if (view === "canvas") await navLink(page, label).click();
@@ -236,7 +237,7 @@ test.describe("when something is missing", () => {
     await page.goto("/epics");
     await expect(page.getByRole("banner").getByText("Reconnecting")).toBeVisible();
     // Without the stream the page still loads over REST.
-    await expect(page.getByRole("link", { name: /Offline mode/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Offline mode/ })).toBeVisible();
     expect(requests).toBe(1);
     down = false;
     await expect(live(page)).toBeVisible({ timeout: 10_000 });
@@ -261,7 +262,7 @@ test("a message about an epic loads the list again, once for a burst", async ({ 
     await route.fulfill({ contentType: "text/event-stream", body: changed.repeat(5) });
   });
   await page.goto("/epics");
-  await expect(page.getByRole("link", { name: /Offline mode/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Offline mode/ })).toBeVisible();
   expect(requests).toBe(1);
   listShown.resolve();
   // One more when the stream opens, and one for the five messages.

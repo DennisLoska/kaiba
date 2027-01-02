@@ -3,6 +3,7 @@ import {
   byAttention,
   countByFilter,
   epicAttention,
+  epicPercent,
   epicProgress,
   matchesFilter,
   matchesSearch,
@@ -75,6 +76,33 @@ describe("progress", () => {
     const { done, total, parts } = epicProgress({ ...golden.nodes, failed: 1, blocked: 2 });
     expect([done, total]).toEqual([13, 16]);
     expect(parts.map(({ status }) => status)).toEqual(["merged", "passed", "blocked", "failed"]);
+  });
+});
+
+describe("percentage", () => {
+  const none = Object.fromEntries(Object.keys(golden.nodes).map((status) => [status, 0])) as EpicListItem["nodes"];
+  const active = (nodes: Partial<EpicListItem["nodes"]>) => epic({ status: "active", nodes: { ...none, ...nodes } });
+
+  test("is the share of the nodes that are done, without the skipped ones", () => {
+    expect(epicPercent(active({ passed: 1, merged: 1, running: 1, pending: 1, skipped: 4 }))).toBe(50);
+    expect(epicPercent(active({ merged: 2, pending: 1 }))).toBe(66);
+  });
+
+  test("is 100 only when nothing is left", () => {
+    expect(epicPercent(active({ passed: 199, running: 1 }))).toBe(99);
+    expect(epicPercent(active({ passed: 200 }))).toBe(100);
+  });
+
+  test("without a node is 0, and 100 when the epic is done", () => {
+    expect(epicPercent(active({}))).toBe(0);
+    expect(epicPercent(active({ skipped: 3 }))).toBe(0);
+    expect(epicPercent(epic({ status: "closed", nodes: none }))).toBe(100);
+  });
+
+  test("of an epic that is done is 100 whatever its log left open, but not of a failed one", () => {
+    const nodes = { ...none, merged: 3, running: 1 };
+    expect(epicPercent(epic({ status: "closed", nodes }))).toBe(100);
+    expect(epicPercent(epic({ status: "failed", nodes }))).toBe(75);
   });
 });
 

@@ -66,16 +66,12 @@ test.describe("nothing moves when the data arrives", () => {
 test("a button on a card moves alone when it is pressed", async ({ page }, testInfo) => {
   test.skip(isMobile(testInfo));
   await open(page, "/epics", "[data-epic]");
+  await page.locator("[data-epic] h3").getByRole("button").click();
   const scaleOf = (selector: string) => page.locator(selector).first().evaluate((element) => getComputedStyle(element).scale);
   await page.getByRole("link", { name: "Graph of example-app-42" }).hover();
   await page.mouse.down();
   await expect.poll(() => scaleOf('[aria-label="Graph of example-app-42"]')).toBe("0.97");
   expect(await scaleOf("[data-epic]")).toBe("none");
-  await page.mouse.move(0, 0);
-  await page.mouse.up();
-  await page.locator("[data-epic] h2").hover();
-  await page.mouse.down();
-  await expect.poll(() => scaleOf("[data-epic]")).toBe("0.99");
   await page.mouse.move(0, 0);
   await page.mouse.up();
 });

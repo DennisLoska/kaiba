@@ -73,6 +73,14 @@ export function epicProgress(nodes: EpicListItem["nodes"]): Progress {
   };
 }
 
+/** In whole percent. It is 100 only when nothing is left, so 199 of 200 nodes are 99. */
+export function epicPercent({ nodes, health }: EpicListItem): number {
+  // The log of an epic that is done can have nodes that nobody closed.
+  if (health.state === "done") return 100;
+  const { done, total } = epicProgress(nodes);
+  return total === 0 ? 0 : Math.floor((done * 100) / total);
+}
+
 export const ATTENTION_LEVELS = ["error", "warning", "none"] as const;
 export type AttentionLevel = (typeof ATTENTION_LEVELS)[number];
 
