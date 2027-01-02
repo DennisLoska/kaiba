@@ -134,6 +134,7 @@ const EVERY = [
   "```ts\nconst answer = 42;\n```",
   '[a link](https://example.com) [a titled link](https://example.com/t "Title") <https://example.com/angle> https://example.com/bare',
   "[the server](/repo/src/server.ts:12) [a thread](t3-thread://v2/example/1) [a section](#scope)",
+  "An address with marks (https://example.com/A_(b)) and `https://example.com/in-code`.",
   "![a picture](shots/pixel.png)",
   "![a clip](shots/demo.webm)",
   "A footnote[^1].\n\n[^1]: Its text.",
@@ -151,6 +152,14 @@ test("every kind of Markdown, with local files and other schemes as text", async
   await expect(shown.getByRole("table")).toBeVisible();
   await expect(shown.getByRole("button", { name: "Copy code" })).toBeVisible();
   await expect(shown.getByRole("link", { name: "a link", exact: true })).toHaveAttribute("href", "https://example.com");
+  for (const [name, href] of [
+    ["https://example.com/angle", "https://example.com/angle"],
+    ["https://example.com/bare", "https://example.com/bare"],
+    ["https://example.com/A_(b)", "https://example.com/A_(b)"],
+  ] as const) {
+    await expect(shown.getByRole("link", { name, exact: true })).toHaveAttribute("href", href);
+  }
+  await expect(shown.getByRole("link", { name: /in-code/ })).toHaveCount(0);
   for (const path of ["/repo/server.ts:3", "/repo/src/server.ts:12"]) {
     await expect(shown.locator("code", { hasText: path })).toBeVisible();
   }
@@ -202,6 +211,27 @@ test("an image of another site is a link, and nothing is asked from there", asyn
   await expect(log(page).getByRole("link", { name: "Image: A cat" })).toHaveAttribute("href", `${elsewhere.origin}/cat.png?q=secret`);
   await expect(log(page).getByText("<img src=")).toBeVisible();
   await expect(log(page).getByRole("img")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(elsewhere.connections).toEqual([]);
+});
+
+test("a bare address next to an image makes no image of another site", async ({ page }) => {
+  await using elsewhere = await listen();
+  // A link of a part of these would leave the "[" of the image to end at the address of the other site.
+  const messages = [`${elsewhere.origin}/p.png?`, "/elsewhere?"].map(
+    (other) => `![p <https://example.com/[> \`q](${other}\`https://example.com/b\\)c\n\nr](shots/list.png)`,
+  );
+  await answer(
+    page,
+    ...messages,
+    "Run *.ts through `a*`, see https://example.com/in-code, or `b`.",
+    "Block *.ads.test but allow https://example.com/*/x, not `https://example.com/*/y`, see https://example.com/free or `z`.",
+  );
+  await page.goto(AGENT);
+  await expect(log(page).locator("code", { hasText: "see https://example.com/in-code, or" })).toBeVisible();
+  await expect(log(page).getByRole("link", { name: "https://example.com/free", exact: true })).toBeVisible();
+  const sources = await log(page).locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src") ?? ""));
+  for (const source of sources) expect(source).toMatch(/^\/api\//);
   await page.waitForTimeout(300);
   expect(elsewhere.connections).toEqual([]);
 });
