@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentRows, agentStatus, matchesSearch, needsAttention } from "../../../src/client/chat/conversations.ts";
+import { agentRows, agentStatus, matchesSearch, needsAttention, orchestratorRow } from "../../../src/client/chat/conversations.ts";
 import type { EpicDetail } from "../../../src/shared/contracts.ts";
 import type { NodeThread, NodeTruth } from "../../../src/shared/truth.ts";
 
@@ -89,11 +89,76 @@ describe("the list", () => {
     expect(agentRows(detail())[0]?.key).toBe("example-app-42/issue:6");
   });
 
-  test("the search needs every word, in the name, the number or the epic", () => {
-    const row = { name: "Add a note store", ref: "#43", nodeId: "issue:43" };
-    for (const search of ["", "NOTE", "store 43", "#43", "offline note"]) {
+  test("an agent has the name and the role of its session, and else those of its node", () => {
+    const named = (title: string | null, role: string | null) => {
+      const seen = { ...thread("running", 9), title, role };
+      const all = { "issue:3": truth("running", seen) };
+      const node = { type: "issue", label: "Task 3", status: "running", role: "implementer" };
+      const { state } = detail({ "issue:3": node });
+      const [row] = agentRows({ state, truth: { ...detail().truth, nodes: all }, waits: [] } as unknown as EpicDetail).filter(
+        ({ nodeId }) => nodeId === "issue:3",
+      );
+      return [row?.role, row?.name, row?.label];
+    };
+    expect(named("tester: red tests for the store", "tester")).toEqual(["tester", "red tests for the store", "Task 3"]);
+    expect(named("fix: the store", null)).toEqual(["implementer", "fix: the store", "Task 3"]);
+    expect(named(null, null)).toEqual(["implementer", "Task 3", "Task 3"]);
+  });
+
+  test("the type of a node says its role when nobody else does", () => {
+    const rows = agentRows(detail({ "scout:store": { type: "scout", label: "Storage", status: "running" } }));
+    expect(rows.find(({ nodeId }) => nodeId === "scout:store")?.role).toBe("scout");
+    expect(rows.find(({ nodeId }) => nodeId === "issue:3")?.role).toBeNull();
+  });
+
+  test("the search needs every word, in the name, the role, the number or the epic", () => {
+    const row = { name: "the store", label: "Add a note store", role: "implementer", ref: "#43", nodeId: "issue:43" };
+    for (const search of ["", "NOTE", "store 43", "#43", "offline note", "implementer store"]) {
       expect(matchesSearch(row, "Offline mode", search)).toBe(true);
     }
     expect(matchesSearch(row, "Offline mode", "note tabs")).toBe(false);
+  });
+});
+
+describe("the orchestrator", () => {
+  const row = (coordinator: NodeThread | null, status = "active", orchestrator_url?: string) =>
+    orchestratorRow({
+      state: { epic_id: "example-app-42", epic: { title: "Offline mode", orchestrator_url } },
+      truth: { coordinator, epic: { status, closed_at: null } },
+    } as unknown as EpicDetail);
+  const boss = { ...thread("asking", 5), title: "orchestrator: Offline mode, wave 2", role: "orchestrator" };
+
+  test("has its role, its session's name and an address of its own", () => {
+    expect(row(boss)).toEqual({
+      key: "example-app-42/orchestrator",
+      epicId: "example-app-42",
+      nodeId: "orchestrator",
+      name: "Offline mode, wave 2",
+      label: "Offline mode",
+      role: "orchestrator",
+      ref: "",
+      phase: "asking",
+      since: at(5),
+      word: null,
+    });
+    // One from before the rule about names is the orchestrator just as well.
+    expect(row({ ...boss, title: "Ship it", role: null })).toMatchObject({ name: "Ship it", role: "orchestrator" });
+  });
+
+  test("rests between its turns, and is done with its epic", () => {
+    expect(row({ ...boss, state: "idle" }).phase).toBe("idle");
+    expect(row(boss, "closed").phase).toBe("done");
+  });
+
+  test("that nobody has found still has a place", () => {
+    for (const status of ["active", "closed"]) {
+      expect(row(null, status)).toMatchObject({ name: "Offline mode", role: "orchestrator", since: null, word: "Not found" });
+    }
+  });
+
+  test("that its epic records is known, also where nobody observes it", () => {
+    // The server observes no thread of an epic that is over.
+    expect(row(null, "closed", "t3-thread://v2/example/42")).toMatchObject({ phase: "done", word: null });
+    expect(row(null, "active", "t3-thread://v2/example/42")).toMatchObject({ phase: "idle", word: "State unknown" });
   });
 });

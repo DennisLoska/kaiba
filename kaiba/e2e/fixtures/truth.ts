@@ -36,6 +36,7 @@ export function fixtureTruth(state: EpicState): Pick<EpicDetail, "truth" | "heal
     truth: {
       epic: { status: state.epic.status, closed_at: state.epic.closed_at ?? null },
       nodes: Object.fromEntries(nodes),
+      // The server observes none for an epic that is over.
       coordinator: null,
       read_at: updated_at,
       unread: [],

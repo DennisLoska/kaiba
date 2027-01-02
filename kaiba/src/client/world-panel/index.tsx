@@ -73,9 +73,9 @@ interface Spot {
 /**
  * The state of the host in a few lines, for a page that is about something else. It uses what the page
  * already receives, and is as large as its rows. The caller gives it a place with `class`, and a
- * `max-height` where there is little room, and then the rows scroll.
+ * `max-height` where there is little room, and then the rows scroll. Without `onClose` it has no button for that.
  */
-export function WorldPanel(props: { open: boolean; onClose: () => void; class?: string }) {
+export function WorldPanel(props: { open: boolean; onClose?: () => void; class?: string }) {
   const { telemetry, status, lastReading } = useHost();
   const live = useLive();
   const { now } = useEpics();
@@ -248,15 +248,19 @@ export function WorldPanel(props: { open: boolean; onClose: () => void; class?: 
               </For>
             </DropdownMenuContent>
           </Menu>
-          <button
-            type="button"
-            aria-label="Close the world panel"
-            title="Close"
-            onClick={() => props.onClose()}
-            class={HEADER_BUTTON}
-          >
-            <X class="size-4" aria-hidden="true" />
-          </button>
+          <Show when={props.onClose}>
+            {(close) => (
+              <button
+                type="button"
+                aria-label="Close the world panel"
+                title="Close"
+                onClick={() => close()()}
+                class={HEADER_BUTTON}
+              >
+                <X class="size-4" aria-hidden="true" />
+              </button>
+            )}
+          </Show>
         </div>
       </div>
       <Show

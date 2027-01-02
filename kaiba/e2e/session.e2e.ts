@@ -393,9 +393,9 @@ test("the agent of the node comes first, and each session keeps its own draft", 
 
   await openMenu(page);
   // Nothing says which role the others have.
-  await expect(sessionItem(page, /Note store/)).toContainText(
-    "This node's agent · implementer · Free",
-  );
+  await expect(sessionItem(page, /Note store/).locator("[data-agent-role]")).toHaveText("implementer");
+  await expect(sessionItem(page, /Note store/)).toContainText("This node's agent · Free");
+  await expect(sessionItem(page, /Codex/).locator("[data-agent-role]")).toHaveCount(0);
   await expect(sessionItem(page, /Note store/)).toBeChecked();
   await expect(sessionItem(page, /Codex/)).toContainText("Same worktree · Free");
   await closeMenu(page);

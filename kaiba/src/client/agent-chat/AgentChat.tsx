@@ -5,16 +5,18 @@ import type { Hazard } from "../../shared/contracts.ts";
 import type { AgentSession, SessionDelivery } from "../../shared/sessions.ts";
 import type { NodeThread } from "../../shared/truth.ts";
 import { AgentDot, PHASE_LOOKS } from "../chat/AgentDot.tsx";
-import type { AgentPhase } from "../chat/conversations.ts";
+import { type AgentPhase, roleOfNode } from "../chat/conversations.ts";
+import { withoutRole } from "../chat/names.ts";
+import { RoleBadge } from "../chat/RoleBadge.tsx";
 import { formatElapsed } from "../dashboard/time.ts";
 import { ContextCard } from "../inspector/ContextCard.tsx";
 import { composerOf, discard, outbox, putBack } from "../inspector/composer-state.ts";
 import { nodeContext, nowOf } from "../inspector/context.ts";
 import { onFocusRemoved } from "../inspector/focus.ts";
-import { ACTIVITY_LABELS, MATCH_LABELS, PROVIDER_LABELS, sessionName } from "../inspector/session-model.ts";
+import { ACTIVITY_LABELS, MATCH_LABELS, PROVIDER_LABELS } from "../inspector/session-model.ts";
 import { ApiError } from "../lib/api.ts";
 import { useEpics } from "../lib/epics.tsx";
-import { epicPath, nodeChatPath } from "../lib/route.ts";
+import { epicPath, nodeChatPath, ORCHESTRATOR } from "../lib/route.ts";
 import { sessionApi } from "../lib/sessions.ts";
 import type { Timeline } from "../replay/timeline.ts";
 import { AgentComposer } from "./AgentComposer.tsx";
@@ -22,17 +24,21 @@ import { AgentLog } from "./AgentLog.tsx";
 import "./agent-chat.css";
 import { type NoticeAction, noticeOf } from "./notice.ts";
 import { SessionMenu } from "./SessionMenu.tsx";
+import { sessionLabel } from "./session-label.ts";
 import { createNodeSession } from "./use-session.ts";
 
-/** The chat with the agents of one node. It lives as long as its node shows. */
+/** The chat with the agents of one node, or with the one that runs the epic. It lives as long as its node shows. */
 export function AgentChat(props: {
   epicId: string;
+  /** Also `ORCHESTRATOR`, which is no node of the timeline. */
   nodeId: string;
   timeline: Timeline;
   /** The hazards now, also during a replay. */
   hazards: readonly Hazard[];
   /** What is observed about the agent of the node, `null` without one. */
   thread: NodeThread | null;
+  /** The address of its thread, when something else than the node says it. */
+  threadUrl?: string;
   /** `page`: all of the chat page. `panel`: a part of another page, which already names the node. */
   variant: "page" | "panel";
   /** Whether the user can see it. */
@@ -42,6 +48,8 @@ export function AgentChat(props: {
   /** At both ends of the header. */
   start?: JSX.Element;
   end?: JSX.Element;
+  /** In the place of the log while there is no session, for who knows more about that. */
+  whenEmpty?: JSX.Element;
   /** Just above the field, for the session that gets what is written there. */
   aboveField?: (session: Accessor<AgentSession>) => JSX.Element;
   /** Which session the user wants each time the chat comes into sight. Without one, the chosen one stays. */
@@ -74,8 +82,11 @@ export function AgentChat(props: {
     }),
   );
 
-  /** Only the agent of the node is the one that Kaiba has observed. */
-  const thread = () => (node.isNodeAgent() ? (props.thread ?? undefined) : undefined);
+  /**
+   * Only the agent of the node is the one that Kaiba has observed. After another one took over, that is not the chosen
+   * one any more, and its question is not for the chosen one either.
+   */
+  const thread = () => (node.isNodeAgent() && !node.hasLeft() ? (props.thread ?? undefined) : undefined);
   const question = createMemo(
     () => (thread()?.state === "asking" ? (thread()?.question ?? undefined) : undefined),
     undefined,
@@ -103,11 +114,22 @@ export function AgentChat(props: {
 
   const context = createMemo(() => nodeContext(props.timeline, props.nodeId, props.hazards));
   const threadUrl = () =>
-    node.isNodeAgent() ? (thread()?.url ?? props.timeline.latest?.nodes[props.nodeId]?.thread?.url) : undefined;
+    node.isNodeAgent() ? (thread()?.url ?? props.threadUrl ?? props.timeline.latest?.nodes[props.nodeId]?.thread?.url) : undefined;
+  const isOrchestrator = props.nodeId === ORCHESTRATOR;
   const title = () => {
-    const label = context() && props.timeline.latest?.nodes[props.nodeId]?.label;
     const session = chosen();
-    return props.variant === "panel" && session ? sessionName(session) : (label ?? props.nodeId);
+    if (props.variant === "panel" && session) return sessionLabel(session);
+    const { latest } = props.timeline;
+    if (!isOrchestrator) return latest?.nodes[props.nodeId]?.label ?? props.nodeId;
+    return withoutRole(session?.title ?? props.thread?.title ?? null) ?? latest?.epic.title ?? "Orchestrator";
+  };
+  const agentLabel = isOrchestrator ? "Runs this epic" : MATCH_LABELS.thread;
+  /** What its title says, or else its node. That describes the agent of the node, and no other one. */
+  const roleOf = (session: AgentSession | undefined) => {
+    if (isOrchestrator) return ORCHESTRATOR;
+    if (session && (session.role !== null || session.matchType !== "thread")) return session.role ?? undefined;
+    const known = props.timeline.latest?.nodes[props.nodeId];
+    return (known && roleOfNode(known)) ?? undefined;
   };
 
   const notice = () => {
@@ -175,29 +197,33 @@ export function AgentChat(props: {
           >
             {title()}
           </Dynamic>
-          <Show when={chosen()}>
-            {(session) => (
-              <p class="flex min-w-0 shrink-[0.2] items-baseline gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
-                <span
-                  data-testid="session-state"
-                  class={node.isMention() ? "text-warning" : PHASE_LOOKS[phase()].text}
-                  title={`${MATCH_LABELS[session().matchType]}. ${
-                    node.activity() === "held" ? "A program has this session open." : ""
-                  }`}
-                >
-                  {word()}
-                </span>
-                <Show when={since()}>{(time) => <span class="tabular-nums">{time()}</span>}</Show>
-              </p>
-            )}
-          </Show>
+          <p class="agent-state">
+            <Show when={roleOf(chosen())}>{(role) => <RoleBadge role={role()} />}</Show>
+            <Show when={chosen()}>
+              {(session) => (
+                <>
+                  <span
+                    data-testid="session-state"
+                    class={node.isMention() ? "text-warning" : PHASE_LOOKS[phase()].text}
+                    title={`${session().matchType === "thread" ? agentLabel : MATCH_LABELS[session().matchType]}. ${
+                      node.activity() === "held" ? "A program has this session open." : ""
+                    }`}
+                  >
+                    {word()}
+                  </span>
+                  <Show when={since()}>{(time) => <span class="tabular-nums">{time()}</span>}</Show>
+                </>
+              )}
+            </Show>
+          </p>
         </div>
         <div class="ml-auto flex shrink-0 items-center">
           <SessionMenu
             sessions={node.sessions()}
             chosen={chosen()}
             activity={node.activity()}
-            role={context()?.role}
+            roleOf={roleOf}
+            agentLabel={agentLabel}
             onPick={(picked) => {
               node.agree(picked.id);
               node.choose(picked);
@@ -207,12 +233,12 @@ export function AgentChat(props: {
               props.variant === "page"
                 ? {
                     label: "Show on the canvas",
-                    address: `${epicPath(props.epicId, "canvas")}?node=${props.nodeId}`,
+                    address: `${epicPath(props.epicId, "canvas")}${isOrchestrator ? "" : `?node=${props.nodeId}`}`,
                     isChat: false,
                   }
                 : { label: "Open as a page", address: nodeChatPath(props.epicId, props.nodeId), isChat: true }
             }
-            onDetails={() => setDetails(true)}
+            onDetails={context() ? () => setDetails(true) : undefined}
           />
           {props.end}
         </div>
@@ -254,9 +280,16 @@ export function AgentChat(props: {
               </div>
             </Show>
             <Show when={node.query.data()?.length === 0}>
-              <p class="mb-3 rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
-                No agent session found for this node.
-              </p>
+              <Show
+                when={props.whenEmpty}
+                fallback={
+                  <p class="mb-3 rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
+                    No agent session found for this node.
+                  </p>
+                }
+              >
+                {(empty) => empty()}
+              </Show>
             </Show>
             {card(true)}
           </div>

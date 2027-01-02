@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { expect } from "./problems.ts";
 
 /** A microphone that is quiet, and hears a sound for one second at each of these seconds. */
 export const fakeMicrophone = (page: Page, sounds: readonly number[] = [1]) =>
@@ -72,3 +73,24 @@ export const brokenMicrophone = (page: Page, name: "NotAllowedError" | "NotFound
     const open = () => Promise.reject(new DOMException("No", name));
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: open, configurable: true });
   }, name);
+
+/** For `speakToAssistant`: the button that listens on every page, and a browser that understands what a test says. */
+export async function allowSpeech(page: Page): Promise<void> {
+  await fakeSpeech(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("kaiba:chat:listen", "on");
+    localStorage.setItem("kaiba:chat:speech", "browser");
+  });
+}
+export const listenButton = (page: Page) => page.locator("[data-floating-vad-button]");
+/** Says `words` on a page that is no chat. The answer opens next to that page, and the microphone is off again. */
+export async function speakToAssistant(page: Page, words: string): Promise<void> {
+  await listenButton(page).click();
+  await expect(listenButton(page)).toHaveAttribute("aria-pressed", "true");
+  await understand(page, words, true);
+  await expect(page.getByText(`You said "${words}"`)).toBeVisible({ timeout: 15_000 });
+  const assistant = page.locator(".chat-sidebar");
+  await assistant.getByRole("button", { name: "Stop voice activity detection" }).click();
+  await expect(assistant.getByRole("button", { name: "Start voice activity detection" })).toBeVisible();
+  await assistant.getByRole("textbox", { name: "Message", exact: true }).focus();
+}

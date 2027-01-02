@@ -6,6 +6,7 @@ import { type Accessor, createMemo, createSignal, For, type JSX, Show } from "so
 import type { EpicListItem } from "../../shared/contracts.ts";
 import { formatElapsed, timeAgo } from "../dashboard/time.ts";
 import { api } from "../lib/api.ts";
+import { epicColor } from "../lib/epic-color.ts";
 import { useEpics } from "../lib/epics.tsx";
 import { aboutEpic, createLiveQuery, createReconciledList } from "../lib/live.tsx";
 import { AppLink, currentPath, navigate } from "../lib/navigation.ts";
@@ -13,7 +14,15 @@ import { CHAT_PATH, epicChatPath, nodeChatPath } from "../lib/route.ts";
 import { SearchField } from "../ui.tsx";
 import { AgentDot, PHASE_LOOKS } from "./AgentDot.tsx";
 import { useAssistant } from "./ChatProvider.tsx";
-import { type AgentRow, agentRows, matchesSearch, needsAttention } from "./conversations.ts";
+import {
+  type AgentRow,
+  agentRows,
+  matchesSearch,
+  needsAttention,
+  type OrchestratorRow,
+  orchestratorRow,
+} from "./conversations.ts";
+import { RoleBadge } from "./RoleBadge.tsx";
 
 /** Older ones are behind a button. */
 const SHOWN_CHATS = 4;
@@ -21,15 +30,16 @@ const ROW =
   "chat-row press flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /**
- * Whom one can talk to: the assistant with its chats, and the agents of the epic that the page shows. The list of
- * epics is next to this one, so the agents of the others are only here for a search.
+ * Whom one can talk to: the assistant, the agents of the epic that the page shows, and below them the earlier chats
+ * with the assistant. The list of epics is next to this one, so the agents of the others are only here for a search.
  */
 export function ChatList(props: { onPick: () => void }) {
   const { epics, query, selected } = useEpics();
   const [search, setSearch] = createSignal("");
+  const isSearching = () => search().trim() !== "";
   const isHere = (epic: EpicListItem) => epic.epic_id === selected();
   const isOver = (epic: EpicListItem) => epic.status === "closed" || epic.status === "failed";
-  const found = createMemo(() => epics().filter((epic) => search().trim() !== "" || isHere(epic)));
+  const found = createMemo(() => epics().filter((epic) => isSearching() || isHere(epic)));
   const open = createMemo(() => found().filter((epic) => isHere(epic) || !isOver(epic)));
   const over = createMemo(() => found().filter((epic) => !isHere(epic) && isOver(epic)));
   let root!: HTMLElement;
@@ -59,10 +69,10 @@ export function ChatList(props: { onPick: () => void }) {
           inputClass="h-9 rounded-lg text-base max-md:h-11 md:text-sm"
         />
       </div>
+      <Show when={!isSearching()}>
+        <AssistantRow onPick={props.onPick} />
+      </Show>
       <div class="pelen-scrollbar relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
-        <Show when={search().trim() === ""}>
-          <AssistantChats onPick={props.onPick} />
-        </Show>
         <Show
           when={query.data() || query.error()}
           fallback={
@@ -95,50 +105,65 @@ export function ChatList(props: { onPick: () => void }) {
             </For>
           </Show>
         </Show>
+        <Show when={!isSearching()}>
+          <SavedChats onPick={props.onPick} />
+        </Show>
       </div>
     </section>
   );
 }
 
-function AssistantChats(props: { onPick: () => void }) {
-  const { chat, isReady, saved, openChat, newChat } = useAssistant();
-  const { now, selected } = useEpics();
+/** The assistant has one conversation at a time, so none of them has an address of its own. */
+function createAssistantLink(onPick: () => void) {
+  const { selected } = useEpics();
   const home = () => {
     const epicId = selected();
     return epicId === undefined ? CHAT_PATH : epicChatPath(epicId);
   };
+  const isHere = () => currentPath() === home();
+  const go = (change: () => void) => {
+    change();
+    if (!isHere()) navigate(home());
+    onPick();
+  };
+  return { home, isHere, go };
+}
+
+function AssistantRow(props: { onPick: () => void }) {
+  const { isReady, newChat } = useAssistant();
+  const { home, isHere, go } = createAssistantLink(() => props.onPick());
+  return (
+    <div class="flex shrink-0 items-center gap-1 px-2 pb-1">
+      <AppLink
+        href={home()}
+        onClick={props.onPick}
+        aria-current={isHere() ? "page" : undefined}
+        class={cn(ROW, "min-h-10 flex-1 max-md:min-h-11")}
+      >
+        <Sparkles class="size-4 shrink-0 text-primary" aria-hidden="true" />
+        <span class="truncate text-[0.8125rem] font-semibold">Assistant</span>
+      </AppLink>
+      <Show when={isReady()}>
+        <IconButton label="New chat" title="New chat" variant="ghost" onClick={() => go(newChat)}>
+          <Plus class="size-4" aria-hidden="true" />
+        </IconButton>
+      </Show>
+    </div>
+  );
+}
+
+function SavedChats(props: { onPick: () => void }) {
+  const { chat, saved, openChat } = useAssistant();
+  const { now } = useEpics();
+  const { isHere, go } = createAssistantLink(() => props.onPick());
   const [showsAll, setShowsAll] = createSignal(false);
   const rows = createReconciledList(saved, "id");
   const shown = () => (showsAll() ? rows() : rows().slice(0, SHOWN_CHATS));
-  const isHere = () => currentPath() === home();
-  /** The chat has no address of its own, as Kaiba has one conversation at a time. */
-  const go = (change?: () => void) => {
-    change?.();
-    if (!isHere()) navigate(home());
-    props.onPick();
-  };
   return (
-    <section aria-label="Assistant">
-      <div class="flex items-center gap-1">
-        <AppLink
-          href={home()}
-          onClick={props.onPick}
-          aria-current={isHere() ? "page" : undefined}
-          class={cn(ROW, "min-h-11 flex-1")}
-        >
-          <span class="grid size-7 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary">
-            <Sparkles class="size-4" aria-hidden="true" />
-          </span>
-          <span class="truncate text-sm font-semibold">Assistant</span>
-        </AppLink>
-        <Show when={isReady()}>
-          <IconButton label="New chat" title="New chat" variant="ghost" onClick={() => go(newChat)}>
-            <Plus class="size-4" aria-hidden="true" />
-          </IconButton>
-        </Show>
-      </div>
-      <Show when={rows().length > 0}>
-        <ul class="mt-0.5 ml-6 border-l border-border pl-1.5" aria-label="Saved chats">
+    <Show when={rows().length > 0}>
+      <section aria-label="Assistant">
+        <h2 class="px-2.5 pt-5 pb-1 text-xs font-medium text-muted-foreground">Chats with the assistant</h2>
+        <ul aria-label="Saved chats">
           <For each={shown()}>
             {(each) => (
               <li>
@@ -169,8 +194,8 @@ function AssistantChats(props: { onPick: () => void }) {
             </li>
           </Show>
         </ul>
-      </Show>
-    </section>
+      </section>
+    </Show>
   );
 }
 
@@ -210,13 +235,20 @@ function LoadedAgents(props: {
     const detail = query.data();
     return detail && agentRows(detail);
   }, "key");
+  /** In a list of one, so its row keeps its element and the focus. */
+  const boss = createReconciledList(() => {
+    const detail = query.data();
+    return detail && [orchestratorRow(detail)];
+  }, "key");
   const isSearching = () => props.search !== "";
-  const found = createMemo(() => all().filter((row) => matchesSearch(row, props.epic.title, props.search)));
+  const isFound = (row: AgentRow) => matchesSearch(row, props.epic.title, props.search);
+  const found = createMemo(() => all().filter(isFound));
+  const leads = createMemo(() => boss().filter(isFound));
   const active = () => found().filter(({ phase }) => phase !== "done");
   const done = () => found().filter(({ phase }) => phase === "done");
   const isOpen = () => isSearching() || props.isOpen;
-  const attention = () => active().filter(({ phase }) => needsAttention(phase)).length;
-  const rows = (list: Accessor<readonly AgentRow[]>) => (
+  const attention = () => [...leads(), ...active()].filter(({ phase }) => needsAttention(phase)).length;
+  const rows = (list: Accessor<readonly (AgentRow | OrchestratorRow)[]>) => (
     <ul>
       <For each={list()}>
         {(row) => (
@@ -228,7 +260,7 @@ function LoadedAgents(props: {
     </ul>
   );
   return (
-    <Show when={!isSearching() || found().length > 0}>
+    <Show when={!isSearching() || found().length + leads().length > 0}>
       <section aria-label={props.epic.title}>
         <EpicFold epic={props.epic} isOpen={isOpen()} attention={attention()} onToggle={props.onToggle} />
         <Show when={isOpen()}>
@@ -238,8 +270,9 @@ function LoadedAgents(props: {
           <Show when={query.data() === undefined && query.error()}>
             <Note>This epic could not be loaded.</Note>
           </Show>
+          {rows(leads)}
           <Show when={query.data() && all().length === 0}>
-            <Note>No agent has begun yet.</Note>
+            <Note>No other agent has begun yet.</Note>
           </Show>
           {rows(active)}
           <Show when={done().length > 0}>
@@ -262,9 +295,11 @@ function LoadedAgents(props: {
 
 function EpicFold(props: { epic: EpicListItem; isOpen: boolean; attention?: number; onToggle: () => void }) {
   return (
-    <h2 class="pt-4">
+    <h2 class="pt-2">
       <button type="button" aria-expanded={props.isOpen} onClick={props.onToggle} class="chat-fold" title={props.epic.title}>
         <Chevron isOpen={props.isOpen} />
+        {/* The same color as in the list of epics. */}
+        <span class="chat-epic" style={{ background: epicColor(props.epic.epic_id) }} aria-hidden="true" />
         <span class="min-w-0 flex-1 truncate font-semibold">{props.epic.title}</span>
         <Show when={props.attention}>
           {(count) => (
@@ -289,10 +324,11 @@ const Note = (props: { children: JSX.Element }) => (
   <p class="px-2.5 py-1.5 text-xs text-muted-foreground">{props.children}</p>
 );
 
-function AgentLink(props: { row: AgentRow; now: number; onPick: () => void }) {
+function AgentLink(props: { row: AgentRow | OrchestratorRow; now: number; onPick: () => void }) {
   const { epicId, nodeId } = props.row;
   const address = nodeChatPath(epicId, nodeId);
   const look = () => PHASE_LOOKS[props.row.phase];
+  const word = () => ("word" in props.row && props.row.word) || look().label;
   /** How long it has been at it. Of one that is done, nobody asks. */
   const time = () => {
     const { since, phase } = props.row;
@@ -304,14 +340,19 @@ function AgentLink(props: { row: AgentRow; now: number; onPick: () => void }) {
       onClick={props.onPick}
       aria-current={currentPath() === address ? "page" : undefined}
       data-phase={props.row.phase}
+      title={props.row.label}
       class={cn(ROW, "min-h-11 py-1")}
     >
       <AgentDot phase={props.row.phase} />
       <span class="min-w-0 flex-1">
         <span class="block truncate text-[0.8125rem] leading-4.5 font-medium">{props.row.name}</span>
-        <span class="flex items-baseline gap-1.5 text-[0.6875rem] leading-4 text-muted-foreground">
-          <span class="truncate font-mono">{props.row.ref}</span>
-          <span class={cn("shrink-0", needsAttention(props.row.phase) && look().text)}>{look().label}</span>
+        <span class="mt-0.5 flex items-center gap-1.5 text-[0.6875rem] leading-4 text-muted-foreground">
+          <Show when={props.row.role}>{(role) => <RoleBadge role={role()} />}</Show>
+          <Show when={props.row.ref}>{(ref) => (
+              // The number of an issue is short, and worth more than the end of a role.
+              <span class={cn("font-mono", ref().startsWith("#") ? "shrink-0" : "truncate")}>{ref()}</span>
+            )}</Show>
+          <span class={cn("shrink-0", needsAttention(props.row.phase) && look().text)}>{word()}</span>
         </span>
       </span>
       <Show when={time()}>

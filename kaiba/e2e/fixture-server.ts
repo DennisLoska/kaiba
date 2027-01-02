@@ -67,6 +67,8 @@ const DIST = join(import.meta.dirname, "../.verify/dist-e2e");
 globalThis.fetch = (() => Promise.reject(new Error("The fixture has no network"))) as unknown as typeof fetch;
 
 const state = parse(epicStateSchema, await readJson(`${GOLDEN}/state.json`));
+// The one whose session is in sessions.json.
+state.epic.orchestrator_url = "t3-thread://v2/example/42";
 const events = (await readJsonl(`${GOLDEN}/events.jsonl`)).map((line) =>
   parse(epicEventSchema, line),
 );
@@ -173,7 +175,7 @@ app.get("/api/health", (c) =>
 );
 app.get("/api/epics", (c) => {
   const item = toListItem(state, hazards, true, { ...observed, icon_url: `/api/epics/${state.epic_id}/icon` });
-  return c.json({ epics: [{ ...item, orchestrator_url: "t3-thread://v2/example/42" }] } satisfies EpicListResponse);
+  return c.json({ epics: [item] } satisfies EpicListResponse);
 });
 app.post("/api/refresh", (c) =>
   c.json({ ok: true, refreshed_at: new Date().toISOString() } satisfies RefreshResponse),

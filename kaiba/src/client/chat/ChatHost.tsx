@@ -1,4 +1,4 @@
-import { ChatLauncher, FloatingVadButton, Toaster } from "@pelen/kit/ui";
+import { FloatingVadButton, Toaster } from "@pelen/kit/ui";
 import { Show } from "solid-js";
 import { createMediaQuery } from "../inspector/motion.ts";
 import { AssistantChat } from "./AssistantChat.tsx";
@@ -7,19 +7,23 @@ import { useAssistant } from "./ChatProvider.tsx";
 import { canListen } from "./preferences.ts";
 import { VoiceSetup } from "./VoiceSetup.tsx";
 
-/** The button of the chat and its sidebar, on every page that is no chat itself. */
+/**
+ * What the chat has on every page that is no chat itself: the button that listens, for who has turned it on,
+ * and a sidebar with the answer to what was said. Everything else of the assistant is in the chat view.
+ */
 export default function ChatHost() {
-  const { newChat, isReady, voice, canSpeak, isOpen, open, close, page } = useAssistant();
+  const { newChat, isReady, voice, canSpeak, isOpen, close, page } = useAssistant();
   const isPhone = createMediaQuery("(width < 48rem)");
   // Next to a narrower page there is no room for the chat, so it covers a part of it.
   const isWide = createMediaQuery("(width >= 80rem)");
   const isShown = () => isOpen() && page() === undefined;
+  const leave = () => {
+    close();
+    queueMicrotask(() => document.querySelector<HTMLElement>(".listen-button")?.focus());
+  };
 
   return (
     <>
-      <Show when={page() === undefined}>
-        <ChatLauncher open={isOpen()} onOpen={open} storageKey="kaiba:chat:button" class="chat-button" />
-      </Show>
       <Show when={page() !== undefined || (canListen() && canSpeak() && voice.plan().kind === "ready")}>
         {/* A chat page has a button in its composer. Hidden, this one is still there for its shortcut. */}
         <FloatingVadButton
@@ -29,13 +33,13 @@ export default function ChatHost() {
           hidden={isOpen() || page() !== undefined}
           position="above-chat"
           respectSettings={false}
-          class="chat-button is-listen"
+          class="listen-button"
         />
       </Show>
       <ChatFrame
         isOpen={isShown()}
         isCovering={!isWide()}
-        onClose={close}
+        onClose={leave}
         onNewChat={isReady() ? newChat : undefined}
       >
         <AssistantChat
