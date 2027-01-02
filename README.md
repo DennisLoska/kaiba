@@ -182,7 +182,7 @@ Before entering Phase 1, `oneshot` autonomously sizes each request into one of t
 | [`kaiba`](skills/kaiba/SKILL.md) | Runs a multi-PR epic from charter to closeout: baselines, discovery scouts, a plan in waves, parallel child threads, serialized merges, release, deployment, acceptance, and an executive summary |
 | [`babysit`](skills/babysit/SKILL.md) | Watches PRs, CI and threads until every exit condition is met. Checks RAM, load, `/tmp` and Postgres before adding work, and recovers stalled threads. Works on any PR, without an epic |
 | `bin/epic-gate` | Records an epic's events and hazards, and checks each boundary: before council, before merge, at handoff, and at closeout. Also manages shared-resource leases and GPU memory claims, in turn, and refuses a request that would make agents wait for each other forever. Its queue starts tests, builds and emulators only when the host has CPU threads for them. Ends what a command leaves behind |
-| [Mission control](#kaiba-mission-control) | A web app that shows epics from those files while they run: a dashboard, an interactive graph, a replayable sequence, the executive summary, and a chat about all of it |
+| [Mission control](#kaiba-mission-control) | A web app that shows epics from those files while they run: a list of all epics, an interactive graph, a replayable sequence, the executive summary, and a chat about all of it |
 
 Each child thread chooses its own method, full `oneshot` or individual roles, and opens at most two PRs. Only the coordinator merges, and only with your authorization. Both skills fall back to plain shell checks when `epic-gate` is not installed.
 
@@ -212,35 +212,43 @@ Copy a prompt for either one from [Get started](#3-paste-a-prompt). The files, c
 
 ## Kaiba mission control
 
-The web app for epics. It follows the files that `epic-gate` writes and updates every open page by itself, and it never writes to an epic. Two things in it can cause changes, both only when you ask for it: a message that you send to the session of an agent, and a run that you start from the [chat](#chat).
+The web app for epics. It follows the files that `epic-gate` writes and updates every open page by itself, and it never writes to an epic. Three things in it can cause changes, each only when you ask for it or turn it on: a message that you send to the session of an agent, a run that you start from the [chat](#chat), and the autopilot, which is off by default. Once you turn it on in the settings, it helps agents that stand still by itself, with a message, an answer or another model.
 
 <p align="center">
-  <a href="docs/assets/kaiba-dashboard-dark.png">
+  <a href="docs/assets/kaiba-graph-dark.png">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kaiba-dashboard-dark.png">
-      <img src="docs/assets/kaiba-dashboard-light.png" alt="The Kaiba dashboard: a closed epic with its progress and links to its views, and a header with the epic switcher, the pages, and the CPU, memory and GPU of the host" width="860">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kaiba-graph-dark.png">
+      <img src="docs/assets/kaiba-graph-light.png" alt="The Kaiba page during a replay: the list of epics at the left, the graph of one epic in which issue 44 has an open hazard after its first council round, and the settings with the replay and the layout at the right" width="860">
     </picture>
   </a>
 </p>
 
+The header has three pages:
+
+| Page | What it shows |
+| --- | --- |
+| **Kaiba** | One epic, as a graph or as a chat. This is the page that opens first, with the epic of your last visit |
+| [**Epics**](docs/assets/kaiba-epics.png) | Every live, closed and imported epic in one list. Those in progress come first, with the ones that need attention at the top, each with the reason. The done ones are in a group at the end. Each row has the progress in percent and a button to the orchestrator. Open it for its nodes, pull requests and views |
+| [**World**](docs/assets/kaiba-world.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage. On a desktop screen, all of it fits with little or no scrolling |
+
+The Kaiba page has a list of all epics at its left. Those in progress are at the top, the done ones are folded, and each epic has its own color everywhere. You can resize or hide the list. The switch at the top changes the view of the epic, and **Sequence** and **Summary** are in the menu next to it:
+
 | View | What it shows |
 | --- | --- |
-| **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
-| [**World**](docs/assets/kaiba-world.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
-| **Chat** | The assistant with your earlier conversations, and a chat with the agent of every node, over all epics. Those that need you come first |
-| [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, from left to right or from top to bottom, with open hazards, live jobs and alerts. Drag it, filter it, or replay it from the first event |
+| [**Graph**](docs/assets/kaiba-graph-dark.png) | The phases, waves and issues of an epic, from left to right or from top to bottom. Drag it, or click a node to see its details and to chat with its agent. The tabs at the right open the state of this computer, live jobs, alerts, and the settings with the filters and the replay from the first event |
+| [**Chat**](docs/assets/kaiba-chat.png) | The assistant with your earlier conversations, and the agents of the epic with their roles: the orchestrator first, then those that need you. The state of this computer is on a card at the **World** button |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
-| **Settings** | The models of the chat, and how to speak to it |
 
-The header is the same on every page. Its switcher selects the epic that Canvas, Sequence and Summary show, a dot tells whether the page is live, and wide screens also get CPU, memory and GPU.
+The rest of the header is the same on every page. A dot tells whether the page is live, and wide screens also get CPU, memory and GPU. The page updates by itself. The refresh button next to the dot reads GitHub, T3 Code and the files again at once. The gear opens the **Settings**: the models of the chat, how to speak to it, and the autopilot.
 
 <p align="center">
-  <a href="docs/assets/kaiba-world.png"><img src="docs/assets/kaiba-world.png" alt="The World page: two agents that wait for each other and what to release, then capacity, leases, shared services, running agents and model quota, and the CPU, memory, GPUs and storage of the host" width="860"></a>
+  <a href="docs/assets/kaiba-epics.png"><img src="docs/assets/kaiba-epics.png" alt="The Epics page: a closed epic at 100%, open, with its nodes, pull requests, links to its views and the button to its orchestrator" width="426"></a>
+  <a href="docs/assets/kaiba-chat.png"><img src="docs/assets/kaiba-chat.png" alt="The chat view: the assistant and the agents of the epic at the left, and the session of the implementer of an issue" width="426"></a>
 </p>
 
 <p align="center">
-  <a href="docs/assets/kaiba-canvas.png"><img src="docs/assets/kaiba-canvas.png" alt="The canvas during a replay: issue 44 has an open hazard after its first council round. The settings with the replay and the layout are on the left, the live jobs and alerts on the right" width="860"></a>
+  <a href="docs/assets/kaiba-world.png"><img src="docs/assets/kaiba-world.png" alt="The World page: two agents that wait for each other and what to release, then running agents, GPU memory, leases, capacity, shared services and model quota, and the CPU, memory, GPUs and storage of the host" width="860"></a>
 </p>
 
 <p align="center">
@@ -262,7 +270,9 @@ The systemd service from `kaiba/scripts/deploy-local.sh` only listens on this ma
 
 ### Chat
 
-The round button at the bottom right of every page opens a chat next to the page. The **Chat** page has the same conversation with more room, and next to it the agents of all epics: pick one to read its session and to write to it. That works without the setup below.
+The **Chat** view of an epic has the assistant, and below it the agents of that epic: the orchestrator first, then those that need you. Each one shows its role. Pick one to read its session and to write to it. The search also finds the agents of other epics, and the list can be wider or narrower. That works without the setup below.
+
+**Images and HTML.** When a message names a local image (PNG, JPEG, GIF, WebP or SVG), the chat shows it, and a click enlarges it. Images that you attached in T3 Code are there, too. HTML in a message, or an HTML file that it links to, has a **Code** and a **Preview** button. The preview has the styles and embedded pictures of the page, but runs no scripts and loads nothing. Kaiba only shows files from the checkout of the session, from the attachments of its thread in T3 Code, and from the temp folder of the session or its issue. It refuses hidden files, folders for secrets, and hidden folders other than a few that tools write screenshots to. An image from another site stays a link. Who can read a session can also see these files.
 
 Ask the assistant what needs your attention, what an agent is doing, or why an issue is stuck. It can open the right page for you, and it can prepare a new epic or a one-shot change.
 
@@ -321,7 +331,7 @@ Kaiba then starts Claude Code with the [`kaiba`](skills/kaiba/SKILL.md) or [`one
 
 **Speak to it**
 
-Every chat has two buttons for speech. The microphone writes what you say into the message, and you send it yourself. The other one listens hands-free until you click it again: the assistant gets what you said after a short pause, and for an agent the words wait in your draft. Alt+V turns listening on and off on the Chat page. It stops when you leave the page. For a listen button on all other pages, turn on **Listen button on every page** in the settings. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
+Every chat has two buttons for speech. The microphone writes what you say into the message, and you send it yourself. The other one listens hands-free until you click it again: the assistant gets what you said after a short pause, and for an agent the words wait in your draft. Alt+V turns listening on and off in the Chat view. It stops when you leave the page. For a listen button on all other pages, turn on **Listen button on every page** in the settings. The answer then opens next to the page. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
 
 Three ways turn speech into text, and Kaiba takes the first one that is there:
 

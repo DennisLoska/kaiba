@@ -28,6 +28,7 @@ function join(thread: FoundSession, shown: FoundSession, all: readonly FoundSess
       ...session,
       branch: session.branch ?? shown.session.branch,
       matchType: MATCH_TYPES.find((type) => sessions.some(({ matchType }) => matchType === type)) ?? session.matchType,
+      parts: all.map(({ adapter, session: { nativeId, cwd } }) => ({ provider: adapter.provider, nativeId, cwd })),
       updatedMs: Math.max(...sessions.map(({ updatedMs }) => updatedMs).filter(Number.isFinite)),
     },
   };

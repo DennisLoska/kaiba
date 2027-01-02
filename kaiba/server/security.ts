@@ -28,6 +28,8 @@ export const PAGE_CSP = [
   "img-src 'self'",
   `connect-src 'self' ${MODEL_SOURCES}`,
   "font-src 'self'",
+  // The preview of HTML from a chat, which comes with `PREVIEW_CSP`.
+  "frame-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",
@@ -48,6 +50,21 @@ export const cspOf = (path: string): string =>
 /** Sandboxed CSP for summary assets so SVGs cannot execute scripts or access the origin. */
 export const ASSET_CSP = "default-src 'none'; img-src 'self'; sandbox";
 
+/**
+ * For HTML that an agent wrote, in a frame of Kaiba. It can have styles and the pictures that are in it. It
+ * runs nothing, loads nothing, sends nothing and has an origin of its own, also when somebody opens it alone.
+ */
+export const PREVIEW_CSP = [
+  "default-src 'none'",
+  "style-src 'unsafe-inline'",
+  "img-src data:",
+  "font-src data:",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'self'",
+  "sandbox",
+].join("; ");
+
 const BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -57,14 +74,17 @@ const BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
 
 /**
  * Outermost middleware: guarantees every response (including 4xx/5xx rejections) carries security
- * headers, while preserving stricter route-level CSP (such as ASSET_CSP).
+ * headers, while preserving stricter route-level CSP (such as ASSET_CSP). Only a page with PREVIEW_CSP can be
+ * in a frame, and only in one of Kaiba.
  */
 export function securityHeaders(): MiddlewareHandler {
   return async (c, next) => {
     await next();
+    const isPreview = c.res.headers.get("Content-Security-Policy") === PREVIEW_CSP;
     for (const [name, value] of Object.entries(BASE_SECURITY_HEADERS)) {
       c.res.headers.set(name, value);
     }
+    if (isPreview) c.res.headers.set("X-Frame-Options", "SAMEORIGIN");
     if (!c.res.headers.has("Content-Security-Policy")) {
       c.res.headers.set("Content-Security-Policy", cspOf(c.req.path));
     }
@@ -152,6 +172,8 @@ export const ALLOWED_WRITES: readonly AllowedWrite[] = [
   { method: "DELETE", path: /^\/api\/ai\/settings(?:\/voice)?$/, body: "none", maxBytes: 0 },
   json("POST", /^\/api\/ai\/(?:actions|messages)\/[0-9a-f]{32}\/(?:confirm|dismiss)$/),
   json("PUT", /^\/api\/autopilot\/settings$/),
+  // Keeps the HTML of a message for a few minutes, for the one who looks at it.
+  { ...json("POST", /^\/api\/previews$/), isForViewers: true },
   // Its body means nothing, so it can have any.
   { method: "POST", path: /^\/api\/refresh$/, body: "none", maxBytes: 1024, isForViewers: true },
 ];

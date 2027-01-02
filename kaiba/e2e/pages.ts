@@ -49,7 +49,10 @@ export const healthOf = (state: EpicHealthState, change: Partial<EpicListItem["h
  * know the places of things in a window of 1280 pixels.
  */
 export const hideEpics = (page: Page) =>
-  page.addInitScript(() => localStorage.setItem("kaiba:epics:collapsed", "true"));
+  page.addInitScript(() => {
+    // The preview of some HTML is a frame without any storage.
+    if (window.top === window) localStorage.setItem("kaiba:epics:collapsed", "true");
+  });
 
 /** The stream never answers, so the page only knows what it got over REST. */
 export const muteStream = (page: Page) => page.route("**/api/stream", () => {});

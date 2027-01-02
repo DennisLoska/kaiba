@@ -827,6 +827,8 @@ one. Anything else returns 405.
 | `/api/epics/:id/icon` | The logo of the repo from its checkout, as an image under the same rules, or 404 |
 | `/api/epics/:id/nodes/:node/sessions` | The agent sessions of a node, see `sessions.ts`. The node `orchestrator` is the agent that runs the epic |
 | `/api/epics/:id/assets/:name` | The image, with `nosniff` and a sandboxed CSP |
+| `/api/sessions/:id/file?path=`, `/api/chat/file?path=` | An image or an HTML file that a chat names, or 404 for a missing and for a refused one. See `chat-files.ts` |
+| `/api/previews/:id` | The HTML of a message for a sandboxed frame, for ten minutes |
 | `/api/world` | `WorldSnapshot` |
 | `/api/access` | `{can_write, via: "local" \| "tailnet", reason}`: whether the one who asks may write. It never names a login |
 | `/api/autopilot` | `AutopilotView`, only for an operator |
@@ -836,6 +838,7 @@ one. Anything else returns 405.
 | Write | Body | Response |
 | --- | --- | --- |
 | `POST /api/refresh` | None that means anything | `{ok: true, refreshed_at}`, after every source was read again. Callers share one that goes on or ended less than 5 seconds ago. Everybody who can read may call it |
+| `POST /api/previews` | `{html}` | 201 with `{url}`, the address of its preview. Everybody who can read may call it |
 | `PUT /api/autopilot/settings` | The settings to change, one or all of `AutopilotSettings` | `AutopilotView`, or 400. `enabled: true` also ends a pause of its own |
 | `POST /api/ai/messages/:id/confirm`, `/dismiss` | `{}` | `MessageView`. A message that the chat has prepared goes to its agent, or not. 404, 409 or 429 say why it stays |
 
@@ -843,7 +846,7 @@ The other writes are in `kaiba/src/shared/`: the chat and its runs in `ai.ts`, m
 `sessions.ts`, and the message to a stuck agent in `waits.ts`. Every write needs:
 
 - an `Origin` that is the host of the request, else 403.
-- over a proxy such as Tailscale Serve, a login in `KAIBA_OPERATORS`, else 403, except for the refresh. Reading `/api/autopilot` and
+- over a proxy such as Tailscale Serve, a login in `KAIBA_OPERATORS`, else 403, except for the refresh and the previews. Reading `/api/autopilot` and
   everything below `/api/ai` and `/api/chat` needs that as well, and answers 401 without any login.
 - its own type of body, `application/json` in this table, else 415. The refresh takes any.
 - a declared length within its limit, 64 KiB in this table, else 411 or 413.

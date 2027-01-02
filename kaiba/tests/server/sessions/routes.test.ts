@@ -148,6 +148,19 @@ function follow(url: string) {
   return { received, events, entries, state };
 }
 
+test("a session shows the images of its checkout, as soon as the page has listed it", async () => {
+  const { list, url, repo, home } = await start();
+  await mkdir(join(repo, ".git"));
+  await writeFile(join(repo, "shot.png"), "a picture");
+  await writeFile(join(home, "other.png"), "another one");
+  const fileOf = (id: string, path: string) => fetch(`${url}/api/sessions/${id}/file?path=${encodeURIComponent(path)}`);
+  const claude = (await list()).find(({ provider }) => provider === "claudeAgent")?.id ?? "";
+  const shown = await fileOf(claude, join(repo, "shot.png"));
+  expect([shown.status, shown.headers.get("Content-Type"), await shown.text()]).toEqual([200, "image/png", "a picture"]);
+  expect((await fileOf(claude, join(home, "other.png"))).status).toBe(404);
+  expect((await fileOf("0".repeat(32), join(repo, "shot.png"))).status).toBe(404);
+});
+
 describe("sessions of a node", () => {
   test("lists opaque sessions without a path, native ID or secret", async () => {
     const { list, url, home } = await start();

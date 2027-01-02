@@ -27,6 +27,8 @@ import { parseRoute } from "../src/client/lib/route.ts";
 import type { KaibaAi } from "./ai/index.ts";
 import type { Autopilot } from "./autopilot/index.ts";
 import { autopilotRoutes } from "./autopilot/route.ts";
+import type { FindFile } from "./chat-files/find.ts";
+import { chatFileRoutes } from "./chat-files/route.ts";
 import { allowedHosts, type TailnetAddress } from "./config.ts";
 import type { KaibaDb } from "./db.ts";
 import { assetFilePath, parseBoundedInt, verifyRegularFileInside } from "./fs-util.ts";
@@ -55,6 +57,8 @@ export interface KaibaAppOptions {
   readonly system: KaibaSystemService;
   readonly sessions: SessionService;
   readonly sessionStreams: SessionStreams;
+  /** Finds the images and HTML files that a chat names. */
+  readonly findFile: FindFile;
   /** The chat and its settings. Without it, their routes are not there. */
   readonly ai?: KaibaAi;
   readonly waits: WaitTracker;
@@ -97,6 +101,7 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
     system,
     sessions,
     sessionStreams,
+    findFile,
     ai,
     waits,
     truth,
@@ -240,6 +245,8 @@ export function createApp(options: KaibaAppOptions): Hono<{ Bindings: AppBinding
   });
 
   app.get("/api/sessions/:id/stream", (c) => sessionStreams.open(c, c.req.param("id")));
+
+  app.route("/", chatFileRoutes({ find: findFile, sessions, operators }));
 
   app.post("/api/sessions/:id/messages", async (c) => {
     const id = c.req.param("id");

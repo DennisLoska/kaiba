@@ -58,6 +58,8 @@ export interface OpenQuestion {
 
 export interface MatchedSession extends SessionRecord {
   readonly matchType: MatchType;
+  /** The sessions of other providers that a thread in T3 Code consists of. */
+  readonly parts?: readonly { readonly provider: SessionProvider; readonly nativeId: string; readonly cwd: string | null }[];
 }
 
 /** When a session of a node last changed. */

@@ -131,7 +131,7 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
     publish: () => {},
     settings: loadConfig({}).waits,
   });
-  const { truth, autopilot, icons, refresh } = makeSeams(db, sessions);
+  const { truth, autopilot, icons, refresh, findFile } = makeSeams(db, sessions);
   const options: KaibaAiOptions = {
     config,
     db,
@@ -155,6 +155,7 @@ export async function makeChat(script: Script = [], extra: Partial<KaibaAiOption
     system,
     sessions,
     sessionStreams: createSessionStreams(sessions),
+    findFile,
     ai,
     waits,
     truth,

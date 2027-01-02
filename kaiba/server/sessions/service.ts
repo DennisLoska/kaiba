@@ -11,6 +11,7 @@ import {
 import { type EpicState, ORCHESTRATOR_NODE } from "../../src/shared/contracts.ts";
 import { roleOf } from "../../src/shared/role.ts";
 import type { Config } from "../config.ts";
+import type { SessionPlaces } from "../chat-files/find.ts";
 import type { KaibaDb } from "../db.ts";
 import type {
   MatchedSession,
@@ -55,6 +56,7 @@ export interface FoundSession {
 interface KnownSession {
   readonly adapter: SessionAdapter;
   readonly nativeId: string;
+  readonly places: SessionPlaces;
 }
 
 export interface SessionServiceOptions {
@@ -140,7 +142,7 @@ export class SessionService {
     const sessions = found.flatMap(({ adapter, session }): SessionActivity[] => {
       const { matchType, updatedMs, question = null } = session;
       if (!Number.isFinite(updatedMs) || matchType === "mention") return [];
-      return [{ id: this.#remember({ adapter, session }), provider: adapter.provider, matchType, updatedMs, question }];
+      return [{ id: this.#remember({ adapter, session }, query), provider: adapter.provider, matchType, updatedMs, question }];
     });
     return { sessions, failed: [...failed] };
   }
@@ -174,10 +176,24 @@ export class SessionService {
     return tail.entries.at(-1) ?? null;
   }
 
-  #remember({ adapter, session: { nativeId } }: FoundSession): string {
+  #remember({ adapter, session }: FoundSession, { epicId, issue }: NodeQuery): string {
+    const { nativeId, cwd, parts = [], matchType } = session;
     const id = opaqueId(adapter.provider, nativeId);
-    this.#known.set(id, { adapter, nativeId });
+    const sessions = [{ provider: adapter.provider, nativeId, cwd }, ...parts];
+    // One that only mentions an issue is not its agent. Another node can have the same session.
+    const before = (this.#known.get(id)?.places.nodes ?? []).filter((node) => node.epicId !== epicId || node.issue !== issue);
+    const nodes = issue === null || matchType === "mention" ? before : [...before, { epicId, issue }];
+    this.#known.set(id, { adapter, nativeId, places: { sessions, nodes } });
     return id;
+  }
+
+  /** Where the files are that this session can show, or null for an unknown one. */
+  places(id: string): SessionPlaces | null {
+    return this.#known.get(id)?.places ?? null;
+  }
+
+  allPlaces(): SessionPlaces[] {
+    return [...this.#known.values()].map(({ places }) => places);
   }
 
   async #describe(node: NodeQuery, types: readonly MatchType[] = MATCH_TYPES): Promise<AgentSession[]> {
@@ -192,7 +208,7 @@ export class SessionService {
     return Promise.all(
       matches.map(async ({ adapter, session }) => {
         const { nativeId, title, matchType, branch, updatedMs } = session;
-        const id = this.#remember({ adapter, session });
+        const id = this.#remember({ adapter, session }, node);
         const shownTitle = title && redactSecrets(title).slice(0, MAX_TITLE_CHARS);
         const [support, held] = await Promise.all([adapter.sendMode(nativeId), adapter.isHeld(nativeId)]);
         return {

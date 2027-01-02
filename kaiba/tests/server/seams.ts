@@ -11,6 +11,7 @@ interface Seams {
   autopilot: Autopilot;
   icons: IconStore;
   refresh: KaibaAppOptions["refresh"];
+  findFile: KaibaAppOptions["findFile"];
 }
 
 /** The parts of a server without any source. */
@@ -21,6 +22,7 @@ export function makeSeams(db: KaibaDb, sessions: SessionService): Seams {
     truth,
     autopilot: createAutopilot({ config, db, sessions, truth }),
     icons: createIconStore(db),
+    findFile: async () => null,
     refresh: async () => ({ ok: true, refreshed_at: "2026-01-05T10:00:00.000Z" }),
   };
 }

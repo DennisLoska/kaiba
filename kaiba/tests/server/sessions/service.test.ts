@@ -66,6 +66,26 @@ test("a T3 Code thread says where to stop it, also while Kaiba sends nothing", a
   });
 });
 
+test("the places of a session are those of every node that it is an agent of", async () => {
+  const state = (await readJson(`${GOLDEN}/state.json`)) as EpicState;
+  const matchOf: Record<string, MatchedSession["matchType"]> = { "issue:43": "thread", "issue:44": "branch", "issue:45": "mention" };
+  const adapter = {
+    provider: "codex",
+    list: async ({ nodeId }: NodeQuery) => [{ ...sessionRecord({ cwd: "/repo" }), matchType: matchOf[nodeId] ?? "mention" }],
+    isHeld: async () => null,
+    sendMode: async () => ({ sendMode: "live", sendReason: null }),
+  } as unknown as SessionAdapter;
+  const service = new SessionService({ db: dbOf(state), adapters: [adapter] });
+  const ids = new Set<string | undefined>();
+  for (const node of ["issue:43", "issue:44", "issue:45", "issue:43"]) ids.add((await service.list("example-app-42", node))?.[0]?.id);
+  expect(ids.size).toBe(1);
+  const places = service.places([...ids][0] ?? "");
+  expect(places?.sessions).toEqual([{ provider: "codex", nativeId: uuid(1), cwd: "/repo" }]);
+  expect(places?.nodes.map(({ issue }) => issue).sort()).toEqual(["43", "44"]);
+  expect(service.allPlaces()).toEqual([places!]);
+  expect(service.places("unknown")).toBeNull();
+});
+
 describe("what the waits need", () => {
   const record = (n: number, matchType: MatchedSession["matchType"], updatedMs: number): MatchedSession => ({
     ...sessionRecord({ nativeId: uuid(n), updatedMs }),

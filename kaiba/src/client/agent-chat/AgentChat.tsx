@@ -6,6 +6,7 @@ import type { AgentSession, SessionDelivery } from "../../shared/sessions.ts";
 import type { NodeThread } from "../../shared/truth.ts";
 import { AgentDot, PHASE_LOOKS } from "../chat/AgentDot.tsx";
 import { type AgentPhase, roleOfNode } from "../chat/conversations.ts";
+import { fileUrls } from "../chat/files.ts";
 import { withoutRole } from "../chat/names.ts";
 import { RoleBadge } from "../chat/RoleBadge.tsx";
 import { formatElapsed } from "../dashboard/time.ts";
@@ -303,6 +304,7 @@ export function AgentChat(props: {
               status={node.status()}
               agent={PROVIDER_LABELS[chosen()!.provider]}
               isWorking={isWorking()}
+              fileUrl={fileUrls.session(id)}
               onWithdraw={(deliveryId) => void interrupt(id, deliveryId)}
               onPutBack={(deliveryId) => composerOf(id).update((s) => putBack(s, deliveryId))}
               onDiscard={(deliveryId) => composerOf(id).update((s) => discard(s, deliveryId))}
