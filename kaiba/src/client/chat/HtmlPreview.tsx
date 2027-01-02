@@ -95,7 +95,7 @@ function Card(props: {
   children: JSX.Element;
 }) {
   return (
-    <section class="html-card" aria-label={props.isFile ? `HTML file ${props.title}` : "HTML"}>
+    <section class="html-card" data-file={props.isFile ? "" : undefined} aria-label={props.isFile ? `HTML file ${props.title}` : "HTML"}>
       <div class="html-card-bar">
         <FileCode class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span class={cn("min-w-0 flex-1 truncate text-xs", props.isFile ? "html-card-path font-mono" : "font-medium")} title={props.title}>

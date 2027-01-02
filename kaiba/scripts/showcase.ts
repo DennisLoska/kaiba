@@ -61,28 +61,32 @@ try {
 
   const strip = (page: Page) =>
     page.getByRole("banner").getByRole("link", { name: /^World, with the resources of the host.*CPU/s }).waitFor();
-  const dashboard = async (page: Page) => {
-    await page.getByRole("link", { name: "Canvas of example-app-42" }).waitFor();
+  /** The moment when the council found that edits could be lost, with the history in the settings. */
+  const graph = async (page: Page) => {
+    await page.locator('[data-node="issue:43"]').waitFor();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByLabel("Position in the history").fill(HAZARD_SEQ);
+    await page.locator(".node-hazards").waitFor();
+    await page.getByRole("button", { name: "Fit to screen" }).click();
+    await page.mouse.move(0, 0);
     await strip(page);
   };
-  const wide = { width: 1360, height: 520 };
-  await take("dashboard-light", "light", wide, URL, dashboard);
-  await take("dashboard-dark", "dark", wide, URL, dashboard);
-  await take("world", "dark", { width: 1600, height: 1962 }, `${URL}/world`, async (page) => {
+  const wide = { width: 1600, height: 640 };
+  await take("graph-light", "light", wide, `${EPIC}/canvas`, graph);
+  await take("graph-dark", "dark", wide, `${EPIC}/canvas`, graph);
+  await take("epics", "light", { width: 1360, height: 560 }, `${URL}/epics`, async (page) => {
+    await page.locator("[data-epic]").getByRole("button", { expanded: false }).click();
+    await page.getByRole("link", { name: "Graph of example-app-42" }).waitFor();
+    await strip(page);
+  });
+  await take("chat", "dark", { width: 1360, height: 800 }, `${EPIC}/chat/issue:43`, async (page) => {
+    await page.getByRole("region", { name: "Session log" }).getByText("The store keeps its token").waitFor();
+    await strip(page);
+  });
+  await take("world", "dark", { width: 1600, height: 1000 }, `${URL}/world`, async (page) => {
     await page.locator("[data-lease]").first().waitFor();
     await page.getByRole("region", { name: "Host" }).getByText("Example integrated GPU").waitFor();
     await strip(page);
-  });
-  await take("canvas", "dark", { width: 1720, height: 800 }, `${EPIC}/canvas`, async (page) => {
-    await page.locator('[data-node="issue:43"]').waitFor();
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    // The moment when the council found that edits could be lost.
-    await page.getByLabel("Position in the history").fill(HAZARD_SEQ);
-    await page.locator(".node-hazards").waitFor();
-    await page.getByRole("button", { name: /^Jobs: \d+ active$/ }).click();
-    await page.getByRole("complementary", { name: "Live jobs" }).waitFor();
-    await page.getByRole("button", { name: "Fit to screen" }).click();
-    await page.mouse.move(0, 0);
   });
   await take("sequence", "light", { width: 1360, height: 802 }, `${EPIC}/sequence`, (page) =>
     page.getByRole("main").getByText("Discovery started").first().waitFor(),

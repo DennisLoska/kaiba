@@ -132,8 +132,8 @@ export class T3Database {
     return request;
   }
 
-  message(id: string, threadId: string, role: string, createdAt: string, text: string, attachments?: unknown): this {
-    this.#insert("messages", id, threadId, role, createdAt, JSON.stringify({ text, attachments }));
+  message(id: string, threadId: string, role: string, createdAt: string, text: string): this {
+    this.#insert("messages", id, threadId, role, createdAt, JSON.stringify({ text }));
     return this;
   }
 
