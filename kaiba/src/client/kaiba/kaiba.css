@@ -402,19 +402,6 @@
   grid-column: 3;
   justify-self: end;
   pointer-events: auto;
-  /* A round button of its sign alone. */
-  .world-button {
-    width: 2.25rem;
-    height: 2.25rem;
-    min-width: 0;
-    padding: 0;
-    border-radius: 9999px;
-    @media (width < 48rem) {
-      width: 2.75rem;
-      height: 2.75rem;
-    }
-  }
-  .world-button-name { display: none; }
 }
 /* The canvas has a tab of its own for the world. */
 .kaiba-view[data-view="canvas"] .view-bar-end {

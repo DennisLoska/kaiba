@@ -71,6 +71,11 @@ function toggleFullscreen(): void {
 /** The keys that work on every page, and the dialog that lists all of them. */
 export function GlobalKeys() {
   const onKeyDown = (event: KeyboardEvent) => {
+    // The key that opens the list closes it, also while the focus is not yet inside the dialog.
+    if (isHelpOpen() && event.key === "?") {
+      event.preventDefault();
+      return void setHelpOpen(false);
+    }
     if (event.defaultPrevented || event.isComposing || isTyping(event.target)) return;
     if (isBehindModal(document.querySelector("main") ?? undefined)) return;
     const shortcut = shortcutOf(event);
@@ -90,7 +95,6 @@ export function GlobalKeys() {
         class="max-w-md"
         // The list is to read, so no button lights up as it opens.
         initialFocus={() => null}
-        onKeyDown={(event: KeyboardEvent) => event.key === "?" && setHelpOpen(false)}
       >
         <DialogHeader class="mb-4">
           <DialogTitle>Keyboard shortcuts</DialogTitle>
