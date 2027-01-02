@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { createAiSettingsService } from "@pelen/kit/chat/server";
 import { createAiRouter } from "../../../server/ai/index.ts";
 
 let mock: ReturnType<typeof spyOn> | undefined;
@@ -52,4 +53,14 @@ test("the same holds for the models of Anthropic", async () => {
   expect((await ask()).route.model).toBe("claude-haiku-5-5");
   expect((await ask()).route.model).toBe("claude-haiku-5-5");
   expect(asked.at(-1)).toBe("claude-haiku-5-5");
+});
+
+test("the settings take Gemini 3.8 for speech to text, also before there is a key", async () => {
+  const service = createAiSettingsService({ router: createAiRouter({ keys: {} }) });
+  const routes = [
+    { provider: "gemini", model: "gemini-3.8-flash" },
+    { provider: "openai", model: "gpt-4o-mini-transcribe" },
+  ];
+  await service.saveLadder(undefined, { capability: "transcription", expectedRevision: "0", routes });
+  expect(await service.routes(undefined, "transcription")).toEqual(routes);
 });
