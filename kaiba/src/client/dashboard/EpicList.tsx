@@ -110,20 +110,23 @@ export function EpicList() {
       return navigate(epicPath(target.dataset.epic, "canvas"));
     }
     const motion = motions(event);
-    if (!motion) return;
+    if (!motion || motion === "pending") return;
     const stops = [...region.querySelectorAll<HTMLElement>("article[data-epic], [data-stop]")];
     const row = target.closest<HTMLElement>("article[data-epic]") ?? target;
     const at = stops.indexOf(row);
-    // Elsewhere in the region, such as at a filter, the arrows left and right keep their meaning.
-    if ((motion === "collapse" || motion === "expand") && at < 0) return;
-    event.preventDefault();
-    if (motion === "pending") return;
+    // Until a card or the Done group has the focus, or elsewhere in the region such as at a filter, the arrows
+    // keep their meaning: up and down scroll the page.
+    if (at < 0 && (motion === "collapse" || motion === "expand" || event.key === "ArrowUp" || event.key === "ArrowDown")) return;
     if (motion !== "collapse" && motion !== "expand") {
       const next = moveIn(motion, at, stops.length, halfPage(window.innerHeight, row.offsetHeight));
       const stop = next === undefined ? undefined : stops[next];
-      if (stop) focusRow(stop);
+      // An empty list, or one that still loads, has nowhere to go, so the key is not taken.
+      if (!stop) return;
+      event.preventDefault();
+      focusRow(stop);
       return;
     }
+    event.preventDefault();
     const isExpand = motion === "expand";
     const { epic } = row.dataset;
     if (epic !== undefined) {

@@ -409,6 +409,10 @@
   }
   .world-button-name { display: none; }
 }
+/* The canvas has a tab of its own for the world. */
+.kaiba-view[data-view="canvas"] .view-bar-end {
+  display: none;
+}
 
 /* Where there is room, the toggle floats over the graph, between its replay and its tabs. */
 @container kaiba-view (width >= 54rem) {
@@ -422,21 +426,11 @@
     border: 0;
     pointer-events: none;
     > .view-toggle,
-    > .view-orchestrator,
-    .world-button { box-shadow: var(--elevation-md); }
-    .world-button {
-      border: 1px solid var(--border);
-      background: var(--popover);
-      &[aria-expanded="true"] { background: var(--accent); }
-    }
-  }
-  /* The tabs of the canvas make room for it. */
-  .kaiba-view[data-view="canvas"] .canvas-tabs {
-    right: 3.75rem;
+    > .view-orchestrator { box-shadow: var(--elevation-md); }
   }
 }
-/* On one line with the toggle and the World button, the names of the tabs need more than half of the page. */
-@container kaiba-view (54rem <= width < 64rem) {
+/* On one line with the toggle, the names of the tabs need more than half of the page. */
+@container kaiba-view (54rem <= width < 62rem) {
   .canvas-tab-name { display: none; }
 }
 /* There a replay goes below that line, for which the camera makes room, see CanvasView.tsx. */
