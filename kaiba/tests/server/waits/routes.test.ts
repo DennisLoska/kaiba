@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { withOrigin } from "../../../src/shared/origin.ts";
 import { appendFile, mkdir, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "../../../server/config.ts";
@@ -126,7 +127,7 @@ describe("POST /api/epics/:id/nodes/:node/nudge", () => {
     expect(message).toMatchObject({ wait_id: "event:2", node: "issue:43", automatic: false, session_id: body.sessionId });
     expect(message.text).toBe(offered?.offer?.text ?? "");
     await until(async () => (await detail()).wait_messages[0]?.status === "delivered", "the delivery");
-    expect(host.calls).toMatchObject([{ command: join(host.bin, "claude"), input: message.text }]);
+    expect(host.calls).toMatchObject([{ command: join(host.bin, "claude"), input: withOrigin("automatic", message.text) }]);
 
     const again = await nudge(body);
     expect(again.status).toBe(409);

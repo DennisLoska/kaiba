@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { withOrigin } from "../../../src/shared/origin.ts";
 import { appendFile, mkdir, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createActionStore, type ActionStoreOptions } from "../../../server/ai/actions.ts";
@@ -221,7 +222,7 @@ test("Claude Code gets the goal only on stdin, in the checkout, without a shell"
     "-p", "--permission-prompts", "none", "--session-id", sessionId,
   ]);
   expect((await readText(`${out}.cwd`)).trim()).toBe(folder);
-  const [command, instruction] = (await readText(`${out}.stdin`)).split(`/oneshot ${goal}\n\n`);
+  const [command, instruction] = (await readText(`${out}.stdin`)).split(`/oneshot ${withOrigin("assistant", goal)}\n\n`);
   expect(command).toBe("");
   expect(instruction).toContain("new worktree");
   expect((await readdir(folder)).sort()).toEqual([".git"]);
@@ -383,7 +384,7 @@ test("the real starter needs Claude Code and gives its PID", async () => {
   const started = await createClaudeStarter(env)(run);
   expect(started.pid).toBeGreaterThan(1);
   expect(await started.exited).toBe(7);
-  expect(await readText(join(home, "out.stdin"))).toStartWith("/kaiba x\n\n");
+  expect(await readText(join(home, "out.stdin"))).toStartWith(`/kaiba ${withOrigin("assistant", "x")}\n\n`);
   // It leads its own process group and session, so a signal to those of Kaiba does not reach it.
   const [, , , , group, session] = (await readText(join(home, "out.stat"))).split(" ");
   expect([group, session]).toEqual([`${started.pid}`, `${started.pid}`]);

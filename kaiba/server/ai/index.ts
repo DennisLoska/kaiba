@@ -12,18 +12,28 @@ import {
 import { openCodeAuthFile } from "@pelen/kit/ai/fs";
 import { memorySessionStore } from "@pelen/kit/chat/server";
 import { aiSettingsFeature, chatFeature, createPelenServer, type PelenRoute } from "@pelen/kit/server";
-import { ACTION_ID_PATTERN, PAGE_HEADER } from "../../src/shared/ai.ts";
+import { ACTION_ID_PATTERN, PAGE_HEADER, PROJECT_HEADER } from "../../src/shared/ai.ts";
 import type { ErrorResponse, WorldSnapshot } from "../../src/shared/contracts.ts";
+import { type Project, PROJECT_ID_PATTERN } from "../../src/shared/projects.ts";
+import {
+  ASSISTANT_UPLOAD_TYPES,
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_MESSAGE_BYTES,
+  MAX_UPLOADS_PER_MESSAGE,
+} from "../../src/shared/uploads.ts";
 import type { Autopilot } from "../autopilot/index.ts";
 import type { AiConfig, Config } from "../config.ts";
 import type { KaibaDb } from "../db.ts";
+import type { Projects } from "../projects/index.ts";
 import { MAX_AUDIO_BYTES, MAX_JSON_BYTES, operatorAccess } from "../security.ts";
+import { parseRecord } from "../sessions/adapter.ts";
 import { redactSecrets } from "../sessions/redact.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { KaibaSystemService } from "../system.ts";
 import type { Truth } from "../truth/index.ts";
 import type { WaitTracker } from "../waits/tracker.ts";
 import { type ActionStore, createActionStore } from "./actions.ts";
+import { createAttachmentStore } from "./attachments.ts";
 import { createMessageStore, type MessageStore } from "./messages.ts";
 import { validatePage } from "./page.ts";
 import { systemPrompt } from "./prompt.ts";
@@ -47,6 +57,8 @@ export interface KaibaAiOptions {
   readonly autopilot: Pick<Autopilot, "view">;
   readonly getWorld: () => Promise<WorldSnapshot>;
   readonly system: Pick<KaibaSystemService, "sampler">;
+  /** The projects of T3 Code, for the chat that drafts an epic. */
+  readonly projects?: Pick<Projects, "find">;
   /** Tests and the fixture server replace these, so they use no key and start no agent. */
   readonly router?: Router;
   readonly starter?: RunStarter;
@@ -80,14 +92,24 @@ export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
   const onError = (error: unknown) => logError("tool", error);
   const messages = createMessageStore({ db, sessions, now });
   const tools = createTools({ ...options, actions, messages, onError });
+  /** The conversations that had an image. It stays in them, so they never leave this list. */
+  const withImages = new Set<string>();
+
+  /** The project that the page drafts an epic for, by its ID. Only T3 Code says what it is. */
+  const draftOf = async (request: Request): Promise<Project | null> => {
+    const id = request.headers.get(PROJECT_HEADER);
+    if (id === null || !PROJECT_ID_PATTERN.test(id)) return null;
+    return (await options.projects?.find(id).catch(() => null)) ?? null;
+  };
 
   const server = createPelenServer<Turn>({
     router,
     health: false,
-    authorize(request) {
+    async authorize(request) {
       const access = operatorAccess(request.headers, operators);
       if (access === "ok") {
-        return { principal: principalOf(request), page: validatePage(request.headers.get(PAGE_HEADER), db) };
+        const page = validatePage(request.headers.get(PAGE_HEADER), db);
+        return { principal: principalOf(request), page, draft: await draftOf(request) };
       }
       return fail(
         access,
@@ -99,10 +121,22 @@ export function createKaibaAi(options: KaibaAiOptions): KaibaAi {
     onError: (error, { feature }) => logError(feature, error),
     chat: chatFeature<Turn>({
       store: memorySessionStore<Turn>({ principal: ({ principal }) => principal, now }),
-      system: ({ page }) => systemPrompt(page),
+      system: ({ page, draft }) => systemPrompt(page, draft),
       tools,
-      onTurnStart({ ctx, sessionId }) {
+      onTurnStart({ ctx, sessionId, request }) {
         ctx.sessionId = sessionId;
+        if (request.message.attachments?.length) withImages.add(sessionId);
+        ctx.hasImages = withImages.has(sessionId);
+      },
+      attachments: {
+        principal: ({ principal }) => principal,
+        store: createAttachmentStore(),
+        limits: {
+          maxFileBytes: MAX_UPLOAD_BYTES,
+          maxAttachmentsPerMessage: MAX_UPLOADS_PER_MESSAGE,
+          maxMessageBytes: MAX_UPLOAD_MESSAGE_BYTES,
+          allowedMimeTypes: ASSISTANT_UPLOAD_TYPES,
+        },
       },
       maxToolSteps: MAX_TOOL_STEPS,
       maxBodyBytes: MAX_JSON_BYTES,
@@ -149,9 +183,11 @@ function cardRoutes(name: "actions" | "messages", store: ActionStore | MessageSt
     path: `/ai/${name}/:id/${verb}`,
     contentTypes: ["application/json"],
     maxBodyBytes: MAX_JSON_BYTES,
-    // The body is not read: the server does what it has stored under the ID.
-    async handler(_request, { params: { id = "" } }) {
-      const answer = await store[verb](id);
+    // The server does what it has stored under the ID. The body only says whether the countdown of a card
+    // confirms it, and not a click.
+    async handler(request, { params: { id = "" } }) {
+      const automatic = verb === "confirm" && parseRecord(await request.text().catch(() => ""))?.automatic === true;
+      const answer = verb === "confirm" ? await store.confirm(id, { automatic }) : store.dismiss(id);
       if (answer.status !== 200) return fail(answer.status, answer.error);
       return noStore("action" in answer ? answer.action : answer.message);
     },

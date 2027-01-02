@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 import type { EpicDetail, ExecutiveSummary } from "../src/shared/contracts.ts";
+import { withOrigin } from "../src/shared/origin.ts";
 import { FIXTURES, GOLDEN } from "../tests/fixtures.ts";
 import { EPIC as OLD_EPIC, history } from "../tests/server/waits/helpers.ts";
 import { expectNoOverflow } from "./pages.ts";
@@ -453,7 +454,9 @@ test("a stuck agent gets exactly the message that the page shows, and only once"
   const message = panel.getByTestId("wait-message");
   await expect(message).toHaveAttribute("data-status", "delivered");
   await expect(message).toContainText("sent by you to Claude Code");
-  expect(await received()).toBe(text);
+  // Kaiba wrote it, so it never claims to be the user. The page shows it without that line.
+  const delivered = withOrigin("automatic", text ?? "");
+  expect(await received()).toBe(delivered);
 
   const again = await page.request.post(`${url}/api/epics/${OLD_EPIC}/nodes/issue%3A43/nudge`, {
     headers: { Origin: url },
@@ -461,5 +464,5 @@ test("a stuck agent gets exactly the message that the page shows, and only once"
   });
   expect(again.status()).toBe(409);
   expect(await again.json()).toEqual({ error: "A message was already sent for this wait" });
-  expect(await received()).toBe(text);
+  expect(await received()).toBe(delivered);
 });

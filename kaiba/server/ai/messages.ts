@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { MessageView } from "../../src/shared/ai.ts";
+import { withOrigin } from "../../src/shared/origin.ts";
 import { type AgentSession, MAX_MESSAGE_CHARS } from "../../src/shared/sessions.ts";
 import type { KaibaDb } from "../db.ts";
 import { redactSecrets } from "../sessions/redact.ts";
@@ -31,7 +32,7 @@ export interface MessageStore {
   }): Promise<Checked<MessageView>>;
   get(id: string): MessageView | null;
   /** Sends what the server has stored under this ID, once, and only to the agent that the card names. */
-  confirm(id: string): Promise<MessageAnswer>;
+  confirm(id: string, options?: { readonly automatic?: boolean }): Promise<MessageAnswer>;
   dismiss(id: string): MessageAnswer;
 }
 
@@ -129,7 +130,7 @@ export function createMessageStore({ db, sessions, now = Date.now }: MessageStor
       return message ? { ...message } : null;
     },
 
-    async confirm(id) {
+    async confirm(id, { automatic = false } = {}) {
       const message = takePending(id);
       if ("status" in message) return message;
       // Nothing waits between the check and this line, so a second click finds the message used.
@@ -152,7 +153,7 @@ export function createMessageStore({ db, sessions, now = Date.now }: MessageStor
         return { status: 409, error: CHANGED };
       }
       if (agent.sendMode === "unsupported") return putBack(409, reasonOf(agent));
-      const delivery = sessions.send(agent.id, message.text, {
+      const delivery = sessions.send(agent.id, withOrigin(automatic ? "automatic" : "assistant", message.text), {
         onChange: ({ status, error }) => settle(message, status, error ?? undefined),
       });
       if (!delivery) return putBack(429, "Too many messages already wait for this agent");

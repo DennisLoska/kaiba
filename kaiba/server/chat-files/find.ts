@@ -34,6 +34,8 @@ const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 
 /** Where the files of a session can be. */
 export interface SessionPlaces {
+  /** The ID of the session, which names the folder of its uploads. */
+  readonly id?: string;
   /** More than one for a thread in T3 Code, which consists of sessions of other providers. */
   readonly sessions: readonly {
     readonly provider: SessionProvider;
@@ -64,12 +66,13 @@ interface Root {
  * to has to be in the checkout of a session, among its attachments, or in its own temp folder.
  */
 export function createFileFinder(
-  config: Pick<Config, "homeDir" | "agentWorldDir" | "env"> & { readonly sessionRoots: Pick<Config["sessionRoots"], "t3code"> },
+  config: Pick<Config, "homeDir" | "agentWorldDir" | "env"> &
+    Partial<Pick<Config, "uploadsDir">> & { readonly sessionRoots: Pick<Config["sessionRoots"], "t3code"> },
 ): FindFile {
-  const { homeDir, agentWorldDir, env, sessionRoots } = config;
+  const { homeDir, agentWorldDir, env, sessionRoots, uploadsDir } = config;
   const claudeTemp = join(env.CLAUDE_CODE_TMPDIR || "/tmp", `claude-${process.getuid?.() ?? 0}`);
 
-  const rootsOf = async ({ sessions, nodes }: SessionPlaces): Promise<Root[]> => {
+  const rootsOf = async ({ id, sessions, nodes }: SessionPlaces): Promise<Root[]> => {
     const folders: Promise<string | null>[] = [];
     const roots: Root[] = [];
     for (const { provider, nativeId, cwd } of sessions) {
@@ -87,6 +90,8 @@ export function createFileFinder(
       }
     }
     for (const { epicId, issue } of nodes) folders.push(ownFolder(agentWorldDir, "tmp", epicId, issue));
+    // What the user has attached to a message for this session.
+    if (id && uploadsDir) folders.push(ownFolder(uploadsDir, id));
     const existing = await Promise.all(folders);
     return [...roots, ...existing.flatMap((path) => (path ? [{ path }] : []))];
   };

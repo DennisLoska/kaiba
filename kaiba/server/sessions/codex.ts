@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { SessionEntry } from "../../src/shared/sessions.ts";
 import {
+  asModel,
   asRecord,
   asString,
   parseRecord,
@@ -12,7 +13,7 @@ import { TranscriptIndex, type TranscriptHead } from "./files.ts";
 import { matchSessions } from "./match.ts";
 import { isFileLocked, runCli } from "./processes.ts";
 import { type AdapterOptions, checkResume, resume, toRecord } from "./resume.ts";
-import { tailTranscript } from "./transcript.ts";
+import { createModelReader, tailTranscript } from "./transcript.ts";
 
 const MAX_PROMPT_CHARS = 16_000;
 
@@ -28,6 +29,9 @@ export function createCodexAdapter(codexHome: string, options: AdapterOptions): 
   // Codex removes the lock file with the lock. The kernel also drops the lock of a killed process.
   const isHeld = (id: string) =>
     isFileLocked(join(codexHome, "thread-writer-locks", `${id}.lock`), procDir);
+  const readModel = createModelReader(index.root, (line) =>
+    line.type === "turn_context" ? asModel(asRecord(line.payload)?.model) : null,
+  );
   return {
     provider: "codex",
     list: async (node) =>
@@ -37,6 +41,10 @@ export function createCodexAdapter(codexHome: string, options: AdapterOptions): 
       return file && tailTranscript(file.path, index.root, cursor, parseCodexLine, onlyLast);
     },
     isHeld,
+    async model(sessionId) {
+      const file = await index.find(sessionId);
+      return file && readModel(file.path);
+    },
     sendMode: async (sessionId) =>
       checkResume("codex", env, (await index.find(sessionId))?.cwd, await isHeld(sessionId)),
     async send(sessionId, text, signal) {

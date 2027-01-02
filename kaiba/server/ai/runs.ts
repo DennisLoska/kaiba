@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { RunKind } from "../../src/shared/ai.ts";
+import { withOrigin } from "../../src/shared/origin.ts";
 import { type Env, findCommand, trackedStart } from "../sessions/processes.ts";
 import { redactSecrets } from "../sessions/redact.ts";
 
@@ -62,7 +63,8 @@ export function createClaudeStarter(env: Env, epicGate: string | null = null): R
       });
       // It can end before it reads everything.
       child.stdin?.on("error", () => {});
-      child.stdin?.end(`/${kind} ${goal}\n\n${INSTRUCTION}\n`);
+      // The assistant wrote the goal, and the user confirmed the card.
+      child.stdin?.end(`/${kind} ${withOrigin("assistant", goal)}\n\n${INSTRUCTION}\n`);
       child.unref();
       return { pid: child.pid ?? null, exited };
     } finally {

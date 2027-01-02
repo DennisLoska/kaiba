@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { withOrigin } from "../../../src/shared/origin.ts";
 import { cp, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "../../../server/config.ts";
@@ -266,7 +267,7 @@ describe("sending a message", () => {
     await Bun.file(join(home, ".claude", "sessions", "77.json")).delete();
     await until(() => stream.state()?.deliveries[0]?.status === "delivered", "the delivery");
     expect(host.calls).toMatchObject([
-      { args: expect.arrayContaining(["--resume", uuid(1)]), cwd: repo, input: "--help; $(id)" },
+      { args: expect.arrayContaining(["--resume", uuid(1)]), cwd: repo, input: withOrigin("user", "--help; $(id)") },
     ]);
   });
 
@@ -347,7 +348,7 @@ describe("stopping a turn", () => {
     await until(() => stream.state()?.deliveries[0]?.status === "stopped", "the stop");
     expect((await post(id, { text: "two" })).status).toBe(202);
     await until(() => turns.calls.length === 2, "the next turn");
-    expect(turns.calls.map(({ input }) => input)).toEqual(["one", "two"]);
+    expect(turns.calls.map(({ input }) => input)).toEqual(["one", "two"].map((text) => withOrigin("user", text)));
   });
 
   test("rejects a bad body, an unknown session and a request without an Origin", async () => {

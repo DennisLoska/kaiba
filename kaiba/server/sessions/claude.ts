@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { SessionEntry } from "../../src/shared/sessions.ts";
 import {
+  asModel,
   asRecord,
   asString,
   type NodeQuery,
@@ -13,7 +14,7 @@ import { TranscriptIndex, type TranscriptHead } from "./files.ts";
 import { matchSessions } from "./match.ts";
 import { isHeldByClaude, runCli } from "./processes.ts";
 import { type AdapterOptions, checkResume, resume, toRecord } from "./resume.ts";
-import { tailTranscript } from "./transcript.ts";
+import { createModelReader, tailTranscript } from "./transcript.ts";
 
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const MAX_PROMPT_CHARS = 16_000;
@@ -28,6 +29,10 @@ export function createClaudeAdapter(claudeDir: string, options: AdapterOptions):
     parseHead: parseClaudeHead,
   });
   const isHeld = (id: string) => isHeldByClaude(join(claudeDir, "sessions"), id, procDir);
+  // A subagent can run with another model.
+  const readModel = createModelReader(index.root, (line) =>
+    line.type === "assistant" && line.isSidechain !== true ? asModel(asRecord(line.message)?.model) : null,
+  );
   return {
     provider: "claudeAgent",
     list: async (node: NodeQuery) =>
@@ -37,6 +42,10 @@ export function createClaudeAdapter(claudeDir: string, options: AdapterOptions):
       return file && tailTranscript(file.path, index.root, cursor, parseClaudeLine, onlyLast);
     },
     isHeld,
+    async model(sessionId) {
+      const file = await index.find(sessionId);
+      return file && readModel(file.path);
+    },
     sendMode: async (sessionId) =>
       checkResume("claude", env, (await index.find(sessionId))?.cwd, await isHeld(sessionId)),
     async send(sessionId, text, signal) {

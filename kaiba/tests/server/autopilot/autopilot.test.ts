@@ -1,3 +1,4 @@
+import { ORIGIN_LINES } from "../../../src/shared/origin.ts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -91,7 +92,7 @@ describe("each row of the table", () => {
     await passTo(82);
     expect(log()).toEqual(["1 message boss sent", "2 answer a sent"]);
     expect(host.sent[1]).toMatchObject({ how: "answer", id: "a" });
-    expect(host.sent[1]?.text.split("\n")[0]).toBe("Cache");
+    expect(host.sent[1]?.text.split("\n").slice(0, 2)).toEqual([ORIGIN_LINES.automatic, "Cache"]);
     expect(autopilot.view().actions[0]?.reason).toContain("It is simpler");
     await passTo(200);
     expect(log().at(-1)).toBe("3 alert user sent");

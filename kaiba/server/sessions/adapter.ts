@@ -1,3 +1,4 @@
+import { withoutOrigin } from "../../src/shared/origin.ts";
 import type {
   MatchType,
   SendSupport,
@@ -95,6 +96,8 @@ export interface SessionAdapter {
   sendMode(sessionId: string): Promise<SendSupport>;
   /** Whether a process holds the session, or null when that is unknown. */
   isHeld(sessionId: string): Promise<boolean | null>;
+  /** The model that the session runs with, or null when that is unknown. */
+  model?(sessionId: string): Promise<string | null>;
   /** Resolves when the agent has taken the message. A `when-idle` adapter resumes the session. */
   send(sessionId: string, text: string, signal: AbortSignal): Promise<void>;
 }
@@ -123,7 +126,9 @@ export function toEntry(
   raw: string,
   ts: string | null,
 ): SessionEntry | null {
-  const text = redactSecrets(raw.slice(0, MAX_REDACT_CHARS)).trim();
+  const shown = raw.slice(0, MAX_REDACT_CHARS);
+  // The line that Kaiba puts first is for the agent, not for the reader of its chat.
+  const text = redactSecrets(role === "user" ? withoutOrigin(shown.trimStart()) : shown).trim();
   if (text.length === 0) return null;
   const max = role === "tool" ? MAX_TOOL_CHARS : MAX_ENTRY_CHARS;
   return { id, role, text: text.slice(0, max), truncated: text.length > max, ts };
@@ -168,6 +173,14 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
 export function asString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
+
+const MODEL = /^[^\p{C}<>]{1,200}$/u;
+
+/** The name of a model as a provider stores it. Null for anything else, as `<synthetic>` of Claude Code. */
+export const asModel = (value: unknown): string | null => {
+  const model = asString(value);
+  return model && MODEL.test(model) ? model : null;
+};
 
 export function parseRecord(json: string): Record<string, unknown> | null {
   try {

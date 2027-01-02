@@ -157,6 +157,23 @@ describe("writeGuard", () => {
     }
   });
 
+  test("a file needs its type and its name, and has its own limit", async () => {
+    const id = "a1".repeat(16);
+    for (const path of [`/api/sessions/${id}/attachments`, "/api/chat/attachments"]) {
+      const send = (headers: Record<string, string | undefined>) =>
+        post({ "Content-Type": "image/png", "X-Pelen-Filename": "a.png", ...headers }, { path });
+      expect((await send({})).status, path).toBe(200);
+      for (const headers of [{ "X-Pelen-Filename": undefined }, { "Content-Type": undefined }, { "Content-Type": "png" }]) {
+        expect((await send(headers)).status, path).toBe(415);
+      }
+      expect((await send({ "Content-Length": `${10 * KIB * KIB}` })).status, path).toBe(200);
+      expect((await send({ "Content-Length": `${10 * KIB * KIB + 1}` })).status, path).toBe(413);
+      expect((await send({ "Transfer-Encoding": "chunked" })).status, path).toBe(411);
+      expect((await send({ Origin: "https://evil.example" })).status, path).toBe(403);
+      expect((await send({ ...tailscale, "Tailscale-User-Login": "mallory@example.com" })).status, path).toBe(403);
+    }
+  });
+
   test("each write takes only its kind of body", async () => {
     for (const [method, path, type] of AI_WRITES) {
       if (type === undefined) continue;
@@ -177,7 +194,15 @@ describe("writeGuard", () => {
       ["POST", "/api/chat/sessions"],
       ["DELETE", "/api/chat/sessions/1"],
       ["PATCH", "/api/chat/sessions/1"],
-      ["POST", "/api/chat/attachments"],
+      ["PUT", "/api/chat/attachments"],
+      ["POST", "/api/chat/attachments/x"],
+      ["DELETE", "/api/chat/attachments/x"],
+      ["DELETE", "/api/chat/sessions"],
+      ["DELETE", "/api/sessions/../attachments/att_x"],
+      ["PUT", "/api/epic-launches"],
+      ["DELETE", "/api/epic-launches"],
+      ["DELETE", "/api/epic-launches/short"],
+      ["POST", "/api/projects"],
       ["POST", "/api/ai/settings"],
       ["PUT", "/api/ai/settings"],
       ["DELETE", "/api/ai/settings"],

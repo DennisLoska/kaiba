@@ -48,6 +48,8 @@ interface ThreadFields {
   prs?: unknown[];
   /** As `<driver>:<native ID>`, the latest last. */
   natives?: string[];
+  /** What the next turn runs with. */
+  modelSelection?: { instanceId: string; model: string };
 }
 
 interface RunFields {
@@ -87,6 +89,7 @@ export class T3Database {
       launchedFrom: launchedFrom ? { threadId: launchedFrom } : null,
       lineage: { parentThreadId: subagentOf ?? null, relationshipToParent: subagentOf ? "subagent" : null },
       pullRequests: fields.prs ?? [],
+      ...(fields.modelSelection ? { modelSelection: fields.modelSelection } : {}),
     };
     this.#insert("threads", id, "project", title, createdAt, updatedAt, null, JSON.stringify(payload));
     if (subagentOf) this.#insert("subagents", `sub:${id}`, subagentOf, id);

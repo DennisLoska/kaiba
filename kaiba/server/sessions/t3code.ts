@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { dirname, join } from "node:path";
 import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
 import { T3_DATABASE } from "../config.ts";
-import { asRecord, asString, changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
+import { asModel, asRecord, asString, changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
 import { type OnUnreadable, readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
 import { findCommand, runCli } from "./processes.ts";
@@ -152,6 +152,16 @@ export function createT3CodeAdapter(
     },
     // T3 Code queues a message for a busy thread by itself.
     isHeld: async () => null,
+    model: (sessionId) =>
+      readDatabase(path, userdataDir, (db) => {
+        const row = db
+          .query<{ model: string | null }, [string]>(
+            `SELECT json_extract(payload_json, '$.modelSelection.model') AS model
+             FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL`,
+          )
+          .get(sessionId);
+        return asModel(row?.model);
+      }),
     async sendMode(sessionId) {
       if (!findCommand("t3", env)) return unsupported("`t3` is not on the PATH of Kaiba");
       const found = await readDatabase(path, userdataDir, (db) => exists(db, sessionId));

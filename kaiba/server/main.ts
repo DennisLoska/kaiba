@@ -8,6 +8,9 @@ import { KaibaDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
 import { createApp } from "./app.ts";
 import { createIconStore } from "./icons.ts";
+import { createLaunches, type RunT3 } from "./launches/index.ts";
+import { createProjects } from "./projects/index.ts";
+import { createUploads } from "./uploads/index.ts";
 import { createRefresher } from "./refresh.ts";
 import { createAutopilot } from "./autopilot/index.ts";
 import { MAX_AUDIO_BYTES } from "./security.ts";
@@ -41,6 +44,8 @@ export interface StartKaibaOptions {
   readonly getWorld?: () => Promise<WorldSnapshot>;
   readonly createSessions?: (config: Config, db: KaibaDb, truth: Truth) => SessionService;
   readonly createAi?: (options: KaibaAiOptions) => KaibaAi;
+  /** Runs `t3` to start the thread of a new epic. */
+  readonly runT3?: RunT3;
   readonly heartbeatMs?: number;
   readonly replayBatchSize?: number;
   readonly startIngestor?: boolean;
@@ -56,6 +61,10 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
   const db = new KaibaDb(config.dbPath);
   const streamHub = createStreamHub();
   const system = options.system ?? createKaibaSystemService({ drmDir: config.drmDir });
+  const userdataDir = config.sessionRoots.t3code;
+  const projects = createProjects({ userdataDir, env: config.env });
+  const launches = createLaunches({ db, projects, userdataDir, env: config.env, run: options.runT3 });
+  const uploads = createUploads({ dir: config.uploadsDir });
 
   const sweeper = createSweeper({ ...config.sweep, epicGate: config.epicGate, env: config.env });
   const getWorld =
@@ -87,10 +96,12 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
       onEpicEvents: (rows) => {
         streamHub.publishEvents(rows);
         for (const epicId of new Set(rows.map(({ event }) => event.epic_id))) waits.check(epicId);
+        launches.match();
       },
       onEpicChanged: (epicId, lastSeq) => {
         streamHub.publishEpicChanged(epicId, lastSeq);
         waits.check(epicId);
+        launches.match();
       },
       onWorldTick: async () => {
         if (streamHub.clientCount() > 0) {
@@ -123,7 +134,18 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     router,
     publish: (epicId) => streamHub.publishWaitsChanged(epicId),
   });
-  const ai = (options.createAi ?? createKaibaAi)({ config, db, sessions, waits, truth, autopilot, getWorld, system, router });
+  const ai = (options.createAi ?? createKaibaAi)({
+    config,
+    db,
+    sessions,
+    waits,
+    truth,
+    autopilot,
+    getWorld,
+    system,
+    router,
+    projects,
+  });
 
   const firstReading = Promise.withResolvers<void>();
   const startTimer = setTimeout(firstReading.resolve, MAX_START_MS);
@@ -143,6 +165,9 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     truth,
     autopilot,
     icons: createIconStore(db),
+    projects,
+    launches,
+    uploads,
     refresh: createRefresher({ db, ingestor, sessions, truth, waits, streamHub }),
     ready: startIngestor ? firstReading.promise : undefined,
     operators: config.operators,
@@ -190,6 +215,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
       sweeper.stop();
       await ingestor.stop();
       await autopilot.stop();
+      await launches.stop();
       // Both at once, because the waits can be at the same reading of T3 Code that the truth ends.
       await Promise.all([waits.stop(), truth.stop()]);
       streamHub.closeAll();

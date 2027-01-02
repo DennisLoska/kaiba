@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import type { KaibaDb } from "./db.ts";
 import { listDir, regularFileStat, verifyRegularFileInside } from "./fs-util.ts";
 import { gitDirOf } from "./sessions/checkouts.ts";
@@ -64,6 +64,26 @@ export async function findIcon(checkout: string): Promise<Icon | null> {
   return null;
 }
 
+/**
+ * The logo of a project: the one that T3 Code shows, if it is an image in the folder of the project, and
+ * else the first of the usual places there. No link or path leads out of the folder.
+ */
+export async function findProjectIcon(folder: string, favicon: string | null): Promise<Icon | null> {
+  if (favicon) {
+    const path = resolve(folder, favicon);
+    const type = TYPES[extname(path).toLowerCase()];
+    if (type && (await verifyIcon(path, folder))) return { path, type };
+  }
+  return findIcon(folder);
+}
+
+/** Checked again, as the file can be another one by now. */
+export async function readIcon(icon: Icon, folder: string): Promise<{ bytes: Uint8Array<ArrayBuffer>; type: string } | null> {
+  const path = await verifyIcon(icon.path, folder);
+  const bytes = path && (await readFile(path).catch(() => null));
+  return bytes && bytes.length <= MAX_ICON_BYTES ? { bytes: new Uint8Array(bytes), type: icon.type } : null;
+}
+
 async function verifyIcon(path: string, checkout: string): Promise<string | null> {
   const stat = await regularFileStat(path);
   return stat && stat.size > 0 && stat.size <= MAX_ICON_BYTES ? verifyRegularFileInside(path, checkout) : null;
@@ -101,14 +121,9 @@ export function createIconStore(db: Pick<KaibaDb, "epicDirs">, now: () => number
     has: (repo) => ready.get(repo) ?? false,
     async read(repo) {
       const icon = await find(repo);
-      // Again, as the file can be another one by now.
-      const path = icon && (await verifyIcon(icon.path, icon.checkout));
-      const bytes = path && (await readFile(path).catch(() => null));
-      if (!icon || !bytes || bytes.length > MAX_ICON_BYTES) {
-        known.delete(repo);
-        return null;
-      }
-      return { bytes: new Uint8Array(bytes), type: icon.type };
+      const read = icon && (await readIcon(icon, icon.checkout));
+      if (!read) known.delete(repo);
+      return read;
     },
   };
 }

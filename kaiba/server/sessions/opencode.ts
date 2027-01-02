@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { MAX_TAIL_ENTRIES, type SessionEntry } from "../../src/shared/sessions.ts";
 import {
+  asModel,
   asRecord,
   asString,
   canMention,
@@ -112,6 +113,24 @@ export function createOpenCodeAdapter(dataDir: string, options: AdapterOptions):
       return changedEntries(entries.filter((entry) => entry !== null).slice(-MAX_TAIL_ENTRIES), cursor);
     },
     isHeld: async (sessionId) => isBusy(await readSession(sessionId)),
+    model: (sessionId) =>
+      readDatabase(path, dataDir, (db) => {
+        const chosen = () => {
+          try {
+            const row = db.query<{ model: string | null }, [string]>("SELECT model FROM session_v2 WHERE id = ?").get(sessionId);
+            return asModel(parseRecord(row?.model ?? "")?.id);
+          } catch {
+            // An older OpenCode has no such column.
+            return null;
+          }
+        };
+        const row = db
+          .query<{ data: string }, [string]>(
+            "SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1",
+          )
+          .get(sessionId);
+        return chosen() ?? asModel(asRecord(parseRecord(row?.data ?? "")?.model)?.id);
+      }),
     async sendMode(sessionId) {
       const row = await readSession(sessionId);
       return checkResume("opencode", env, row?.directory, isBusy(row));

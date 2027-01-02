@@ -112,6 +112,8 @@ export function createAntigravityAdapter(dataDir: string, options: AdapterOption
       );
     },
     isHeld,
+    // Its steps name no model in a form that Kaiba reads.
+    model: async () => null,
     sendMode: async (sessionId) =>
       checkResume("agy", env, await readFolder(sessionId), await isHeld(sessionId)),
     async send(sessionId, text, signal) {

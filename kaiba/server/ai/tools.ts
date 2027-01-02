@@ -14,12 +14,14 @@ import type { NodeTruth } from "../../src/shared/truth.ts";
 import type { Autopilot } from "../autopilot/index.ts";
 import type { KaibaDb } from "../db.ts";
 import { normalizeIsoTimestamp } from "../fs-util.ts";
+import type { Projects } from "../projects/index.ts";
 import type { SessionService } from "../sessions/service.ts";
 import type { KaibaSystemService } from "../system.ts";
 import type { Truth } from "../truth/index.ts";
 import type { WaitTracker } from "../waits/tracker.ts";
 import type { ActionStore } from "./actions.ts";
 import { createAgentTools } from "./agent-tools.ts";
+import { createEpicTool } from "./epic.ts";
 import type { MessageStore } from "./messages.ts";
 import { epicAddress } from "./page.ts";
 import {
@@ -55,6 +57,8 @@ export interface ToolOptions {
   /** Only to read, too. */
   readonly autopilot: Pick<Autopilot, "view">;
   readonly now?: () => number;
+  /** Without it, no chat drafts an epic. */
+  readonly projects?: Pick<Projects, "find">;
   /** Gets what a tool did not expect. The model only learns that the tool failed. */
   readonly onError: (error: unknown) => void;
 }
@@ -362,6 +366,7 @@ export function createTools(options: ToolOptions): ChatTool<ToolTurn>[] {
       RUN,
       propose("oneshot"),
     ),
+    createEpicTool(kit, options.projects),
   ];
 }
 

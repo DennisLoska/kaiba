@@ -24,6 +24,7 @@ import {
   VERDICTS,
   VOTES,
 } from "./contracts.ts";
+import { DRAFT_ID_PATTERN, LAUNCH_STATES, PROJECT_ID_PATTERN } from "./launch.ts";
 
 /** Throws a SchemaError when `value` is not a `T`. The optional field only carries the type. */
 export interface Schema<T> {
@@ -777,4 +778,48 @@ export const worldSnapshotSchema = object({
   cpu: optional(worldCpu),
   /** Left out until the first sweep, and on a host where processes cannot be followed. */
   processes: optional(worldProcesses),
+});
+
+const projectId = matching("a project ID", PROJECT_ID_PATTERN);
+const draftId = matching("a draft ID", DRAFT_ID_PATTERN);
+
+export type Project = Infer<typeof projectSchema>;
+export const projectSchema = object({
+  id: projectId,
+  title: string,
+  /** The folder of its workspace. */
+  folder: string,
+  /** As `owner/name`, when its `origin` is on GitHub. */
+  repo: nullable(repo),
+  /** Null without a logo. */
+  icon_url: nullable(string),
+});
+
+export type EpicLaunchRequest = Infer<typeof epicLaunchRequestSchema>;
+export const epicLaunchRequestSchema = object({
+  draft_id: draftId,
+  project_id: projectId,
+  /** One line of 1 to `MAX_EPIC_NAME_CHARS` characters. */
+  name: string,
+  /** 1 to `MAX_INSTRUCTIONS_CHARS` characters. */
+  instructions: string,
+});
+
+export type EpicLaunch = Infer<typeof epicLaunchSchema>;
+export const epicLaunchSchema = object({
+  draft_id: draftId,
+  project_id: projectId,
+  name: string,
+  state: oneOf(LAUNCH_STATES),
+  /** Null until T3 Code has answered. */
+  thread_id: nullable(string),
+  /** The `t3-thread://` link of that thread. */
+  thread_url: nullable(string),
+  /** Set once it is `created`. */
+  epic_id: nullable(slug),
+  created_at: time,
+  /** Why it failed, without secrets. */
+  error: nullable(string),
+  /** Whether the same draft may start again. False when T3 Code may have started a thread. */
+  retryable: boolean,
 });

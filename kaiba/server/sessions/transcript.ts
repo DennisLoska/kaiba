@@ -13,6 +13,45 @@ interface FileCursor {
   readonly inLongLine: boolean;
 }
 
+/** As far back as the search for the model of a long session goes. */
+const MODEL_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Finds the latest line of a transcript that `pick` finds a model in. It remembers where it was, so the
+ * next look only reads what is new.
+ */
+export function createModelReader(root: string, pick: (line: Record<string, unknown>) => string | null) {
+  const known = new Map<string, { ino: number; offset: number; model: string | null }>();
+  return async (path: string): Promise<string | null> => {
+    const file = await openInside(path, root);
+    if (!file) return null;
+    try {
+      const { size, ino } = await file.stat();
+      const before = known.get(path);
+      const cursor = before && before.ino === ino && before.offset <= size ? before : null;
+      const start = Math.max(cursor?.offset ?? 0, size - MODEL_BYTES);
+      const bytes = await readBytes(file, start, size - start);
+      // The last line may still be written.
+      const end = bytes.lastIndexOf(10) + 1;
+      let model: string | null = null;
+      for (let lineEnd = end - 1; lineEnd > 0 && model === null; ) {
+        const lineStart = bytes.lastIndexOf(10, lineEnd - 1) + 1;
+        const text = bytes.toString("utf8", lineStart, lineEnd);
+        const line = text.includes('"model"') ? parseRecord(text) : null;
+        model = line && pick(line);
+        lineEnd = lineStart - 1;
+      }
+      model ??= cursor?.model ?? null;
+      known.set(path, { ino, offset: start + end, model });
+      return model;
+    } catch {
+      return null;
+    } finally {
+      await file.close();
+    }
+  };
+}
+
 /** Turns one line into entries. `id` is unique for the line. */
 export type ParseLine = (line: Record<string, unknown>, id: string) => (SessionEntry | null)[];
 
