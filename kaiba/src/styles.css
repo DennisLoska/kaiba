@@ -247,3 +247,11 @@ html {
 @keyframes kaiba-pulse {
   50% { opacity: 0.45; }
 }
+
+/* Kit 0.16.0 cuts off the model names of a fallback ladder on a phone. */
+@media (width < 40rem) {
+  [data-capability] button[data-model] .truncate {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
