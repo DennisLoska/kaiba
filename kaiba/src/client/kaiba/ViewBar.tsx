@@ -6,8 +6,9 @@ import Layers from "lucide-solid/icons/layers";
 import MessageCircle from "lucide-solid/icons/message-circle";
 import { For, type JSX, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
+import { WorldCard } from "../chat/WorldCard.tsx";
 import { AppLink, navigate } from "../lib/navigation.ts";
-import { epicChatPath, epicPath, type EpicView, nodeChatPath, ORCHESTRATOR } from "../lib/route.ts";
+import { epicPath, type EpicView, nodeChatPath, ORCHESTRATOR } from "../lib/route.ts";
 import { EPIC_VIEW_TABS } from "../ui.tsx";
 
 /** What the Kaiba page can show of an epic. */
@@ -33,14 +34,21 @@ export function ViewBar(props: {
       <div class="col-start-1 flex min-w-0 items-center gap-1.5">
         <Show when={props.onEpics}>
           {(open) => (
-            <IconButton label="Epics" title="Epics" variant="ghost" class="pointer-events-auto rounded-lg" onClick={() => open()()}>
+            <IconButton
+              label="Epics"
+              title="Epics"
+              variant="ghost"
+              data-epics-open=""
+              class="pointer-events-auto rounded-lg max-md:size-11"
+              onClick={() => open()()}
+            >
               <Layers class="size-4.5" aria-hidden="true" />
             </IconButton>
           )}
         </Show>
         {props.title}
       </div>
-      {/* The chats have a row for it, and the other views have no room for it. */}
+      {/* The chats have a row for it, the other views and a phone have no room for it. */}
       <Show when={props.view === "canvas" && props.epicId}>
         {(id) => (
           <AppLink href={nodeChatPath(id(), ORCHESTRATOR)} title="Chat with the orchestrator" class="view-orchestrator press">
@@ -50,6 +58,9 @@ export function ViewBar(props: {
         )}
       </Show>
       <Show when={props.epicId}>{(id) => <ViewToggle epicId={id()} view={props.view} />}</Show>
+      <div class="view-bar-end">
+        <WorldCard />
+      </div>
     </div>
   );
 }
@@ -64,7 +75,12 @@ function ViewToggle(props: { epicId: string; view: KaibaView | undefined }) {
           <Segment href={epicPath(props.epicId, view)} label={label} icon={icon} isHere={props.view === view} />
         )}
       </For>
-      <Segment href={epicChatPath(props.epicId)} label="Chat" icon={MessageCircle} isHere={props.view === "chat"} />
+      <Segment
+        href={nodeChatPath(props.epicId, ORCHESTRATOR)}
+        label="Chat"
+        icon={MessageCircle}
+        isHere={props.view === "chat"}
+      />
       <DropdownMenu placement="bottom-end" gutter={8}>
         <Menu.Trigger
           aria-label={other() ? `${other()?.label}, more views` : "More views"}

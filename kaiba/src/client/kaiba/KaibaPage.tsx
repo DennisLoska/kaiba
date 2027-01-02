@@ -1,13 +1,15 @@
 import { Button, EmptyState } from "@pelen/kit/ui";
-import { createMemo, createSignal, lazy, Match, type ParentProps, Show, Suspense, Switch } from "solid-js";
+import Plus from "lucide-solid/icons/plus";
+import { createMemo, createSignal, lazy, Match, type ParentProps, Show, Suspense, Switch, useContext } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { createMediaQuery } from "../inspector/motion.ts";
 import { epicColor } from "../lib/epic-color.ts";
 import { useEpics } from "../lib/epics.tsx";
 import { navigate } from "../lib/navigation.ts";
-import { CHAT_PATH, type Route, WORLD_PATH } from "../lib/route.ts";
+import { type Route, WORLD_PATH } from "../lib/route.ts";
 import { LoadAlert } from "../ui.tsx";
 import { EpicSheet, EpicSidebar } from "./EpicNav.tsx";
+import { NewEpicContext } from "./new-epic.ts";
 import { type KaibaView, ViewBar } from "./ViewBar.tsx";
 import "./kaiba.css";
 
@@ -39,6 +41,7 @@ export function KaibaPage(props: { route: KaibaRoute }) {
   });
   const epicView = () => (props.route.name === "epic" ? props.route.view : undefined);
   const node = () => (props.route.name === "node-chat" ? props.route : undefined);
+  const hook = useContext(NewEpicContext);
   const title = () => epics().find(({ epic_id }) => epic_id === epicId())?.title ?? epicId();
   /** Without an epic in the address the page waits for the list, which then leads to one. */
   const isWaiting = () => epicId() === undefined && (epics().length > 0 || !(query.data() || query.error()));
@@ -70,10 +73,8 @@ export function KaibaPage(props: { route: KaibaRoute }) {
             <Match when={isWaiting()}>
               <div class="flex-1" aria-busy="true" aria-label="Loading the epics" />
             </Match>
-            {/* One page for all chats, so its list stays as it is from one to the next. */}
-            <Match when={view() === "chat"}>
-              <ChatPage node={node()} />
-            </Match>
+            {/* One page for all chats, so the epic stays loaded from one to the next. */}
+            <Match when={view() === "chat" && node()}>{(node) => <ChatPage node={node()} />}</Match>
             <Match when={epicId()} keyed>
               {(id) => (
                 <Show when={epicView()} keyed>
@@ -95,12 +96,22 @@ export function KaibaPage(props: { route: KaibaRoute }) {
             <Match when={query.data()}>
               <Middle>
                 <EmptyState
-                  title="No epics yet"
-                  description="An epic appears here by itself as soon as an agent starts one in a repository of this computer."
+                  title={view() === "chat" ? "No chats yet" : "No epics yet"}
+                  description={
+                    view() === "chat"
+                      ? "Every chat belongs to an epic. It appears here as soon as an agent starts one."
+                      : "An epic appears here by itself as soon as an agent starts one in a repository of this computer."
+                  }
                   action={
                     <div class="flex flex-wrap justify-center gap-2">
-                      {/* Without an epic there is no toggle, and the assistant can start the first one. */}
-                      <Button onClick={() => navigate(CHAT_PATH)}>Ask the assistant</Button>
+                      <Show when={hook}>
+                        {(hook) => (
+                          <Button onClick={() => hook().onNewEpic()}>
+                            <Plus class="size-4" aria-hidden="true" />
+                            New epic
+                          </Button>
+                        )}
+                      </Show>
                       <Button variant="outline" onClick={() => navigate(WORLD_PATH)}>
                         Look at the world
                       </Button>

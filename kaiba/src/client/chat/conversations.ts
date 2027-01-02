@@ -1,5 +1,6 @@
 import type { EpicDetail, EpicNode, NodeType } from "../../shared/contracts.ts";
 import { orchestratorUrl } from "../../shared/epic-list.ts";
+import type { SessionProvider } from "../../shared/sessions.ts";
 import type { NodeTruth, NodeThread } from "../../shared/truth.ts";
 import type { NodeWait } from "../../shared/waits.ts";
 import { canHaveAgent } from "../inspector/session-model.ts";
@@ -43,6 +44,8 @@ export interface AgentRow extends AgentStatus {
   role: string | null;
   /** `#43`, or the ID of a node that is no issue. Empty for an orchestrator. */
   ref: string;
+  /** The program that runs its thread, `null` without one. */
+  provider: SessionProvider | null;
 }
 
 export interface OrchestratorRow extends AgentRow {
@@ -94,6 +97,7 @@ export function orchestratorRow({ state, truth }: Pick<EpicDetail, "state" | "tr
     label: epic.title,
     role: ORCHESTRATOR,
     ref: "",
+    provider: coordinator?.host ?? null,
     word: !isKnown ? "Not found" : coordinator || isOver ? null : "State unknown",
   };
 }
@@ -116,6 +120,7 @@ export function agentRows({ state, truth, waits }: Pick<EpicDetail, "state" | "t
         label: node.label,
         role: observed.thread?.role ?? roleOfNode(node),
         ref: issueNumber(nodeId, node) ?? nodeId,
+        provider: observed.thread?.host ?? null,
       },
     ];
   });
@@ -129,14 +134,4 @@ function byUrgency(a: AgentRow, b: AgentRow): number {
   // The latest to finish first. Of all others, the one that is at it for the longest time.
   const byTime = a.phase === "done" ? (second ?? 0) - (first ?? 0) : (first ?? 0) - (second ?? 0);
   return Number.isNaN(byTime) ? a.key.localeCompare(b.key, "en", { numeric: true }) : byTime;
-}
-
-/** Every word has to be in the name, the role, the number or the epic. */
-export function matchesSearch(
-  row: Pick<AgentRow, "name" | "label" | "role" | "ref" | "nodeId">,
-  epicTitle: string,
-  search: string,
-): boolean {
-  const text = [row.name, row.label, row.role, row.ref, row.nodeId, epicTitle].join(" ").toLowerCase();
-  return search.toLowerCase().split(/\s+/).every((word) => text.includes(word));
 }

@@ -28,6 +28,7 @@ import {
 import { ChatProvider } from "./chat/ChatProvider.tsx";
 import { KaibaPage, kaibaRoute } from "./kaiba/KaibaPage.tsx";
 import { RefreshButton } from "./kaiba/RefreshButton.tsx";
+import { GlobalKeys } from "./kaiba/Shortcuts.tsx";
 import { LiveBadge } from "./LiveBadge.tsx";
 import { EpicsProvider, useEpics } from "./lib/epics.tsx";
 import { LiveProvider } from "./lib/live.tsx";
@@ -151,6 +152,7 @@ function Shell() {
           </Switch>
         </Suspense>
       </ErrorBoundary>
+      <GlobalKeys />
     </AppShell>
   );
 }

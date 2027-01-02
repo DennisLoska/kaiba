@@ -1,5 +1,5 @@
 import { ChatThread, Spinner } from "@pelen/kit/ui";
-import { createEffect, For, Show } from "solid-js";
+import { createEffect, For, onCleanup, onMount, Show } from "solid-js";
 import { createMediaQuery } from "../inspector/motion.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { ASSISTANT, useAssistant } from "./ChatProvider.tsx";
@@ -10,7 +10,7 @@ import { RichText } from "./RichText.tsx";
 
 const SUGGESTIONS = ["What needs my attention?", "What are the agents doing?", "How busy is this computer?"];
 
-/** The conversation with the assistant and its composer, for the sidebar and for the chat page. */
+/** The conversation with the assistant and its composer. */
 export function AssistantChat(props: {
   variant: "page" | "drawer";
   /** Whether the user can see it. Then the composer gets the focus. */
@@ -18,7 +18,8 @@ export function AssistantChat(props: {
   /** Called when a card leads to another page. */
   onLeave?: () => void;
 }) {
-  const { chat, access, isReady, prepare, draft, setDraft, voice } = useAssistant();
+  const { chat, access, isReady, prepare, draft, setDraft, voice, attach } = useAssistant();
+  onMount(() => onCleanup(attach()));
   const isPhone = createMediaQuery("(width < 48rem)");
   const cards = createCards(() => props.onLeave?.());
   const isStreaming = () => chat.status() === "streaming";

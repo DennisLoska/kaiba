@@ -64,6 +64,10 @@ test.each([
   ["/chat", undefined],
   ["/epics/example-app-42/chat/issue:43", undefined],
   ["/epics/resources/canvas", undefined],
+  // The assistant of an epic is now the orchestrator chat of that epic, also with a trailing slash.
+  ["/epics/example-app-42/chat", "/epics/example-app-42/chat/orchestrator"],
+  ["/epics/example-app-42/chat/", "/epics/example-app-42/chat/orchestrator"],
+  ["/epics/example-app-42/canvas", undefined],
 ])("movedTo(%p)", (path, target) => {
   expect(movedTo(path)).toBe(target);
 });
@@ -101,6 +105,8 @@ test.each([
   ["/resources", undefined],
   ["/epics/example-app-42/chat/orchestrator", "/epics/example-app-42/chat/orchestrator"],
   ["/chat/example-app-42/issue:43?x=1", "/epics/example-app-42/chat/issue:43"],
+  ["/epics/example-app-42/chat", "/epics/example-app-42/chat/orchestrator"],
+  ["/epics/example-app-42/chat?x=1", "/epics/example-app-42/chat/orchestrator"],
   ["/chat/example-app-42", undefined],
   ["/epics/../world", "/world"],
   // As a link, two slashes at the start would lead to another host.
@@ -129,10 +135,12 @@ test.each([
   ["/world", "/epics/b/canvas"],
   ["/epics/a/canvas", "/epics/b/canvas"],
   ["/epics/a/summary", "/epics/b/summary"],
-  ["/chat", "/epics/b/chat"],
-  ["/epics/a/chat", "/epics/b/chat"],
-  ["/epics/a/chat/issue:43", "/epics/b/chat"],
+  // Every chat of an epic leads to the orchestrator chat of the other one.
+  ["/chat", "/epics/b/chat/orchestrator"],
+  ["/epics/a/chat", "/epics/b/chat/orchestrator"],
+  ["/epics/a/chat/issue:43", "/epics/b/chat/orchestrator"],
   ["/epics/a/chat/orchestrator", "/epics/b/chat/orchestrator"],
+  ["/epics/a/chat/", "/epics/b/chat/orchestrator"],
 ])("sameView(%p)", (path, other) => {
   expect(sameView(parseRoute(path), "b")).toBe(other);
 });

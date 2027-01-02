@@ -8,7 +8,7 @@ export const SETTINGS_PATH = "/settings";
 /** The Kaiba page of the epic at hand. It leads to the address of that epic. */
 export const KAIBA_PATH = "/";
 export const EPICS_PATH = "/epics";
-/** The assistant next to the epic at hand. It leads to `epicChatPath`, and stays only while there is no epic. */
+/** The chats of the epic at hand. It leads to its orchestrator, and stays only while there is no epic. */
 export const CHAT_PATH = "/chat";
 /** In the place of a node, the chat with the agent that runs the epic. No node has this ID. */
 export const ORCHESTRATOR = "orchestrator";
@@ -77,15 +77,18 @@ export function knownAddress(address: unknown): string | undefined {
 /** Where a page is now that had another address before. */
 export function movedTo(pathname: string): string | undefined {
   if (/^\/resources\/?$/.test(pathname)) return WORLD_PATH;
-  const route = pathname.startsWith(`${CHAT_PATH}/`) ? parseRoute(pathname) : undefined;
-  return route?.name === "node-chat" ? nodeChatPath(route.epicId, route.nodeId) : undefined;
+  const route = parseRoute(pathname);
+  // The chat of an epic without a node was the assistant's, and is the orchestrator's now.
+  if (route.name === "epic-chat") return nodeChatPath(route.epicId, ORCHESTRATOR);
+  const isOld = pathname.startsWith(`${CHAT_PATH}/`) && route.name === "node-chat";
+  return isOld ? nodeChatPath(route.epicId, route.nodeId) : undefined;
 }
 
 export function epicPath(epicId: string, view: EpicView): string {
   return `/epics/${epicId}/${view}`;
 }
 
-/** The assistant, next to the agents of an epic. */
+/** The chats of an epic. By itself it leads to the orchestrator. */
 export function epicChatPath(epicId: string): string {
   return `/epics/${epicId}/chat`;
 }
@@ -95,11 +98,13 @@ export function nodeChatPath(epicId: string, nodeId: string): string {
   return `${epicChatPath(epicId)}/${nodeId}`;
 }
 
-/** The same view as `route`, of another epic. A node of one epic is not in another one, but each has an orchestrator. */
+/** The same view as `route`, of another epic. A node of one epic is not in another one, but each has an orchestrator,
+ * so every chat leads to that one. */
 export function sameView(route: Route, epicId: string): string {
   if (route.name === "epic") return epicPath(epicId, route.view);
-  if (route.name === "node-chat" && route.nodeId === ORCHESTRATOR) return nodeChatPath(epicId, ORCHESTRATOR);
-  if (route.name === "chat" || route.name === "epic-chat" || route.name === "node-chat") return epicChatPath(epicId);
+  if (route.name === "chat" || route.name === "epic-chat" || route.name === "node-chat") {
+    return nodeChatPath(epicId, ORCHESTRATOR);
+  }
   return epicPath(epicId, "canvas");
 }
 
