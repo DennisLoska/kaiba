@@ -6,6 +6,7 @@ import Square from "lucide-solid/icons/square";
 import { createEffect, createMemo, createSignal, Index, Match, on, onCleanup, Show, Switch } from "solid-js";
 import { useAssistant } from "./ChatProvider.tsx";
 import { ROUND, ROUND_GHOST } from "./Composer.tsx";
+import { canDictate, canHandsFree, chatSettings } from "./preferences.ts";
 import type { VoiceActivity } from "./voice/controller.ts";
 
 const LISTENING: readonly VoiceActivity[] = ["listening", "speech", "writing"];
@@ -19,14 +20,16 @@ export function VoiceButtons(props: { target: string }) {
     if (!isListening()) return "Start voice activity detection";
     return activity() === "speech" ? "Hearing you, stop voice activity detection" : "Stop voice activity detection";
   };
+  const shortcut = () => (chatSettings.vadShortcut() ? ` (${chatSettings.vadShortcut()})` : "");
   return (
     <div class="flex shrink-0 items-center gap-1" role="group" aria-label="Voice">
+      <Show when={canHandsFree()}>
       <button
         type="button"
         data-vad-button=""
         data-vad-state={isListening() ? activity() : "off"}
         aria-label={listenLabel()}
-        title={isListening() ? "Stop listening (Alt+V)" : "Listen hands-free (Alt+V)"}
+        title={`${isListening() ? "Stop listening" : "Listen hands-free"}${shortcut()}`}
         aria-pressed={isListening()}
         onClick={() => voice.listen(props.target)}
         class={cn(isListening() ? cn(ROUND, "voice-live bg-primary text-primary-foreground") : ROUND_GHOST)}
@@ -34,6 +37,8 @@ export function VoiceButtons(props: { target: string }) {
       >
         <AudioLines class="size-4.5" aria-hidden="true" />
       </button>
+      </Show>
+      <Show when={canDictate()}>
       <Switch
         fallback={
           <button
@@ -76,6 +81,7 @@ export function VoiceButtons(props: { target: string }) {
           </span>
         </Match>
       </Switch>
+      </Show>
     </div>
   );
 }

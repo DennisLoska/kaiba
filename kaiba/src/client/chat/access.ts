@@ -34,7 +34,7 @@ const isUsable = ({ state }: { state: string }) => state !== "unconfigured";
 
 /** Whether a provider can turn speech into text. Those for the chat alone cannot. */
 export const canTranscribe = (settings: AiSettingsSnapshot): boolean =>
-  settings.voiceSettings?.providers.some(isUsable) ?? false;
+  settings.capabilities.transcription?.providers.some(isUsable) ?? false;
 
 export function createAccess() {
   const [access, setAccess] = createSignal<Access>({ kind: "loading" });

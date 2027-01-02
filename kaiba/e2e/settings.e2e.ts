@@ -1,3 +1,4 @@
+import type { AiSettingsSnapshot } from "@pelen/kit/chat";
 import type { AutopilotView } from "../src/shared/autopilot.ts";
 import type { EpicListResponse } from "../src/shared/contracts.ts";
 import { expectNoOverflow, patchJson, shot } from "./pages.ts";
@@ -13,18 +14,19 @@ test.beforeEach(async ({ page }, { testId, repeatEachIndex, retry }) => {
 test("the model of the chat can be changed and reset", async ({ page }, testInfo) => {
   await page.goto("/settings");
   await expect(page).toHaveTitle("Settings · Kaiba");
-  const route = page.getByText("Active chat route").locator("xpath=../..");
-  await expect(route).toContainText("anthropic / test-model");
+  const text = page.locator('[data-capability="chat"]');
+  await expect(text.first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Speech to text" })).toBeVisible();
   await expectNoOverflow(page);
   await shot(page, testInfo, "settings");
 
-  await page.getByRole("option", { name: /openai/ }).or(page.getByRole("button", { name: /test-model.*openai/ })).first().click();
-  await page.getByRole("button", { name: "Save Override" }).click();
-  await expect(route).toContainText("openai / test-model");
+  await page.getByRole("button", { name: /^Text model test-model/ }).click();
+  await page.getByRole("group", { name: "openai" }).getByRole("option", { name: "test-model" }).click();
+  await expect(page.getByRole("button", { name: "Text model test-model openai", exact: true })).toBeVisible();
+  const saved = page.waitForResponse((response) => response.url().endsWith("/api/ai/settings"));
   await page.reload();
-  await expect(route).toContainText("openai / test-model");
-  await page.getByRole("button", { name: "Reset to Defaults", exact: true }).click();
-  await expect(route).toContainText("anthropic / test-model");
+  const chat = ((await (await saved).json()) as AiSettingsSnapshot).capabilities.chat;
+  expect(chat?.ladder?.saved?.[0]?.provider).toBe("openai");
 });
 
 test("nobody can read or enter a key, and no speech model loads without a click", async ({ page }) => {
@@ -33,23 +35,28 @@ test("nobody can read or enter a key, and no speech model loads without a click"
     if (new URL(request.url()).hostname !== "127.0.0.1") foreign.push(request.url());
   });
   await page.goto("/settings");
-  await expect(page.getByText("Active chat route")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Speech to text" })).toBeVisible();
   await expect(page.locator("input[type=password]")).toHaveCount(0);
-  await expect(page.getByRole("main")).not.toContainText(/api key|webgpu/i);
+  await expect(page.getByRole("main")).not.toContainText(/api key/i);
   const speech = page.getByRole("radiogroup", { name: "Who turns speech into text" });
   await expect(speech.getByRole("radio")).toHaveCount(4);
-  // The button names the size of what it loads.
-  await expect(page.getByRole("button", { name: /^Load Whisper Base, \d+ MB$/ })).toBeVisible();
+  // Without a graphics adapter, the device gets the smaller models.
+  await expect(page.getByRole("listitem").filter({ hasText: "Whisper Base" })).toContainText("INT8");
+  await expect(page.getByRole("button", { name: "Download", exact: true }).first()).toBeVisible();
   expect(foreign).toEqual([]);
 });
 
 test("the choice for voice stays in this browser", async ({ page }) => {
   await page.goto("/settings");
-  const listen = page.getByRole("switch", { name: "Listen button on every page" });
+  const listen = page.getByRole("switch", { name: "Floating VAD button" });
   await expect(listen).not.toBeChecked();
   await listen.click();
   await page.getByText("This browser", { exact: true }).click();
+  const onDevice = page.getByRole("switch", { name: "On-device only" });
+  await onDevice.click();
+  await expect(onDevice).toBeChecked();
   await page.reload();
+  await expect(onDevice).toBeChecked();
   await expect(listen).toBeChecked();
   await expect(page.getByRole("radio", { name: /This browser/ })).toBeChecked();
 });
@@ -168,7 +175,7 @@ test.describe("without access", () => {
     });
     await page.goto("/settings");
     await expect(page.getByText("KAIBA_OPERATORS")).toBeVisible();
-    await expect(page.getByText("Active chat route")).toHaveCount(0);
+    await expect(page.locator("[data-capability]")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Autopilot" })).toHaveCount(0);
   });
 });

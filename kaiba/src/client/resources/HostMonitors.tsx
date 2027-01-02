@@ -1,4 +1,4 @@
-import { cn, CpuCard, DiskCard, EmptyState, GpuCard, RamCard, Skeleton } from "@pelen/kit/ui";
+import { cn, EmptyState, Skeleton, SystemMetricCard } from "@pelen/kit/ui";
 import { formatPercent } from "@pelen/kit/system";
 import Cpu from "lucide-solid/icons/cpu";
 import Gpu from "lucide-solid/icons/gpu";
@@ -15,11 +15,11 @@ import { HOST_ID, partId } from "../world/parts.ts";
 import { useHost } from "./host.tsx";
 import { type HostReading, type HostTile, hostReadings } from "./readings.ts";
 
-const TILES: readonly { part: HostTile; icon: Icon; card: typeof CpuCard; none: string }[] = [
-  { part: "cpu", icon: Cpu, card: CpuCard, none: "No CPU found." },
-  { part: "ram", icon: MemoryStick, card: RamCard, none: "No memory found." },
-  { part: "gpu", icon: Gpu, card: GpuCard, none: "No GPU found." },
-  { part: "disk", icon: HardDrive, card: DiskCard, none: "No storage found." },
+const TILES: readonly { part: HostTile; icon: Icon; none: string }[] = [
+  { part: "cpu", icon: Cpu, none: "No CPU found." },
+  { part: "ram", icon: MemoryStick, none: "No memory found." },
+  { part: "gpu", icon: Gpu, none: "No GPU found." },
+  { part: "disk", icon: HardDrive, none: "No storage found." },
 ];
 
 /** The readings of the host in a few lines. Their graphs are there for who asks. */
@@ -65,7 +65,7 @@ export function HostMonitors() {
                   when={isOpen()}
                   fallback={<Tile icon={tile.icon} readings={readings()?.[tile.part]} none={tile.none} />}
                 >
-                  <Dynamic component={tile.card} telemetry={telemetry} />
+                  <SystemMetricCard metric={tile.part} telemetry={telemetry} />
                 </Show>
               </div>
             )}

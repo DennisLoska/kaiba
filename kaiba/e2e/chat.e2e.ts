@@ -648,7 +648,7 @@ test.describe("voice", () => {
     await expect(listen).toHaveCount(0);
 
     await page.goto("/settings");
-    await page.getByRole("switch", { name: "Listen button on every page" }).click();
+    await page.getByRole("switch", { name: "Floating VAD button" }).click();
     await page.goto(CANVAS);
     await expect(listen).toBeVisible();
     await expect(root).not.toHaveAttribute("data-worklet");

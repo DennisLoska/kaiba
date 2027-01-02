@@ -3,12 +3,13 @@ import {
   createLocalWebGpuEngine,
   createWorkerOnnxRuntime,
   DEFAULT_LOCAL_MODEL_CACHE_NAME,
-  deleteLocalModel,
   detectLocalVoiceRuntime,
   downloadLocalModel,
   LOCAL_VOICE_MODELS,
   type LocalModelStore,
   type LocalVoiceModel,
+  type LocalVoiceModelsController,
+  type LocalVoiceModelsOptions,
   type LocalWebGpuEngine,
   type OnnxWorkerLike,
 } from "@pelen/kit/ui";
@@ -24,41 +25,50 @@ export interface Download {
 }
 
 const CATALOG = allModels(LOCAL_VOICE_MODELS);
+const has = (models: readonly LocalVoiceModel[], id: string) => models.some((model) => model.id === id);
 
 /**
  * Speech recognition on this device. Its model comes from Hugging Face after a click that names its
  * size, and stays in the cache of this browser. Everything else, such as its runtime, is from Kaiba.
+ * The kit holds the downloads, so its list in the settings and the dialog of the chat show the same ones.
  */
 export function createLocalSpeech() {
   const store = createStore();
-  /** Those that fit this device, empty until `detect`. */
-  const [models, setModels] = createSignal<readonly LocalVoiceModel[]>([]);
-  const [installed, setInstalled] = createSignal<ReadonlySet<string>>();
+  const isPhone = window.matchMedia("(pointer: coarse) and (width < 64rem)").matches;
+  /**
+   * The list of the kit, which reads it each time. Until `detect`, it has every precision, so a loaded
+   * model is found. Then `detect` leaves the ones for this device, in place.
+   */
+  const offered = [...modelsFor(LOCAL_VOICE_MODELS, { isPhone, hasWebGpu: false })];
+  offered.push(...modelsFor(LOCAL_VOICE_MODELS, { isPhone, hasWebGpu: true }).filter(({ id }) => !has(offered, id)));
+  /** What the kit has done with these models. It is there once the voice controller is. */
+  let kit: LocalVoiceModelsController | undefined;
+  const [cached, setCached] = createSignal<ReadonlySet<string>>();
   const [canRun, setCanRun] = createSignal(typeof WebAssembly === "object");
-  const [download, setDownload] = createSignal<Download>();
-  const [error, setError] = createSignal<string>();
-  let stop: AbortController | undefined;
+  const [isDetected, setDetected] = createSignal(false);
 
-  const isInstalled = (id: string) => installed()?.has(id) ?? false;
+  const isInstalled = (id: string) => kit?.status(id)?.installed ?? cached()?.has(id) ?? false;
   /** The one that the user has loaded or chosen, else the one to offer. */
   const model = (): LocalVoiceModel | undefined => {
-    const chosen = CATALOG.find(({ id }) => id === speechModel());
-    return chosen && isInstalled(chosen.id) ? chosen : (CATALOG.find(({ id }) => isInstalled(id)) ?? defaultModel(models()));
+    const chosen = offered.find(({ id }) => id === speechModel());
+    return chosen && isInstalled(chosen.id)
+      ? chosen
+      : (offered.find(({ id }) => isInstalled(id)) ?? defaultModel(offered));
   };
   const state = (): ModelState => {
     if (!canRun()) return "impossible";
-    if (!installed()) return "unknown";
+    if (!cached()) return "unknown";
     return isInstalled(model()?.id ?? "") ? "installed" : "missing";
   };
 
   const look = async () => {
     const found = await Promise.all(
-      CATALOG.map(async ({ id, files }) => {
+      offered.map(async ({ id, files }) => {
         for (const { url } of files) if (!(await store.has(url))) return [];
         return [id];
       }),
     );
-    setInstalled(new Set(found.flat()));
+    setCached(new Set(found.flat()));
   };
   let looking: Promise<void> | undefined;
   /** What this browser has already. */
@@ -72,39 +82,36 @@ export function createLocalSpeech() {
   const detect = () => {
     detecting ??= (async () => {
       const [{ executionProvider }] = await Promise.all([detectLocalVoiceRuntime(), prepare()]);
-      const isPhone = window.matchMedia("(pointer: coarse) and (width < 64rem)").matches;
       if (executionProvider === "none") setCanRun(false);
-      setModels(modelsFor(LOCAL_VOICE_MODELS, { isPhone, hasWebGpu: executionProvider === "webgpu" }));
+      const fitting = modelsFor(LOCAL_VOICE_MODELS, { isPhone, hasWebGpu: executionProvider === "webgpu" });
+      // A loaded one stays, so it can still be used and deleted.
+      const loaded = CATALOG.filter(({ id }) => isInstalled(id) && !has(fitting, id));
+      offered.splice(0, offered.length, ...loaded, ...fitting);
+      setDetected(true);
     })();
     return detecting;
   };
 
-  const fetchModel = async (target: LocalVoiceModel): Promise<boolean> => {
-    stop?.abort();
-    const mine = new AbortController();
-    stop = mine;
-    setError();
-    setDownload({ model: target, loadedBytes: 0, percent: 0 });
-    try {
-      await downloadLocalModel(target, {
-        store,
-        signal: mine.signal,
-        onProgress: ({ loadedBytes, percent }) => {
-          if (stop === mine) setDownload({ model: target, loadedBytes, percent });
-        },
-      });
-      await look();
-      setSpeechModel(target.id);
-      return true;
-    } catch (cause) {
-      if (!mine.signal.aborted) setError(downloadProblem(cause));
-      return false;
-    } finally {
-      if (stop === mine) {
-        stop = undefined;
-        setDownload();
+  const options: LocalVoiceModelsOptions = {
+    store,
+    models: offered,
+    async download(target, settings) {
+      try {
+        const files = await downloadLocalModel(target, settings);
+        setSpeechModel(target.id);
+        return files;
+      } catch (cause) {
+        throw new Error(downloadProblem(cause));
       }
+    },
+  };
+
+  const download = (): Download | undefined => {
+    for (const target of offered) {
+      const progress = kit?.progress(target.id);
+      if (progress) return { model: target, loadedBytes: progress.loadedBytes, percent: progress.percent };
     }
+    return undefined;
   };
 
   let engine: LocalWebGpuEngine | undefined;
@@ -116,21 +123,30 @@ export function createLocalSpeech() {
   };
 
   return {
+    /** For the voice controller of the kit. */
+    options,
+    attach(models: LocalVoiceModelsController): void {
+      kit = models;
+    },
     state,
-    models,
+    /** Empty until `detect`. */
+    models: (): readonly LocalVoiceModel[] => (isDetected() ? offered : []),
     model,
     isInstalled,
     prepare,
     detect,
     download,
-    error,
-    fetchModel,
-    cancelDownload: () => stop?.abort(),
-    async remove(target: LocalVoiceModel) {
-      if (engine?.getLoadedModelId() === target.id) await engine.unload();
-      await deleteLocalModel(target, { store });
-      await look();
+    error: () => kit?.error() ?? undefined,
+    async fetchModel(target: LocalVoiceModel): Promise<boolean> {
+      await kit?.download(target);
+      return kit?.status(target.id)?.installed === true;
     },
+    cancelDownload() {
+      const running = download();
+      if (running) kit?.cancelDownload(running.model.id);
+    },
+    loadedModelId: () => engine?.getLoadedModelId() ?? null,
+    unload: async () => void (await engine?.unload()),
     async transcribe(audio: Blob | Float32Array, signal: AbortSignal): Promise<string> {
       const target = model();
       if (!target) throw new Error("This device has no speech model");

@@ -21,7 +21,7 @@ test.beforeEach(async ({ page }, { testId, repeatEachIndex, retry }) => {
 
 /** No provider of the chat can turn speech into text. */
 const withoutProvider = (page: Page) =>
-  patchJson<object>(page, "/api/ai/settings", (settings) => ({ ...settings, voiceSettings: undefined }));
+  patchJson<object>(page, "/api/ai/settings", (settings) => ({ ...settings, capabilities: {} }));
 /** Tracks that are still open, which is what the browser shows as a red dot. */
 const noteTracks = (page: Page) =>
   page.addInitScript(() => {

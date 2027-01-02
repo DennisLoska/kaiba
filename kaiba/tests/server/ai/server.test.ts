@@ -56,10 +56,10 @@ test("only audio can be larger than 64 KiB, also without a length", async () => 
   for (const path of [`${session}/messages`, `${session}/interrupt`, "/api/epics/example-app-42/nodes/issue:43/nudge"]) {
     expect((await post(path, "application/json", large)).status, path).toBe(413);
   }
-  const withBody = await fetch(`${server.url}/api/ai/settings`, {
-    method: "DELETE",
-    headers: { Origin: server.url },
-    body: "x",
+  const withBody = await fetch(`${server.url}/api/ai/settings/ladders`, {
+    method: "PUT",
+    headers: { Origin: server.url, "Content-Type": "application/json" },
+    body: large,
   });
   expect(withBody.status).toBe(413);
   expect((await post("/api/chat/transcribe", "audio/webm", new Uint8Array(1024 * 1024))).status).toBe(200);
