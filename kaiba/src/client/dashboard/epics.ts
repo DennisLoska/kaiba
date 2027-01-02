@@ -73,11 +73,18 @@ export function epicProgress(nodes: EpicListItem["nodes"]): Progress {
   };
 }
 
+/** What a card says about its epic. Done and total are those of its health, as in the list at the side. */
+export const cardProgress = ({ nodes, health }: EpicListItem): Progress => ({
+  ...epicProgress(nodes),
+  done: health.done,
+  total: health.total,
+});
+
 /** In whole percent. It is 100 only when nothing is left, so 199 of 200 nodes are 99. */
-export function epicPercent({ nodes, health }: EpicListItem): number {
+export function epicPercent({ health }: EpicListItem): number {
   // The log of an epic that is done can have nodes that nobody closed.
   if (health.state === "done") return 100;
-  const { done, total } = epicProgress(nodes);
+  const { done, total } = health;
   return total === 0 ? 0 : Math.floor((done * 100) / total);
 }
 

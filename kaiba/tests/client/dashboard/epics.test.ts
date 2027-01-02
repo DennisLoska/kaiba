@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   byAttention,
+  cardProgress,
   countByFilter,
   epicAttention,
   epicPercent,
@@ -79,30 +80,41 @@ describe("progress", () => {
   });
 });
 
-describe("percentage", () => {
-  const none = Object.fromEntries(Object.keys(golden.nodes).map((status) => [status, 0])) as EpicListItem["nodes"];
-  const active = (nodes: Partial<EpicListItem["nodes"]>) => epic({ status: "active", nodes: { ...none, ...nodes } });
+describe("the numbers of a card", () => {
+  const counts = (done: number, total: number, change: Partial<EpicListItem> = {}) => {
+    const item = epic({ status: "active", ...change });
+    return { ...item, health: { ...item.health, done, total } };
+  };
 
-  test("is the share of the nodes that are done, without the skipped ones", () => {
-    expect(epicPercent(active({ passed: 1, merged: 1, running: 1, pending: 1, skipped: 4 }))).toBe(50);
-    expect(epicPercent(active({ merged: 2, pending: 1 }))).toBe(66);
+  test("are those of the health, which leaves out the phases", () => {
+    // Nine issues are done, and one of two phases still runs.
+    const nodes = { ...golden.nodes, merged: 9, passed: 1, running: 1, skipped: 2 };
+    const { done, total, skipped, parts } = cardProgress(counts(9, 9, { nodes }));
+    expect([done, total, skipped]).toEqual([9, 9, 2]);
+    expect(parts).toEqual(epicProgress(nodes).parts);
+    expect(epicPercent(counts(9, 9, { nodes }))).toBe(100);
   });
 
-  test("is 100 only when nothing is left", () => {
-    expect(epicPercent(active({ passed: 199, running: 1 }))).toBe(99);
-    expect(epicPercent(active({ passed: 200 }))).toBe(100);
+  test("of the golden epic leave out its three phases", () => {
+    const { done, total } = cardProgress(golden);
+    expect([done, total]).toEqual([10, 10]);
   });
 
-  test("without a node is 0, and 100 when the epic is done", () => {
-    expect(epicPercent(active({}))).toBe(0);
-    expect(epicPercent(active({ skipped: 3 }))).toBe(0);
-    expect(epicPercent(epic({ status: "closed", nodes: none }))).toBe(100);
+  test("the percentage is 100 only when nothing is left", () => {
+    expect(epicPercent(counts(2, 4))).toBe(50);
+    expect(epicPercent(counts(2, 3))).toBe(66);
+    expect(epicPercent(counts(199, 200))).toBe(99);
+    expect(epicPercent(counts(200, 200))).toBe(100);
   });
 
-  test("of an epic that is done is 100 whatever its log left open, but not of a failed one", () => {
-    const nodes = { ...none, merged: 3, running: 1 };
-    expect(epicPercent(epic({ status: "closed", nodes }))).toBe(100);
-    expect(epicPercent(epic({ status: "failed", nodes }))).toBe(75);
+  test("the percentage without a node is 0, and 100 when the epic is done", () => {
+    expect(epicPercent(counts(0, 0))).toBe(0);
+    expect(epicPercent(counts(0, 0, { status: "closed" }))).toBe(100);
+  });
+
+  test("the percentage of an epic that is done is 100 whatever its log left open, but not of a failed one", () => {
+    expect(epicPercent(counts(3, 4, { status: "closed" }))).toBe(100);
+    expect(epicPercent(counts(3, 4, { status: "failed" }))).toBe(75);
   });
 });
 

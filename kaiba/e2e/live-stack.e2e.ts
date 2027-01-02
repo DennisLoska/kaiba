@@ -242,9 +242,11 @@ test("the page follows epic-gate from the first event to the summary, without a 
     );
     await expect(card).toContainText(TITLE);
     await expect(card).toContainText("In progress");
-    await expect(card).toContainText("33%");
+    // The charter has passed, but a phase does not count.
+    await expect(card.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+    await expect(card).toContainText("0%");
     await card.getByRole("button", { name: TITLE }).click();
-    await expect(card).toContainText("1 / 3 nodes done");
+    await expect(card).toContainText("0 / 2 nodes done");
     // News must not take the focus away.
     const filter = page.getByRole("button", { name: /^Active/ });
     await filter.focus();
@@ -411,7 +413,7 @@ test("the page follows epic-gate from the first event to the summary, without a 
   });
 
   await navLink(page, "Epics").click();
-  await expect(card).toContainText("2 / 3 nodes done");
+  await expect(card).toContainText("1 / 2 nodes done");
   await expect(live(page)).toBeVisible();
 
   await test.step("the world opens from the tab, and after a hard reload", async () => {

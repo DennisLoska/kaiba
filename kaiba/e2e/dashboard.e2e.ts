@@ -30,7 +30,7 @@ test("is one centered column, and a row opens to everything about its epic", asy
   // The whole row is the button, also far from its text.
   await epic.click({ position: { x: 14, y: 8 } });
   await expect(title(page, "example-app-42")).toHaveAttribute("aria-expanded", "true");
-  for (const text of ["13 / 13 nodes done", "4 merged", "9 passed", "1 skipped", "4 / 4 PRs merged", "Phase closeout", "example-app-42"]) {
+  for (const text of ["10 / 10 nodes done", "4 merged", "9 passed", "1 skipped", "4 / 4 PRs merged", "Phase closeout", "example-app-42"]) {
     await expect(epic).toContainText(text);
   }
   await expect(epic.locator("time")).toHaveAttribute("datetime", "2026-01-05T13:23:00.960Z");
@@ -55,7 +55,7 @@ test("what is open stays open after a visit and after a reload", async ({ page }
   await done(page).click();
   await expect(cards(page)).toHaveCount(6);
   await title(page, "example-app-60").press("Enter");
-  await expect(card(page, "example-app-60")).toContainText("5 / 14 nodes done");
+  await expect(card(page, "example-app-60")).toContainText("4 / 12 nodes done");
   for (const back of [() => page.reload(), () => page.getByRole("navigation").getByRole("link", { name: "Epics" }).click()]) {
     await back();
     await expect(cards(page)).toHaveCount(6);
@@ -85,12 +85,25 @@ test("the percentage is 100 only when nothing is left", async ({ page }) => {
   await severalEpics(page);
   await page.goto("/epics");
   await done(page).click();
-  // 5 of 14, 2 of 7, no node at all, done, done, and failed with one node left.
-  for (const [id, value] of [[60, 35], [61, 28], [62, 0], [42, 100], [12, 100], [14, 66]]) {
+  // Without the phases: 4 of 12, 2 of 7, no node at all, done, done, and failed with one node left.
+  for (const [id, value] of [[60, 33], [61, 28], [62, 0], [42, 100], [12, 100], [14, 66]]) {
     const bar = percent(page, `example-app-${id}`);
     await expect(bar).toHaveAttribute("aria-valuenow", String(value));
     await expect(card(page, `example-app-${id}`)).toContainText(`${value}%`);
+    // The bar is as long as the number says.
+    await expect(bar.locator("div")).toHaveAttribute("style", `width: ${value}%;`);
   }
+});
+
+test("the sidebar of the Kaiba page and the card count the same nodes", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "The list of epics is behind a button there");
+  await severalEpics(page);
+  await page.goto("/epics");
+  await title(page, "example-app-60").click();
+  await expect(card(page, "example-app-60")).toContainText("4 / 12 nodes done");
+  await page.goto("/epics/example-app-42/canvas");
+  const row = page.getByRole("navigation", { name: "Epics" }).getByRole("link", { name: /Share notes with a link/ });
+  await expect(row).toContainText("4/12 done");
 });
 
 test("the orchestrator is one click away, in Kaiba and in T3 Code", async ({ page }, testInfo) => {
@@ -174,7 +187,7 @@ async function severalEpics(page: Page): Promise<void> {
         epic(60, {
           title: "Share notes with a link",
           status: "active",
-          health: healthOf("running"),
+          health: healthOf("running", { done: 4, total: 12, running: 2 }),
           phase: "execution",
           updated_at: new Date(Date.now() - 5 * 60_000).toISOString(),
           open_hazards: 2,
@@ -184,7 +197,7 @@ async function severalEpics(page: Page): Promise<void> {
         epic(61, {
           title: "Move the search index",
           status: "blocked",
-          health: healthOf("blocked"),
+          health: healthOf("blocked", { done: 2, total: 7 }),
           phase: "blueprint",
           open_hazards: 1,
           nodes: { ...NONE, passed: 2, blocked: 1, failed: 1, pending: 3 },
@@ -208,7 +221,7 @@ async function severalEpics(page: Page): Promise<void> {
         epic(14, {
           title: "A rewrite nobody needed",
           status: "failed",
-          health: healthOf("failed"),
+          health: healthOf("failed", { done: 2, total: 3 }),
           nodes: { ...NONE, passed: 2, failed: 1, skipped: 4 },
         }),
       ],
@@ -226,7 +239,7 @@ test("filters and the search narrow the list, and it stays so after a visit", as
   await expect(cards(page)).toHaveCount(6);
   for (const id of [60, 61, 62, 12]) await title(page, `example-app-${id}`).click();
   const live = card(page, "example-app-60");
-  for (const text of ["In progress", "2 open hazards", "5 / 14 nodes done", "2 running", "1 / 3 PRs"]) {
+  for (const text of ["In progress", "2 open hazards", "4 / 12 nodes done", "2 running", "1 / 3 PRs"]) {
     await expect(live).toContainText(text);
   }
   await expect(live).toContainText("Updated 5 minutes ago");

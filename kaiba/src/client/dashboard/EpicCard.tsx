@@ -14,7 +14,7 @@ import { safeHref } from "../lib/links.ts";
 import { AppLink } from "../lib/navigation.ts";
 import { epicChatPath, epicPath, nodeChatPath, ORCHESTRATOR } from "../lib/route.ts";
 import { EPIC_VIEW_TABS, Moment } from "../ui.tsx";
-import { type Attention, epicAttention, epicPercent, epicProgress, type Progress } from "./epics.ts";
+import { type Attention, cardProgress, epicAttention, epicPercent, type Progress } from "./epics.ts";
 import { ATTENTION_LOOKS, EPIC_HEALTH_LOOKS } from "./looks.ts";
 
 const PART_FILLS: Partial<Record<NodeStatus, string>> = {
@@ -244,7 +244,7 @@ const LINK =
 
 /** Everything about the epic that the row does not say, and the ways into it. */
 function EpicDetails(props: { id: string; epic: EpicListItem; now: number; hasReason: boolean }) {
-  const progress = createMemo(() => epicProgress(props.epic.nodes));
+  const progress = createMemo(() => cardProgress(props.epic));
   const prs = () => props.epic.prs.open + props.epic.prs.merged + props.epic.prs.closed;
   const views = EPIC_VIEW_TABS.map((tab) => ({
     ...tab,
