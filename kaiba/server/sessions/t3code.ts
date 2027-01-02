@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { dirname, join } from "node:path";
 import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
 import { T3_DATABASE } from "../config.ts";
-import { changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
+import { asRecord, asString, changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
 import { type OnUnreadable, readDatabase } from "./database.ts";
 import { matchSessions } from "./match.ts";
 import { findCommand, runCli } from "./processes.ts";
@@ -22,6 +22,23 @@ function decoded(id: string): string {
   } catch {
     return id;
   }
+}
+
+const EXTENSIONS: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+
+/** What T3 Code itself writes below a message for its agent, so the page knows both by the same words. */
+function attachmentLines(folder: string, json: string | null): string {
+  const attachments: unknown = JSON.parse(json ?? "[]");
+  if (!Array.isArray(attachments)) return "";
+  return attachments
+    .map((value) => {
+      const attachment = asRecord(value);
+      const id = asString(attachment?.id);
+      const extension = EXTENSIONS[asString(attachment?.mimeType) ?? ""];
+      if (!id || !extension) return "";
+      return `\n\n[Attached image "${asString(attachment?.name) ?? "image"}" is saved at: ${join(folder, `${id}.${extension}`)}]`;
+    })
+    .join("");
 }
 
 /** How long a list waits for a fresh reading. */
@@ -114,17 +131,22 @@ export function createT3CodeAdapter(
       const entries = await readDatabase(path, userdataDir, (db) => {
         if (!exists(db, sessionId)) return null;
         return db
-          .query<{ message_id: string; role: string; created_at: string; text: string | null }, [string, number]>(
-            `SELECT message_id, role, created_at, json_extract(payload_json, '$.text') AS text
+          .query<
+            { message_id: string; role: string; created_at: string; text: string | null; attachments: string | null },
+            [string, number]
+          >(
+            `SELECT message_id, role, created_at, json_extract(payload_json, '$.text') AS text,
+               json_extract(payload_json, '$.attachments') AS attachments
              FROM orchestration_v2_projection_messages
              WHERE thread_id = ? AND role IN ('user', 'assistant')
              ORDER BY created_at DESC, message_id DESC LIMIT ?`,
           )
           .all(sessionId, onlyLast ? LAST_ROWS : MAX_TAIL_ENTRIES)
           .reverse()
-          .map(({ message_id, role, created_at, text }) =>
-            toEntry(message_id, role === "user" ? "user" : "assistant", text ?? "", created_at),
-          );
+          .map(({ message_id, role, created_at, text, attachments }) => {
+            const images = attachmentLines(join(userdataDir, "attachments"), attachments);
+            return toEntry(message_id, role === "user" ? "user" : "assistant", `${text ?? ""}${images}`, created_at);
+          });
       });
       return entries && changedEntries(entries.filter((entry) => entry !== null), cursor);
     },

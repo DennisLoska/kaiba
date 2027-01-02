@@ -1,4 +1,4 @@
-import { Button, cn, Markdown } from "@pelen/kit/ui";
+import { Button, cn } from "@pelen/kit/ui";
 import ArrowDown from "lucide-solid/icons/arrow-down";
 import ChevronRight from "lucide-solid/icons/chevron-right";
 import LoaderCircle from "lucide-solid/icons/loader-circle";
@@ -6,9 +6,10 @@ import Wrench from "lucide-solid/icons/wrench";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { SessionEntry } from "../../shared/sessions.ts";
+import type { FileUrl } from "../chat/files.ts";
+import { RichText } from "../chat/RichText.tsx";
 import type { OutboxRow } from "../inspector/composer-state.ts";
 import { DELIVERY_LOOKS } from "../inspector/session-looks.ts";
-import { withoutImages } from "../inspector/session-model.ts";
 import { createReconciledList } from "../lib/live.tsx";
 import type { SessionStreamStatus } from "../lib/sessions.ts";
 import { Moment } from "../ui.tsx";
@@ -26,6 +27,8 @@ export function AgentLog(props: {
   /** What the agent is called, for screen readers. */
   agent: string;
   isWorking: boolean;
+  /** Where the files are that the agent names. */
+  fileUrl: FileUrl;
   onWithdraw: (id: string) => void;
   onPutBack: (id: string) => void;
   onDiscard: (id: string) => void;
@@ -125,7 +128,7 @@ export function AgentLog(props: {
                 </Show>
                 <Show
                   when={item.kind === "tools"}
-                  fallback={<Message entry={item.entries[0] as SessionEntry} agent={props.agent} isNew={hasOpened} />}
+                  fallback={<Message entry={item.entries[0] as SessionEntry} agent={props.agent} isNew={hasOpened} fileUrl={props.fileUrl} />}
                 >
                   <Tools item={item} isRunning={props.isWorking && item.id === lastId()} isNew={hasOpened} />
                 </Show>
@@ -178,7 +181,7 @@ export function AgentLog(props: {
   );
 }
 
-function Message(props: { entry: SessionEntry; agent: string; isNew: boolean }) {
+function Message(props: { entry: SessionEntry; agent: string; isNew: boolean; fileUrl: FileUrl }) {
   const isUser = () => props.entry.role === "user";
   return (
     <div
@@ -189,8 +192,7 @@ function Message(props: { entry: SessionEntry; agent: string; isNew: boolean }) 
     >
       <div class={cn(isUser() && cn(BUBBLE, "bg-primary/12"))}>
         <span class="sr-only">{isUser() ? "To the agent" : props.agent}</span>
-        {/* Every image would be a request, so each one is a link. */}
-        <Markdown text={withoutImages(props.entry.text)} class="agent-markdown" />
+        <RichText text={props.entry.text} fileUrl={props.fileUrl} class="agent-markdown" />
         <Show when={props.entry.truncated}>
           <p class="mt-1.5 text-xs text-muted-foreground italic">Cut off here.</p>
         </Show>

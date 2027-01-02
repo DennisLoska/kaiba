@@ -40,11 +40,16 @@ test("a thread and its native sessions are one entry", async () => {
   const [only, rest, ...more] = joinThreads([
     found(claude, "a", "thread", { updatedMs: 9 }),
     thread,
-    found(codex, "b", "worktree", { updatedMs: 5, branch: "feat/43-store" }),
+    found(codex, "b", "worktree", { updatedMs: 5, branch: "feat/43-store", cwd: "/tree" }),
     other,
   ]);
   expect([rest, more]).toEqual([other, []]);
   expect(only?.session).toMatchObject({ nativeId: "t", title: "Store", matchType: "thread", updatedMs: 9, branch: "feat/43-store" });
+  // The files of a thread can be where any of its sessions works.
+  expect(only?.session.parts).toEqual([
+    { provider: "codex", nativeId: "b", cwd: "/tree" },
+    { provider: "claudeAgent", nativeId: "a", cwd: null },
+  ]);
   expect(only?.adapter).toMatchObject({ provider: "t3code", noInterrupt: "Stop it there" });
 
   // The log is that of the latest one, with its tools, and messages go through T3 Code.

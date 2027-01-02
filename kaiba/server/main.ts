@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { WorldSnapshot } from "../src/shared/contracts.ts";
 import { createAiRouter, createKaibaAi, type KaibaAi, type KaibaAiOptions } from "./ai/index.ts";
+import { createFileFinder } from "./chat-files/find.ts";
 import { type Config, launchEnv, loadConfig } from "./config.ts";
 import { KaibaDb } from "./db.ts";
 import { createLiveIngestor, type LiveIngestor } from "./ingestor.ts";
@@ -136,6 +137,7 @@ export function startServer(options: StartKaibaOptions): RunningKaibaServer {
     system,
     sessions,
     sessionStreams,
+    findFile: createFileFinder(config),
     ai,
     waits,
     truth,

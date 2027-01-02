@@ -479,6 +479,27 @@ describe("T3 Code", () => {
     expect((await adapter.resolveThreads(new Set(["in-project"]))).branches).toEqual([]);
   });
 
+  test("names the images of a message in the words that T3 Code has for its agents", async () => {
+    const { adapter, dir } = await setUpT3();
+    const database = new Database(join(dir, "statev2.sqlite"));
+    database.query("INSERT INTO orchestration_v2_projection_messages VALUES ('c', ?, 'user', '2026-01-05T10:02:00.000Z', ?)").run(
+      THREAD,
+      JSON.stringify({
+        text: "Look",
+        attachments: [
+          { type: "image", id: "t-1", name: "Screenshot 1.png", mimeType: "image/png" },
+          { type: "image", id: "t-2", name: "b", mimeType: "image/jpeg" },
+          { type: "file", id: "t-3", name: "c.zip", mimeType: "application/zip" },
+          null,
+        ],
+      }),
+    );
+    database.close();
+    expect((await roleAndText(adapter, THREAD))?.at(-1)).toBe(
+      `user: Look\n\n[Attached image "Screenshot 1.png" is saved at: ${dir}/attachments/t-1.png]\n\n[Attached image "b" is saved at: ${dir}/attachments/t-2.jpg]`,
+    );
+  });
+
   test("asks for a thread by its real ID, and says what it asks the user", async () => {
     const { dir, host } = await setUpT3();
     const asked: string[][] = [];

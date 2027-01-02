@@ -47,12 +47,15 @@ import { NO_WAITS } from "../src/shared/waits.ts";
 import { autopilotRoutes } from "../server/autopilot/route.ts";
 import { createAiRouter, createKaibaAi, type KaibaAi } from "../server/ai/index.ts";
 import type { RunRequest } from "../server/ai/runs.ts";
+import { createFileFinder } from "../server/chat-files/find.ts";
+import { chatFileRoutes } from "../server/chat-files/route.ts";
 import { KaibaDb } from "../server/db.ts";
 import { createLiveIngestor } from "../server/ingestor.ts";
-import { cspOf, describeAccess, originGuard, writeGuard } from "../server/security.ts";
+import { describeAccess, originGuard, securityHeaders, writeGuard } from "../server/security.ts";
 import { FIXTURES, GOLDEN, readJson, readJsonl } from "../tests/fixtures.ts";
 import { fixtureAutopilot } from "./fixtures/autopilot.ts";
 import { fixtureAgents } from "./fixtures/chat-agents.ts";
+import { writeChatFiles } from "./fixtures/chat-files.ts";
 import { chatScript } from "./fixtures/chat-scripts.ts";
 import { fixtureTruth } from "./fixtures/truth.ts";
 
@@ -162,13 +165,8 @@ function integer(text: string | undefined, fallback: number, min: number, max: n
 
 const app = new Hono<{ Bindings: { server: Bun.Server<undefined> } }>();
 
-app.use(async (c, next) => {
-  await next();
-  c.header("X-Content-Type-Options", "nosniff");
-  if (!c.res.headers.has("Content-Security-Policy")) c.header("Content-Security-Policy", cspOf(c.req.path));
-});
-// The guards of the real server, so a page that could not write there fails here, too.
-app.use(originGuard(), writeGuard([]));
+// The headers and guards of the real server, so a page that could not write or show something there fails here, too.
+app.use(securityHeaders(), originGuard(), writeGuard([]));
 
 app.get("/api/health", (c) =>
   c.json({ ok: true, service: "kaiba", version: "fixture", db: "ok" } satisfies HealthResponse),
@@ -394,6 +392,16 @@ const chatOf = (c: Context): FixtureChat => {
   chats.set(name, chat);
   return chat;
 };
+// Every agent of the fixture works in the same checkout.
+const places = { sessions: [{ provider: "claudeAgent" as const, nativeId: "fixture", cwd: join(home, "app") }], nodes: [] };
+app.route(
+  "/",
+  chatFileRoutes({
+    find: createFileFinder({ homeDir: home, agentWorldDir: join(home, "world"), sessionRoots: { t3code: null }, env: {} }),
+    sessions: { places: () => places, allPlaces: () => [places] },
+    operators: [],
+  }),
+);
 app.get("/api/fixture/runs", (c) => c.json(chatOf(c).runs));
 app.get("/api/fixture/wait", (c) => {
   chatOf(c).ahead += (integer(c.req.query("minutes"), 0, 0, 60) ?? 0) * 60_000;
@@ -450,6 +458,7 @@ async function createCheckout() {
     const { exitCode, stderr } = Bun.spawnSync([join(env.PATH, "git"), ...args], { cwd: folder, env });
     if (exitCode !== 0) throw new Error(stderr.toString());
   }
+  await writeChatFiles(folder, home);
   const dir = join(folder, ".git/info/epics", state.epic_id);
   await cp(GOLDEN, dir, { recursive: true });
   const entry = { v: 1, epic_id: state.epic_id, dir, repo: state.epic.repo, registered_at: state.updated_at };

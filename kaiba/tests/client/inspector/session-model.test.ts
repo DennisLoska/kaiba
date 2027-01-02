@@ -6,7 +6,6 @@ import {
   MAX_LOG_ENTRIES,
   mergeEntries,
   otherInUse,
-  withoutImages,
 } from "../../../src/client/inspector/session-model.ts";
 import type { EpicNode } from "../../../src/shared/contracts.ts";
 import {
@@ -163,41 +162,6 @@ test("mergeEntries leaves its inputs unchanged", () => {
 
 test("the log keeps at least as many entries as the tail of a new stream", () => {
   expect(MAX_LOG_ENTRIES).toBeGreaterThanOrEqual(MAX_TAIL_ENTRIES);
-});
-
-test.each([
-  ["![a](https://x.test/a.png)", "[Image: a](https://x.test/a.png)"],
-  ["![](https://x.test/a.png)", "[Image](https://x.test/a.png)"],
-  ["![a [b] c](https://x.test/a)", "[Image: a [b] c](https://x.test/a)"],
-  ["!![a](https://x.test/a)", "!\u2060[Image: a](https://x.test/a)"],
-  ['![a](https://x.test/a "t")', '!\u2060[a](https://x.test/a "t")'],
-  ["![a](/api/x)", "[Image: a](/api/x)"],
-  ["vec![1, 2]", "vec![1, 2]"],
-  ["```\n![a](https://x.test/a)\n```", "```\n![a](https://x.test/a)\n```"],
-  ["~~~~\n![a](https://x.test/a)\n~~~~", "~~~~\n![a](https://x.test/a)\n~~~~"],
-  ["```\n![a](https://x.test/a)", "```\n![a](https://x.test/a)"],
-  ["~~~~\n![a](https://x.test/a)", "~~~~\n![a](https://x.test/a)"],
-  ["```\ncode\n```\n![a](https://x.test/a)", "```\ncode\n```\n[Image: a](https://x.test/a)"],
-  ["![a](https://x.test/a)\r\ntext", "[Image: a](https://x.test/a)\ntext"],
-])("withoutImages: %j", (input, expected) => {
-  expect(withoutImages(input)).toBe(expected);
-});
-
-test("withoutImages: no image survives outside of fences, for any mix of up to six parts", () => {
-  const parts = ["!", "[", "]", "(", ")", "a", "\\", "https://x.test"];
-  const survivesIn = (out: string) => {
-    const firstImage = out.indexOf("![");
-    const lastLink = out.lastIndexOf("](");
-    return firstImage !== -1 && lastLink !== -1 && firstImage < lastLink;
-  };
-  const failures: string[] = [];
-  const visit = (text: string, depth: number): void => {
-    if (survivesIn(withoutImages(text))) failures.push(text);
-    if (depth === 0) return;
-    for (const part of parts) visit(text + part, depth - 1);
-  };
-  visit("", 6);
-  expect(failures.slice(0, 5)).toEqual([]);
 });
 
 test.each([

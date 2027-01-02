@@ -1,11 +1,12 @@
-import { ChatThread, Markdown, Spinner } from "@pelen/kit/ui";
+import { ChatThread, Spinner } from "@pelen/kit/ui";
 import { createEffect, For, Show } from "solid-js";
 import { createMediaQuery } from "../inspector/motion.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { ASSISTANT, useAssistant } from "./ChatProvider.tsx";
 import { Composer } from "./Composer.tsx";
 import { createCards } from "./cards.tsx";
-import { withoutImages } from "./markdown.ts";
+import { fileUrls } from "./files.ts";
+import { RichText } from "./RichText.tsx";
 
 const SUGGESTIONS = ["What needs my attention?", "What are the agents doing?", "How busy is this computer?"];
 
@@ -47,7 +48,7 @@ export function AssistantChat(props: {
         sessionId={chat.sessionId()}
         activityLabel={isStreaming() ? chat.activityLabel?.() : undefined}
         renderers={cards}
-        renderContent={({ text }) => <Markdown text={withoutImages(text)} class="assistant-markdown" />}
+        renderContent={({ text }) => <RichText text={text} fileUrl={fileUrls.assistant} class="assistant-markdown" />}
         emptyState={
           <Show when={isReady()} fallback={<Waiting isBusy={access().kind === "loading"} />}>
             <div class="assistant-empty">
