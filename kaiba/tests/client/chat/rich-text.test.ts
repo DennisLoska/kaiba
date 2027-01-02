@@ -42,11 +42,11 @@ describe("images", () => {
     ["!![a](https://x.test/a)", "!\u2060[Image: a](https://x.test/a)"],
     ["![a](//x.test/a.png)", "[Image: a](//x.test/a.png)"],
     ["![a](HTTPS://x.test/a.png)", "[Image: a](HTTPS://x.test/a.png)"],
-    ["![a](javascript:alert(1)//a.png)", "[Image: a](javascript:alert(1)//a.png)"],
-    ["![a](data:image/png;base64,AAAA)", "[Image: a](data:image/png;base64,AAAA)"],
+    ["![a](javascript:alert(1)//a.png)", "Image: a"],
+    ["![](data:image/png;base64,AAAA)", "Image"],
     ["![a](https://x.test/a)\r\ntext", "[Image: a](https://x.test/a)\ntext"],
-    ["![a](/repo/a.mp4)", "a: `/repo/a.mp4`"],
-    ["![](/repo/a.mp4)", "`/repo/a.mp4`"],
+    ["![a](/repo/a.pdf)", "a: `/repo/a.pdf`"],
+    ["![](/repo/a.pdf)", "`/repo/a.pdf`"],
   ])("of another site or type stay text: %j", (markdown, expected) => {
     expect(text(markdown)).toBe(expected);
   });
@@ -118,6 +118,110 @@ describe("images", () => {
     for (const start of ["", "![", "![a](", "![a](/"]) visit(start, 4);
     for (const a of pieces) for (const b of pieces) check(`![x${a}](https://x.test)${b}![y](a.png)${a}`);
     expect(failures.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe("links to files", () => {
+  test.each([
+    ["[server.ts](/repo/server.ts:12)", "server.ts: `/repo/server.ts:12`"],
+    ["[`server.ts`](/repo/server.ts:12)", "`server.ts`: `/repo/server.ts:12`"],
+    ["See [**the** app](src/app.ts#L3-L9).", "See **the** app: `src/app.ts#L3-L9`."],
+    ["[notes](~/notes.md) and [up](../a/b)", "notes: `~/notes.md` and up: `../a/b`"],
+    ["[server](server.ts:12:5)", "server: `server.ts:12:5`"],
+    ["[a](file:///repo/a.ts)", "a: `/repo/a.ts`"],
+    ["[a](</repo/my file.ts>)", "a: `/repo/my file.ts`"],
+    ['[a](/repo/a.ts "A title")', "a: `/repo/a.ts`"],
+    ["[a](/repo/a(1).ts)", "a: `/repo/a(1).ts`"],
+    ["[/repo/a.ts](/repo/a.ts)", "`/repo/a.ts`"],
+    ["[`/repo/a.ts`](/repo/a.ts)", "`/repo/a.ts`"],
+    ["[](/repo/a.ts)", "`/repo/a.ts`"],
+    ["[LICENSE](LICENSE)", "`LICENSE`"],
+    ["| [a](/repo/a.ts:1) | b |", "| a: `/repo/a.ts:1` | b |"],
+    ["- [a](docs/a.md)\n- [b](docs/b.md)", "- a: `docs/a.md`\n- b: `docs/b.md`"],
+    ["[![a](a.png)](/repo/a.ts)", `![a](${at("a.png")}): \`/repo/a.ts\``],
+    ["[![a](a.png)](b.html)", `![a](${at("a.png")})`],
+    ["[the shot](shots/a.png)", "the shot: `shots/a.png`"],
+  ])("show the label and the path: %j", (markdown, expected) => {
+    expect(parts(markdown)[0]).toEqual({ kind: "text", text: expected });
+  });
+
+  test.each([
+    ["[orchestrator](t3-thread://v2/a/b%3Ac)", "orchestrator"],
+    ["See [the **file**](vscode://file/repo/a.ts:3), [call](tel:123).", "See the **file**, call."],
+    ["[run](javascript:alert(1)) [x](data:text/html,a) [y](file://other/a)", "run x y"],
+    ["[Scope](#scope)", "Scope"],
+    ['[a](<t3-thread://a> "t")', "a"],
+    ["[](t3-thread://v2/a)", "`t3-thread://v2/a`"],
+    ["[a [b](t3-thread://c) d](https://x.test)", "[a b d](https://x.test)"],
+  ])("another scheme leaves the label: %j", (markdown, expected) => {
+    expect(text(markdown)).toBe(expected);
+  });
+
+  test.each([
+    "[a](https://x.test/a.ts)",
+    "[a](http://x.test)",
+    "[a](mailto:a@x.test)",
+    '[a](https://x.test "A title")',
+    "[a](<https://x.test>)",
+    "[a](//x.test/a.ts)",
+    "handlers[name](event)",
+    "items[0](a, b)",
+    "arr[i](note: this one)",
+    "[a]()",
+    "[a] (/repo/a.ts)",
+    "`[a](/repo/a.ts)` and `[b](t3-thread://b)`",
+    "```md\n[a](/repo/a.ts)\n[b](t3-thread://b)\n```",
+    "\\[a](/repo/a.ts)",
+  ])("stays as it is: %j", (markdown) => {
+    expect(text(markdown)).toBe(markdown);
+  });
+
+  test("a label cannot become the start of a code block", () => {
+    const evil = "![p](https://x.test/x.png)";
+    for (const link of ["(t3-thread://a)", "(/repo/a.ts)", "(a.html)", "(a.mp4)"]) {
+      for (const label of ["```", "~~~", "  ```js"]) {
+        // With a word behind it, so a video is not alone in its line and has no place of its own.
+        const shown = parts(`[${label}]${link} x\n\n\`\`\`\n${evil}\n\`\`\``)[0];
+        const lines = shown?.kind === "text" ? shown.text.split("\n") : [];
+        // The only fences left are the two around the code.
+        // As the kit reads one: backticks with a backtick behind them are none.
+        expect(lines.filter((line) => /^\s*(?:`{3,}[^`]*|~{3,}.*)$/.test(line))).toEqual(["```", "```"]);
+      }
+    }
+  });
+});
+
+describe("videos", () => {
+  const video = (path: string, label: string) => ({ kind: "video" as const, path, url: at(path), label });
+
+  test.each(["mp4", "m4v", "webm", "mov", "ogv", "MP4"])("a link and an image of a %s file play", (type) => {
+    const path = `/repo/a.${type}`;
+    expect(parts(`[Demo](${path})`)).toEqual([video(path, "Demo")]);
+    expect(parts(`![Demo](${path})`)).toEqual([video(path, "Demo")]);
+  });
+
+  test("one alone in its paragraph plays at its place", () => {
+    expect(parts("Before\n\n![A demo](/repo/a.mp4)\n\nAfter")).toEqual([
+      { kind: "text", text: "Before\n" },
+      video("/repo/a.mp4", "A demo"),
+      { kind: "text", text: "\nAfter" },
+    ]);
+  });
+
+  test("one within a text plays below it, once", () => {
+    expect(parts("See [the run](/repo/a.mp4) and ![](/repo/a.mp4).\n\n- [x](b.webm)\nmore")).toEqual([
+      { kind: "text", text: "See the run and `/repo/a.mp4`.\n\n- x\nmore" },
+      video("/repo/a.mp4", "the run"),
+      video("b.webm", "x"),
+    ]);
+    expect(parts("[a](a.mp4)\n\nand [again](a.mp4)")).toEqual([video("a.mp4", "a"), { kind: "text", text: "\nand again" }]);
+  });
+
+  test("one of another site stays a link", () => {
+    for (const markdown of ["[Demo](https://x.test/a.mp4)", "https://x.test/a.mp4", "`[a](a.mp4)`"]) {
+      expect(parts(markdown)).toEqual([{ kind: "text", text: markdown }]);
+    }
+    expect(text("![Demo](https://x.test/a.mp4)")).toBe("[Image: Demo](https://x.test/a.mp4)");
   });
 });
 

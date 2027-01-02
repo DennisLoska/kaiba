@@ -17,6 +17,7 @@ async function setup() {
   const repo = join(home, "repo");
   await mkdir(join(repo, ".git"), { recursive: true });
   await writeFile(join(repo, "a.svg"), `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>`);
+  await writeFile(join(repo, "a.mp4"), "0123456789");
   await writeFile(join(repo, "long.html"), "a ".repeat(200_000));
   await writeFile(join(repo, "a.html"), `<p>${KEY}</p><script>alert(1)</script>`);
   const places = { sessions: [{ provider: "claudeAgent" as const, nativeId: uuid(1), cwd: repo }], nodes: [] };
@@ -54,6 +55,35 @@ test("an image comes with its type and a policy under which no SVG can run as a 
   expect(headers.get("Cross-Origin-Resource-Policy")).toBe("same-origin");
   const again = await request(`/api/sessions/${SESSION}/file?path=a.svg`, { headers: { "If-None-Match": headers.get("ETag") ?? "" } });
   expect(again.status).toBe(304);
+});
+
+test("a video can be asked for in parts, as a player does", async () => {
+  const { request } = await setup();
+  const ask = async (headers: Record<string, string> = {}) => {
+    const response = await request(`/api/sessions/${SESSION}/file?path=a.mp4`, { headers });
+    return [response.status, await response.text(), response.headers.get("Content-Range")];
+  };
+  const whole = await request(`/api/sessions/${SESSION}/file?path=a.mp4`);
+  expect(whole.headers.get("Content-Type")).toBe("video/mp4");
+  expect(whole.headers.get("Accept-Ranges")).toBe("bytes");
+  expect(whole.headers.get("Content-Security-Policy")).toBe(ASSET_CSP);
+  expect(whole.headers.get("Cross-Origin-Resource-Policy")).toBe("same-origin");
+  expect(await ask()).toEqual([200, "0123456789", null]);
+  expect(await ask({ Range: "bytes=0-1" })).toEqual([206, "01", "bytes 0-1/10"]);
+  expect(await ask({ Range: "bytes=7-" })).toEqual([206, "789", "bytes 7-9/10"]);
+  expect(await ask({ Range: "bytes=8-99" })).toEqual([206, "89", "bytes 8-9/10"]);
+  expect(await ask({ Range: "bytes=-3" })).toEqual([206, "789", "bytes 7-9/10"]);
+  expect(await ask({ Range: "bytes=-99" })).toEqual([206, "0123456789", "bytes 0-9/10"]);
+  expect(await ask({ Range: "bytes=10-" })).toEqual([416, "", "bytes */10"]);
+  expect(await ask({ Range: "bytes=-0" })).toEqual([416, "", "bytes */10"]);
+  // Anything else is not for this server to understand, and gets all of it.
+  for (const Range of ["bytes=3-1", "bytes=0-1,3-4", "bytes=-", "items=0-1", "bytes=a-b"]) {
+    expect(await ask({ Range })).toEqual([200, "0123456789", null]);
+  }
+  // A part of another state of the file would not fit to what the player has.
+  expect(await ask({ Range: "bytes=0-1", "If-Range": '"old"' })).toEqual([200, "0123456789", null]);
+  const etag = whole.headers.get("ETag") ?? "";
+  expect(await ask({ Range: "bytes=0-1", "If-Range": etag })).toEqual([206, "01", "bytes 0-1/10"]);
 });
 
 test("a missing file, a refused one and an unknown session get the same answer", async () => {
@@ -107,6 +137,7 @@ test("the policy of a preview has no source but what is in the page", () => {
   // The page itself still shows no image and no frame of another site.
   expect(PAGE_CSP).toContain("img-src 'self';");
   expect(PAGE_CSP).toContain("frame-src 'self';");
+  expect(PAGE_CSP).toContain("media-src 'self';");
   expect(PAGE_CSP).toContain("style-src 'self';");
 });
 

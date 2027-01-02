@@ -30,7 +30,7 @@ export function RichText(props: {
       if (!url?.startsWith("/api/") || !(target instanceof HTMLImageElement)) return;
       failedAt.set(url, Date.now());
       // Only this one. To render the text again would load all the others again.
-      (target.closest("button") ?? target).replaceWith(missing(pathOf(target.src)));
+      (target.closest("button") ?? target).replaceWith(missing("Image", pathOf(target.src)));
     };
     root.addEventListener("error", onError, true);
     onCleanup(() => root.removeEventListener("error", onError, true));
@@ -68,6 +68,9 @@ export function RichText(props: {
             </Match>
             <Match when={of("html", part())}>{(html) => <HtmlBlock code={html().code} isComplete={html().isComplete} />}</Match>
             <Match when={of("file", part())}>{(file) => <HtmlFile path={file().path} url={file().url} />}</Match>
+            <Match when={of("video", part())}>
+              {(video) => <Video path={video().path} url={video().url} label={video().label} />}
+            </Match>
           </Switch>
         )}
       </Index>
@@ -88,6 +91,29 @@ export function RichText(props: {
   );
 }
 
+/** A video file of an agent. Until somebody plays it, only its size and first picture are asked for. */
+function Video(props: { path: string; url: string; label: string }) {
+  /** The address that could not be played. */
+  const [failed, setFailed] = createSignal<string>();
+  return (
+    <Show when={failed() !== props.url} fallback={missing("Video", props.path)}>
+      <figure class="video-card">
+        <video
+          src={props.url}
+          controls
+          playsinline
+          preload="metadata"
+          aria-label={props.label || props.path}
+          onError={() => setFailed(props.url)}
+        />
+        <figcaption class="truncate text-xs text-muted-foreground" title={props.path}>
+          {props.label || props.path}
+        </figcaption>
+      </figure>
+    </Show>
+  );
+}
+
 const of = <K extends Part["kind"]>(kind: K, part: Part): Extract<Part, { kind: K }> | undefined =>
   part.kind === kind ? (part as Extract<Part, { kind: K }>) : undefined;
 
@@ -96,9 +122,9 @@ const pathOf = (address: string): string => new URL(address).searchParams.get("p
 const nameOf = (address: string): string => pathOf(address).split("/").at(-1) ?? "";
 
 /** The same as `richParts` has for an image that is known to be missing. */
-const missing = (path: string) =>
+const missing = (what: "Image" | "Video", path: string) =>
   (
     <span>
-      <em>Image not available:</em> <code class="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]">{path}</code>
+      <em>{what} not available:</em> <code class="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]">{path}</code>
     </span>
   ) as HTMLElement;

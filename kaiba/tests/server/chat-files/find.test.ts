@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createFileFinder, MAX_FILE_BYTES, type SessionPlaces } from "../../../server/chat-files/find.ts";
+import { createFileFinder, MAX_FILE_BYTES, MAX_VIDEO_BYTES, type SessionPlaces } from "../../../server/chat-files/find.ts";
 
 const PNG = Buffer.from("89504e470d0a1a0a", "hex");
 const ID = "00000000-0000-4000-8000-000000000001";
@@ -63,6 +63,24 @@ describe("what a session can show", () => {
     expect(await typeOf("./docs/../docs/a.png")).toBe("image/png");
     expect(await typeOf(`~${worktree.slice(home.length)}/docs/a.png`)).toBe("image/png");
     expect(Buffer.from((await find("docs/a.png", [places()]))?.bytes ?? [])).toEqual(PNG);
+  });
+
+  test("videos of its checkout, which can be larger than images", async () => {
+    const { worktree, typeOf } = await setup();
+    for (const [name, type] of [
+      ["a.mp4", "video/mp4"],
+      ["b.m4v", "video/mp4"],
+      ["c.WEBM", "video/webm"],
+      ["d.mov", "video/quicktime"],
+      ["e.ogv", "video/ogg"],
+    ] as const) {
+      await write(join(worktree, name));
+      expect(await typeOf(name)).toBe(type);
+    }
+    await write(join(worktree, "long.mp4"), Buffer.alloc(MAX_FILE_BYTES + 1));
+    await write(join(worktree, "huge.mp4"), Buffer.alloc(MAX_VIDEO_BYTES + 1));
+    expect(await typeOf("long.mp4")).toBe("video/mp4");
+    expect(await typeOf("huge.mp4")).toBeNull();
   });
 
   test("the whole checkout of a session that started in one of its folders", async () => {
@@ -202,7 +220,7 @@ describe("what no session can show", () => {
 
   test("other types, folders, empty files and files that are too large", async () => {
     const { worktree, typeOf } = await setup();
-    for (const name of ["a.txt", "a.ts", "a.pdf", "a.mp4", "a.xhtml", "a.svgz", "a.html.bak", "png"]) {
+    for (const name of ["a.txt", "a.ts", "a.pdf", "a.mkv", "a.xhtml", "a.svgz", "a.html.bak", "png"]) {
       await write(join(worktree, name));
       expect([name, await typeOf(name)]).toEqual([name, null]);
     }
