@@ -1,58 +1,66 @@
-/* The logo of a provider. Marks of one color take the color of the text around them. */
-.provider-icon {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: var(--size);
-  height: var(--size);
-  line-height: 1;
-  user-select: none;
-  vertical-align: middle;
+/*
+ * The order of the layers of Tailwind, said again, as this file can load before the one that says it. The
+ * rules are components, so that a utility on the `class` of the icon wins.
+ */
+@layer theme, base, components, utilities;
 
-  svg,
-  img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    fill: currentColor;
-  }
+@layer components {
+  /* The logo of a provider. Marks of one color take the color of the text around them. */
+  .provider-icon {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: var(--size);
+    height: var(--size);
+    line-height: 1;
+    user-select: none;
+    vertical-align: middle;
 
-  .logo-claude {
-    fill: #d97757;
-  }
+    svg,
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      fill: currentColor;
+    }
 
-  .logo-gemini {
-    fill: light-dark(#3b78e7, #7aa7ff);
-  }
+    .logo-claude {
+      fill: #d97757;
+    }
 
-  .logo-cursor {
-    fill: light-dark(#26251e, #edecec);
-  }
+    .logo-gemini {
+      fill: light-dark(#3b78e7, #7aa7ff);
+    }
 
-  .logo-opencode {
-    fill: light-dark(#211e1e, #f1ecec);
-  }
+    .logo-cursor {
+      fill: light-dark(#26251e, #edecec);
+    }
 
-  .logo-opencode-inner {
-    fill: light-dark(#cfcecd, #4b4646);
-  }
+    .logo-opencode {
+      fill: light-dark(#211e1e, #f1ecec);
+    }
 
-  /* No logo: initials on a quiet round ground. */
-  &[data-logo="none"] {
-    border-radius: 9999px;
-    background: var(--muted);
-    box-shadow: inset 0 0 0 1px var(--border);
-    color: var(--foreground);
-    font-size: calc(var(--size) * 0.55);
-    font-weight: 650;
+    .logo-opencode-inner {
+      fill: light-dark(#cfcecd, #4b4646);
+    }
 
-    &[data-letters="2"] {
-      font-size: calc(var(--size) * 0.45);
-      letter-spacing: -0.03em;
+    /* No logo: initials on a quiet round ground. */
+    &[data-logo="none"] {
+      border-radius: 9999px;
+      background: var(--muted);
+      box-shadow: inset 0 0 0 1px var(--border);
+      color: var(--foreground);
+      font-size: calc(var(--size) * 0.55);
+      font-weight: 650;
+
+      &[data-letters="2"] {
+        font-size: calc(var(--size) * 0.45);
+        letter-spacing: -0.03em;
+      }
     }
   }
-}
 
-.provider-icon-initials {
-  text-box: trim-both cap alphabetic;
+  .provider-icon-initials {
+    text-box: trim-both cap alphabetic;
+  }
 }
