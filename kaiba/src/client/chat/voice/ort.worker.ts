@@ -1,5 +1,7 @@
 import type { OnnxSessionCreateOptionsLike } from "@pelen/kit/ui";
-import { InferenceSession, Tensor } from "onnxruntime-web";
+// The default build runs WebGPU through JSEP, which computes the encoder of Whisper Base FP16 wrong: every
+// word comes out as ">>". The native backend of this build does not, and it runs int8 on WASM as well.
+import { InferenceSession, Tensor } from "onnxruntime-web/webgpu";
 
 // A speech model takes seconds to load and to run, so both happen in here and never stop the page. It
 // answers `createWorkerOnnxRuntime` of the kit. Its counterpart there is in one file with all of the
@@ -73,5 +75,12 @@ async function answer({ data }: MessageEvent<Request>): Promise<void> {
   }
 }
 
+/**
+ * The runtime can do only one thing at a time. A second run while the first waits for the graphics
+ * processor, such as after "Cancel", breaks it until the page is loaded anew.
+ */
+let last = Promise.resolve();
+const inTurn = (event: MessageEvent<Request>) => void (last = last.then(() => answer(event)));
+
 // The runtime starts its threads from this same file, and they have a handler of their own.
-if (!self.name.startsWith("em-pthread")) self.onmessage = answer;
+if (!self.name.startsWith("em-pthread")) self.onmessage = inTurn;

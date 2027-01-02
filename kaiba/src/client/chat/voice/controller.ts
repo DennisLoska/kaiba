@@ -170,7 +170,16 @@ export function createVoice(options: {
     if (model) controller.setLocalModelId(model);
   });
   createEffect(
-    on(controller.localModelId, (id) => local.isInstalled(id) && setSpeechModel(id), { defer: true }),
+    on(
+      controller.localModelId,
+      (id) => {
+        if (local.isUsable(id)) return void (local.isInstalled(id) && setSpeechModel(id));
+        // Its list can also "Use" a model that this device does not, so the mark goes back.
+        const used = local.model();
+        if (used) controller.setLocalModelId(used);
+      },
+      { defer: true },
+    ),
   );
   createEffect(on(controller.language, setSpeechLanguage, { defer: true }));
   createEffect(on(controller.processLocally, setSpeechOnDevice, { defer: true }));
