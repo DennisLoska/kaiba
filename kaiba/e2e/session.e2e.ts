@@ -1131,11 +1131,12 @@ test("during a replay the session still shows the present", async ({ page }) => 
   await expect(chips).toContainText("Merged");
   await expect(live).toHaveCount(0);
 
+  // The settings have the same place, and on a phone the sheet of the node is in front of their tab.
+  await inspector(page).getByRole("button", { name: "Close the panel" }).click();
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await settings.click();
   await page.getByLabel("Position in the history").fill("22");
   await settings.click();
-  // A phone closed the inspector for the settings.
   await chooseChat(page, "issue:43");
   await expect(chips).toContainText("Waiting");
   await expect(live).toBeVisible();

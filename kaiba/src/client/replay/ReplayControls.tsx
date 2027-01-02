@@ -25,14 +25,7 @@ export function ReplayControls(props: { replay: Replay; timeline: Timeline }) {
       heading="h2"
       labeled
       headerClass="h-6"
-      aside={
-        <div class="flex items-center gap-2">
-          <Show when={!props.replay.live()}>
-            <JumpToLive replay={props.replay} />
-          </Show>
-          <ReplayBadge live={props.replay.live()} />
-        </div>
-      }
+      aside={<ReplayBadge live={props.replay.live()} />}
     >
       <p class="replay-caption" title={caption()} data-testid="caption">
         {caption()}
@@ -85,26 +78,26 @@ export function ReplayControls(props: { replay: Replay; timeline: Timeline }) {
       </div>
 
       <div class="mt-1.5 flex items-center justify-between gap-2">
-        <div class="flex shrink-0 items-center gap-0.5">
+        <div class={SEGMENTS} role="group" aria-label="Playback">
           <StepButton
             label="Step back"
             disabled={props.replay.seq() === 0}
             onClick={() => props.replay.step(-1)}
           >
-            <StepBack class="size-4" aria-hidden="true" />
+            <StepBack class="size-3.5" aria-hidden="true" />
           </StepButton>
           <button
             type="button"
             aria-label={props.replay.playing() ? "Pause" : "Play"}
             disabled={props.replay.maxSeq() === 0}
             onClick={() => props.replay.toggle()}
-            class="press grid size-10 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover focus-visible:outline-none disabled:opacity-50 max-md:size-11"
+            class={cn(STEP, "bg-primary text-primary-foreground shadow-sm")}
           >
             <Show
               when={props.replay.playing()}
-              fallback={<Play class="size-4 translate-x-px fill-current" aria-hidden="true" />}
+              fallback={<Play class="size-3.5 translate-x-px fill-current" aria-hidden="true" />}
             >
-              <Pause class="size-4 fill-current" aria-hidden="true" />
+              <Pause class="size-3.5 fill-current" aria-hidden="true" />
             </Show>
           </button>
           <StepButton
@@ -112,12 +105,12 @@ export function ReplayControls(props: { replay: Replay; timeline: Timeline }) {
             disabled={props.replay.live()}
             onClick={() => props.replay.step(1)}
           >
-            <StepForward class="size-4" aria-hidden="true" />
+            <StepForward class="size-3.5" aria-hidden="true" />
           </StepButton>
         </div>
 
         <div
-          class="flex min-w-0 max-w-40 flex-1 items-center rounded-lg bg-muted p-0.5"
+          class={cn(SEGMENTS, "min-w-0 flex-1")}
           role="group"
           aria-label="Speed"
         >
@@ -127,7 +120,7 @@ export function ReplayControls(props: { replay: Replay; timeline: Timeline }) {
                 type="button"
                 aria-pressed={props.replay.speed() === speed}
                 onClick={() => props.replay.setSpeed(speed)}
-                class="press h-7 min-w-0 flex-1 rounded-md text-[11px] font-medium tracking-tight whitespace-nowrap text-muted-foreground tabular-nums hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm max-md:h-10"
+                class="press h-7 min-w-0 flex-1 rounded-md text-[11px] font-medium tracking-tight whitespace-nowrap text-muted-foreground tabular-nums hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm max-md:h-11"
               >
                 {speed}x
               </button>
@@ -139,10 +132,15 @@ export function ReplayControls(props: { replay: Replay; timeline: Timeline }) {
   );
 }
 
-/** For the title bar while the controls are out of sight, so nobody is stuck in the past. */
+/** Both groups of buttons are as high, and next to each other. */
+const SEGMENTS = "flex items-center gap-0.5 rounded-lg bg-muted p-0.5";
+const STEP =
+  "press grid h-7 w-8 shrink-0 place-items-center rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 max-md:size-11";
+
+/** Over the canvas for as long as it shows the past, so nobody takes that for the present. */
 export function ReplayChip(props: { replay: Replay }) {
   return (
-    <div class="replay-chip flex shrink-0 items-center gap-2" data-testid="replay-chip">
+    <div class="replay-chip" data-testid="replay-chip">
       <ReplayBadge live={false} position={positionOf(props.replay)} />
       <JumpToLive replay={props.replay} />
     </div>
@@ -194,7 +192,7 @@ function StepButton(props: {
       title={props.label}
       disabled={props.disabled}
       onClick={() => props.onClick()}
-      class="press grid size-9 place-items-center rounded-full text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-40 max-md:size-11"
+      class={cn(STEP, "text-foreground hover:bg-accent hover:text-accent-foreground")}
     >
       {props.children}
     </button>

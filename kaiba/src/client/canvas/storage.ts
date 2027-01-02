@@ -12,14 +12,18 @@ const LAYOUT_KEYS = ["lanes-right", "compact-down", "compact-rows"] as const;
 export type LayoutKey = (typeof LAYOUT_KEYS)[number];
 export type Placements = Partial<Record<LayoutKey, Placement>>;
 
+/** The cards at the right of the canvas, in the order of their tabs. At most one of them shows. */
+export const CANVAS_TABS = ["world", "jobs", "alerts", "settings"] as const;
+export type CanvasTab = (typeof CANVAS_TABS)[number];
+
 export interface CanvasSettings {
   /** Missing until the user chooses: horizontal, but vertical on a phone. */
   orientation?: Orientation;
   animate: boolean;
   /** Whether nodes stand on the ground of their phase and wave. */
   lanes: boolean;
-  /** Whether the live jobs show. Missing until the user chooses. */
-  jobs?: boolean;
+  /** The tab that is open, or `null` for none. Missing until the user chooses. */
+  tab?: CanvasTab | null;
 }
 export const DEFAULT_SETTINGS: CanvasSettings = { animate: true, lanes: true };
 
@@ -62,12 +66,13 @@ export function loadSettings(store: Store | undefined): CanvasSettings {
   const saved = read(store, SETTINGS_KEY);
   const flag = (value: unknown, fallback: boolean) =>
     typeof value === "boolean" ? value : fallback;
-  const { orientation, jobs } = saved;
+  const { orientation } = saved;
+  const tab = saved.tab === null ? null : CANVAS_TABS.find((name) => name === saved.tab);
   return {
     ...(orientation === "horizontal" || orientation === "vertical" ? { orientation } : {}),
     animate: flag(saved.animate, DEFAULT_SETTINGS.animate),
     lanes: flag(saved.lanes, DEFAULT_SETTINGS.lanes),
-    ...(typeof jobs === "boolean" ? { jobs } : {}),
+    ...(tab === undefined ? {} : { tab }),
   };
 }
 
@@ -75,7 +80,8 @@ export function saveSettings(store: Store | undefined, settings: CanvasSettings)
   write(store, SETTINGS_KEY, settings);
 }
 
-function read(store: Store | undefined, key: string): Record<string, unknown> {
+/** What is stored under `key`, or an empty record. */
+export function read(store: Store | undefined, key: string): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(store?.getItem(key) ?? "{}");
     return isRecord(value) ? value : {};
@@ -85,7 +91,7 @@ function read(store: Store | undefined, key: string): Record<string, unknown> {
   }
 }
 
-function write(store: Store | undefined, key: string, value: object | undefined): void {
+export function write(store: Store | undefined, key: string, value: object | undefined): void {
   try {
     if (value) store?.setItem(key, JSON.stringify(value));
     else store?.removeItem(key);

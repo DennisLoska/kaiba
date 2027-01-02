@@ -1,4 +1,4 @@
-/* A ring that spreads from the button. Its color is that of the worst alert. */
+/* A ring that spreads from the tab. Its color is that of the worst alert. */
 @media (prefers-reduced-motion: no-preference) {
   .canvas:not([data-calm]) .alert-indicator[data-ring]::after {
     position: absolute;
@@ -15,5 +15,5 @@
 @keyframes alert-ring {
   from { opacity: 1; inset: -1px; }
   70%,
-  to { opacity: 0; inset: -9px; }
+  to { opacity: 0; inset: -5px; }
 }

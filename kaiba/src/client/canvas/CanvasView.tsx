@@ -1,5 +1,5 @@
 import { Button, EmptyState, Skeleton } from "@pelen/kit/ui";
-import Bot from "lucide-solid/icons/bot";
+import Activity from "lucide-solid/icons/activity";
 import Globe from "lucide-solid/icons/globe";
 import Maximize from "lucide-solid/icons/maximize";
 import SlidersHorizontal from "lucide-solid/icons/sliders-horizontal";
@@ -18,7 +18,6 @@ import { AlertIndicator } from "../alerts/AlertIndicator.tsx";
 import { createAlerts } from "../alerts/use-alerts.ts";
 import { formatClock } from "../inspector/format.ts";
 import { createInspectorFocus, Inspector } from "../inspector/Inspector.tsx";
-import { ProvenanceBadge } from "../inspector/looks.tsx";
 import { createMediaQuery, createReducedMotion } from "../inspector/motion.ts";
 import { nowInWords, startsAfter } from "../inspector/now.ts";
 import { canHaveAgent } from "../inspector/session-model.ts";
@@ -29,12 +28,12 @@ import { issueNumber, shortName } from "../lib/nodes.ts";
 import { parseRoute } from "../lib/route.ts";
 import { toggleSet } from "../lib/util.ts";
 import type { EpicData } from "../replay/epic-data.ts";
-import { healthAt, observedNodes } from "../replay/observed.ts";
+import { observedNodes } from "../replay/observed.ts";
 import { ReplayChip, ReplayControls } from "../replay/ReplayControls.tsx";
 import { createReplay } from "../replay/replay.ts";
 import { hazardsAt, type Timeline } from "../replay/timeline.ts";
 import { EpicLoader } from "../ui.tsx";
-import { isWorldPanelOpen, setWorldPanelOpen, WorldPanel } from "../world-panel/index.tsx";
+import { WorldPanel } from "../world-panel/index.tsx";
 import "./canvas.css";
 import {
   type Camera,
@@ -51,16 +50,17 @@ import {
 } from "./camera.ts";
 import { EdgeLine } from "./EdgeLine.tsx";
 import { edgeTone } from "./edge-tone.ts";
-import { EpicStatus } from "./EpicStatus.tsx";
 import { JobsPanel } from "./JobsPanel.tsx";
 import { type Job, liveJobs } from "./jobs.ts";
 import { type Arrow, arrowOfPress, isBehindModal, takesKeys } from "./keys.ts";
 import { boundsOf, edgeEnds, isBlocked, layoutEpic, neighborOf, unionOf } from "./layout.ts";
 import { NodeCard } from "./NodeCard.tsx";
 import { SettingsPanel, type WaveFilter, ZoomButtons } from "./SettingsPanel.tsx";
+import { SideTab, TabCount } from "./SideTab.tsx";
 import {
   browserStore,
   type CanvasSettings,
+  type CanvasTab,
   type LayoutKey,
   loadPlacements,
   loadSettings,
@@ -134,11 +134,6 @@ function Canvas(props: {
   const waitOf = createMemo(() => new Map(waits().map((wait) => [wait.node, wait])));
   const shortNameOf = (id: string) => shortName(props.timeline.nodes, id);
   const epic = () => (replay.state() ?? props.timeline.latest)?.epic;
-  const health = createMemo(() => {
-    if (replay.live()) return props.data.health();
-    const state = replay.state();
-    return state && healthAt(state, props.timeline.events);
-  });
   const blockers = () => (replay.live() ? (props.data.health()?.blockers ?? []) : []);
 
   // The layout, of everything that ever existed, so a replay does not move anything
@@ -290,8 +285,8 @@ function Canvas(props: {
   const live = createCamera();
   const { camera } = live;
   const [viewport, setViewport] = createSignal<Size>({ width: 0, height: 0 });
-  const [drawerHeight, setDrawerHeight] = createSignal(0);
-  const [settingsOpen, setSettingsOpen] = createSignal(window.innerWidth >= 1536);
+  /** The panel of a node, which also has its size while it is closed. */
+  const [inspectorSize, setInspectorSize] = createSignal<Size>({ width: 0, height: 0 });
   const [choice, setChoice] = createSignal(undefined, { equals: false });
   /**
    * The address says which node is chosen, so a reload and a copied link show the same card. A node
@@ -311,73 +306,48 @@ function Canvas(props: {
     if (route.name !== "epic" || route.view !== "canvas" || route.epicId !== props.epicId) return;
     navigate(`${currentPath()}${withNode(currentSearch(), id, view)}`, { replace: true });
   };
-  /** The choice of the user for the live jobs, or while there is none, whether they are of use. */
-  const [jobsOpen, setJobsOpen] = createSignal(
-    untrack(
-      () =>
-        !isPhone() && (settings().jobs ?? (window.innerWidth >= 1280 && jobs().length > 0)),
-    ),
+  /** The choice of the user, or while there is none, the live jobs if they are of use. A phone starts with none. */
+  const [tab, setTab] = createSignal<CanvasTab | null>(
+    untrack(() => {
+      if (isPhone()) return null;
+      const { tab } = settings();
+      return tab === undefined && window.innerWidth >= 1280 && jobs().length > 0 ? "jobs" : (tab ?? null);
+    }),
   );
-  const [alertsOpen, setAlertsOpen] = createSignal(false);
-  /** The panel at the right that shows. The inspector covers it, and it returns after that. */
-  const shownSide = createMemo(() => {
-    if (selected() !== undefined) return undefined;
-    if (alertsOpen()) return "alerts";
-    return jobsOpen() ? "jobs" : undefined;
-  });
-  /** Every page shares this choice, but the sheet of a phone covers a lot, so there nothing remembers it. */
-  const [worldSheet, setWorldSheet] = createSignal(false);
-  /** The settings took its place in a narrow window. */
-  const [worldAway, setWorldAway] = createSignal(false);
-  /** Next to the panel of a node there is only room for it in a wide window. */
-  const hasRoomBeside = () => viewport().width >= 1400;
-  const shownWorld = createMemo(() => {
-    if (isPhone()) return worldSheet() && selected() === undefined;
-    return isWorldPanelOpen() && !worldAway() && (selected() === undefined || hasRoomBeside());
-  });
-  const [worldHeight, setWorldHeight] = createSignal(0);
-  const [jobsHeight, setJobsHeight] = createSignal(0);
-  const [alertsHeight, setAlertsHeight] = createSignal(0);
+  /** The card that shows. The panel of a node takes its place, and it returns after that. */
+  const shownTab = createMemo(() => (selected() === undefined ? tab() : null));
+  const [cardHeights, setCardHeights] = createSignal<Partial<Record<CanvasTab, number>>>({});
   const [ready, setReady] = createSignal(false);
   /** The whole epic stays in sight until the user looks somewhere else. */
   let following = true;
   let followsReplay = true;
+  /** The user has moved the view since the card was chosen, and may want it out of sight. */
+  let moved = false;
   /**
    * The layout changed while a card was chosen, or the page opened with one. The sizes of the window
-   * and of the drawer arrive only after that, so the card is brought into sight again with each of
+   * and of the panel arrive only after that, so the card is brought into sight again with each of
    * them, until the user takes over.
    */
   let settling = false;
 
-  /** The page shows the past, and nothing else says so. */
-  const isReplayHidden = () => !replay.live() && !settingsOpen();
-  /** There is no room for a panel at each side. */
-  const isTight = () => viewport().width > 0 && viewport().width < 1180;
-  const coverLeft = () => (settingsOpen() && !isPhone() ? 292 : 0);
-  const coverRight = () => (selected() !== undefined && !isPhone() ? 388 : 0);
-  /** Next to the inspector of a narrow window, the buttons at the right take a row of their own. */
-  const isCramped = createMemo(
-    () => !isPhone() && coverRight() > 0 && viewport().width - coverRight() < 800,
+  const coverRight = createMemo(() =>
+    selected() !== undefined && !isPhone() ? inspectorSize().width + 12 : 0,
   );
-  /** The side panel hangs below the title bar, so only the camera makes room for it. */
-  const sideWidth = createMemo(() => ((shownSide() || shownWorld()) && !isPhone() ? 332 : 0));
+  /** The card hangs below the tabs, so only the camera makes room for it. */
+  const sideWidth = createMemo(() => (shownTab() && !isPhone() ? 332 : 0));
   const sheetHeight = createMemo(() => {
-    const side = shownSide() ?? (shownWorld() ? "world" : undefined);
-    if (!side || !isPhone()) return 0;
-    return { jobs: jobsHeight, alerts: alertsHeight, world: worldHeight }[side]() + 8;
+    const name = shownTab();
+    return name && isPhone() ? (cardHeights()[name] ?? 0) + 8 : 0;
   });
-  /** Without the inspector and the panels at its place. */
+  /** Without the panel of a node and the cards at its place. */
   const bareInsets = (): Insets => {
     const side = isPhone() ? 12 : 28;
-    // In a narrow title the origin of an imported epic and the replay take lines of their own.
-    const lines = isPhone() || isCramped()
-      ? Number(epic()?.provenance === "imported-github") + Number(isReplayHidden())
-      : 0;
+    // The tabs are at the top, and on a phone at the bottom. The chip of a replay is on the line of the tabs,
+    // or below it where there is no room for both, see kaiba.css.
+    const lines = Number(!isPhone()) + Number(!replay.live() && (isPhone() || viewport().width < 992));
+    const top = [32, 68, 112][lines] ?? 68;
     // The buttons for the zoom are at the bottom.
-    // There, the status of the epic is below its title, and the buttons are below both. When it is cramped, all of
-    // them are below the toggle of the page, see kaiba.css.
-    const top = (isPhone() ? 80 : 68) + 24 * lines + (isCramped() ? 112 : 0);
-    return { top, right: side, bottom: 64, left: coverLeft() + side };
+    return { top, right: side, bottom: 64, left: side };
   };
   /** On a short phone a sheet leaves nothing, so everything goes behind it. */
   const orBare = (free: Insets) =>
@@ -394,8 +364,8 @@ function Canvas(props: {
     if (selected() === undefined) return homeInsets();
     const bare = bareInsets();
     // The drawer of a phone covers the buttons too.
-    if (isPhone()) return { ...bare, bottom: drawerHeight() + 28 };
-    return { ...bare, right: bare.right + coverRight() + sideWidth() };
+    if (isPhone()) return { ...bare, bottom: inspectorSize().height + 28 };
+    return { ...bare, right: bare.right + coverRight() };
   };
   const fit = () => fitCamera(content(), viewport(), orBare(insets()));
   /** Everything if it can be read then, and otherwise where the work is. */
@@ -426,6 +396,7 @@ function Canvas(props: {
   const stayHere = () => {
     following = false;
     settling = false;
+    moved = true;
   };
   const takeOver = () => {
     stayHere();
@@ -460,23 +431,18 @@ function Canvas(props: {
       live.apply((engine) => engine.setBounds(viewport(), content(), covered));
     }),
   );
-  // Also when the window gets narrower while both are open.
-  createEffect(() => {
-    if (!isTight() || !settingsOpen()) return;
-    if (selected() !== undefined || shownSide() || shownWorld()) setSettingsOpen(false);
-  });
   // The choice of the user stays for the next wide window.
   createEffect(() => {
-    if (isPhone()) closeSides();
+    if (isPhone()) setTab(null);
   });
   let lastLayout = layoutKey();
   createEffect(
-    on([viewport, content, layoutKey, settingsOpen, drawerHeight, sideWidth, sheetHeight], (now) => {
+    on([viewport, content, layoutKey, inspectorSize, sideWidth, sheetHeight], (now) => {
       const [size, , key] = now;
       if (size.width === 0 || size.height === 0) return;
       const chosen = selected();
-      // The first view must not have to move away from the drawer.
-      if (!ready() && chosen !== undefined && isPhone() && drawerHeight() === 0) return;
+      // The first view must not have to move away from the panel.
+      if (!ready() && chosen !== undefined && inspectorSize().height === 0) return;
       // Another layout has other coordinates, so the old view would show an accidental place.
       const isNew = key !== lastLayout;
       lastLayout = key;
@@ -497,6 +463,18 @@ function Canvas(props: {
       setReady(true);
     }),
   );
+  // A chat is wider than the overview, and the user can drag the panel over the card.
+  createEffect(
+    on(
+      () => inspectorSize().width,
+      () => {
+        const id = selected();
+        // While it settles, the effect above does this.
+        if (id !== undefined && ready() && !moved && !settling && !isPhone()) reveal(id);
+      },
+      { defer: true },
+    ),
+  );
   // While playing, the card that something happens to stays in sight.
   createEffect(
     on(replay.playing, (playing) => {
@@ -515,61 +493,29 @@ function Canvas(props: {
   let root: HTMLDivElement | undefined;
   let stage: HTMLDivElement | undefined;
   let inspector: HTMLElement | undefined;
-  let settingsButton: HTMLButtonElement | undefined;
-  let jobsButton: HTMLButtonElement | undefined;
-  let jobsPanel: HTMLElement | undefined;
-  let alertsButton: HTMLButtonElement | undefined;
-  let alertsPanel: HTMLElement | undefined;
-  let worldButton: HTMLButtonElement | undefined;
-  let worldPlace: HTMLElement | undefined;
-  const closeSides = () => {
+  const tabs: Partial<Record<CanvasTab, HTMLElement>> = {};
+  const cards: Partial<Record<CanvasTab, HTMLElement>> = {};
+  /** At most one tab is open, and never next to the panel of a node. */
+  const showTab = (next: CanvasTab | null) => {
+    const before = shownTab();
+    if (before && !next && cards[before]?.contains(document.activeElement)) tabs[before]?.focus();
     batch(() => {
-      setJobsOpen(false);
-      setAlertsOpen(false);
-      setWorldSheet(false);
-      setWorldAway(true);
+      if (next) setSelected(undefined);
+      setTab(next);
     });
+    // On a phone it covers a lot, so there nothing remembers it.
+    if (!isPhone()) change({ tab: next });
   };
-  /** Only a click of the user counts as a choice, and none on a phone does. */
-  const chooseJobs = (open: boolean) => {
-    if (!open && jobsPanel?.contains(document.activeElement)) jobsButton?.focus();
-    batch(() => {
-      if (open) {
-        setSelected(undefined);
-        setAlertsOpen(false);
-        setWorldSheet(false);
-      }
-      setJobsOpen(open);
-    });
-    if (!isPhone()) change({ jobs: open });
-  };
-  const showAlerts = (open: boolean) => {
-    if (!open && alertsPanel?.contains(document.activeElement)) alertsButton?.focus();
-    batch(() => {
-      if (open) {
-        setSelected(undefined);
-        // On a wide screen the jobs return after that.
-        if (isPhone()) setJobsOpen(false);
-        setWorldSheet(false);
-      }
-      setAlertsOpen(open);
-    });
-  };
-  const showWorld = (open: boolean) => {
-    if (!open && worldPlace?.contains(document.activeElement)) worldButton?.focus();
-    batch(() => {
-      if (isPhone()) {
-        if (open) {
-          setSelected(undefined);
-          closeSides();
-        }
-        setWorldSheet(open);
-        return;
-      }
-      if (open && !hasRoomBeside()) setSelected(undefined);
-      setWorldAway(false);
-      setWorldPanelOpen(open);
-    });
+  const isOpen = (name: CanvasTab) => shownTab() === name;
+  const closeTab = () => showTab(null);
+  const tabProps = (name: CanvasTab) => ({
+    ref: (element: HTMLElement) => void (tabs[name] = element),
+    controls: `canvas-${name}`,
+    onToggle: () => showTab(isOpen(name) ? null : name),
+  });
+  const attachCard = (name: CanvasTab) => (element: HTMLElement) => {
+    cards[name] = element;
+    observe(element, ({ height }) => setCardHeights((before) => ({ ...before, [name]: height })));
   };
   const cardOf = (id: string) =>
     stage?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`);
@@ -577,9 +523,9 @@ function Canvas(props: {
     // Whatever else happens, the card that was chosen stays in sight. This comes first, because
     // closing a panel would otherwise fit everything again.
     following = false;
+    moved = false;
     settling = !ready();
-    if (isTight()) setSettingsOpen(false);
-    if (isPhone()) closeSides();
+    if (isPhone()) setTab(null);
     if (ready()) reveal(id);
   };
   // However it was chosen: by a click, by a link, or by going back.
@@ -694,13 +640,7 @@ function Canvas(props: {
       if (isBehindModal(root)) return;
       if (view() === "chat" && chatOf(selected()!)) setSelected(selected(), "overview");
       else if (selected() !== undefined) deselect();
-      else if (alertsOpen()) showAlerts(false);
-      else if (isPhone() && jobsOpen()) chooseJobs(false);
-      else if (isPhone() && worldSheet()) showWorld(false);
-      else if (isPhone() && settingsOpen()) {
-        setSettingsOpen(false);
-        settingsButton?.focus();
-      }
+      else if (shownTab()) closeTab();
     },
     onKeyDown,
   });
@@ -734,7 +674,6 @@ function Canvas(props: {
       ref={root}
       class="canvas"
       data-calm={calm() ? "" : undefined}
-      data-replay={isReplayHidden() ? "" : undefined}
       style={{ "--cover-right": `${coverRight()}px` }}
     >
       <div
@@ -875,126 +814,40 @@ function Canvas(props: {
         </div>
       </Show>
 
-      <div class="canvas-bar" data-cramped={isCramped() ? "" : undefined}>
-        <div class="canvas-title pointer-events-none z-10 flex items-start gap-2">
-          <Button
-            variant="outline"
-            class="press pointer-events-auto shrink-0 bg-popover shadow-md max-md:w-11 max-md:px-0"
-            ref={settingsButton}
-            aria-label="Settings"
-            aria-expanded={settingsOpen()}
-            aria-controls="canvas-settings"
-            onClick={() => {
-              batch(() => {
-                if (isTight() && !settingsOpen()) {
-                  closeSides();
-                  setSelected(undefined);
-                }
-                setSettingsOpen((open) => !open);
-              });
-            }}
-          >
-            <SlidersHorizontal class="size-4" aria-hidden="true" />
-            <span class="max-md:hidden">Settings</span>
-          </Button>
-          <div class="canvas-head">
-            <h1 class="min-w-0 truncate text-sm font-semibold" title={epic()?.title}>
-              {epic()?.title ?? props.epicId}
-            </h1>
-            <Show when={epic()}>
-              {(info) => (
-                <>
-                  <span class="canvas-repo text-xs text-muted-foreground max-md:hidden">
-                    {info().repo} #{info().issue}
-                  </span>
-                  <ProvenanceBadge provenance={info().provenance} />
-                </>
-              )}
-            </Show>
-            <Show when={health()}>
-              {(health) => (
-                <EpicStatus
-                  health={health()}
-                  seq={replay.live() ? undefined : replay.seq()}
-                  now={shownTime()}
-                  shortNameOf={shortNameOf}
-                  nameOf={nameOf}
-                  coordinatorUrl={props.data.truth()?.coordinator?.url}
-                  unread={truth()?.unread ?? []}
-                  onPick={({ node, kind }, byKeyboard) => {
-                    if (kind === "question" && chatOf(node)) openChat(node);
-                    else select(node, byKeyboard);
-                  }}
-                />
-              )}
-            </Show>
-            <Show when={isReplayHidden()}>
-              <ReplayChip replay={replay} />
-            </Show>
-          </div>
-        </div>
-        <div class="canvas-sides z-10 flex gap-2">
-          <Button
-            variant="outline"
-            class="press bg-popover px-3 shadow-md"
-            ref={jobsButton}
-            aria-label={`Jobs: ${jobs().length || "none"} active`}
-            aria-expanded={shownSide() === "jobs"}
-            aria-controls="canvas-jobs"
-            onClick={() => chooseJobs(shownSide() !== "jobs")}
-          >
-            <Bot class="size-4" aria-hidden="true" />
-            Jobs
-            <Count value={jobs().length} />
-          </Button>
-          <AlertIndicator
-            ref={(element) => (alertsButton = element)}
-            alerts={alerts.shown()}
-            message={alerts.message()}
-            controls="canvas-alerts"
-            open={shownSide() === "alerts"}
-            onToggle={() => showAlerts(shownSide() !== "alerts")}
-          />
-          <Button
-            variant="outline"
-            class="press bg-popover px-3 shadow-md aria-expanded:border-primary/50 max-md:w-11 max-md:px-0"
-            ref={worldButton}
-            aria-label="World"
-            title="The state of this computer"
-            aria-expanded={shownWorld()}
-            aria-controls="canvas-host"
-            onClick={() => showWorld(!shownWorld())}
-          >
-            <Globe class="size-4" aria-hidden="true" />
-            <span class="max-md:hidden">World</span>
-          </Button>
-        </div>
-      </div>
+      {/* The list of epics shows the title. */}
+      <h1 class="sr-only">{epic()?.title ?? props.epicId}</h1>
+      <Show when={!replay.live()}>
+        <ReplayChip replay={replay} />
+      </Show>
 
-      <SettingsPanel
-        open={settingsOpen()}
-        replay={<ReplayControls replay={replay} timeline={props.timeline} />}
-        settings={settings()}
-        orientation={orientation()}
-        onChange={change}
-        reducedMotion={reduced()}
-        counts={counts()}
-        hiddenStatuses={hiddenStatuses()}
-        onToggleStatus={(status) => setHiddenStatuses((set) => toggleSet(set, status))}
-        waves={waves()}
-        hiddenWaves={hiddenWaves()}
-        onToggleWave={(wave) => setHiddenWaves((set) => toggleSet(set, wave))}
-        onShowAll={() => {
-          setHiddenStatuses(new Set<NodeStatus>());
-          setHiddenWaves(new Set<WaveFilter>());
-        }}
-        zoom={camera().zoom}
-        onZoom={zoom}
-        onActualSize={actualSize}
-        onFit={showAll}
-        canReset={isMoved()}
-        onReset={() => place({})}
-      />
+      <div class="canvas-tabs" role="group" aria-label="Panels">
+        <SideTab
+          {...tabProps("world")}
+          name="World"
+          open={isOpen("world")}
+          icon={<Globe class="size-4" aria-hidden="true" />}
+        />
+        <SideTab
+          {...tabProps("jobs")}
+          name="Jobs"
+          label={`Jobs: ${jobs().length || "none"} active`}
+          open={isOpen("jobs")}
+          icon={<Activity class="size-4" aria-hidden="true" />}
+          badge={<TabCount value={jobs().length} />}
+        />
+        <AlertIndicator
+          {...tabProps("alerts")}
+          alerts={alerts.shown()}
+          message={alerts.message()}
+          open={isOpen("alerts")}
+        />
+        <SideTab
+          {...tabProps("settings")}
+          name="Settings"
+          open={isOpen("settings")}
+          icon={<SlidersHorizontal class="size-4" aria-hidden="true" />}
+        />
+      </div>
 
       <div class="canvas-zoom z-10 rounded-lg shadow-md">
         <div class="max-md:hidden">
@@ -1012,23 +865,13 @@ function Canvas(props: {
         </Button>
       </div>
 
-      <div class="canvas-rail" style={{ "--world-height": `${shownWorld() ? worldHeight() : 0}px` }}>
-        <div
-          ref={(element) => {
-            worldPlace = element;
-            observe(element, ({ height }) => setWorldHeight(height));
-          }}
-          id="canvas-host"
-          class="canvas-world-place"
-        >
-          <WorldPanel open={shownWorld()} onClose={() => showWorld(false)} class="w-full" />
+      <div class="canvas-rail">
+        <div ref={attachCard("world")} id="canvas-world" class="canvas-world-place">
+          <WorldPanel open={isOpen("world")} onClose={closeTab} class="w-full" />
         </div>
         <JobsPanel
-          ref={(element) => {
-            jobsPanel = element;
-            observe(element, ({ height }) => setJobsHeight(height));
-          }}
-          open={shownSide() === "jobs"}
+          ref={attachCard("jobs")}
+          open={isOpen("jobs")}
           jobs={jobs()}
           replaying={!replay.live()}
           now={shownTime()}
@@ -1036,15 +879,12 @@ function Canvas(props: {
           chatOf={({ id }) => chatOf(id)}
           onPick={select}
           onChat={openChat}
-          onClose={() => chooseJobs(false)}
+          onClose={closeTab}
         />
         <AlertDrawer
-          ref={(element) => {
-            alertsPanel = element;
-            observe(element, ({ height }) => setAlertsHeight(height));
-          }}
+          ref={attachCard("alerts")}
           id="canvas-alerts"
-          open={shownSide() === "alerts"}
+          open={isOpen("alerts")}
           alerts={alerts.shown()}
           seq={replay.live() ? undefined : replay.seq()}
           now={world.now()}
@@ -1053,7 +893,33 @@ function Canvas(props: {
           onPick={select}
           onAnswer={(id) => (chatOf(id) ? openChat(id) : select(id, false))}
           onDismiss={alerts.dismiss}
-          onClose={() => showAlerts(false)}
+          onClose={closeTab}
+        />
+        <SettingsPanel
+          ref={attachCard("settings")}
+          open={isOpen("settings")}
+          onClose={closeTab}
+          replay={<ReplayControls replay={replay} timeline={props.timeline} />}
+          settings={settings()}
+          orientation={orientation()}
+          onChange={change}
+          reducedMotion={reduced()}
+          counts={counts()}
+          hiddenStatuses={hiddenStatuses()}
+          onToggleStatus={(status) => setHiddenStatuses((set) => toggleSet(set, status))}
+          waves={waves()}
+          hiddenWaves={hiddenWaves()}
+          onToggleWave={(wave) => setHiddenWaves((set) => toggleSet(set, wave))}
+          onShowAll={() => {
+            setHiddenStatuses(new Set<NodeStatus>());
+            setHiddenWaves(new Set<WaveFilter>());
+          }}
+          zoom={camera().zoom}
+          onZoom={zoom}
+          onActualSize={actualSize}
+          onFit={showAll}
+          canReset={isMoved()}
+          onReset={() => place({})}
         />
       </div>
 
@@ -1061,7 +927,7 @@ function Canvas(props: {
         epicId={props.epicId}
         ref={(element) => {
           inspector = element;
-          observe(element, ({ height }) => setDrawerHeight(height));
+          observe(element, setInspectorSize);
         }}
         selection={selected() === undefined ? undefined : { node: selected() }}
         view={view()}
@@ -1078,14 +944,6 @@ function Canvas(props: {
     </div>
   );
 }
-
-const Count = (props: { value: number }) => (
-  <Show when={props.value > 0}>
-    <span class="rounded-full bg-muted px-1.5 text-[11px] leading-4 font-semibold tabular-nums">
-      {props.value}
-    </span>
-  </Show>
-);
 
 const isSameRect = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
