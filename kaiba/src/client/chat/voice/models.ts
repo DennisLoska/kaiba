@@ -49,7 +49,7 @@ export function movedChoice(catalog: readonly LocalVoiceModel[], id: string | un
 
 /**
  * The model that the user has loaded or chosen, else the one to offer. Before the device is known, every
- * model can be the one. After that, an int8 choice on a device that takes fp16 means the fp16 one.
+ * model can be the one. After that, only those that fit it.
  */
 export function modelInUse(
   catalog: readonly LocalVoiceModel[],
@@ -57,9 +57,8 @@ export function modelInUse(
   isInstalled: (id: string) => boolean,
   device?: Device,
 ): LocalVoiceModel | undefined {
-  const wanted = (device && movedChoice(catalog, chosenId, device)) ?? chosenId;
   const usable = device ? catalog.filter(({ id }) => fits(id, device)) : catalog;
-  const chosen = usable.find(({ id }) => id === wanted);
+  const chosen = usable.find(({ id }) => id === chosenId);
   if (chosen && isInstalled(chosen.id)) return chosen;
   const loaded = usable.find(({ id }) => isInstalled(id));
   return loaded ?? chosen ?? defaultModel(device ? modelsFor(catalog, device) : catalog);

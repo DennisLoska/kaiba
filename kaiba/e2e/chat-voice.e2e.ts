@@ -435,10 +435,17 @@ test("with WebGPU, an int8 model from earlier makes way for its fp16 one", async
   await expect(setup(page).getByRole("radio", { name: /41 MB|43 MB/ })).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("kaiba:chat:speech-model"))).toBe("whisper-tiny-fp16");
 
+  // The list of the kit can "Use" the int8 one, which changes nothing, also the second time.
+  await page.goto("/settings");
+  const old = page.getByRole("listitem", { name: "Whisper Tiny (INT8)" });
+  await expect(old).toContainText("Not used here");
+  for (let click = 0; click < 2; click++) await old.getByRole("button", { name: "Use" }).click();
+  await expect(old.getByRole("button", { name: "Use" })).toBeVisible();
+  await expect(old.getByText("Active", { exact: true })).toHaveCount(0);
+
   // With the fp16 one loaded too, the int8 one is only there to delete, and the files of both stay.
   await inCache("onnx/encoder_model_fp16.onnx", "onnx/decoder_model_fp16.onnx");
   await page.goto("/settings");
-  const old = page.getByRole("listitem", { name: "Whisper Tiny (INT8)" });
   await expect(old).toContainText("Not used here");
   await old.getByRole("button", { name: "Delete cache" }).click();
   await expect(old.getByRole("button", { name: "Download" })).toBeVisible();

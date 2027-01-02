@@ -75,5 +75,12 @@ async function answer({ data }: MessageEvent<Request>): Promise<void> {
   }
 }
 
+/**
+ * The runtime can do only one thing at a time. A second run while the first waits for the graphics
+ * processor, such as after "Cancel", breaks it until the page is loaded anew.
+ */
+let last = Promise.resolve();
+const inTurn = (event: MessageEvent<Request>) => void (last = last.then(() => answer(event)));
+
 // The runtime starts its threads from this same file, and they have a handler of their own.
-if (!self.name.startsWith("em-pthread")) self.onmessage = answer;
+if (!self.name.startsWith("em-pthread")) self.onmessage = inTurn;

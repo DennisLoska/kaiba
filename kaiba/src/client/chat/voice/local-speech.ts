@@ -59,6 +59,11 @@ export function createLocalSpeech() {
 
   const isInstalled = (id: string) => kit?.status(id)?.installed ?? cached()?.has(id) ?? false;
   const model = (): LocalVoiceModel | undefined => modelInUse(offered, speechModel(), isInstalled, device());
+  /** Whether this device uses a model of the list of the kit, which can have more than those. */
+  const isUsable = (id: string): boolean => {
+    const found = device();
+    return !found || fits(id, found);
+  };
   const state = (): ModelState => {
     if (!canRun()) return "impossible";
     if (!cached()) return "unknown";
@@ -116,7 +121,7 @@ export function createLocalSpeech() {
     async download(target, settings) {
       try {
         const files = await downloadLocalModel(target, settings);
-        setSpeechModel(target.id);
+        if (isUsable(target.id)) setSpeechModel(target.id);
         return files;
       } catch (cause) {
         throw new Error(downloadProblem(cause));
@@ -148,12 +153,10 @@ export function createLocalSpeech() {
     },
     state,
     /** Those to choose from, empty until `detect`. The list of the kit can have one more, only to delete it. */
-    models: (): readonly LocalVoiceModel[] => {
-      const found = device();
-      return found ? offered.filter(({ id }) => fits(id, found)) : [];
-    },
+    models: (): readonly LocalVoiceModel[] => (device() ? offered.filter(({ id }) => isUsable(id)) : []),
     model,
     isInstalled,
+    isUsable,
     prepare,
     detect,
     download,

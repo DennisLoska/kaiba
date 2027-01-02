@@ -66,12 +66,6 @@ test("a graphics processor never uses an int8 model, also when only that one is 
   expect(used(undefined, [])).toBe("whisper-base-int8");
 });
 
-test("an int8 model that is chosen anew where fp16 runs means its fp16 one", () => {
-  const there = ["parakeet-v2-fp16", "whisper-base-fp16", "whisper-base-int8"];
-  const catalog = [model("parakeet-v2-fp16", 1.4e9, "parakeet-tdt"), ...CATALOG];
-  expect(modelInUse(catalog, "whisper-base-int8", (id) => there.includes(id), GPU)?.id).toBe("whisper-base-fp16");
-});
-
 test("deleting one precision keeps the files that the other one still needs", async () => {
   const files = (...urls: string[]) => ({ files: urls.map((url) => ({ url })) }) as unknown as LocalVoiceModel;
   const catalog = [files("int8.onnx", "tokenizer.json"), files("fp16.onnx", "tokenizer.json")];
