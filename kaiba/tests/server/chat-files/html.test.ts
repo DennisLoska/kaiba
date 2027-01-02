@@ -23,6 +23,32 @@ test.each([
   expect(stillHtml(html)).toBe(expected);
 });
 
+const LINK = "link rel=preconnect href=https://evil.example>";
+
+test("stillHtml puts no new element together from what is around one that it removes", () => {
+  expect(stillHtml(`a<<script></script>${LINK}`)).toBe("a");
+  expect(stillHtml(`a<<<script></script>script></script>${LINK}`)).toBe("a");
+  // Nobody writes this by accident, so it may look like its source.
+  const deep = stillHtml(`${"<".repeat(40)}script></script>${"script></script>".repeat(38)}${LINK}`);
+  expect(deep).not.toContain("<");
+  expect(deep).toEndWith(`&lt;/script>${LINK}`);
+});
+
+test("previewOfFile reads the page with its pictures as a browser does", () => {
+  const picture = "data:image/png;base64,AA=";
+  expect(previewOfFile(`<p>a</p><img src="${picture}">`)).toBe(`<p>a</p><img src="${picture}">`);
+  for (const element of [`<${LINK}`, "<iframe src=//evil.example></iframe>", "<script src=//evil.example></script>"]) {
+    expect(previewOfFile(`<p ${picture}"> <b title=">${element}">`)).toBe(`<p ${picture}"> <b title=">">`);
+  }
+});
+
+test("previewOfFile is quick with large pictures", () => {
+  const page = `<img src="data:image/png;base64,${"A".repeat(15 * 1024 * 1024)}">`;
+  const start = performance.now();
+  expect(previewOfFile(page) === page).toBe(true);
+  expect(performance.now() - start).toBeLessThan(2_000);
+});
+
 test("stillHtml keeps the look of a page", () => {
   const html = `<!doctype html><meta charset="utf-8"><style>p { color: red }</style><p style="margin:0" class=a>A &amp; B</p>`;
   expect(stillHtml(html)).toBe(html);

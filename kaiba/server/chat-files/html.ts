@@ -20,6 +20,9 @@ function withoutPictures(source: string, change: (text: string) => string | null
   return change(text)?.replace(PLACE, (_, index: string) => pictures[Number(index)] ?? "") ?? null;
 }
 
+/** A page needs two, and one more for each new element. Only a page made to get around this needs all of them. */
+const MAX_PASSES = 6;
+
 /** The animations of an SVG can give a link its address later. */
 const REMOVED = [
   ...["script", "noscript", "link", "base", "meta[http-equiv]", "iframe", "frame", "object", "embed"],
@@ -31,8 +34,21 @@ const REMOVED = [
  * it from sending anything. But a browser can open a connection before it asks the policy, for a
  * `preconnect`, a frame or a click on a link, and no policy covers `dns-prefetch`. A `noscript` goes as a whole,
  * because this reads its content as text, while a browser without scripts reads it as elements.
+ *
+ * What is around a removed element can be a new one: `<<script></script>link ...>`. So it goes on until there
+ * is nothing to remove in the very text that the browser gets.
  */
 export function stillHtml(html: string): string {
+  let text = html;
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const next = removeOnce(text);
+    if (next === text) return text;
+    text = next;
+  }
+  return text.replaceAll("<", "&lt;");
+}
+
+function removeOnce(html: string): string {
   const rewriter = new HTMLRewriter();
   for (const selector of REMOVED) rewriter.on(selector, { element: (element) => void element.remove() });
   rewriter.on("a, area, [href]", {
@@ -50,12 +66,15 @@ export function stillHtml(html: string): string {
 }
 
 /** The same for a file. Secrets are searched without the scripts, as a hidden value can take the end of one with it. */
-export const previewOfFile = (source: string): string | null =>
-  withoutPictures(source, (page) => {
-    const text = stillHtml(page);
-    // Again, because a hidden value could also have been the start of a comment around something else.
-    return text.length > MAX_TEXT_CHARS ? null : stillHtml(redactSecrets(text));
+export function previewOfFile(source: string): string | null {
+  const page = withoutPictures(source, (text) => {
+    const still = removeOnce(text);
+    return still.length > MAX_TEXT_CHARS ? null : redactSecrets(still);
   });
+  // Again and at the end, because a hidden value or a picture could also have been the start of something
+  // around the rest, such as a comment or an attribute.
+  return page === null ? null : stillHtml(page);
+}
 
 export const MAX_PREVIEWS = 32;
 export const PREVIEW_MS = 10 * 60_000;
