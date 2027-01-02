@@ -122,6 +122,7 @@ export function createAiRouter({ keys, openCodeAuthPath, lmstudioModel }: AiConf
   return createRouter({
     env: {},
     timeoutMs: TURN_TIMEOUT_MS,
+    // Each model has its own cooldown, so one that fails does not stop the next step of its provider.
     providers: [
       anthropic({ defaultModel: "claude-sonnet-5-6", apiKey: keys.anthropic }),
       openai({ defaultModel: "gpt-6.2-sol", apiKey: keys.openai }),
@@ -129,15 +130,15 @@ export function createAiRouter({ keys, openCodeAuthPath, lmstudioModel }: AiConf
       opencodeGo({
         defaultModel: "glm-5.4",
         apiKey: keys["opencode-go"],
-        // Each model has its own cooldown, so one that fails does not stop the next step of this provider.
-        quotaScope: ({ provider, model }) => `${provider}:${model}`,
         ...(openCodeAuthPath ? { credentialSource: openCodeAuthFile({ path: openCodeAuthPath }) } : {}),
       }),
       // It always counts as set up, so it is only there on request.
       ...(lmstudioModel ? [lmstudio({ defaultModel: lmstudioModel })] : []),
-    ],
+    ].map((provider) => ({ ...provider, quotaScope: modelScope })),
   });
 }
+
+const modelScope = ({ provider, model }: { provider: string; model: string }) => `${provider}:${model}`;
 
 /** The routes of everything that waits for the user on a card: runs and messages. */
 function cardRoutes(name: "actions" | "messages", store: ActionStore | MessageStore): PelenRoute<Turn>[] {

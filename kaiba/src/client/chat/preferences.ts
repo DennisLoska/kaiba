@@ -8,6 +8,7 @@ const CONSENT_KEY = "kaiba:chat:browser-speech";
 /** Where Kaiba kept the button for listening before kit 0.16.0. */
 const LISTEN_KEY = "kaiba:chat:listen";
 const SETTINGS_KEY = "kaiba:chat:settings";
+const ON_DEVICE_KEY = "kaiba:chat:speech-on-device";
 const MODEL_KEY = "kaiba:chat:speech-model";
 const LANGUAGE_KEY = "kaiba:chat:speech-language";
 const AUTO_SEND_KEY = "kaiba:chat:auto-send";
@@ -38,6 +39,7 @@ const [hasConsent, setConsent] = createSignal(read(CONSENT_KEY) === "yes" || spe
 const [sendsByItself, setAutoSend] = createSignal(read(AUTO_SEND_KEY) === "on");
 const [speechModel, setModel] = createSignal(read(MODEL_KEY));
 const [speechLanguage, setLanguage] = createSignal(read(LANGUAGE_KEY) ?? navigator.language);
+const [isSpeechOnDevice, setOnDevice] = createSignal(read(ON_DEVICE_KEY) === "on");
 const savedSensitivity = Number(read(SENSITIVITY_KEY) ?? Number.NaN);
 const [sensitivity, setLevel] = createSignal(savedSensitivity >= 0 && savedSensitivity <= 1 ? savedSensitivity : 0.5);
 
@@ -60,7 +62,7 @@ export const canHandsFree = (): boolean => canDictate() && chatSettings.vadEnabl
 /** Whether every page has a button for listening. It still waits for a click before it does. */
 export const canListen = (): boolean => canHandsFree() && chatSettings.showFloatingVadButton();
 
-export { hasConsent, sendsByItself, sensitivity, speechChoice, speechLanguage, speechModel };
+export { hasConsent, isSpeechOnDevice, sendsByItself, sensitivity, speechChoice, speechLanguage, speechModel };
 
 export function setSpeechChoice(choice: SpeechChoice): void {
   if (choice === "browser") allowBrowserSpeech();
@@ -95,4 +97,10 @@ export function setSpeechLanguage(tag: string): void {
 export function setSensitivity(value: number): void {
   setLevel(value);
   write(SENSITIVITY_KEY, String(value));
+}
+
+/** Whether the speech recognition of the browser must stay on this device. */
+export function setSpeechOnDevice(on: boolean): void {
+  setOnDevice(on);
+  write(ON_DEVICE_KEY, on ? "on" : "off");
 }

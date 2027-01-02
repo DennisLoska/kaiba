@@ -32,3 +32,24 @@ test("a first step that hits its limit does not stop the next model of the same 
   expect((await ask()).route.model).toBe("deepseek-v4.1-flash");
   expect(asked.at(-1)).toBe("deepseek-v4.1-flash");
 });
+
+test("the same holds for the models of Anthropic", async () => {
+  const asked: string[] = [];
+  const send = async (_input: unknown, init?: RequestInit) => {
+    const { model } = JSON.parse(String(init?.body)) as { model: string };
+    asked.push(model);
+    if (model === "claude-sonnet-5-6") return new Response("{}", { status: 429, headers: { "retry-after": "600" } });
+    const content = [{ type: "text", text: "hi" }];
+    return Response.json({ id: "x", type: "message", role: "assistant", model, content, stop_reason: "end_turn" });
+  };
+  mock = spyOn(globalThis, "fetch").mockImplementation(send as typeof fetch);
+  const router = createAiRouter({ keys: { anthropic: "test-key" } });
+  const ladder = [
+    { provider: "anthropic", model: "claude-sonnet-5-6" },
+    { provider: "anthropic", model: "claude-haiku-5-5" },
+  ];
+  const ask = () => router.complete({ messages: [{ role: "user", content: "hi" }], ladder });
+  expect((await ask()).route.model).toBe("claude-haiku-5-5");
+  expect((await ask()).route.model).toBe("claude-haiku-5-5");
+  expect(asked.at(-1)).toBe("claude-haiku-5-5");
+});

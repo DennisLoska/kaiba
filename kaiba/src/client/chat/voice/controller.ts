@@ -14,10 +14,12 @@ import {
   canHandsFree,
   chatSettings,
   hasConsent,
+  isSpeechOnDevice,
   sensitivity,
   setSpeechChoice,
   setSpeechLanguage,
   setSpeechModel,
+  setSpeechOnDevice,
   speechChoice,
   speechLanguage,
 } from "../preferences.ts";
@@ -126,6 +128,7 @@ export function createVoice(options: {
         write(signal, local.transcribe(audio, signal)),
     } as unknown as LocalWebGpuEngine,
     language: speechLanguage(),
+    processLocally: isSpeechOnDevice(),
     vadSensitivity: sensitivity(),
     async openVadMicrophone(events, signal) {
       const opened = await openMicrophone(events, signal);
@@ -170,6 +173,7 @@ export function createVoice(options: {
     on(controller.localModelId, (id) => local.isInstalled(id) && setSpeechModel(id), { defer: true }),
   );
   createEffect(on(controller.language, setSpeechLanguage, { defer: true }));
+  createEffect(on(controller.processLocally, setSpeechOnDevice, { defer: true }));
   createEffect(on(speechLanguage, controller.setLanguage, { defer: true }));
   createEffect(on(sensitivity, controller.setVadSensitivity, { defer: true }));
   // Such as a choice in another place of the page. Words must not go another way than the one agreed to.

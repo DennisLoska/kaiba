@@ -52,7 +52,11 @@ test("the choice for voice stays in this browser", async ({ page }) => {
   await expect(listen).not.toBeChecked();
   await listen.click();
   await page.getByText("This browser", { exact: true }).click();
+  const onDevice = page.getByRole("switch", { name: "On-device only" });
+  await onDevice.click();
+  await expect(onDevice).toBeChecked();
   await page.reload();
+  await expect(onDevice).toBeChecked();
   await expect(listen).toBeChecked();
   await expect(page.getByRole("radio", { name: /This browser/ })).toBeChecked();
 });

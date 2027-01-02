@@ -72,7 +72,9 @@ export function createSettingsStore(path: string | null, router?: Router): AiSet
       if (ladder(current, capability).revision !== expectedRevision) return { ok: false };
       // Random, so a revision from before a lost file never matches by chance.
       const value = { revision: randomUUID(), routes: routes?.map(copyRoute) ?? null };
-      write({ ...current, ladders: { ...current.ladders, [capability]: value } });
+      // An old choice that still waits must not come before this newer one.
+      const old = Object.fromEntries(Object.entries(current.old).filter(([name]) => name !== capability));
+      write({ ...current, old, ladders: { ...current.ladders, [capability]: value } });
       return { ok: true, value };
     },
     listDisabledModels: () => load(false).disabled,
@@ -84,23 +86,34 @@ export function createSettingsStore(path: string | null, router?: Router): AiSet
   };
 }
 
-/** A choice that the router refuses is dropped, as one bad step would make the whole ladder invalid. */
+/**
+ * A choice that the router refuses is dropped, and the ladder stays. One that it takes goes in front of the
+ * saved steps that it still takes, as one bad step would make the whole ladder invalid.
+ */
 function migrate(settings: Settings, router: Router): Settings {
   const ladders = { ...settings.ladders };
   const check = {
     chat: (routes: readonly AiRoute[]) => router.ladderSettings?.validateLadder(routes),
     transcription: (routes: readonly AiRoute[]) => router.capabilitySettings?.transcription.validateRoutes(routes),
   };
+  const isTaken = (capability: "chat" | "transcription", routes: readonly AiRoute[]) => {
+    try {
+      check[capability](routes);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   for (const capability of ["chat", "transcription"] as const) {
     const first = settings.old[capability];
     if (!first) continue;
-    const saved = ladders[capability]?.routes ?? [];
-    const routes = [first, ...saved.filter((route) => !isSame(route, first))];
-    try {
-      check[capability](routes);
-    } catch {
+    if (!isTaken(capability, [first])) {
       console.warn(`kaiba: the saved model for ${capability} is no longer possible, so it is not kept`);
       continue;
+    }
+    const routes = [first];
+    for (const route of ladders[capability]?.routes ?? []) {
+      if (!isSame(route, first) && isTaken(capability, [...routes, route])) routes.push(route);
     }
     ladders[capability] = { revision: randomUUID(), routes };
   }

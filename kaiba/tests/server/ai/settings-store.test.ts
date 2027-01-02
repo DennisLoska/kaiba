@@ -75,6 +75,22 @@ test("an old model that the router refuses is not kept, and the ladder stays", a
   expect(await readFile(path, "utf8")).not.toContain("gone");
 });
 
+test("a stale step of the saved ladder does not cost the old model", async () => {
+  const path = join(await makeTempDir(), "ai-settings.json");
+  const gone = { provider: "gone", model: "x" };
+  await writeFile(path, JSON.stringify({ override: ONE, ladder: { revision: "r1", routes: [gone, TWO] } }));
+  createSettingsStore(path, routerFor());
+  expect(await routesOf(path)).toEqual([ONE, TWO]);
+});
+
+test("a newer choice replaces an old model that still waits", async () => {
+  const path = join(await makeTempDir(), "ai-settings.json");
+  await writeFile(path, JSON.stringify({ override: ONE }));
+  await createSettingsStore(path).saveLadder(undefined, chat("0", [TWO]));
+  createSettingsStore(path, routerFor());
+  expect(await routesOf(path)).toEqual([TWO]);
+});
+
 test("without a router, an old model waits in the file", async () => {
   const path = join(await makeTempDir(), "ai-settings.json");
   await writeFile(path, JSON.stringify({ override: ONE }));
