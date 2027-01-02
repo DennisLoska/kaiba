@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { dirname, join } from "node:path";
 import { MAX_TAIL_ENTRIES, SESSION_PROVIDERS } from "../../src/shared/sessions.ts";
+import { withoutOrigin } from "../../src/shared/origin.ts";
 import { T3_DATABASE } from "../config.ts";
 import { asModel, asRecord, asString, changedEntries, LAST_ROWS, type SessionAdapter, type SessionRecord, toEntry } from "./adapter.ts";
 import { type OnUnreadable, readDatabase } from "./database.ts";
@@ -39,6 +40,31 @@ function attachmentLines(folder: string, json: string | null): string {
       return `\n\n[Attached image "${asString(attachment?.name) ?? "image"}" is saved at: ${join(folder, `${id}.${extension}`)}]`;
     })
     .join("");
+}
+
+/**
+ * Whether T3 Code takes `text` as an answer to the open question of a thread only when it is the whole
+ * message: a question that allows nothing but its options, or several of them, and `text` is one.
+ */
+function isBareOption(db: Database, threadId: string, text: string): boolean {
+  const rows = db
+    .query<{ questions: string | null }, [string]>(
+      `SELECT (SELECT json_extract(i.payload_json, '$.questions') FROM orchestration_v2_projection_turn_items i
+          WHERE i.node_id = r.node_id AND i.type = 'user_input_request' ORDER BY i.ordinal DESC LIMIT 1) AS questions
+       FROM orchestration_v2_projection_runtime_requests r WHERE r.thread_id = ? AND r.status = 'pending'`,
+    )
+    .all(threadId)
+    .flatMap(({ questions }) => (questions === null ? [] : [JSON.parse(questions) as unknown]));
+  // A message answers one question, never several.
+  const [questions] = rows;
+  if (rows.length !== 1 || !Array.isArray(questions) || questions.length !== 1) return false;
+  const question = asRecord(questions[0]);
+  if (question?.allowCustomAnswer !== false && question?.multiSelect !== true) return false;
+  const options = Array.isArray(question.options) ? question.options : [];
+  return options.some((option) => {
+    const { label, value } = asRecord(option) ?? {};
+    return [label, value].some((name) => asString(name)?.trim() === text.trim());
+  });
 }
 
 /** How long a list waits for a fresh reading. */
@@ -172,7 +198,10 @@ export function createT3CodeAdapter(
     },
     async send(sessionId, text, signal) {
       const args = ["thread", "send", "--base-dir", dirname(userdataDir), sessionId, "-"];
-      await resume(run, { command: "t3", args, cwd: userdataDir, env, input: text, signal });
+      // Such an answer is a choice and no message, so it goes without the line that names its sender.
+      const choice = withoutOrigin(text);
+      const isChoice = choice !== text && (await readDatabase(path, userdataDir, (db) => isBareOption(db, sessionId, choice)));
+      await resume(run, { command: "t3", args, cwd: userdataDir, env, input: isChoice ? choice : text, signal });
     },
   };
 }

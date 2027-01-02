@@ -803,6 +803,8 @@ export const epicLaunchRequestSchema = object({
   name: string,
   /** 1 to `MAX_INSTRUCTIONS_CHARS` characters. */
   instructions: string,
+  /** True when the card of `propose_epic` sends it, so the agent reads that the assistant wrote it. */
+  drafted_by_assistant: optional(boolean),
 });
 
 export type EpicLaunch = Infer<typeof epicLaunchSchema>;

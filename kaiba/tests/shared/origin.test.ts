@@ -23,8 +23,10 @@ test("the log leaves out the one line that Kaiba put first, and nothing else", (
     expect(withoutOrigin(`${line}\nRebase on main`)).toBe("Rebase on main");
     expect(withoutOrigin(`${line}\r\nRebase on main`)).toBe("Rebase on main");
     expect(withoutOrigin(line)).toBe("");
-    // As T3 Code can put its own line before it.
-    expect(withoutOrigin(`[T3 Code: a note]\n${line}\nHi`)).toBe("[T3 Code: a note]\nHi");
+    // T3 Code puts its note and a blank line before a message that came through its tools.
+    for (const gap of ["\n", "\n\n", "\r\n\r\n"]) {
+      expect(withoutOrigin(`[T3 Code: a note]${gap}${line}\nHi`)).toBe(`[T3 Code: a note]${gap}Hi`);
+    }
     // A run of the chat starts with its skill, and Claude Code keeps the arguments of one in a tag.
     expect(withoutOrigin(`/kaiba ${line}\nA goal`)).toBe("/kaiba A goal");
     expect(withoutOrigin(`/oneshot ${line}\nA goal`)).toBe("/oneshot A goal");

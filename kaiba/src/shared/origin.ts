@@ -24,7 +24,7 @@ const LINES = Object.values(ORIGIN_LINES)
  * What can stand before the line: a note of T3 Code, or the skill of a run of the chat, also in the form
  * in which Claude Code keeps it.
  */
-const LEAD = /(?:\[T3 Code:[^\n]*\]\r?\n|\/(?:kaiba|oneshot) |<command-[\s\S]{0,300}?<command-args>)?/;
+const LEAD = /(?:\[T3 Code:[^\n]*\](?:\r?\n)+|\/(?:kaiba|oneshot) |<command-[\s\S]{0,300}?<command-args>)?/;
 const FIRST = new RegExp(`^(${LEAD.source})(?:${LINES})(?:\\r?\\n|$)`);
 
 /** A message without the line that Kaiba put first. A second one stays, as the user has typed it. */

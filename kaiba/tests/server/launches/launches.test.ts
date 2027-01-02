@@ -134,7 +134,7 @@ describe("starting an epic", () => {
   test("a failed start keeps the reason, and the same draft can try again", async () => {
     const { t3, start, launchOf, list } = await setup();
     t3.answers.push(async () => {
-      throw new ExitError(1, "The agent ended with code 1. Error: unknown project, token=sk-ant-api03-Ab3dEf6hIj9kLm2nOp5q");
+      throw new ExitError(1, "The agent ended with code 1. No T3 Code project matches 'app-1'. token=sk-ant-api03-Ab3dEf6hIj9kLm2nOp5q");
     });
     const failed = await launchOf(start());
     expect(failed).toMatchObject({ state: "failed", thread_id: null, retryable: true });
@@ -154,6 +154,20 @@ describe("starting an epic", () => {
       "an end by a signal": async (): Promise<string> => {
         throw new ExitError(null, "The agent ended with code null.");
       },
+      // `t3` also ends with an error after it has asked for the thread.
+      ...Object.fromEntries(
+        [
+          [1, "Could not reach the T3 Code server at http://127.0.0.1:1."],
+          [1, "The server sent an unexpected t3_thread_launch result. Update the t3 CLI to match the server."],
+          [1, "The tool call failed."],
+          [137, "Killed"],
+        ].map(([code, said]) => [
+          `${code}: ${said}`,
+          async (): Promise<string> => {
+            throw new ExitError(code as number, `The agent ended with code ${code}. ${said}`);
+          },
+        ]),
+      ),
     })) {
       const { t3, start, launchOf } = await setup();
       t3.answers.push(answer);
@@ -162,6 +176,28 @@ describe("starting an epic", () => {
       expect(again.status, name).toBe(409);
       expect(t3.calls, name).toHaveLength(1);
     }
+  });
+
+  test("can start again when `t3` ended before it asked for a thread", async () => {
+    for (const [code, said] of [
+      [1, "No running T3 Code server uses /home/x/.t3. Start T3 Code, then retry."],
+      [1, "This T3 Code server has no t3_thread_launch tool. Update T3 Code, then retry."],
+      [127, "T3 Code has moved or been removed. Open the app once to update this command."],
+      [126, "Permission denied"],
+    ] as const) {
+      const { t3, start, launchOf } = await setup();
+      t3.answers.push(async () => {
+        throw new ExitError(code, `The agent ended with code ${code}. ${said}`);
+      });
+      expect(await launchOf(start()), said).toMatchObject({ state: "failed", retryable: true });
+    }
+  });
+
+  test("an epic that the assistant drafted says so to its agent", async () => {
+    const { t3, start, launchOf } = await setup();
+    expect((await start({ drafted_by_assistant: "yes" })).status).toBe(400);
+    expect(await launchOf(start({ drafted_by_assistant: true }))).toMatchObject({ state: "starting" });
+    expect(t3.calls[0]?.input.split("\n")[0]).toBe("[From the user via Kaiba: drafted by the Kaiba assistant, confirmed by the user]");
   });
 
   test("a start that Kaiba did not see end is failed after a restart, and never starts again", async () => {

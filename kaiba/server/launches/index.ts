@@ -18,6 +18,16 @@ const MAX_OUTPUT_CHARS = 64 * 1024;
 const MAX_ERROR_CHARS = 400;
 const ENVIRONMENT = /^[\w-]{1,64}$/;
 
+/**
+ * What `t3` says on stderr when it ends before it asks for a thread, and what a shell says with 126 and 127
+ * when it cannot run `t3` at all. After anything else, there can be a thread.
+ */
+const BEFORE_LAUNCH = /No running T3 Code server uses |No T3 Code project matches |has no t3_(?:project_list|thread_launch) tool/;
+const NOT_RUN = [126, 127];
+
+const startedNothing = (error: unknown): boolean =>
+  error instanceof ExitError && error.code !== null && (NOT_RUN.includes(error.code) || BEFORE_LAUNCH.test(error.message));
+
 const NO_T3 = "Kaiba does not read T3 Code here. Set KAIBA_T3_SESSIONS";
 const MAYBE_STARTED = "Look in T3 Code before you start it again.";
 const NOT_SEEN = `Kaiba stopped before T3 Code answered, so there can be a thread. ${MAYBE_STARTED}`;
@@ -77,6 +87,7 @@ interface Request {
   readonly projectId: string;
   readonly name: string;
   readonly instructions: string;
+  readonly origin: "user" | "assistant";
 }
 
 /** The epics that were started from Kaiba, each one as one thread of T3 Code. */
@@ -117,12 +128,12 @@ export function createLaunches(options: LaunchesOptions): Launches {
     return `t3-thread://v2/${ENVIRONMENT.test(named) ? named : "local"}/${encodeURIComponent(threadId)}`;
   };
 
-  const startThread = async (userdata: string, record: StoredLaunch, instructions: string): Promise<StoredLaunch> => {
+  const startThread = async (userdata: string, record: StoredLaunch, { instructions, origin }: Request): Promise<StoredLaunch> => {
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(START_TIMEOUT_MS)]);
     // The project ID has no dot or slash, and starts with no dash.
     const args = ["thread", "start", record.project_id, "-", "--title", `orchestrator: ${record.name}`, "--json"];
     const input = withOrigin(
-      "user",
+      origin,
       `Use the kaiba skill to orchestrate an epic.\n\nEpic name: ${record.name}\n\nInstructions:\n${instructions}`,
     );
     try {
@@ -135,15 +146,15 @@ export function createLaunches(options: LaunchesOptions): Launches {
       return { ...record, thread_id: threadId, thread_url: await threadUrl(userdata, threadId) };
     } catch (error) {
       if (!(error instanceof SendError)) console.error("kaiba: a thread of an epic did not start:", error);
-      // Only an end of the CLI itself says that it started nothing.
-      const isSure = !signal.aborted && error instanceof SendError && !(error instanceof ExitError && error.code === null);
+      const isSure = !signal.aborted && startedNothing(error);
       const said = error instanceof SendError ? error.message : "Starting the thread failed";
       const why = redactSecrets(said).slice(0, MAX_ERROR_CHARS);
       return { ...record, error: isSure ? why : `${why} ${MAYBE_STARTED}`, retryable: isSure };
     }
   };
 
-  const begin = async (userdata: string, { draftId, projectId, name, instructions }: Request): Promise<LaunchAnswer> => {
+  const begin = async (userdata: string, request: Request): Promise<LaunchAnswer> => {
+    const { draftId, projectId, name } = request;
     let project: Awaited<ReturnType<Projects["find"]>>;
     try {
       project = await projects.find(projectId);
@@ -166,7 +177,7 @@ export function createLaunches(options: LaunchesOptions): Launches {
     };
     // Before the start, so one that Kaiba does not see end is never started again.
     db.saveLaunch(record);
-    db.saveLaunch(await startThread(userdata, record, instructions));
+    db.saveLaunch(await startThread(userdata, record, request));
     const launch = get(draftId);
     return launch ? { status: 202, launch } : { status: 404, error: "The launch was removed" };
   };
@@ -221,7 +232,7 @@ const toLaunch = ({ retryable, ...record }: StoredLaunch): EpicLaunch => ({
 });
 
 function readRequest(body: unknown): Request | { readonly error: string } {
-  const { draft_id, project_id, name, instructions } = (body ?? {}) as Record<string, unknown>;
+  const { draft_id, project_id, name, instructions, drafted_by_assistant = false } = (body ?? {}) as Record<string, unknown>;
   if (typeof draft_id !== "string" || !DRAFT_ID_PATTERN.test(draft_id)) {
     return { error: "draft_id must be an ID of 8 to 64 letters, digits, _ or -" };
   }
@@ -230,7 +241,9 @@ function readRequest(body: unknown): Request | { readonly error: string } {
   if (!title.ok) return { error: title.error };
   const text = checkInstructions(instructions);
   if (!text.ok) return { error: text.error };
-  return { draftId: draft_id, projectId: project_id, name: title.value, instructions: text.value };
+  if (typeof drafted_by_assistant !== "boolean") return { error: "drafted_by_assistant must be a boolean" };
+  const origin = drafted_by_assistant ? "assistant" : "user";
+  return { draftId: draft_id, projectId: project_id, name: title.value, instructions: text.value, origin };
 }
 
 /** From the JSON of `t3 thread start --json`. */
