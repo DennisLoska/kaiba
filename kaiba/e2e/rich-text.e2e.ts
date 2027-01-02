@@ -134,7 +134,7 @@ const EVERY = [
   "```ts\nconst answer = 42;\n```",
   '[a link](https://example.com) [a titled link](https://example.com/t "Title") <https://example.com/angle> https://example.com/bare',
   "[the server](/repo/src/server.ts:12) [a thread](t3-thread://v2/example/1) [a section](#scope)",
-  "An address with marks (https://example.com/A_(b)*c*d) and `https://example.com/in-code`.",
+  "An address with marks (https://example.com/A_(b)) and `https://example.com/in-code`.",
   "![a picture](shots/pixel.png)",
   "![a clip](shots/demo.webm)",
   "A footnote[^1].\n\n[^1]: Its text.",
@@ -155,8 +155,7 @@ test("every kind of Markdown, with local files and other schemes as text", async
   for (const [name, href] of [
     ["https://example.com/angle", "https://example.com/angle"],
     ["https://example.com/bare", "https://example.com/bare"],
-    // The kit shows the marks of an address, and reads none of them.
-    ["https://example.com/A_(b)*c*d", "https://example.com/A_%28b%29%2Ac%2Ad"],
+    ["https://example.com/A_(b)", "https://example.com/A_(b)"],
   ] as const) {
     await expect(shown.getByRole("link", { name, exact: true })).toHaveAttribute("href", href);
   }
@@ -222,9 +221,15 @@ test("a bare address next to an image makes no image of another site", async ({ 
   const messages = [`${elsewhere.origin}/p.png?`, "/elsewhere?"].map(
     (other) => `![p <https://example.com/[> \`q](${other}\`https://example.com/b\\)c\n\nr](shots/list.png)`,
   );
-  await answer(page, ...messages, "Run *.ts through `a*`, see https://example.com/in-code, or `b`.");
+  await answer(
+    page,
+    ...messages,
+    "Run *.ts through `a*`, see https://example.com/in-code, or `b`.",
+    "Block *.ads.test but allow https://example.com/*/x, not `https://example.com/*/y`, see https://example.com/free or `z`.",
+  );
   await page.goto(AGENT);
   await expect(log(page).locator("code", { hasText: "see https://example.com/in-code, or" })).toBeVisible();
+  await expect(log(page).getByRole("link", { name: "https://example.com/free", exact: true })).toBeVisible();
   const sources = await log(page).locator("img").evaluateAll((images) => images.map((image) => image.getAttribute("src") ?? ""));
   for (const source of sources) expect(source).toMatch(/^\/api\//);
   await page.waitForTimeout(300);

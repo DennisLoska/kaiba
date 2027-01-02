@@ -241,16 +241,22 @@ describe("bare addresses", () => {
     [`> \`\`\`\n> x\n> \`\`\`\n${A}`, `> \`\`\`\n> x\n> \`\`\`\n${link(A)}`],
     [`**Note**: run \`a\`, see ${A} and \`b\``, `**Note**: run \`a\`, see ${link(A)} and \`b\``],
     [`*.ts files: ${A} and \`b\``, `*.ts files: ${link(A)} and \`b\``],
-    ["<https://h.test/[>", `<${link("https://h.test/")}[>`],
+    // The italics end at a "*" of an address, which therefore stays as it is.
+    [`Run *.ts on <https://a.test/*>, then \`a*\`, see ${A} or \`b\`.`, `Run *.ts on <https://a.test/*>, then \`a*\`, see ${link(A)} or \`b\`.`],
+    [
+      `Block *.ads.test but allow https://a.test/*/x, not \`https://b.test/*/y\`, see ${A} or \`z\`.`,
+      `Block *.ads.test but allow https://a.test/*/x, not \`https://b.test/*/y\`, see ${link(A)} or \`z\`.`,
+    ],
+    [`${A}\u001b[0m`, `${link(A)}\u001b[0m`],
   ])("become links: %j", (markdown, expected) => {
     expect(text(markdown)).toBe(expected);
   });
 
   test.each([
-    ["https://x.test/A_(b)", "[https://x.test/A_(b)](https://x.test/A_%28b%29)"],
+    ["https://x.test/A_(b)", "[https://x.test/A_(b)](https://x.test/A_(b))"],
     ["https://x.test/a\\_b", "[https://x.test/a_b](https://x.test/a_b)"],
     ["https://x.test/a[1]", "[https://x.test/a\\[1\\]](https://x.test/a%5B1%5D)"],
-    ["https://x.test/*a*~~b~~!c", "[https://x.test/\\*a\\*\\~\\~b\\~\\~\\!c](https://x.test/%2Aa%2A%7E%7Eb%7E%7E!c)"],
+    ["https://app.test/#/inbox(popup:compose)", "[https://app.test/#/inbox(popup:compose)](https://app.test/#/inbox(popup:compose))"],
     ["http://localhost:8080/#!/login", "[http://localhost:8080/#\\!/login](http://localhost:8080/#!/login)"],
     ["https://x.test/~u#:~:text=a", "[https://x.test/\\~u#:\\~:text=a](https://x.test/~u#:~:text=a)"],
     // A browser reads the "\" as "/", and the link has to lead where the address does.
@@ -283,6 +289,11 @@ describe("bare addresses", () => {
     // A link of a part would change how the kit pairs what is around it.
     "https://x.test/a(b and https://x.test/a)b",
     "mailto:a@x.test www.x.test ftp://x.test <ftp://x.test> <javascript:alert(1)> <t3-thread://a>",
+    "Files *.ts: https://a.test/*/x and [docs](https://b.test/*/y)",
+    // A link would have to keep a "*" or "~~" out of the kit's reading, and that changes what is around it.
+    "https://x.test/*a*~~b~~!c and <https://x.test/*> and https://x.test/a~~b",
+    // No link of a part of an address in angle brackets.
+    "<https://h.test/[>",
   ])("stay as they are: %j", (markdown) => {
     expect(text(markdown)).toBe(markdown);
   });

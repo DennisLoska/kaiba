@@ -32,7 +32,7 @@ const NAME_AND_LINE = /^[^\s/:]*\.[^\s/.:]+(?::\d+)+$/;
 /** As deep as the kit reads links in links. */
 const MAX_DEPTH = 8;
 /** What ends an address: spaces, what can stand around it, and characters that cannot be seen. */
-const URL_END = /[\s<>"`|\u200b-\u200f\u202a-\u202e\u2060-\u2069\ue000\ufeff]/;
+const URL_END = /[\u0000-\u001f\u007f\s<>"`|\u200b-\u200f\u202a-\u202e\u2060-\u2069\ue000\ufeff]/;
 const ADDRESS = /https?:\/\//iy;
 const ANGLED = new RegExp(`<((?:https?://|mailto:)(?:(?!${URL_END.source}).)+)>`, "iy");
 /** Brackets in an address, as in `?a[]=1` or around an IPv6 host, which are no link. */
@@ -466,9 +466,13 @@ function linkAddresses(text: string): string {
       ANGLED.lastIndex = at;
       const url = ANGLED.exec(text)?.[1];
       const end = ANGLED.lastIndex;
-      const link = url === undefined ? null : linkUpTo(url, end);
-      if (link === null) keep(at + 1);
-      else add(link, end);
+      if (url === undefined) keep(at + 1);
+      else {
+        const link = linkUpTo(url, end);
+        // Also no link of a part of it.
+        if (link === null) keep(end);
+        else add(link, end);
+      }
     } else if (ADDRESS.test(text) && !/[a-z0-9]/i.test(text.charAt(at - 1))) {
       const { url, end, next } = readAddress(text, at);
       const link = linkUpTo(url, end);
@@ -498,9 +502,6 @@ function takenPlaces(text: string): Uint8Array {
     filled = Math.max(filled, end);
   }
   markKitPlaces(taken, text);
-  // In a link the "*" and "~" of its address are no marks anymore, so the text can read differently then.
-  const unmarked = /[*~]/.test(text) ? withoutAddressMarks(text) : text;
-  if (unmarked !== text) markKitPlaces(taken, unmarked);
   return taken;
 }
 
@@ -618,18 +619,6 @@ function strikeCloserFinder(text: string): (from: number) => number {
   };
 }
 
-/** The text with another letter for each "*" and "~" of its addresses. */
-function withoutAddressMarks(text: string): string {
-  const chars = text.split("");
-  const starts = /https?:\/\/|mailto:/gi;
-  for (let found = starts.exec(text); found; found = starts.exec(text)) {
-    const { end, next } = readAddress(text, found.index);
-    for (let at = found.index; at < end; at += 1) if (chars[at] === "*" || chars[at] === "~") chars[at] = "x";
-    starts.lastIndex = Math.max(next, starts.lastIndex);
-  }
-  return chars.join("");
-}
-
 /**
  * Whether each "[" and "(" of it ends in it, and no other one does. Then a link of it leaves the pairs around it
  * as they are.
@@ -695,17 +684,20 @@ function readAddress(text: string, start: number): { url: string; end: number; n
 
 /** A link of the kit to a bare address, or null for one that it would not link to. */
 function linkTo(url: string, escapesParens: boolean): string | null {
-  if (!URL.canParse(url)) return null;
+  // A "*" or "~~" of an address can be a mark to the kit. A link would take it away, and the kit would then read
+  // the text around it in another way, with other places for code and links.
+  if (/\*|~~/.test(url) || !URL.canParse(url)) return null;
   // A browser reads a "\" as "/". Encoded, it would be part of a name, which can move the host.
   const target = url.includes("\\") ? new URL(url).href : url;
   // The brackets around an IPv6 host have to stay.
   const [, host = "", rest = target] = /^([a-z]+:\/\/\[[0-9a-f:.]+\])(.*)$/i.exec(target) ?? [];
-  // Without what the kit could read as a mark, also from a link or from italics around this one.
-  const encoded = (marks: string) => [...marks].map((mark) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`).join("");
-  const href = host + rest.replace(/[\\`*[\]()<>|]|~~/g, encoded);
+  // Without what the kit could read as a mark. "(" and ")" close in the address, so they stay as they are, but
+  // not with a "\(" or "\)" in it.
+  const encoded = (mark: string) => `%${mark.charCodeAt(0).toString(16).toUpperCase()}`;
+  const href = host + rest.replace(escapesParens ? /[\\`[\]()<>|]/g : /[\\`[\]<>|]/g, encoded);
   if (!URL.canParse(href) || new URL(href).host !== new URL(url).host) return null;
   // The label keeps each "\(" and "\)" an escape, which the kit does not pair.
-  return `[${url.replace(escapesParens ? /[\\`*~![\]()]/g : /[\\`*~![\]]/g, "\\$&")}](${href})`;
+  return `[${url.replace(escapesParens ? /[\\`~![\]()]/g : /[\\`~![\]]/g, "\\$&")}](${href})`;
 }
 
 /** Where each open bracket ends. The kit pairs them in the same way. */
