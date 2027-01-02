@@ -788,6 +788,28 @@ test.describe("the button that listens, and the answer next to the page", () => 
     }
   }
 
+  test("stays next to the panel of a node, however wide that is", async ({ page }, testInfo) => {
+    test.skip(isMobile(testInfo), "the panel of a phone is a sheet");
+    await page.setViewportSize({ width: 1600, height: 900 });
+    const button = page.locator(".listen-button");
+    /** How much is free between the button and the panel, which slides in. */
+    const gap = async () => {
+      const [own, panel] = await Promise.all([button.boundingBox(), inspector(page).boundingBox()]);
+      return Math.round(panel!.x - own!.x - own!.width);
+    };
+    for (const [view, free] of [["canvas", 180], ["sequence", 16]] as const) {
+      await openSession(page, view);
+      await expect.poll(gap, { message: view }).toBe(free);
+      const handle = inspector(page).getByRole("separator", { name: "Resize the panel" });
+      for (const key of ["End", "Home"]) {
+        const before = (await inspector(page).boundingBox())!.width;
+        await handle.press(key);
+        await expect.poll(async () => (await inspector(page).boundingBox())!.width).not.toBe(before);
+        await expect.poll(gap, { message: `${view} after ${key}` }).toBe(free);
+      }
+    }
+  });
+
   test("leaves every tab reachable next to the open chat", async ({ page }, testInfo) => {
     test.skip(isMobile(testInfo), "the chat covers a phone");
     for (const width of [1280, 1600]) {

@@ -558,6 +558,7 @@ test("the tabs lead from the dashboard to the world, to an epic and back", async
   await page.goBack();
   await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
 
+  await page.getByRole("button", { name: /Offline mode for the example app/ }).click();
   await page.getByRole("link", { name: "Graph of example-app-42" }).click();
   await expectNoOverflow(page);
   await tab(page, "World").click();
