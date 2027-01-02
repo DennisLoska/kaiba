@@ -20,6 +20,11 @@ function withoutPictures(source: string, change: (text: string) => string | null
   return change(text)?.replace(PLACE, (_, index: string) => pictures[Number(index)] ?? "") ?? null;
 }
 
+/** Stands before each tag that the rewriter has read. */
+const MARK = "\uE000";
+const START = /(\uE000)?<(?=[a-z])/gi;
+/** With so many, half of them opened and half closed without a start, one pass takes a quarter of a second. */
+const MAX_TAGS = 30_000;
 /** A page needs two, and one more for each new element. Only a page made to get around this needs all of them. */
 const MAX_PASSES = 6;
 
@@ -39,13 +44,38 @@ const REMOVED = [
  * is nothing to remove in the very text that the browser gets.
  */
 export function stillHtml(html: string): string {
-  let text = html;
-  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+  let text = html.replaceAll(MARK, "");
+  for (let pass = 0; pass < MAX_PASSES && hasFewTags(text); pass += 1) {
     const next = removeOnce(text);
-    if (next === text) return text;
+    if (next === text) return withoutUnread(text);
     text = next;
   }
   return text.replaceAll("<", "&lt;");
+}
+
+const hasFewTags = (html: string): boolean => html.split("<").length <= MAX_TAGS;
+
+/**
+ * The rewriter knows no tree of the elements, so it can take for a text what a browser takes for a tag, as in
+ * `<template><col><style></template><link ...>`. This leaves no start of a tag but those that it has read. Both
+ * read the same from there to the end of the tag, so a browser cannot find another element, or another address.
+ */
+function withoutUnread(html: string): string {
+  let style = "";
+  return new HTMLRewriter()
+    .on("*", { element: (element) => void element.before(MARK, { html: true }) })
+    .on("style", {
+      // It comes in pieces. CSS has an escape of its own, and a picture in it can be an SVG.
+      text(piece) {
+        style += piece.text;
+        if (!piece.lastInTextNode) return void piece.remove();
+        piece.replace(style.replace(/<(?=[a-z])/gi, "\\3c "), { html: true });
+        style = "";
+      },
+    })
+    .transform(html)
+    .replace(START, (_, mark: string | undefined) => (mark ? "<" : "&lt;"))
+    .replaceAll(MARK, "");
 }
 
 function removeOnce(html: string): string {
@@ -68,6 +98,7 @@ function removeOnce(html: string): string {
 /** The same for a file. Secrets are searched without the scripts, as a hidden value can take the end of one with it. */
 export function previewOfFile(source: string): string | null {
   const page = withoutPictures(source, (text) => {
+    if (!hasFewTags(text)) return null;
     const still = removeOnce(text);
     return still.length > MAX_TEXT_CHARS ? null : redactSecrets(still);
   });

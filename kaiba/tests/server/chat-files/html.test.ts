@@ -34,11 +34,43 @@ test("stillHtml puts no new element together from what is around one that it rem
   expect(deep).toEndWith(`&lt;/script>${LINK}`);
 });
 
+/** In each, a browser sees the link, while a reader without a tree of the elements takes it for a text. */
+const HIDDEN = [
+  `<template><col><style></template><${LINK}`,
+  `<div><svg></div><style><!--</style><${LINK}-->`,
+  `<svg></p><style><a title="</style><${LINK}">`,
+  `<select><textarea></select><${LINK}</textarea>`,
+  `<xmp><${LINK}</xmp><!-- <${LINK} --><svg><![CDATA[<${LINK}]]></svg>`,
+];
+
+test.each(HIDDEN)("stillHtml leaves no tag that it did not read: %s", (html) => {
+  for (const page of [html, html.replace("<link", "<IFRAME"), html.replace("<link", "<a")]) {
+    for (const still of [stillHtml(page), previewOfFile(page)]) expect(still).not.toMatch(/<(?:link|iframe)\b|<a [^>]*evil/i);
+  }
+});
+
+test("stillHtml keeps pictures and comments inside styles, and what attributes say", () => {
+  const html = `<style><!-- p { color: red } @media (1px < width) { a::after { content: "</b" } } --></style>`;
+  expect(stillHtml(html)).toBe(html);
+  expect(stillHtml(`<style>p { background: url("data:image/svg+xml,<svg xmlns='x'><g/></svg>") }</style>`)).toBe(
+    `<style>p { background: url("data:image/svg+xml,\\3c svg xmlns='x'>\\3c g/></svg>") }</style>`,
+  );
+  expect(stillHtml('<p title="a <b> c">x</p>')).toBe('<p title="a &lt;b> c">x</p>');
+});
+
+test("a page with a great many tags is not taken apart", () => {
+  const html = "<b>".repeat(100_000) + "</i>".repeat(100_000);
+  const start = performance.now();
+  expect(previewOfFile(html)).toBeNull();
+  expect(stillHtml(html)).not.toContain("<");
+  expect(performance.now() - start).toBeLessThan(1_000);
+});
+
 test("previewOfFile reads the page with its pictures as a browser does", () => {
   const picture = "data:image/png;base64,AA=";
   expect(previewOfFile(`<p>a</p><img src="${picture}">`)).toBe(`<p>a</p><img src="${picture}">`);
   for (const element of [`<${LINK}`, "<iframe src=//evil.example></iframe>", "<script src=//evil.example></script>"]) {
-    expect(previewOfFile(`<p ${picture}"> <b title=">${element}">`)).toBe(`<p ${picture}"> <b title=">">`);
+    expect(previewOfFile(`<p ${picture}"> <b title=">${element}">`)).toBe(`<p ${picture}"> &lt;b title=">">`);
   }
 });
 

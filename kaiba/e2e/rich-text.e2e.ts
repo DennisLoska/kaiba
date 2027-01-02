@@ -227,6 +227,23 @@ test.describe("HTML", () => {
       expect(elsewhere.connections).toEqual([]);
     });
 
+    test("opens no connection for what only a browser takes for a tag", async ({ page }) => {
+      await using elsewhere = await listen();
+      const inner = `<iframe src="${elsewhere.origin}"></iframe>`;
+      for (const hidden of [
+        `<template><col><style></template>${inner}`,
+        `<div><svg></div><style><!--</style>${inner}-->`,
+        `<<script></script>${inner.slice(1)}`,
+      ]) {
+        await answer(page, `\`\`\`html\n<p>Shown</p>${hidden}\n\`\`\``);
+        await page.goto(AGENT);
+        await log(page).getByRole("button", { name: "Preview" }).click();
+        await expect(page.frameLocator("iframe.html-card-frame").getByText("Shown")).toBeVisible();
+        await page.waitForTimeout(500);
+        expect.soft(elsewhere.connections.splice(0), hidden).toEqual([]);
+      }
+    });
+
     test("does no more when only the policy and the sandbox hold it", async ({ page }) => {
       await using elsewhere = await listen();
       const html = attack(elsewhere.origin);
