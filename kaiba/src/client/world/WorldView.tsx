@@ -91,7 +91,7 @@ export default function WorldView() {
   );
 
   return (
-    <div class="world" ref={columns.measure}>
+    <div class="world" ref={columns.keepPage}>
       <Tabs value={tab()} onChange={(next) => select(next as WorldTab)} class="world-page gap-3" data-tab={tab()}>
         <header class="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <h1 class="sr-only">World</h1>

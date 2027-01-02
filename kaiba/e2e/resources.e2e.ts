@@ -107,9 +107,11 @@ test("shows every card of the world, and the quota on its tab", async ({ page },
 
   await expect(page.locator('[data-gpu="0000:03:00.0"]')).toContainText("GPU 0000:03:00.0");
   await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("50% used, 32.0 GiB of 64 GiB");
-  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("/tmp");
+  // It can be another directory than /tmp, and the snapshot does not say which.
+  await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("Temp space");
+  await expect(card(page, "Shared services").getByTestId("tmp")).not.toContainText("/tmp");
   await expect(card(page, "Shared services").getByTestId("tmp")).toContainText("2.0 GiB reserved");
-  await expect(card(page, "Shared services").getByRole("progressbar", { name: "Used space in /tmp" })).toHaveAttribute(
+  await expect(card(page, "Shared services").getByRole("progressbar", { name: "Used temp space" })).toHaveAttribute(
     "aria-valuetext",
     "50% used, 2.0 GiB reserved",
   );
@@ -796,6 +798,13 @@ test("an old reading of the host says from when it is", async ({ page, request }
   if (!isMobile(testInfo)) await expect(strip(page)).toHaveAccessibleName(old);
   await expectNoOverflow(page);
   await shot(page, testInfo, "world-old-reading");
+  // Old readings stay faded, with and without their graphs.
+  const readings = page.locator(".world-host");
+  await expect(readings).toHaveClass(/opacity-60/);
+  await host(page).getByRole("button", { name: "Hide graphs" }).click();
+  await expect(readings).toHaveClass(/opacity-60/);
+  await host(page).getByRole("button", { name: "Show graphs" }).click();
+  await expect(readings).toHaveClass(/opacity-60/);
 });
 
 test.describe("without the server", () => {

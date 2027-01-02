@@ -64,10 +64,8 @@ export function HostMonitors() {
           />
         }
       >
-        <div
-          class={cn("world-host transition-opacity", isOpen() && "world-host-graphs")}
-          classList={{ "opacity-60": lost() }}
-        >
+        {/* One expression: a class that changes would drop those that a classList has added. */}
+        <div class={cn("world-host transition-opacity", isOpen() && "world-host-graphs", lost() && "opacity-60")}>
           <For each={COLUMNS}>
             {(column) => (
               <div class="world-host-column">

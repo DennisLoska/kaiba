@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import type { WorldSnapshot } from "../src/shared/contracts.ts";
 import { BUSY_WORLD } from "../tests/client/busy-world.ts";
 import { lowContrast } from "./contrast.ts";
+import { serveLive } from "./live.ts";
 import { expectNoOverflow, isMobile, muteStream, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -108,6 +109,28 @@ test("the address of a part alone leads to its tab", async ({ page }) => {
   await expect(page.locator("#world-gpu")).toBeFocused();
 });
 
+test("a link to a part from inside Kaiba scrolls once the columns are in place", async ({ page }, testInfo) => {
+  test.skip(isMobile(testInfo), "a phone has one column");
+  const live = await serveLive(page, 36);
+  const base = (await (await page.request.get("/api/world")).json()) as WorldSnapshot;
+  await page.goto("/epics");
+  await expect(page.getByRole("heading", { level: 1, name: "Epics" })).toBeVisible();
+  await live.world({ ...base, ...BUSY_WORLD });
+  // The world is there already, so the page scrolls as soon as it is on the screen.
+  await page.evaluate(() => {
+    const scroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (options) {
+      const third = document.querySelector(".world-column:nth-child(3)");
+      if (this.id === "world-emulators") Object.assign(window, { arrived: third?.textContent?.includes("Processes") });
+      scroll.call(this, options);
+    };
+    history.pushState(null, "", "/world#world-emulators");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(page.locator("#world-emulators")).toBeFocused();
+  expect(await page.evaluate(() => Reflect.get(window, "arrived"))).toBe(true);
+});
+
 test("running agents are logos with counts, named for who cannot see them", async ({ page }) => {
   await open(page, "/world", {});
   const agents = page.getByRole("region", { name: "Running agents" });
@@ -155,12 +178,10 @@ test("the cards pack without ragged ends at every width, and none takes a whole 
   }
 });
 
-test("GPU memory is called VRAM, and the temp space /tmp", async ({ page }) => {
+test("the card of the GPUs is about VRAM", async ({ page }) => {
   await open(page, "/world", {});
   await expect(page.getByRole("region", { name: "GPU VRAM" })).toBeVisible();
   await expect(page.getByRole("progressbar", { name: "Used VRAM of Example Dedicated GPU" })).toBeVisible();
-  await expect(page.getByTestId("tmp")).toContainText("/tmp");
-  await expect(page.getByRole("progressbar", { name: "Used space in /tmp" })).toBeVisible();
 });
 
 test("the card of the world at its button is narrow, and says VRAM", async ({ page }, testInfo) => {

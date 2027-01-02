@@ -322,8 +322,15 @@ test("the header mentions a circle next to the readings of the host", async ({ p
   await page.goto("/epics");
   const strip = page.getByRole("banner").getByRole("link", { name: /^World, with the resources/ });
   await expect(strip).toContainText("GPU");
+  await expect(strip).toHaveAttribute("href", "/world?tab=host");
   await live.world({ ...base, ...CIRCLE });
   await expect(strip).toHaveAccessibleName(/Agents wait for each other$/);
   await live.world({ ...base, ts: new Date(NOW + 5_000).toISOString(), waits: [] });
   await expect(strip).not.toHaveAccessibleName(/Agents wait/);
+  // With a circle it leads to where the circle is.
+  await live.world({ ...base, ...CIRCLE, ts: new Date(NOW + 10_000).toISOString() });
+  await expect(strip).toHaveAccessibleName(/Agents wait for each other$/);
+  await strip.click();
+  await expect(page).toHaveURL("/world");
+  await expect(circle(page)).toBeVisible();
 });

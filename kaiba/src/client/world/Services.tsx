@@ -20,7 +20,7 @@ export const Services = (props: Pick<WorldSnapshot, "tmp" | "postgres">) => (
         <div class="flex items-baseline justify-between gap-2">
           <span class="inline-flex shrink-0 items-center gap-1.5 self-center">
             <HardDrive class="size-3.5 text-muted-foreground" aria-hidden="true" />
-            /tmp
+            Temp space
           </span>
           <Show
             when={props.tmp}
@@ -73,7 +73,7 @@ function TmpSpace(props: { tmp: NonNullable<WorldSnapshot["tmp"]> }) {
   return (
     <div
       role="progressbar"
-      aria-label="Used space in /tmp"
+      aria-label="Used temp space"
       aria-valuemin="0"
       aria-valuemax="100"
       aria-valuenow={Math.round(props.tmp.used_percent)}
