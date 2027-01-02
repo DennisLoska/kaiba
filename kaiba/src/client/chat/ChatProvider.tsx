@@ -46,11 +46,13 @@ export interface Assistant {
   voice: Voice;
   /** Whether something on the page can listen for the assistant. */
   canSpeak: Accessor<boolean>;
-  /** Whether the sidebar is open. It is hidden on the chat pages, and comes back after them. */
+  /**
+   * Whether the sidebar is open. Words that somebody has said on another page open it. It is hidden on the chat
+   * pages, and comes back after them.
+   */
   isOpen: Accessor<boolean>;
   /** Whether the open sidebar is above the page and not next to it. */
   isCovering: Accessor<boolean>;
-  open: () => void;
   close: () => void;
   /** Which chat the page shows, if it is a chat page. */
   page: Accessor<"chat" | "node-chat" | undefined>;
@@ -210,7 +212,6 @@ export function ChatProvider(props: ParentProps) {
     canSpeak,
     isOpen,
     isCovering,
-    open: () => setOpen(true),
     close: () => setOpen(false),
     page,
   };

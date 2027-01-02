@@ -31,8 +31,6 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  /* Its last line ends above the button of the chat. */
-  padding-bottom: 3.5rem;
 }
 
 /* One epic: its color, what it is, and how far it is. */

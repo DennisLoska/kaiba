@@ -1,6 +1,6 @@
 import { type EpicDetail, type EpicState, TERMINAL_NODE_STATUSES } from "../../src/shared/contracts.ts";
 import { eventHealth } from "../../src/shared/epic-list.ts";
-import type { NodeTruth } from "../../src/shared/truth.ts";
+import type { NodeThread, NodeTruth } from "../../src/shared/truth.ts";
 
 /**
  * What the fixture server observes about the golden epic: the threads and the pull requests of its event
@@ -32,11 +32,24 @@ export function fixtureTruth(state: EpicState): Pick<EpicDetail, "truth" | "heal
         : null,
     },
   ]);
+  // The one whose session is in sessions.json.
+  const coordinator: NodeThread = {
+    host: "t3code",
+    url: "t3-thread://v2/example/42",
+    title: `orchestrator: ${state.epic.title}`,
+    role: "orchestrator",
+    state: "idle",
+    since: updated_at,
+    updated_at,
+    question: null,
+    reset_at: null,
+    linked_by: "event",
+  };
   return {
     truth: {
       epic: { status: state.epic.status, closed_at: state.epic.closed_at ?? null },
       nodes: Object.fromEntries(nodes),
-      coordinator: null,
+      coordinator,
       read_at: updated_at,
       unread: [],
     },

@@ -1,15 +1,19 @@
 /*
- * The button of the chat is at the bottom right, where it covers nothing, and the one for listening is
- * next to it. Both are below whatever opens over the page. Who drags the button of the chat decides
- * where it is: its own left and top win over these.
+ * The button that listens, for who has turned it on. It is at the bottom right, where it covers nothing, and
+ * below whatever opens over the page.
  */
-.chat-button {
+.listen-button {
   --nav: var(--pelen-bottom-nav-inset, 0px);
   --right: 1rem;
   --bottom: calc(1rem + var(--nav));
   z-index: 15;
   right: calc(var(--right) + var(--inspector, 0px));
-  bottom: var(--bottom);
+  /* The kit sets its bottom in the style attribute. */
+  bottom: var(--bottom) !important;
+  /* Nothing hides that the microphone is on. */
+  &:not([data-vad-state="off"]) {
+    z-index: 26;
+  }
   /* On the line of the zoom buttons and to their left. The panels of the canvas end above that line. */
   :root:has(.canvas-zoom) & {
     --right: 11.25rem;
@@ -17,15 +21,6 @@
   }
   :root:has(.inspector[data-open]) & {
     --inspector: 24.25rem;
-  }
-  /* The kit sets its bottom in the style attribute. */
-  &.is-listen {
-    right: calc(var(--right) + var(--inspector, 0px) + 3.5rem);
-    bottom: var(--bottom) !important;
-    /* Nothing hides that the microphone is on. */
-    &:not([data-vad-state="off"]) {
-      z-index: 26;
-    }
   }
   @media (width < 48rem) {
     :root:has(.canvas-zoom) & {
@@ -40,49 +35,39 @@
         --bottom: calc(4rem + var(--nav));
       }
     }
-    /* There is no room for both on the line of the buttons of the canvas. */
-    :root:has(.canvas-zoom) &.is-listen {
-      right: var(--right);
-      bottom: calc(var(--bottom) + 3.5rem) !important;
-    }
-    /* The inspector comes from below and can take all but the line of the title, so both go there. */
+    /* The inspector comes from below and can take all but the line of the title, so it goes there. */
     :root:has(.inspector[data-open]) & {
       --inspector: 0px;
       --right: 0.75rem;
       --bottom: calc(100dvh - var(--title-line, calc(6.75rem + var(--view-bar))) - 1px);
-      &.is-listen {
-        right: calc(var(--right) + 3.5rem);
-        bottom: var(--bottom) !important;
-      }
     }
   }
 }
 
 /* The title leaves that room. */
 @media (width < 48rem) {
-  :root:has(.inspector[data-open]):has(.chat-button) {
-    --chat-buttons: 3.5rem;
-    &:has(.chat-button.is-listen) {
-      --chat-buttons: 7rem;
-    }
+  :root:has(.inspector[data-open]):has(.listen-button) {
     .canvas-title {
-      right: calc(0.75rem + var(--chat-buttons));
+      right: 4.25rem;
     }
     .sequence-bar > :first-child {
-      padding-right: var(--chat-buttons);
+      padding-right: 3.5rem;
     }
   }
 }
 
-/* The last line of a page that scrolls ends above the button of the chat. */
-.kaiba-shell > main:not(:has(.kaiba-page)) {
-  padding-bottom: 3.5rem;
-}
-.kaiba-shell .sequence-body {
-  padding-bottom: 4.5rem;
+/* The last line of a page that scrolls ends above it. */
+:root:has(.listen-button) {
+  .kaiba-shell > main:not(:has(.kaiba-page)),
+  .kaiba-scroll {
+    padding-bottom: 3.5rem;
+  }
+  .kaiba-shell .sequence-body {
+    padding-bottom: 4.5rem;
+  }
 }
 
-/* The chats at the left, the chosen one in the middle, and the state of the computer at the right. */
+/* The chats at the left, and the chosen one next to them. */
 .chat-page {
   position: relative;
   display: flex;
@@ -94,15 +79,8 @@
   overflow: clip;
 }
 .chat-side {
-  display: flex;
-  flex: 0 0 18.5rem;
-  min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--border);
   background: color-mix(in oklab, var(--card) 55%, transparent);
-  @media (width < 64rem) {
-    flex-basis: 15rem;
-  }
 }
 .chat-main {
   display: flex;
@@ -111,14 +89,6 @@
   min-width: 0;
   min-height: 0;
 }
-.chat-world {
-  flex: none;
-  width: 19.5rem;
-  padding: 0.75rem;
-  overflow-y: auto;
-  border-left: 1px solid var(--border);
-}
-
 .chat-header {
   display: flex;
   flex: none;
@@ -170,6 +140,23 @@
   }
 }
 
+.chat-epic {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+}
+
+/* A narrow chat needs the room for its title. */
+.chat-main {
+  container: chat-main / inline-size;
+}
+@container chat-main (width < 32rem) {
+  .world-button-name {
+    display: none;
+  }
+}
+
 .agent-dot {
   width: 0.5rem;
   height: 0.5rem;
@@ -216,16 +203,10 @@
   .chat-fold {
     transition: background-color 120ms, scale 260ms var(--ease-spring);
   }
-  .chat-world {
-    animation: chat-world-in 320ms var(--ease-spring) backwards;
-  }
   .agent-dot[data-live] {
     box-shadow: 0 0 0 0 color-mix(in oklab, currentcolor 50%, transparent);
     animation: agent-dot 1.8s ease-out infinite;
   }
-}
-@keyframes chat-world-in {
-  from { opacity: 0; translate: 1rem 0; }
 }
 @keyframes agent-dot {
   70%, 100% { box-shadow: 0 0 0 0.375rem transparent; }

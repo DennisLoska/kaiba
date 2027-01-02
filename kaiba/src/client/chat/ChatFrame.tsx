@@ -50,7 +50,7 @@ export function ChatFrame(props: {
       maxWidth={760}
       defaultWidth={420}
       storageKey="kaiba:chat:width"
-      // The kit moves the page and the chat button by these names.
+      // The kit moves the page by these names.
       widthCssVar="--pelen-chat-width"
       insetCssVar="--pelen-chat-inset"
       resizingDataAttr="pelenChatResizing"

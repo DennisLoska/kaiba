@@ -1,5 +1,14 @@
 import type { Locator, Page } from "@playwright/test";
-import { fakeMicrophone, fakeSpeech, speech, speechStarts, understand } from "./microphone.ts";
+import {
+  allowSpeech,
+  fakeMicrophone,
+  fakeSpeech,
+  listenButton,
+  speakToAssistant,
+  speech,
+  speechStarts,
+  understand,
+} from "./microphone.ts";
 import { hideEpics, isMobile, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -8,7 +17,11 @@ test.beforeEach(({ page }) => hideEpics(page));
 const EPIC = "/epics/example-app-42";
 const CANVAS = `${EPIC}/canvas`;
 
-const launcher = (page: Page) => page.getByRole("button", { name: "Open assistant" });
+const CHAT = `${EPIC}/chat`;
+
+const tab = (page: Page, name: string) => page.getByRole("navigation").getByRole("link", { name, exact: true });
+/** The assistant next to a page that is no chat. */
+const beside = (page: Page) => page.locator(".chat-sidebar");
 const close = (page: Page) => page.getByRole("button", { name: "Close assistant" }).click();
 const composer = (page: Page) => page.getByRole("textbox", { name: "Message", exact: true });
 const card = (page: Page) => page.locator("[data-action]");
@@ -21,8 +34,12 @@ test.beforeEach(async ({ page }, { testId, repeatEachIndex, retry }) => {
   await page.setExtraHTTPHeaders({ "x-kaiba-fixture": chatName });
 });
 
+/** From any page to the chat view. */
 async function openChat(page: Page): Promise<void> {
-  await launcher(page).click();
+  if (!new URL(page.url()).pathname.includes("/chat")) {
+    await tab(page, "Kaiba").click();
+    await tab(page, "Chat").click();
+  }
   await expect(composer(page)).toBeEnabled();
 }
 
@@ -35,23 +52,20 @@ const fromFixture = (page: Page, path: string): Promise<unknown> =>
   page.evaluate(async (path) => (await fetch(`/api/fixture/${path}`)).json(), path);
 
 test.describe("the conversation", () => {
-  test("goes on over pages and a reload, and knows the page", async ({ page }, testInfo) => {
+  test("goes on over pages and a reload, and knows the page", async ({ page }) => {
     await page.goto(CANVAS);
     await openChat(page);
     await say(page, "first question");
-    await expect(page.getByText(`You said "first question" on ${CANVAS}.`)).toBeVisible();
+    await expect(page.getByText(`You said "first question" on ${CHAT}.`)).toBeVisible();
 
-    // The chat of a phone covers the tabs, so there it has to be closed for them.
-    if (isMobile(testInfo)) await close(page);
-    await page.getByRole("navigation").getByRole("link", { name: "World", exact: true }).click();
+    await tab(page, "World").click();
     await expect(page.getByRole("heading", { level: 1, name: "World" })).toBeVisible();
-    if (isMobile(testInfo)) await openChat(page);
+    await openChat(page);
     await expect(page.getByText('You said "first question"')).toBeVisible();
     await say(page, "second question");
-    await expect(page.getByText('You said "second question" on /world.')).toBeVisible();
+    await expect(page.getByText('You said "second question"')).toBeVisible();
 
     await page.reload();
-    await expect(launcher(page)).toBeVisible();
     await openChat(page);
     await expect(page.getByText('You said "first question"')).toBeVisible();
     await expect(page.getByText('You said "second question"')).toBeVisible();
@@ -60,21 +74,20 @@ test.describe("the conversation", () => {
     await expect(page.getByText('You said "first question"')).toHaveCount(0);
   });
 
-  test("opens a page once, and not again when it is restored", async ({ page }, testInfo) => {
-    await page.goto("/world");
+  test("opens a page once, and not again when it is restored", async ({ page }) => {
+    await page.goto(CHAT);
     await openChat(page);
     await say(page, "open: summary");
     await expect(page).toHaveURL(`${EPIC}/summary`);
-    await expect(page.getByText("Done.")).toBeVisible();
-    // The same conversation on another page leaves that page alone.
-    await page.goto("/world");
+    // The same conversation leaves the page alone when it comes back.
     await openChat(page);
+    await expect(page.getByText("Done.")).toBeVisible();
+    await page.reload();
     const link = page.getByRole("link").filter({ hasText: `${EPIC}/summary` });
     await expect(link).toBeVisible();
-    await expect(page).toHaveURL("/world");
+    await expect(page).toHaveURL(CHAT);
     await link.click();
     await expect(page).toHaveURL(`${EPIC}/summary`);
-    if (isMobile(testInfo)) await expect(launcher(page)).toBeVisible();
   });
 
   test("is loaded once, also when the chat opens again meanwhile", async ({ page }) => {
@@ -88,15 +101,19 @@ test.describe("the conversation", () => {
       loads++;
       return route.continue();
     });
-    await page.goto("/epics");
-    await launcher(page).click();
-    await close(page);
-    await launcher(page).click();
+    await page.goto(CHAT);
+    await expect(composer(page)).toBeVisible();
+    await tab(page, "World").click();
+    await expect(composer(page)).toHaveCount(0);
+    await tab(page, "Kaiba").click();
+    await tab(page, "Chat").click();
+    await expect(composer(page)).toBeVisible();
     held.resolve();
     await expect(composer(page)).toBeEnabled();
+    // Once for the conversation, and once for the list next to it.
+    await expect.poll(() => loads).toBe(2);
     await say(page, "still here");
     await expect(page.getByText('You said "still here"')).toBeVisible();
-    expect(loads).toBe(1);
   });
 
   test("stops an answer", async ({ page }) => {
@@ -394,7 +411,8 @@ test.describe("a prepared message", () => {
       await expect(timer(page)).toHaveCount(0);
 
       await again("Fourth");
-      await close(page);
+      await tab(page, "World").click();
+      await expect(composer(page)).toHaveCount(0);
       await openChat(page);
       await expect(timer(page)).toHaveCount(0);
 
@@ -449,7 +467,7 @@ test.describe("without access", () => {
   test("the chat says which key it needs", async ({ page }, testInfo) => {
     await page.setExtraHTTPHeaders({ "x-kaiba-fixture": `setup-${chatName}` });
     await page.goto(CANVAS);
-    await launcher(page).click();
+    await tab(page, "Chat").click();
     await expect(page.getByText("The chat needs a key")).toBeVisible();
     await expect(page.getByText("KAIBA_ANTHROPIC_API_KEY")).toBeVisible();
     await expect(composer(page)).toBeDisabled();
@@ -463,12 +481,12 @@ test.describe("without access", () => {
         "x-forwarded-for": "100.64.0.1",
         ...(login ? { "tailscale-user-login": login } : {}),
       });
-      await page.goto("/epics");
-      await launcher(page).click();
+      await page.goto(CHAT);
       await expect(page.getByText("KAIBA_OPERATORS")).toBeVisible();
       await expect(composer(page)).toBeDisabled();
+      await page.goto("/epics");
       // The rest of Kaiba stays open to read.
-      await expect(page.getByRole("link", { name: /Offline mode for the example app/ })).toBeAttached();
+      await expect(page.getByRole("button", { name: /Offline mode for the example app/ })).toBeVisible();
     }
   });
 });
@@ -488,7 +506,7 @@ test.describe("voice", () => {
     await expect(page.getByText("You said")).toHaveCount(0);
   });
 
-  test("closing the chat gives up a microphone that is still to come", async ({ page }) => {
+  test("leaving the chat gives up a microphone that is still to come", async ({ page }) => {
     await page.addInitScript(() => {
       const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       const allowed = Promise.withResolvers<void>();
@@ -511,8 +529,8 @@ test.describe("voice", () => {
     await page.goto("/epics");
     await openChat(page);
     await page.getByRole("button", { name: "Start voice input" }).click();
-    await close(page);
-    await expect(launcher(page)).toBeVisible();
+    await tab(page, "World").click();
+    await expect(composer(page)).toHaveCount(0);
     const seen = await page.evaluate(async () => {
       const { microphone } = window as unknown as {
         microphone: { allow: () => void; seen: { tracks: MediaStreamTrack[]; recordings: number } };
@@ -526,7 +544,7 @@ test.describe("voice", () => {
     expect(seen).toEqual({ states: ["ended"], recordings: 0 });
   });
 
-  test("words that come after the chat was closed wait in the composer", async ({ page }) => {
+  test("words that come after the chat was left wait in the composer", async ({ page }) => {
     const held = Promise.withResolvers<void>();
     await page.route("**/api/chat/transcribe", async (route) => {
       await held.promise;
@@ -540,14 +558,15 @@ test.describe("voice", () => {
     const asked = page.waitForRequest("**/api/chat/transcribe");
     await page.getByRole("button", { name: "Stop recording" }).click();
     await asked;
-    await close(page);
+    await tab(page, "World").click();
+    await expect(composer(page)).toHaveCount(0);
     const answered = page.waitForResponse("**/api/chat/transcribe");
     held.resolve();
-    await (await answered).finished();
-    // Long enough for the chat to open again.
+    await answered;
+    // Long enough for the chat to open next to the page.
     await page.waitForTimeout(500);
-    await expect(launcher(page)).toBeVisible();
-    await launcher(page).click();
+    await expect(composer(page)).toHaveCount(0);
+    await openChat(page);
     await expect(composer(page)).toHaveValue("Spoken words");
   });
 
@@ -562,27 +581,26 @@ test.describe("voice", () => {
       await page.goto(CANVAS);
       await page.getByRole("button", { name: "Start voice activity detection" }).click();
       await expect(page.getByText("Voice input failed")).toBeVisible({ timeout: 15_000 });
-      await expect(launcher(page)).toBeVisible();
+      await expect(beside(page)).toHaveCount(0);
     });
   });
 
   test.describe("of the browser", () => {
-    test.beforeEach(async ({ page }) => {
-      await fakeSpeech(page);
-      await page.addInitScript(() => {
-        localStorage.setItem("kaiba:chat:listen", "on");
-        localStorage.setItem("kaiba:chat:speech", "browser");
-      });
-    });
-    const listen = (page: Page) => page.locator("[data-floating-vad-button]");
+    test.beforeEach(({ page }) => allowSpeech(page));
+    const listen = listenButton;
 
-    test("goes on listening when the chat is closed", async ({ page }) => {
+    test("answers next to the page, and goes on listening when that is closed", async ({ page }) => {
       await page.goto("/epics");
       await listen(page).click();
-      await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
-      await openChat(page);
+      await understand(page, "what is new", true);
+      await expect(beside(page).getByText('You said "what is new" on /epics.')).toBeVisible({ timeout: 15_000 });
       await close(page);
+      await expect(beside(page)).toHaveCount(0);
       await expect(listen(page)).toHaveAttribute("aria-pressed", "true");
+      await expect(listen(page)).toBeFocused();
+      // The chat view has the same conversation.
+      await openChat(page);
+      await expect(page.getByText('You said "what is new" on /epics.')).toBeVisible();
     });
 
     test("goes on into the chat page, and stops when that page is left", async ({ page }) => {
@@ -625,7 +643,8 @@ test.describe("voice", () => {
     const root = page.locator("html");
     await page.goto(CANVAS);
     const listen = page.getByRole("button", { name: /voice activity detection/ });
-    await expect(launcher(page)).toBeVisible();
+    await expect(tab(page, "Chat")).toBeVisible();
+    await expect(page.locator("main ~ button, body > button, .listen-button")).toHaveCount(0);
     await expect(listen).toHaveCount(0);
 
     await page.goto("/settings");
@@ -663,7 +682,9 @@ function runTurn() {
   window.fetch = Object.assign(replacement, original);
 }
 
-test.describe("the button of the chat", () => {
+test.describe("the button that listens, and the answer next to the page", () => {
+  test.beforeEach(({ page }) => allowSpeech(page));
+
   /** A node of the canvas can be moved away. */
   const CONTROLS = "a[href], button:not(.node-card), input, [role=switch]";
   /** What of `controls` is right below one of `buttons`. */
@@ -688,11 +709,16 @@ test.describe("the button of the chat", () => {
   /** The events scroll below the buttons here, and none has to be at the end. */
   const IN_SESSION = ".inspector, a[href], button:not(.node-card, .step-button), input";
   const inspector = (page: Page) => page.locator(".inspector[data-open]");
-  /** The session of a node, which has more controls than the overview and is the tallest on a phone. */
-  async function openSession(page: Page, view: "canvas" | "sequence"): Promise<void> {
+  /**
+   * The session of a node, which has more controls than the overview and is the tallest on a phone. With `words`,
+   * the assistant has answered them before, as the button then listens for the agent of the node.
+   */
+  async function openSession(page: Page, view: "canvas" | "sequence", words?: string): Promise<void> {
     await page.goto(view === "canvas" ? `${CANVAS}?node=issue:43` : `${EPIC}/sequence`);
-    if (view === "sequence") await page.locator('[data-seq="26"] .step-button').click();
-    await inspector(page).locator(".node-chat").click();
+    if (words) await speakToAssistant(page, words);
+    // The answer can be in front of it, and the keyboard still gets there.
+    if (view === "sequence") await page.locator('[data-seq="26"] .step-button').press("Enter");
+    await inspector(page).locator(".node-chat").press("Enter");
     await expect(inspector(page).getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
   }
   /** The controls of the inspector that something else is in front of, each one scrolled into view. */
@@ -721,31 +747,29 @@ test.describe("the button of the chat", () => {
       test(`covers nothing at ${viewport.width} px`, async ({ page }, testInfo) => {
         test.skip(isMobile(testInfo) !== isPhone, "a size of the other kind of device");
         await page.setViewportSize(viewport);
-        await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
         const paths = ["/", "/world", "/settings", CANVAS, `${EPIC}/sequence`, `${EPIC}/summary`];
         for (const path of paths) {
           await page.goto(path);
           await expect(page.getByRole("main")).not.toBeEmpty();
-          const buttons = page.locator(".chat-button");
-          await expect(buttons).toHaveCount(2);
+          const buttons = page.locator(".listen-button");
+          await expect(buttons).toHaveCount(1);
           // The end of a page is what nobody can scroll away from the button.
           await page.evaluate(() => {
             for (const element of document.querySelectorAll("html, main, main *")) element.scrollTop = 1e6;
           });
           await expect.poll(() => coveredBy(buttons), { message: path }).toEqual([]);
-          await expect(launcher(page)).toBeInViewport({ ratio: 1 });
-          await launcher(page).click({ trial: true });
+          await expect(buttons).toBeInViewport({ ratio: 1 });
+          await buttons.click({ trial: true });
         }
       });
 
       test(`leaves a session free at ${viewport.width} px`, async ({ page }, testInfo) => {
         test.skip(isMobile(testInfo) !== isPhone, "a size of the other kind of device");
         await page.setViewportSize(viewport);
-        await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
         for (const view of ["canvas", "sequence"] as const) {
           await openSession(page, view);
-          const buttons = page.locator(".chat-button");
-          await expect(buttons).toHaveCount(2);
+          const buttons = page.locator(".listen-button");
+          await expect(buttons).toHaveCount(1);
           await expect.poll(() => coveredBy(buttons, IN_SESSION), { message: view }).toEqual([]);
           await expectInspectorFree(page);
           for (const button of await buttons.all()) {
@@ -755,9 +779,8 @@ test.describe("the button of the chat", () => {
           await shot(page, testInfo, `chat-session-${view}-${viewport.width}`);
           // On a narrower screen the chat covers the inspector until it is closed.
           if (viewport.width < 1280) continue;
-          await openChat(page);
+          await openSession(page, view, `about ${view}`);
           await expectInspectorFree(page);
-          await say(page, `about ${view}`);
           await expect(page.getByText(`You said "about ${view}"`)).toBeVisible();
           await expect(inspector(page)).toBeVisible();
         }
@@ -770,7 +793,7 @@ test.describe("the button of the chat", () => {
     for (const width of [1280, 1600]) {
       await page.setViewportSize({ width, height: 800 });
       await page.goto(CANVAS);
-      await openChat(page);
+      await speakToAssistant(page, `hello at ${width}`);
       for (const tab of await page.getByRole("navigation").getByRole("link").all()) {
         await tab.click({ trial: true });
       }
@@ -781,30 +804,29 @@ test.describe("the button of the chat", () => {
 
   test("Escape closes the chat, and the button comes back", async ({ page }) => {
     await page.goto("/epics");
-    await openChat(page);
+    await speakToAssistant(page, "hello");
     await composer(page).press("Escape");
-    await expect(launcher(page)).toBeFocused();
+    await expect(listenButton(page)).toBeFocused();
   });
 
   test("Escape stops an answer before it closes the chat", async ({ page }) => {
     await page.goto("/epics");
-    await openChat(page);
+    await speakToAssistant(page, "hello");
     await say(page, "wait: for ever");
     await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();
     await composer(page).press("Escape");
     await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
     await expect(composer(page)).toBeVisible();
     await composer(page).press("Escape");
-    await expect(launcher(page)).toBeFocused();
+    await expect(listenButton(page)).toBeFocused();
   });
 
   for (const view of ["canvas", "sequence"] as const) {
     test(`next to the open chat, Escape closes the inspector of the ${view}`, async ({ page }, testInfo) => {
       test.skip(isMobile(testInfo), "the chat covers a phone");
       for (const isOnPage of [false, true]) {
-        await openSession(page, view);
-        await openChat(page);
-        await expect(composer(page)).toBeFocused();
+        await openSession(page, view, `hello ${isOnPage ? "page" : "inspector"}`);
+        await composer(page).focus();
         if (isOnPage) await composer(page).blur();
         else await inspector(page).focus();
         // First from the chat of the node back to its overview.
@@ -819,10 +841,9 @@ test.describe("the button of the chat", () => {
       await page.keyboard.press("Escape");
       await expect(composer(page)).toBeVisible();
 
-      await openSession(page, view);
-      await openChat(page);
+      await openSession(page, view, "hello again");
       await composer(page).press("Escape");
-      await expect(launcher(page)).toBeFocused();
+      await expect(listenButton(page)).toBeFocused();
       await expect(inspector(page)).toBeVisible();
     });
   }
@@ -833,8 +854,7 @@ test.describe("the button of the chat", () => {
       test.skip(isMobile(testInfo) && !isCovering, "the chat covers a phone");
       if (isCovering && !isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
       await page.addInitScript(runTurn);
-      await openSession(page, "canvas");
-      await openChat(page);
+      await openSession(page, "canvas", "hello");
       const stop = inspector(page).getByRole("button", { name: "Stop turn" });
       await expect(stop).toBeVisible();
       const dialog = page.getByRole("dialog", { name: "Stop this turn?" });
@@ -853,11 +873,10 @@ test.describe("the button of the chat", () => {
 
   test("above the page, Escape closes the chat from everywhere", async ({ page }, testInfo) => {
     if (!isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
-    await openSession(page, "canvas");
-    await openChat(page);
+    await openSession(page, "canvas", "hello");
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.keyboard.press("Escape");
-    await expect(launcher(page)).toBeFocused();
+    await expect(listenButton(page)).toBeFocused();
     await expect(inspector(page)).toBeVisible();
   });
 });

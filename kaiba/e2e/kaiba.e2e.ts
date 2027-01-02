@@ -101,8 +101,8 @@ test.describe("the address", () => {
   test("of the orchestrator is a chat", async ({ page }) => {
     await page.goto(`/epics/${GOLDEN}/chat/orchestrator`);
     await expect(page).toHaveTitle(`Chat · orchestrator · ${GOLDEN} · Kaiba`);
-    await expect(page.getByRole("heading", { level: 1, name: "Orchestrator" })).toBeVisible();
-    await expect(page.getByText("Kaiba does not know yet which agent runs this epic.")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Offline mode for the example app" })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Message to T3 Code" })).toBeVisible();
   });
 });
 

@@ -20,11 +20,12 @@ import {
   type Activity,
   activityOf,
   MATCH_LABELS,
-  sessionName,
 } from "../inspector/session-model.ts";
 import { createReconciledList } from "../lib/live.tsx";
 import { safeHref } from "../lib/links.ts";
 import { navigate } from "../lib/navigation.ts";
+import { RoleBadge } from "../chat/RoleBadge.tsx";
+import { sessionLabel } from "./session-label.ts";
 
 const ICON = "size-4 text-muted-foreground";
 
@@ -34,14 +35,16 @@ export function SessionMenu(props: {
   chosen: AgentSession | undefined;
   /** What the chosen one does, which is newer than in the list. */
   activity: Activity;
-  /** The role of the node. It describes the agent of the node, and no other one. */
-  role: string | undefined;
+  roleOf: (session: AgentSession) => string | undefined;
+  /** What the session of the `thread` is, such as the agent of this node. */
+  agentLabel: string;
   /** Also called for the session that is already chosen, because that choice is a consent. */
   onPick: (session: AgentSession) => void;
   threadUrl: string | undefined;
   /** The same chat or node on another page of Kaiba. */
   elsewhere: { label: string; address: string; isChat: boolean };
-  onDetails: () => void;
+  /** Without it there are no details. */
+  onDetails?: () => void;
 }) {
   const [isOpen, setOpen] = createSignal(false);
   let opensDetails = false;
@@ -57,12 +60,10 @@ export function SessionMenu(props: {
   const rows = createReconciledList(() => all().map((session) => ({ ...session })), "id");
   const describe = (session: AgentSession) =>
     [
-      MATCH_LABELS[session.matchType],
-      session.matchType === "thread" && props.role,
+      session.matchType === "thread" ? props.agentLabel : MATCH_LABELS[session.matchType],
       ACTIVITY_LABELS[session.id === props.chosen?.id ? props.activity : activityOf(session.held, false)],
       timeAgo(session.updatedAt, Date.now()),
     ]
-      .filter(Boolean)
       .join(" · ");
 
   return (
@@ -82,13 +83,13 @@ export function SessionMenu(props: {
           opensDetails = false;
           event.preventDefault();
           // After the menu has given the focus to its button, where the dialog then returns it.
-          queueMicrotask(props.onDetails);
+          queueMicrotask(() => props.onDetails?.());
         }}
       >
         <Show when={rows().length > 0}>
           <Menu.RadioGroup value={props.chosen?.id}>
             <Menu.GroupLabel class="px-2.5 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">
-              {rows().length === 1 ? "Session" : "Sessions of this node"}
+              {rows().length === 1 ? "Session" : "Sessions"}
             </Menu.GroupLabel>
             <For each={rows()}>
               {(session) => (
@@ -99,7 +100,10 @@ export function SessionMenu(props: {
                   class="flex cursor-pointer items-start gap-2 rounded-lg px-2.5 py-2 text-sm outline-none select-none data-[highlighted]:bg-accent"
                 >
                   <span class="min-w-0 flex-1">
-                    <span class="block truncate font-medium">{sessionName(session)}</span>
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <Show when={props.roleOf(session)}>{(role) => <RoleBadge role={role()} class="shrink-0" />}</Show>
+                      <span class="truncate font-medium">{sessionLabel(session)}</span>
+                    </span>
                     <span class="block text-xs text-muted-foreground">{describe(session)}</span>
                   </span>
                   <Menu.ItemIndicator>
@@ -111,13 +115,15 @@ export function SessionMenu(props: {
           </Menu.RadioGroup>
           <DropdownMenuSeparator class="my-1.5 border-border" />
         </Show>
-        <DropdownMenuItem
-          class="rounded-lg px-2.5 py-2"
-          icon={<Info class={ICON} aria-hidden="true" />}
-          onSelect={() => (opensDetails = true)}
-        >
-          Details
-        </DropdownMenuItem>
+        <Show when={props.onDetails}>
+          <DropdownMenuItem
+            class="rounded-lg px-2.5 py-2"
+            icon={<Info class={ICON} aria-hidden="true" />}
+            onSelect={() => (opensDetails = true)}
+          >
+            Details
+          </DropdownMenuItem>
+        </Show>
         <Show when={safeHref(props.threadUrl)}>
           {(href) => (
             <Menu.Item

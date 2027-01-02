@@ -227,7 +227,7 @@ The web app for epics. It follows the files that `epic-gate` writes and updates 
 | --- | --- |
 | **Dashboard** ([light](docs/assets/kaiba-dashboard-light.png), [dark](docs/assets/kaiba-dashboard-dark.png)) | Every live, closed and imported epic. Those with failed or blocked nodes come first, then those with open hazards or stuck nodes, each with the reason |
 | [**World**](docs/assets/kaiba-world.png) | What the host shares: who holds which lease and for how long, who waits for whom, leased capacity, running emulators, measured GPU memory and claims, temp space, Postgres, the quota of every model pool, and running agents. Below it the hardware, live: CPU, memory, every GPU and storage |
-| **Chat** | The assistant with your earlier conversations, and a chat with the agent of every node, over all epics. Those that need you come first |
+| **Chat** | The assistant with your earlier conversations, and the agents of the epic with their roles: the orchestrator first, then those that need you. The state of this computer is on a card at the **World** button |
 | [**Canvas**](docs/assets/kaiba-canvas.png) | The phases, waves and issues of an epic as a graph, from left to right or from top to bottom, with open hazards, live jobs and alerts. Drag it, filter it, or replay it from the first event |
 | [**Sequence**](docs/assets/kaiba-sequence.png) | Who did what and when, from top to bottom, with search and filters |
 | [**Summary**](docs/assets/kaiba-summary.png) | The result: key figures, before and after, merged pull requests, health checks and screenshots |
@@ -262,7 +262,7 @@ The systemd service from `kaiba/scripts/deploy-local.sh` only listens on this ma
 
 ### Chat
 
-The round button at the bottom right of every page opens a chat next to the page. The **Chat** page has the same conversation with more room, and next to it the agents of all epics: pick one to read its session and to write to it. That works without the setup below.
+The **Chat** view of an epic has the assistant, and below it the agents of that epic: the orchestrator first, then those that need you. Each one shows its role. Pick one to read its session and to write to it. The search also finds the agents of other epics, and the list can be wider or narrower. That works without the setup below.
 
 Ask the assistant what needs your attention, what an agent is doing, or why an issue is stuck. It can open the right page for you, and it can prepare a new epic or a one-shot change.
 
@@ -321,7 +321,7 @@ Kaiba then starts Claude Code with the [`kaiba`](skills/kaiba/SKILL.md) or [`one
 
 **Speak to it**
 
-Every chat has two buttons for speech. The microphone writes what you say into the message, and you send it yourself. The other one listens hands-free until you click it again: the assistant gets what you said after a short pause, and for an agent the words wait in your draft. Alt+V turns listening on and off on the Chat page. It stops when you leave the page. For a listen button on all other pages, turn on **Listen button on every page** in the settings. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
+Every chat has two buttons for speech. The microphone writes what you say into the message, and you send it yourself. The other one listens hands-free until you click it again: the assistant gets what you said after a short pause, and for an agent the words wait in your draft. Alt+V turns listening on and off on the Chat page. It stops when you leave the page. For a listen button on all other pages, turn on **Listen button on every page** in the settings. The answer then opens next to the page. The browser only gives a page the microphone over HTTPS or on `localhost` and `127.0.0.1`.
 
 Three ways turn speech into text, and Kaiba takes the first one that is there:
 

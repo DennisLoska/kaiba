@@ -80,14 +80,12 @@
   }
   @container world (width >= 76rem) {
     .world-page {
-      /* The button of the chat is next to it, so nothing has to stay free below. */
-      width: min(100% - 8.5rem, 88rem);
       /* The header of Kaiba is above it. */
       height: calc(100dvh - 3.5625rem);
-      margin-bottom: -3.5rem;
-      /* The button that ends the listening is left of it. */
-      :root:has(.chat-button.is-listen) & {
-        width: min(100% - 16rem, 88rem);
+      /* The button that listens is next to it, so nothing has to stay free below. */
+      :root:has(.listen-button) & {
+        width: min(100% - 8.5rem, 88rem);
+        margin-bottom: -3.5rem;
       }
     }
     .world-page > .world-card {
