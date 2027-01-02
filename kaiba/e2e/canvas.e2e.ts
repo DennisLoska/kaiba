@@ -1330,7 +1330,7 @@ test.describe("with reduced motion", () => {
     await open(page);
     /** Where a key leads from the view of everything. */
     const after = async (key: string) => {
-      await page.keyboard.press("f");
+      await page.keyboard.press("Shift+F");
       const from = await settled(page);
       await page.keyboard.press(key);
       const to = await settled(page);
@@ -1678,9 +1678,14 @@ test("only the toggle, the orchestrator and the tabs are above the canvas", asyn
   await expect(page.getByRole("heading", { level: 1 })).toHaveCSS("width", "1px");
   await expect(page.locator(".canvas").getByText("example/app #42")).toHaveCount(0);
   await expect(page.locator(".canvas").getByText(/^(Done|In progress)$/)).toHaveCount(0);
-  const way = page.getByRole("link", { name: "Orchestrator" });
+  const view = page.getByRole("navigation", { name: "View" });
+  // The agents in the list of epics have a link of that name, too, with their state after it.
+  const orchestrator = page.getByRole("link", { name: "Orchestrator", exact: true });
+  // A phone has no room for that button, and the chat of the toggle leads to the same place.
+  if (isMobile(testInfo)) await expect(orchestrator).toHaveCount(0);
+  const way = isMobile(testInfo) ? view.getByRole("link", { name: "Chat" }) : orchestrator;
   await expect(way).toBeInViewport({ ratio: 1 });
-  const [button, toggle] = [await box(way), await box(page.getByRole("navigation", { name: "View" }))];
+  const [button, toggle] = [await box(way), await box(view)];
   expect(Math.abs(button.y + button.height / 2 - toggle.y - toggle.height / 2)).toBeLessThan(2);
   if (isMobile(testInfo)) expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
   await way.click();

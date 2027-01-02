@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { EpicListItem, EpicListResponse } from "../src/shared/contracts.ts";
 import { lowContrast } from "./contrast.ts";
-import { expectNoOverflow, healthOf, isMobile, patchJson, shot } from "./pages.ts";
+import { epicNav as sidebar, expectNoOverflow, healthOf, isMobile, openEpics, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 const GOLDEN = "example-app-42";
@@ -40,18 +40,13 @@ async function serveEpics(page: Page): Promise<void> {
   });
 }
 
-const sidebar = (page: Page) => page.getByRole("navigation", { name: "Epics" });
+/** The rows of the epics, and not those of their agents. */
 const rows = (page: Page, group: "In progress" | "Done") =>
-  sidebar(page).getByRole("list", { name: group }).getByRole("link");
-const row = (page: Page, title: string) => sidebar(page).getByRole("link", { name: new RegExp(`^${title}`) });
+  sidebar(page).getByRole("list", { name: group, exact: true }).locator("[data-epic-link]");
+const row = (page: Page, id: string) => sidebar(page).locator(`[data-epic-link="${id}"]`);
+/** The agents of an epic have a fold of their own with the same word. */
+const doneFold = (page: Page) => sidebar(page).locator("[data-done-fold]");
 const view = (page: Page) => page.getByRole("navigation", { name: "View" });
-/** In a narrow window the list is a sheet. */
-async function openEpics(page: Page): Promise<void> {
-  const button = page.getByRole("button", { name: "Epics", exact: true });
-  await expect(page.locator(".view-bar")).toBeVisible();
-  if (await button.isVisible()) await button.click();
-  await expect(sidebar(page)).toBeVisible();
-}
 
 test.describe("the address", () => {
   test("of Kaiba leads to the epic with the latest news, and back does not return to it", async ({ page }) => {
@@ -93,9 +88,11 @@ test.describe("the address", () => {
     await page.goto(`/chat/${GOLDEN}/issue:43?from=mail`);
     await expect(page).toHaveURL(`/epics/${GOLDEN}/chat/issue:43?from=mail`);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Add a transactional note store");
-    await page.goto("/chat");
-    await expect(page).toHaveURL(`/epics/${GOLDEN}/chat`);
-    await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
+    for (const address of ["/chat", `/epics/${GOLDEN}/chat`]) {
+      await page.goto(address);
+      await expect(page).toHaveURL(`/epics/${GOLDEN}/chat/orchestrator`);
+      await expect(page.getByRole("textbox", { name: "Message to T3 Code" })).toBeVisible();
+    }
   });
 
   test("of the orchestrator is a chat", async ({ page }) => {
@@ -111,9 +108,10 @@ test.describe("the list of epics", () => {
     await serveEpics(page);
     await page.goto("/");
     await openEpics(page);
-    await expect(rows(page, "In progress")).toHaveText([/^Healthy and new/, /^Two nodes failed/, /^Healthy and old/]);
+    // The text of a row begins with the initials of its project.
+    await expect(rows(page, "In progress")).toHaveText([/Healthy and new/, /Two nodes failed/, /Healthy and old/]);
     await expect(rows(page, "In progress").nth(0)).toContainText("3/8");
-    await expect(rows(page, "In progress").nth(0)).toContainText("example/app");
+    await expect(rows(page, "In progress").nth(0).getByRole("img", { name: "example/app" })).toBeVisible();
     await expect(rows(page, "In progress").nth(1)).toContainText("Needs attention: 2 nodes failed");
     await expect(rows(page, "In progress").nth(2)).toHaveAttribute("aria-current", "page");
     await expect(sidebar(page).locator("[data-attention]")).toHaveCount(1);
@@ -129,10 +127,11 @@ test.describe("the list of epics", () => {
     const before = await colors();
     expect(new Set(before).size).toBe(3);
 
-    const fold = sidebar(page).getByRole("button", { name: "Done 2" });
+    const fold = doneFold(page);
+    await expect(fold).toHaveAccessibleName("Done 2");
     await expect(fold).toHaveAttribute("aria-expanded", "false");
     await fold.click();
-    await expect(rows(page, "Done")).toHaveText([/^Shipped last/, /^Offline mode for the example app/]);
+    await expect(rows(page, "Done")).toHaveText([/Shipped last/, /Offline mode for the example app/]);
     await page.reload();
     await openEpics(page);
     await expect(rows(page, "Done")).toHaveCount(2);
@@ -157,14 +156,14 @@ test.describe("the list of epics", () => {
     await page.goto("/");
     const EPICS = ((await (await answer).json()) as EpicListResponse).epics;
     await openEpics(page);
-    await sidebar(page).getByRole("button", { name: "Done 2" }).click();
-    for (const [title, change] of [["Healthy and old", true], ["Shipped last", false]] as const) {
-      const link = row(page, title);
+    await doneFold(page).click();
+    for (const [id, change] of [[RUNNING[0], true], ["example-app-80", false]] as const) {
+      const link = row(page, id);
       await link.focus();
       await link.evaluate((element) => element.setAttribute("data-same", ""));
       isLater = change;
       await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      await expect(row(page, "Healthy and new")).toContainText(change ? "4/8" : "3/8");
+      await expect(row(page, RUNNING[2])).toContainText(change ? "4/8" : "3/8");
       await expect(link).toHaveAttribute("data-same", "");
       await expect(link).toBeFocused();
     }
@@ -176,7 +175,7 @@ test.describe("the list of epics", () => {
     await serveEpics(page);
     await page.goto(`/epics/${GOLDEN}/canvas`);
     await openEpics(page);
-    await expect(rows(page, "Done")).toHaveText([/^Offline mode for the example app/]);
+    await expect(rows(page, "Done")).toHaveText([/Offline mode for the example app/]);
     await expect(rows(page, "Done")).toHaveAttribute("aria-current", "page");
   });
 
@@ -185,12 +184,12 @@ test.describe("the list of epics", () => {
     for (const [from, to] of [
       ["canvas?node=issue:43", "canvas"],
       ["summary", "summary"],
-      ["chat/issue:43", "chat"],
+      ["chat/issue:43", "chat/orchestrator"],
       ["chat/orchestrator", "chat/orchestrator"],
     ]) {
       await page.goto(`/epics/${GOLDEN}/${from}`);
       await openEpics(page);
-      await row(page, "Healthy and new").click();
+      await row(page, RUNNING[2]).click();
       await expect(page).toHaveURL(`/epics/${RUNNING[2]}/${to}`);
       // The sheet is in front of the page, so it goes. The sidebar stays.
       await expect(sidebar(page)).toBeVisible({ visible: !isMobile(testInfo) });
@@ -251,11 +250,18 @@ test.describe("without an epic", () => {
     await shot(page, testInfo, "kaiba-empty");
   });
 
-  test("the assistant is a click away all the same", async ({ page }) => {
-    await page.goto("/");
-    await page.getByRole("button", { name: "Ask the assistant" }).click();
-    await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
+  test("the chat has a friendly empty page, and offers the world", async ({ page }, testInfo) => {
+    await page.goto("/chat");
+    await expect(page.getByRole("heading", { name: "No chats yet" })).toBeVisible();
     await expect(page).toHaveURL("/chat");
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    // Without an epic there is no toggle, and nobody offers to start one yet.
+    await expect(view(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "New epic" })).toHaveCount(0);
+    await expectNoOverflow(page);
+    await shot(page, testInfo, "kaiba-chat-empty");
+    await page.getByRole("button", { name: "Look at the world" }).click();
+    await expect(page).toHaveURL("/world");
   });
 });
 
@@ -264,9 +270,9 @@ test("the toggle changes the view of the epic", async ({ page }, testInfo) => {
   const [graph, chat] = [view(page).getByRole("link", { name: "Graph" }), view(page).getByRole("link", { name: "Chat" })];
   await expect(graph).toHaveAttribute("aria-current", "page");
   await chat.click();
-  await expect(page).toHaveURL(`/epics/${GOLDEN}/chat`);
+  await expect(page).toHaveURL(`/epics/${GOLDEN}/chat/orchestrator`);
   await expect(chat).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Offline mode for the example app" })).toBeVisible();
   await shot(page, testInfo, "kaiba-chat");
 
   const more = view(page).getByRole("button");
@@ -398,7 +404,9 @@ test.describe("a refresh", () => {
     answer.resolve();
     await expect(button(page)).toHaveAttribute("aria-busy", "false");
     expect(asked("POST /api/refresh")).toBe(1);
-    expect([asked("GET /api/epics"), asked(`GET /api/epics/${GOLDEN}`)]).toEqual(before.map((times) => times + 1));
+    // The epic is loaded by the page, and in a wide window by its agents in the list of epics, too.
+    const [list = 0, epic = 0] = before;
+    expect([asked("GET /api/epics"), asked(`GET /api/epics/${GOLDEN}`)]).toEqual([list + 1, epic + (isMobile(testInfo) ? 1 : 2)]);
     await expect(button(page)).toHaveAttribute("title", /^Refresh\. Updated just now$/);
     if (isMobile(testInfo)) {
       const box = await button(page).boundingBox();

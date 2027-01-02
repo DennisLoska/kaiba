@@ -21,7 +21,7 @@ export interface SettingsPanelProps {
   open: boolean;
   onClose: () => void;
   ref: (element: HTMLElement) => void;
-  /** The first group, above the settings. */
+  /** A group of its own, between those of the view and of the status. */
   replay: JSX.Element;
   settings: CanvasSettings;
   /** The one that shows, also when the user chose none. */
@@ -72,8 +72,6 @@ export function SettingsPanel(props: SettingsPanelProps) {
       ref={props.ref}
     >
       <div class="space-y-5 px-4 pt-1 pb-4">
-      {props.replay}
-
       <Group title="Layout">
         <Segmented
           label="Layout"
@@ -119,6 +117,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
           Reset positions
         </Button>
       </Group>
+
+      {props.replay}
 
       <Group
         title="Status"

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { agentRows, agentStatus, matchesSearch, needsAttention, orchestratorRow } from "../../../src/client/chat/conversations.ts";
+import { agentRows, agentStatus, needsAttention, orchestratorRow } from "../../../src/client/chat/conversations.ts";
 import type { EpicDetail } from "../../../src/shared/contracts.ts";
 import type { NodeThread, NodeTruth } from "../../../src/shared/truth.ts";
 
@@ -111,12 +111,17 @@ describe("the list", () => {
     expect(rows.find(({ nodeId }) => nodeId === "issue:3")?.role).toBeNull();
   });
 
-  test("the search needs every word, in the name, the role, the number or the epic", () => {
-    const row = { name: "the store", label: "Add a note store", role: "implementer", ref: "#43", nodeId: "issue:43" };
-    for (const search of ["", "NOTE", "store 43", "#43", "offline note", "implementer store"]) {
-      expect(matchesSearch(row, "Offline mode", search)).toBe(true);
-    }
-    expect(matchesSearch(row, "Offline mode", "note tabs")).toBe(false);
+  test("an agent says which provider hosts its thread", () => {
+    const rows = agentRows(detail());
+    expect(rows.find(({ nodeId }) => nodeId === "issue:3")?.provider).toBe("t3code");
+    // A finished node keeps the host of its last thread.
+    expect(rows.find(({ nodeId }) => nodeId === "issue:1")?.provider).toBe("t3code");
+  });
+
+  test("an agent without a thread has no provider", () => {
+    const state = { epic_id: "example-app-42", nodes: { "issue:9": { type: "issue", label: "Task 9", status: "running" } } };
+    const [row] = agentRows({ state, truth: { nodes: { "issue:9": truth("running") } }, waits: [] } as unknown as EpicDetail);
+    expect(row).toMatchObject({ nodeId: "issue:9", provider: null });
   });
 });
 
@@ -140,6 +145,7 @@ describe("the orchestrator", () => {
       phase: "asking",
       since: at(5),
       word: null,
+      provider: "t3code",
     });
     // One from before the rule about names is the orchestrator just as well.
     expect(row({ ...boss, title: "Ship it", role: null })).toMatchObject({ name: "Ship it", role: "orchestrator" });
@@ -150,9 +156,15 @@ describe("the orchestrator", () => {
     expect(row(boss, "closed").phase).toBe("done");
   });
 
-  test("that nobody has found still has a place", () => {
+  test("that nobody has found still has a place, and no provider", () => {
     for (const status of ["active", "closed"]) {
-      expect(row(null, status)).toMatchObject({ name: "Offline mode", role: "orchestrator", since: null, word: "Not found" });
+      expect(row(null, status)).toMatchObject({
+        name: "Offline mode",
+        role: "orchestrator",
+        since: null,
+        word: "Not found",
+        provider: null,
+      });
     }
   });
 

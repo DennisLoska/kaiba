@@ -2,13 +2,14 @@ import type { Page } from "@playwright/test";
 import type { EpicDetail, EpicListResponse } from "../src/shared/contracts.ts";
 import type { NodeSessionsResponse } from "../src/shared/sessions.ts";
 import type { NodeThread, ThreadQuestion } from "../src/shared/truth.ts";
-import { allowSpeech, listenButton, speakToAssistant } from "./microphone.ts";
-import { expectNoOverflow, isMobile, patchJson, shot } from "./pages.ts";
+import { epicNav, expectNoOverflow, isMobile, openEpics, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 const EPIC = "example-app-42";
-/** The assistant next to the epic. */
+const TITLE = "Offline mode for the example app";
+/** The chat of the epic, which leads to the one of its orchestrator. */
 const CHAT = `/epics/${EPIC}/chat`;
+const ORCHESTRATOR = `${CHAT}/orchestrator`;
 const NODE_CHAT = `/epics/${EPIC}/chat/issue:43`;
 
 const tab = (page: Page, name: string) => page.getByRole("navigation").getByRole("link", { name, exact: true });
@@ -17,20 +18,14 @@ async function openPage(page: Page): Promise<void> {
   await tab(page, "Kaiba").click();
   await tab(page, "Chat").click();
 }
-/** The answer to spoken words, next to a page that is no chat. */
-const sidebar = (page: Page) => page.getByRole("button", { name: "Close assistant" });
 const composer = (page: Page) => page.getByRole("textbox", { name: "Message", exact: true });
 
 const message = (page: Page) => page.getByRole("textbox", { name: "Message to Claude Code" });
+const toOrchestrator = (page: Page) => page.getByRole("textbox", { name: "Message to T3 Code" });
 const log = (page: Page) => page.getByRole("region", { name: "Session log" });
-const chats = (page: Page) => page.getByRole("region", { name: "Chats" });
-/** On a phone the list is a sheet. */
-async function openList(page: Page): Promise<void> {
-  const button = page.getByRole("button", { name: "All chats" });
-  await expect(page.locator(".chat-page")).toBeVisible();
-  if (await button.isVisible()) await button.click();
-  await expect(chats(page)).toBeVisible();
-}
+/** The agents of the golden epic, below its row in the list of epics. */
+const agents = (page: Page) => epicNav(page).getByRole("list", { name: `Agents of ${TITLE}` });
+const agentRows = (page: Page) => agents(page).locator("[data-agent]");
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const thread = (state: NodeThread["state"], minutes: number, question: ThreadQuestion | null = null): NodeThread => ({
@@ -59,62 +54,39 @@ test.beforeEach(async ({ page }, { testId, repeatEachIndex, retry }) => {
   await page.setExtraHTTPHeaders({ "x-kaiba-fixture": `${testId}-${repeatEachIndex}-${retry}` });
 });
 
-async function say(page: Page, text: string): Promise<void> {
-  await composer(page).fill(text);
-  await page.getByRole("button", { name: "Send message" }).click();
-}
-
 test("the chat page opens from its tab and its address, and survives a reload", async ({ page }, testInfo) => {
   await page.goto("/epics");
   await openPage(page);
-  await expect(page).toHaveURL(CHAT);
-  await expect(page).toHaveTitle(`Chat · ${EPIC} · Kaiba`);
+  await expect(page).toHaveURL(ORCHESTRATOR);
+  await expect(page).toHaveTitle(`Chat · orchestrator · ${EPIC} · Kaiba`);
   await expect(tab(page, "Chat")).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
-  await expect(composer(page)).toBeEnabled();
-  await expect(composer(page)).toBeInViewport({ ratio: 1 });
+  for (const isReload of [false, true]) {
+    if (isReload) await page.reload();
+    await expect(page.getByRole("heading", { level: 1, name: TITLE })).toBeVisible();
+    await expect(toOrchestrator(page)).toBeInViewport({ ratio: 1 });
+  }
   await expectNoOverflow(page);
-  await say(page, "hello");
-  await expect(page.getByText(`You said "hello" on ${CHAT}.`)).toBeVisible();
   await shot(page, testInfo, "chat-page");
-  await page.reload();
-  await expect(page.getByText(`You said "hello" on ${CHAT}.`)).toBeVisible();
-  await expect(composer(page)).toBeEnabled();
 });
 
-test("the page and the answer to spoken words are the same conversation", async ({ page }, testInfo) => {
-  await allowSpeech(page);
-  await page.goto("/world");
-  await speakToAssistant(page, "from the world");
-  await composer(page).fill("a draft");
-  if (isMobile(testInfo)) await sidebar(page).click();
-  await openPage(page);
-  await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
-  await expect(sidebar(page)).toHaveCount(0);
-  await expect(page.getByText('You said "from the world" on /world.')).toBeVisible();
-  await expect(composer(page)).toHaveValue("a draft");
-  await say(page, "from the page");
-  await expect(page.getByText(`You said "from the page" on ${CHAT}.`)).toBeVisible();
-  await tab(page, "World").click();
-  // Next to a page it was open before, so it comes back by itself. A phone has closed it.
-  await expect(sidebar(page)).toHaveCount(isMobile(testInfo) ? 0 : 1);
-});
-
-test("no page has a button of the chat at its corner", async ({ page }) => {
-  // The button that listens comes with the same part of the page, so then that part is there.
-  await allowSpeech(page);
+test("no page has a button of the assistant or one that listens", async ({ page }) => {
   for (const path of ["/epics", "/world", "/settings", `/epics/${EPIC}/canvas`, `/epics/${EPIC}/summary`]) {
     await page.goto(path);
-    await expect(listenButton(page)).toBeVisible();
-    await expect(page.getByRole("button", { name: /assistant/i })).toHaveCount(0);
+    await expect(page.getByRole("banner").getByText("Live", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /assistant|voice activity/i })).toHaveCount(0);
+    await expect(page.locator("[data-floating-vad-button]")).toHaveCount(0);
   }
 });
 
-test("the chat page can lead to another page", async ({ page }) => {
-  await page.goto("/chat");
-  await expect(composer(page)).toBeEnabled();
-  await say(page, "open: summary");
-  await expect(page).toHaveURL(`/epics/${EPIC}/summary`);
+// #244 mounts the assistant in the new-epic draft; run these there
+test.describe.fixme("the assistant", () => {
+  test("can lead to another page", async ({ page }) => {
+    await page.goto("/chat");
+    await expect(composer(page)).toBeEnabled();
+    await composer(page).fill("open: summary");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect(page).toHaveURL(`/epics/${EPIC}/summary`);
+  });
 });
 
 test("the chat with the agent of a node opens from its address and after a reload", async ({ page }, testInfo) => {
@@ -135,81 +107,55 @@ test("the chat with the agent of a node opens from its address and after a reloa
   await page.getByRole("menuitem", { name: "Show on the canvas" }).click();
   await expect(page).toHaveURL(`/epics/${EPIC}/canvas?node=issue:43`);
   await page.goBack();
-  await openList(page);
-  await chats(page).getByRole("link", { name: "Assistant", exact: true }).click();
-  await expect(page).toHaveURL(CHAT);
-  await expect(composer(page)).toBeVisible();
+  await openEpics(page);
+  await agentRows(page).first().click();
+  await expect(page).toHaveURL(ORCHESTRATOR);
+  await expect(toOrchestrator(page)).toBeVisible();
 });
 
-test("the list shows who needs somebody first, and finds the others", async ({ page }, testInfo) => {
+test("the agents of the epic show who needs somebody first", async ({ page }, testInfo) => {
   await observe(page, { "issue:43": thread("running", 12), "issue:44": thread("limited", 90) });
-  await page.goto("/chat");
-  await openList(page);
-  const agents = chats(page).getByRole("region", { name: "Offline mode for the example app" });
-  const rows = agents.getByRole("link");
+  await page.goto(CHAT);
+  await openEpics(page);
+  const rows = agentRows(page);
   await expect(rows).toHaveText([
-    /^Offline mode for the example apporchestratorDone$/,
+    /^OrchestratorDone$/,
     /implementer#44Quota used up1h 30m$/,
     /^Add a transactional note storeimplementer#43Working12m$/,
   ]);
-  await expect(agents.getByRole("heading")).toContainText("1 need attention");
-  await shot(page, testInfo, "chat-list");
+  await expect(rows.nth(1)).toHaveAttribute("data-phase", "limited");
+  await expect(rows.nth(2).getByRole("img", { name: "T3 Code" })).toBeVisible();
+  await shot(page, testInfo, "chat-agents");
 
-  await agents.getByRole("button", { name: /\d+ finished/ }).click();
+  await agents(page).getByRole("button", { name: /^Done \d+$/ }).click();
   await expect(rows.nth(3)).toContainText("Done");
-  const search = page.getByRole("searchbox", { name: "Search the agents" });
-  await search.fill("43 note");
-  await expect(rows).toHaveCount(1);
-  await search.fill("nobody has this name");
-  await expect(rows).toHaveCount(0);
-  await search.fill("");
   await rows.nth(2).click();
   await expect(page).toHaveURL(NODE_CHAT);
   await expect(message(page)).toBeVisible();
   // The sheet of a phone is in front of the chat, so it goes.
-  await expect(chats(page)).toBeVisible({ visible: !isMobile(testInfo) });
+  await expect(epicNav(page)).toBeVisible({ visible: !isMobile(testInfo) });
   await expect(log(page)).toBeVisible();
 });
 
 test("a keyboard is enough to pick an agent and to write to it", async ({ page }, testInfo) => {
   test.skip(isMobile(testInfo), "a phone has no keyboard of its own");
   await observe(page, { "issue:43": thread("running", 12) });
-  await page.goto("/chat");
-  await expect(composer(page)).toBeFocused();
-  await expect(chats(page).getByRole("link", { name: /note store/ })).toBeVisible();
-  for (let steps = 0; steps < 40; steps++) {
-    await page.keyboard.press("Shift+Tab");
-    if (await page.getByRole("searchbox").evaluate((field) => field === document.activeElement)) break;
-  }
-  await page.keyboard.type("note store");
-  await expect(chats(page).getByRole("link")).toHaveCount(1);
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await expect(chats(page).getByRole("link")).toBeFocused();
+  await page.goto(CHAT);
+  await expect(toOrchestrator(page)).toBeFocused();
+  await expect(agentRows(page).nth(1)).toBeVisible();
+  // Out of the field, and into the list of epics, at the row of the page.
+  await page.keyboard.press("Escape");
+  await expect(agentRows(page).first()).toBeFocused();
+  await page.keyboard.press("j");
+  await expect(agentRows(page).nth(1)).toBeFocused();
   await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(NODE_CHAT);
   await expect(message(page)).toBeFocused();
   const text = `By keyboard, ${testInfo.project.name}`;
   await page.keyboard.type(text);
   await page.keyboard.press("Enter");
   await expect(log(page).getByText(text)).toBeVisible();
   await expect(message(page)).toHaveValue("");
-});
-
-test("older conversations with the assistant can be opened again", async ({ page }) => {
-  await page.goto("/chat");
-  await expect(composer(page)).toBeEnabled();
-  await say(page, "the first chat");
-  await expect(page.getByText(`You said "the first chat" on ${CHAT}.`)).toBeVisible();
-  await page.getByRole("button", { name: /^(Start a new|New) chat$/ }).click();
-  await say(page, "the second chat");
-  await expect(page.getByText(`You said "the second chat" on ${CHAT}.`)).toBeVisible();
-  await openList(page);
-  const saved = chats(page).getByRole("list", { name: "Saved chats" }).getByRole("button");
-  await expect(saved).toHaveCount(2);
-  await expect(saved.first()).toHaveAttribute("aria-current", "true");
-  await saved.last().click();
-  await expect(page.getByText(`You said "the first chat" on ${CHAT}.`)).toBeVisible();
-  await expect(page.getByText('You said "the second chat"')).toHaveCount(0);
 });
 
 test("the log of an agent has most of the page", async ({ page }, testInfo) => {
@@ -283,8 +229,6 @@ test("who may not write learns it before they type", async ({ page }, testInfo) 
 });
 
 test.describe("the orchestrator", () => {
-  const ORCHESTRATOR = `${CHAT}/orchestrator`;
-  const TITLE = "Offline mode for the example app";
   const patchEpic = (page: Page, change: (detail: EpicDetail) => void) =>
     patchJson<EpicDetail>(page, `/api/epics/${EPIC}`, (detail) => {
       change(detail);
@@ -293,10 +237,10 @@ test.describe("the orchestrator", () => {
 
   test("is the first of its epic, and can be read and written to", async ({ page }, testInfo) => {
     await observe(page, { "issue:43": thread("asking", 12) });
-    await page.goto(CHAT);
-    await openList(page);
-    const first = chats(page).getByRole("region", { name: TITLE }).getByRole("link").first();
-    await expect(first.locator("[data-agent-role]")).toHaveText("orchestrator");
+    await page.goto(NODE_CHAT);
+    await openEpics(page);
+    const first = agentRows(page).first();
+    await expect(first).toContainText("Orchestrator");
     await first.click();
     await expect(page).toHaveURL(ORCHESTRATOR);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(TITLE);
@@ -306,7 +250,7 @@ test.describe("the orchestrator", () => {
     await shot(page, testInfo, "chat-orchestrator");
 
     const text = `Start the next wave, ${testInfo.project.name}`;
-    await page.getByRole("textbox", { name: "Message to T3 Code" }).fill(text);
+    await toOrchestrator(page).fill(text);
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect(log(page).getByText(text)).toBeVisible();
 
@@ -314,7 +258,8 @@ test.describe("the orchestrator", () => {
     await expect(page.getByRole("menuitemradio")).toContainText("Runs this epic");
     // The details are those of a node.
     await expect(page.getByRole("menuitem", { name: "Details" })).toHaveCount(0);
-    await expect(page.getByRole("menuitem", { name: "Open thread" })).toHaveAttribute("href", "t3-thread://v2/example/42");
+    // A browser cannot open a thread of T3 Code.
+    await expect(page.getByRole("menuitem", { name: "Open thread" })).toHaveCount(0);
     await page.getByRole("menuitem", { name: "Show on the canvas" }).click();
     await expect(page).toHaveURL(`/epics/${EPIC}/canvas`);
   });
@@ -325,10 +270,12 @@ test.describe("the orchestrator", () => {
       truth.coordinator = { ...thread("asking", 5), role: "orchestrator", title: "orchestrator: wave 2" };
     });
     await page.goto(CHAT);
-    await openList(page);
-    const epic = chats(page).getByRole("region", { name: TITLE });
-    await expect(epic.getByRole("link").first()).toHaveText(/^wave 2orchestratorHas a question5m$/);
-    await expect(epic.getByRole("heading")).toContainText("1 need attention");
+    await openEpics(page);
+    const first = agentRows(page).first();
+    await expect(first).toHaveText(/^OrchestratorHas a question5m$/);
+    await expect(first).toHaveAttribute("data-phase", "asking");
+    await expect(first).toHaveAttribute("title", "wave 2");
+    await expect(first.getByRole("img", { name: "T3 Code" })).toBeVisible();
   });
 
   test("that nobody has found says so", async ({ page }) => {
@@ -341,9 +288,9 @@ test.describe("the orchestrator", () => {
     await page.route(`**/api/epics/${EPIC}/nodes/orchestrator/sessions`, (route) => route.fulfill({ json: { sessions: [] } }));
     await page.goto(ORCHESTRATOR);
     await expect(page.getByRole("heading", { name: "No orchestrator found" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Open its thread" })).toHaveCount(0);
-    await openList(page);
-    await expect(chats(page).getByRole("link", { name: /Not found/ })).toHaveAttribute("aria-current", "page");
+    await openEpics(page);
+    await expect(agentRows(page).first()).toContainText("Not found");
+    await expect(agentRows(page).first()).toHaveAttribute("aria-current", "page");
   });
 
   test("who takes over gets no answer that was meant for the one before", async ({ page }) => {
@@ -370,60 +317,14 @@ test.describe("the orchestrator", () => {
     await expect(page.getByText("Start wave 3?")).toHaveCount(0);
   });
 
-  test("without a session Kaiba can read leads to its thread", async ({ page }) => {
+  test("without a session Kaiba can read says where to talk to it", async ({ page }, testInfo) => {
     await page.route(`**/api/epics/${EPIC}/nodes/orchestrator/sessions`, (route) => route.fulfill({ json: { sessions: [] } }));
     await page.goto(ORCHESTRATOR);
-    await expect(page.getByRole("link", { name: "Open its thread" })).toHaveAttribute("href", "t3-thread://v2/example/42");
-  });
-});
-
-test.describe("the list of chats", () => {
-  const list = (page: Page) => page.getByRole("complementary", { name: "All chats" });
-  const edge = (page: Page) => page.getByRole("separator", { name: "Resize the list of chats" });
-  const widthOf = async (page: Page) => Math.round((await list(page).boundingBox())?.width ?? 0);
-
-  test("can be wider and narrower, and stays so", async ({ page }, testInfo) => {
-    test.skip(isMobile(testInfo), "a phone has the list in a sheet");
-    await page.setViewportSize({ width: 1600, height: 900 });
-    await page.goto(NODE_CHAT);
-    await expect(message(page)).toBeVisible();
-    await expect.poll(() => widthOf(page)).toBe(288);
-    const box = await edge(page).boundingBox();
-    if (!box) throw new Error("The edge is not visible");
-    const y = box.y + 200;
-    await page.mouse.move(box.x + box.width / 2, y);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 90, y, { steps: 5 });
-    await page.mouse.up();
-    await expect.poll(() => widthOf(page)).toBe(378);
-    await page.reload();
-    await expect(message(page)).toBeVisible();
-    await expect.poll(() => widthOf(page)).toBe(378);
-    await shot(page, testInfo, "chat-wide-list");
-    // The keyboard does it, too, and never below what a row needs.
-    await edge(page).focus();
-    for (let steps = 0; steps < 20; steps++) await page.keyboard.press("ArrowLeft");
-    await expect.poll(() => widthOf(page)).toBe(200);
-    await expectNoOverflow(page);
-  });
-
-  test("leaves the chat enough room, and is a sheet where it cannot", async ({ page }, testInfo) => {
-    test.skip(isMobile(testInfo), "a phone has the list in a sheet");
-    await page.addInitScript(() => {
-      localStorage.setItem("kaiba:chat:list-width", "420");
-      localStorage.setItem("kaiba:epics:width", "384");
-    });
-    for (const width of [1440, 1100, 1000, 900, 800]) {
-      await page.setViewportSize({ width, height: 800 });
-      await page.goto(NODE_CHAT);
-      await expect(message(page)).toBeVisible();
-      // The list slides to its width.
-      const room = async () => (await page.locator(".chat-main").boundingBox())?.width;
-      await expect.poll(room, { message: `${width}` }).toBeGreaterThanOrEqual(384);
-      await expect(page.getByRole("button", { name: "All chats" })).toHaveCount((await list(page).count()) === 0 ? 1 : 0);
-      await expectNoOverflow(page);
-      await shot(page, testInfo, `chat-at-${width}`);
-    }
+    await expect(page.getByRole("heading", { name: "Kaiba cannot read this chat" })).toBeVisible();
+    await expect(page.getByText("Open T3 Code on your computer to talk to it.")).toBeVisible();
+    // A browser cannot open a thread of T3 Code.
+    await expect(page.locator('a[href^="t3-thread:"]')).toHaveCount(0);
+    await shot(page, testInfo, "chat-no-session");
   });
 });
 
@@ -459,17 +360,17 @@ test.describe("the state of this computer", () => {
 
   test("stays after a click, until Escape or a click elsewhere", async ({ page }, testInfo) => {
     test.skip(isMobile(testInfo), "a finger has a test of its own");
-    await page.goto(CHAT);
-    await expect(composer(page)).toBeEnabled();
+    await page.goto(ORCHESTRATOR);
+    await expect(toOrchestrator(page)).toBeVisible();
     await button(page).hover();
     await expect(row(page)).toBeVisible();
     await button(page).click();
-    await composer(page).hover();
+    await toOrchestrator(page).hover();
     await page.waitForTimeout(500);
     await expect(row(page)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(panel(page)).toHaveCount(0);
-    await expect(composer(page)).toBeFocused();
+    await expect(toOrchestrator(page)).toBeFocused();
 
     // The keyboard goes into the card, and back to its button.
     await button(page).press("Enter");
@@ -485,14 +386,14 @@ test.describe("the state of this computer", () => {
     await page.getByRole("menuitemcheckbox", { name: "CPU" }).click();
     await expect(row(page)).toHaveCount(0);
     await page.getByRole("menuitemcheckbox", { name: "CPU" }).click();
-    await composer(page).hover({ force: true });
+    await toOrchestrator(page).hover({ force: true });
     await page.waitForTimeout(500);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(row(page)).toBeVisible();
-    await composer(page).click();
+    await toOrchestrator(page).click();
     await expect(panel(page)).toHaveCount(0);
-    await expect(composer(page)).toBeFocused();
+    await expect(toOrchestrator(page)).toBeFocused();
 
     await button(page).click();
     await expect(row(page)).toBeVisible();
@@ -538,7 +439,7 @@ test.describe("an unknown epic", () => {
     await expect(page.getByRole("heading", { name: "Epic not found" })).toBeVisible();
     await expect(page.getByText("Kaiba does not know an epic example-gone-1.")).toBeVisible();
     await page.getByRole("button", { name: "Go to the chat" }).click();
-    await expect(page).toHaveURL(CHAT);
-    await expect(composer(page)).toBeEnabled();
+    await expect(page).toHaveURL(ORCHESTRATOR);
+    await expect(toOrchestrator(page)).toBeVisible();
   });
 });

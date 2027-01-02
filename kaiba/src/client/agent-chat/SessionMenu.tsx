@@ -124,13 +124,13 @@ export function SessionMenu(props: {
             Details
           </DropdownMenuItem>
         </Show>
-        <Show when={safeHref(props.threadUrl)}>
+        {/* A browser cannot open the address of a thread that only its app knows. */}
+        <Show when={/^https:/i.test(props.threadUrl ?? "") && safeHref(props.threadUrl)}>
           {(href) => (
             <Menu.Item
               as="a"
               href={href()}
-              // A thread opens in its own app, so an empty tab would stay behind.
-              target={/^https:/i.test(href()) ? "_blank" : undefined}
+              target="_blank"
               rel="noopener noreferrer"
               class="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm outline-none select-none data-[highlighted]:bg-accent"
             >

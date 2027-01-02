@@ -1,18 +1,18 @@
 import { cn } from "@pelen/kit/ui";
 import Bot from "lucide-solid/icons/bot";
 import ChevronDown from "lucide-solid/icons/chevron-down";
-import ExternalLinkIcon from "lucide-solid/icons/external-link";
+import FileText from "lucide-solid/icons/file-text";
 import Flame from "lucide-solid/icons/flame";
 import GitMerge from "lucide-solid/icons/git-merge";
-import MessageSquare from "lucide-solid/icons/message-square";
-import { createMemo, createSignal, createUniqueId, For, type ParentProps, Show } from "solid-js";
+import { createMemo, createUniqueId, For, type ParentProps, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { EpicListItem, NodeStatus } from "../../shared/contracts.ts";
 import { Pill, ProvenanceBadge, STATUS_LOOKS, TINTS } from "../inspector/looks.tsx";
 import { epicColor } from "../lib/epic-color.ts";
 import { safeHref } from "../lib/links.ts";
 import { AppLink } from "../lib/navigation.ts";
-import { epicChatPath, epicPath, nodeChatPath, ORCHESTRATOR } from "../lib/route.ts";
+import { ProjectIcon } from "../lib/project-icon.tsx";
+import { epicPath, nodeChatPath, ORCHESTRATOR } from "../lib/route.ts";
 import { EPIC_VIEW_TABS, Moment } from "../ui.tsx";
 import { type Attention, cardProgress, epicAttention, epicPercent, type Progress } from "./epics.ts";
 import { ATTENTION_LOOKS, EPIC_HEALTH_LOOKS } from "./looks.ts";
@@ -45,15 +45,25 @@ export function EpicCard(props: {
     <li class="rise min-w-0" style={{ "--i": props.index }}>
       <article
         data-epic={props.epic.epic_id}
+        // Only the keys of the list bring the focus to a card.
+        tabindex="-1"
         style={{ "--epic": epicColor(props.epic.epic_id) }}
         class={cn(
           "relative overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm",
+          "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
           look()?.card ?? "border-border",
         )}
       >
         <div class="relative flex flex-wrap items-center gap-x-4 gap-y-3 py-3 pr-3 pl-4 transition-colors hover:bg-accent/40 has-[.epic-title:focus-visible]:ring-2 has-[.epic-title:focus-visible]:ring-ring has-[.epic-title:focus-visible]:ring-inset">
           <div class="flex min-w-0 flex-1 items-start gap-3 max-md:basis-full">
-            <RepoLogo repo={props.epic.repo} url={props.epic.icon_url} />
+            <ProjectIcon
+              epicId={props.epic.epic_id}
+              repo={props.epic.repo}
+              url={props.epic.icon_url}
+              size={36}
+              decorative
+              class="mt-0.5"
+            />
             <div class="min-w-0 flex-1">
               <h3 class="text-sm leading-5 font-semibold tracking-tight">
                 <button
@@ -78,7 +88,7 @@ export function EpicCard(props: {
             <Chevron isOpen={props.isOpen} class="md:hidden" />
           </div>
           <PercentBar epic={props.epic} class="w-36 max-md:w-auto max-md:flex-1" />
-          <OrchestratorButton epic={props.epic} />
+          <EpicActions epic={props.epic} />
           <Chevron isOpen={props.isOpen} class="max-md:hidden" />
         </div>
         <Show when={props.isOpen}>
@@ -101,36 +111,6 @@ const Chevron = (props: { isOpen: boolean; class: string }) => (
     aria-hidden="true"
   />
 );
-
-/** The logo of the repo. Without one, its first letter in the color of the epic. The name is next to it. */
-function RepoLogo(props: { repo: string; url: string | null }) {
-  // The address of the one that failed, so a new one gets its chance.
-  const [failed, setFailed] = createSignal<string>();
-  const initial = () => (/[a-z0-9]/i.exec(props.repo.split("/").at(-1) ?? "")?.[0] ?? "?").toUpperCase();
-  return (
-    <span class="mt-0.5 flex size-9 shrink-0 items-center justify-center" aria-hidden="true" data-logo="">
-      <Show
-        when={props.url !== failed() && props.url}
-        fallback={
-          <span class="flex size-full items-center justify-center rounded-lg bg-[color-mix(in_oklab,var(--epic)_18%,transparent)] text-base font-semibold text-[color-mix(in_oklab,var(--epic)_55%,var(--foreground))]">
-            {initial()}
-          </span>
-        }
-      >
-        {(url) => (
-          <img
-            src={url()}
-            alt=""
-            width="36"
-            height="36"
-            class="size-full rounded-lg object-contain"
-            onError={() => setFailed(url())}
-          />
-        )}
-      </Show>
-    </span>
-  );
-}
 
 /** Why somebody should look at this epic. */
 function AttentionLine(props: { attention: Attention }) {
@@ -178,64 +158,72 @@ function PercentBar(props: { epic: EpicListItem; class?: string }) {
 }
 
 const NO_ORCHESTRATOR = "No agent is known to run this epic";
-const BUTTON =
-  "press inline-flex h-8 items-center justify-center text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset max-md:h-11";
+const NO_SUMMARY = "No summary published yet";
+const ACTION =
+  "press inline-flex size-8 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset max-md:size-11";
 
-const Label = () => (
-  <>
-    <Bot class="size-4" aria-hidden="true" />
-    Orchestrator
-  </>
-);
-
-/** The way to the agent that runs the epic: to its chat, and to its thread in T3 Code. */
-function OrchestratorButton(props: { epic: EpicListItem }) {
-  const reason = createUniqueId();
+/** The two ways into an epic that are worth a button of their own: to the agent that runs it, and to its summary. */
+function EpicActions(props: { epic: EpicListItem }) {
+  const id = props.epic.epic_id;
   return (
-    <div class="relative flex shrink-0">
-      <Show
-        when={safeHref(props.epic.orchestrator_url)}
-        fallback={
-          <>
-            {/* It keeps the focus, so a keyboard and a screen reader get to the reason, too. */}
-            <button
-              type="button"
-              aria-disabled="true"
-              aria-describedby={reason}
-              title={NO_ORCHESTRATOR}
-              class={`${BUTTON} cursor-not-allowed gap-1.5 rounded-lg border border-dashed border-border px-3 text-muted-foreground opacity-70`}
-            >
-              <Label />
-            </button>
-            <span id={reason} class="sr-only">
-              {NO_ORCHESTRATOR}
-            </span>
-          </>
-        }
-      >
-        {(thread) => (
-          <div class="flex divide-x divide-primary/30 overflow-hidden rounded-lg border border-primary/40 bg-primary/10">
-            <AppLink
-              href={nodeChatPath(props.epic.epic_id, ORCHESTRATOR)}
-              aria-label={`Orchestrator of ${props.epic.epic_id}`}
-              title="Chat with the agent that runs this epic"
-              class={`${BUTTON} gap-1.5 px-3 hover:bg-primary/15`}
-            >
-              <Label />
-            </AppLink>
-            {/* A thread opens in its own app, so there is no new tab. */}
-            <a
-              href={thread()}
-              aria-label={`Open the orchestrator of ${props.epic.epic_id} in T3 Code`}
-              title="Open in T3 Code"
-              class={`${BUTTON} w-8 hover:bg-primary/15 max-md:w-11`}
-            >
-              <ExternalLinkIcon class="size-3.5" aria-hidden="true" />
-            </a>
-          </div>
-        )}
-      </Show>
+    // Above the button of the row, which covers all of it.
+    <div
+      role="group"
+      aria-label={`Open ${id}`}
+      // No padding on a phone, where the row is as high as these buttons and its placeholder.
+      class="relative flex shrink-0 items-center gap-0.5 rounded-lg border border-border bg-card/60 p-0.5 max-md:p-0"
+    >
+      <Action
+        icon={Bot}
+        label={`Orchestrator of ${id}`}
+        title="Orchestrator chat"
+        href={nodeChatPath(id, ORCHESTRATOR)}
+        reason={safeHref(props.epic.orchestrator_url) ? undefined : NO_ORCHESTRATOR}
+      />
+      <Action
+        icon={FileText}
+        label={`Summary of ${id}`}
+        title="Summary"
+        href={epicPath(id, "summary")}
+        reason={props.epic.has_summary ? undefined : NO_SUMMARY}
+      />
     </div>
+  );
+}
+
+/** An icon that leads somewhere, or says why it cannot. */
+function Action(props: { icon: typeof Bot; label: string; title: string; href: string; reason: string | undefined }) {
+  const reason = createUniqueId();
+  const icon = () => <Dynamic component={props.icon} class="size-4" aria-hidden="true" />;
+  return (
+    <Show
+      when={props.reason}
+      fallback={
+        <AppLink
+          href={props.href}
+          aria-label={props.label}
+          title={props.title}
+          class={`${ACTION} text-muted-foreground hover:bg-accent hover:text-foreground`}
+        >
+          {icon()}
+        </AppLink>
+      }
+    >
+      {/* It keeps the focus, so a keyboard and a screen reader get to the reason, too. */}
+      <button
+        type="button"
+        aria-label={props.label}
+        aria-disabled="true"
+        aria-describedby={reason}
+        title={props.reason}
+        class={`${ACTION} cursor-not-allowed text-muted-foreground/40`}
+      >
+        {icon()}
+      </button>
+      <span id={reason} class="sr-only">
+        {props.reason}
+      </span>
+    </Show>
   );
 }
 
@@ -246,12 +234,8 @@ const LINK =
 function EpicDetails(props: { id: string; epic: EpicListItem; now: number; hasReason: boolean }) {
   const progress = createMemo(() => cardProgress(props.epic));
   const prs = () => props.epic.prs.open + props.epic.prs.merged + props.epic.prs.closed;
-  const views = EPIC_VIEW_TABS.map((tab) => ({
-    ...tab,
-    href: () => epicPath(props.epic.epic_id, tab.view),
-    isMissing: () => tab.view === "summary" && !props.epic.has_summary,
-  }));
-  const chat = { label: "Chat", icon: MessageSquare, href: () => epicChatPath(props.epic.epic_id), isMissing: () => false };
+  /** The chat and the summary are the buttons of the row. */
+  const views = EPIC_VIEW_TABS.filter(({ view }) => view !== "summary");
   return (
     <div id={props.id} class="space-y-3 border-t border-border py-3 pr-3 pl-4 md:pl-16">
       {/* As a reason for attention, the row has said it already. */}
@@ -289,21 +273,21 @@ function EpicDetails(props: { id: string; epic: EpicListItem; now: number; hasRe
         <Moment ts={props.epic.updated_at} prefix="Updated" relativeTo={props.now} />
         <span class="font-mono break-all">{props.epic.epic_id}</span>
       </p>
-      {/* A phone has no pointer that could show why the button does nothing. */}
-      <Show when={!safeHref(props.epic.orchestrator_url)}>
-        <p class="text-xs text-muted-foreground">{NO_ORCHESTRATOR}.</p>
+      {/* A phone has no pointer that could show why a button does nothing. */}
+      <Show when={!safeHref(props.epic.orchestrator_url) || !props.epic.has_summary}>
+        <p class="text-xs text-muted-foreground">
+          {[safeHref(props.epic.orchestrator_url) ? "" : `${NO_ORCHESTRATOR}.`, props.epic.has_summary ? "" : `${NO_SUMMARY}.`]
+            .filter(Boolean)
+            .join(" ")}
+        </p>
       </Show>
 
       <div class="-mx-2.5 flex gap-1 max-md:mx-0">
-        <For each={[...views.slice(0, 1), chat, ...views.slice(1)]}>
-          {(link) => (
-            <AppLink
-              href={link.href()}
-              aria-label={`${link.label} of ${props.epic.epic_id}`}
-              class={cn(LINK, link.isMissing() && "text-muted-foreground")}
-            >
-              <Dynamic component={link.icon} class="size-3.5" aria-hidden="true" />
-              <span title={link.isMissing() ? "Not published yet" : undefined}>{link.label}</span>
+        <For each={views}>
+          {({ view, label, icon }) => (
+            <AppLink href={epicPath(props.epic.epic_id, view)} aria-label={`${label} of ${props.epic.epic_id}`} class={LINK}>
+              <Dynamic component={icon} class="size-3.5" aria-hidden="true" />
+              {label}
             </AppLink>
           )}
         </For>

@@ -1,7 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { WorldSnapshot } from "../src/shared/contracts.ts";
 import { BUSY_WORLD } from "../tests/client/busy-world.ts";
-import { allowSpeech, speakToAssistant } from "./microphone.ts";
 import { expectNoOverflow, isDark, isMobile, muteStream, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -77,22 +76,6 @@ test("an address leads to a part inside a card that scrolls", async ({ page }, t
     expect(top?.y, `${width}x${height}`).toBeGreaterThanOrEqual((header?.y ?? 0) + (header?.height ?? 0));
     await page.goto("about:blank");
   }
-});
-
-test("next to an answer of the assistant it has fewer columns, and nothing is cut", async ({ page }, testInfo) => {
-  test.skip(isMobile(testInfo));
-  // A chat of its own, as in chat.e2e.ts.
-  await page.setExtraHTTPHeaders({ "x-kaiba-fixture": `${testInfo.testId}-${testInfo.repeatEachIndex}-${testInfo.retry}` });
-  await allowSpeech(page);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await open(page);
-  const columns = () =>
-    page.locator(".world-column").evaluateAll((all) => new Set(all.map((one) => Math.round(one.getBoundingClientRect().x))).size);
-  expect(await columns()).toBe(3);
-  await speakToAssistant(page, "hello");
-  await expect.poll(columns).toBe(2);
-  await expect.poll(() => scrolling(page)).toEqual([]);
-  await expectNoOverflow(page);
 });
 
 test("on a phone it is one column, and only the page scrolls", async ({ page }, testInfo) => {

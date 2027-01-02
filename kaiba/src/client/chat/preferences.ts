@@ -5,8 +5,6 @@ import { SPEECH_CHOICES, type SpeechChoice } from "./voice/plan.ts";
 
 const CHOICE_KEY = "kaiba:chat:speech";
 const CONSENT_KEY = "kaiba:chat:browser-speech";
-/** Where Kaiba kept the button for listening before kit 0.16.0. */
-const LISTEN_KEY = "kaiba:chat:listen";
 const SETTINGS_KEY = "kaiba:chat:settings";
 const ON_DEVICE_KEY = "kaiba:chat:speech-on-device";
 const MODEL_KEY = "kaiba:chat:speech-model";
@@ -43,24 +41,16 @@ const [isSpeechOnDevice, setOnDevice] = createSignal(read(ON_DEVICE_KEY) === "on
 const savedSensitivity = Number(read(SENSITIVITY_KEY) ?? Number.NaN);
 const [sensitivity, setLevel] = createSignal(savedSensitivity >= 0 && savedSensitivity <= 1 ? savedSensitivity : 0.5);
 
-/**
- * Speech to text, and listening with its button and shortcut. Every composer can listen unless somebody
- * turns it off. The button on the other pages is there only for who wants it.
- */
-export const chatSettings = createRoot(() => {
-  const isNew = read(SETTINGS_KEY) === undefined;
-  const settings = createChatSettings({
+/** Speech to text, and listening with its button and shortcut. Every composer can listen unless somebody turns it off. */
+export const chatSettings = createRoot(() =>
+  createChatSettings({
     storageKey: SETTINGS_KEY,
     defaults: { vadEnabled: true, showFloatingVadButton: false },
-  });
-  if (isNew && read(LISTEN_KEY) === "on") settings.setShowFloatingVadButton(true);
-  return settings;
-});
+  }),
+);
 
 export const canDictate = (): boolean => chatSettings.sttEnabled();
 export const canHandsFree = (): boolean => canDictate() && chatSettings.vadEnabled();
-/** Whether every page has a button for listening. It still waits for a click before it does. */
-export const canListen = (): boolean => canHandsFree() && chatSettings.showFloatingVadButton();
 
 export { hasConsent, isSpeechOnDevice, sendsByItself, sensitivity, speechChoice, speechLanguage, speechModel };
 

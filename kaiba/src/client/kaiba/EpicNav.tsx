@@ -1,8 +1,19 @@
-import { cn, IconButton, Sheet, SheetContent, SheetTitle, Sidebar, Skeleton, useSidebar } from "@pelen/kit/ui";
+import { IconButton, Sheet, SheetContent, SheetTitle, Sidebar, Skeleton, useSidebar } from "@pelen/kit/ui";
 import ChevronRight from "lucide-solid/icons/chevron-right";
 import PanelLeftClose from "lucide-solid/icons/panel-left-close";
 import PanelLeftOpen from "lucide-solid/icons/panel-left-open";
-import { type Accessor, createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import Plus from "lucide-solid/icons/plus";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  type JSX,
+  Show,
+  untrack,
+  useContext,
+} from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { EpicListItem } from "../../shared/contracts.ts";
 import { browserStore } from "../canvas/storage.ts";
@@ -11,11 +22,31 @@ import { ATTENTION_LOOKS } from "../dashboard/looks.ts";
 import { groupEpics } from "../lib/epic-choice.ts";
 import { epicColor } from "../lib/epic-color.ts";
 import { useEpics } from "../lib/epics.tsx";
+import { createMotions, focusRow, halfPage, isTyping, moveIn } from "../lib/keys.ts";
 import { AppLink, currentPath } from "../lib/navigation.ts";
+import { ProjectIcon } from "../lib/project-icon.tsx";
 import { parseRoute, sameView } from "../lib/route.ts";
+import { toggleSet } from "../lib/util.ts";
 import { LoadAlert } from "../ui.tsx";
+import { EpicAgents } from "./EpicAgents.tsx";
+import { type Expanded, loadExpanded, saveExpanded } from "./expanded.ts";
+import { Fold } from "./Fold.tsx";
+import { NewEpicContext } from "./new-epic.ts";
+import { currentRow, shownRows } from "./rows.ts";
+import { ShortcutsButton } from "./Shortcuts.tsx";
 
 const DONE_KEY = "kaiba:epics:done";
+const store = browserStore();
+// Of the sidebar and of the sheet of a phone, and of the next visit.
+const [expanded, setExpanded] = createSignal(loadExpanded(store));
+const change = (next: Partial<Expanded>) => saveExpanded(store, setExpanded((before) => ({ ...before, ...next })));
+const isExpanded = (id: string) => expanded().epics[id] === true;
+const setEpic = (id: string, isOpen: boolean) => {
+  if (expanded().epics[id] !== isOpen) change({ epics: { ...expanded().epics, [id]: isOpen } });
+};
+const toggleDoneAgents = (id: string) => change({ done: toggleSet(expanded().done, id) });
+/** The page that was last looked at for a chat, so a reload does not open what somebody has closed. */
+let seenPath = untrack(currentPath);
 
 /** All epics at the left of the Kaiba page. It can be wider, narrower, or only a button. */
 export function EpicSidebar() {
@@ -47,11 +78,27 @@ export function EpicSidebar() {
 
 /** The same list for a narrow window, where it is above the page. */
 export function EpicSheet(props: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  let hasPicked = false;
   return (
     <Sheet open={props.open} onOpenChange={props.onOpenChange}>
-      <SheetContent side="left" hideCloseButton class="flex w-[min(21rem,88vw)] flex-col gap-0 p-0">
+      <SheetContent
+        side="left"
+        hideCloseButton
+        class="epic-sheet flex w-[min(21rem,88vw)] flex-col gap-0 p-0"
+        initialFocus={() => currentRow(document.querySelector(".epic-sheet")) ?? null}
+        onCloseAutoFocus={(event) => {
+          // Who has gone on to a chat writes there, and not at the button that opened the list.
+          if (hasPicked && parseRoute(currentPath()).name === "node-chat") event.preventDefault();
+          hasPicked = false;
+        }}
+      >
         <SheetTitle class="sr-only">Epics</SheetTitle>
-        <EpicNav onPick={() => props.onOpenChange(false)} />
+        <EpicNav
+          onPick={() => {
+            hasPicked = true;
+            props.onOpenChange(false);
+          }}
+        />
       </SheetContent>
     </Sheet>
   );
@@ -79,8 +126,8 @@ function Expand() {
 
 function EpicNav(props: { aside?: JSX.Element; onPick?: () => void }) {
   const { query, epics, selected } = useEpics();
+  const hook = useContext(NewEpicContext);
   const groups = createMemo(() => groupEpics(epics()));
-  const store = browserStore();
   const [hasDone, setHasDone] = createSignal(store?.getItem(DONE_KEY) === "open");
   const toggleDone = () => {
     const isOpen = setHasDone((before) => !before);
@@ -90,21 +137,78 @@ function EpicNav(props: { aside?: JSX.Element; onPick?: () => void }) {
       // A full storage only costs the memory of this choice.
     }
   };
-  /** The epic of the page is in sight also while the others that are done are not. */
-  const done = () => (hasDone() ? groups().done : groups().done.filter(({ epic_id }) => epic_id === selected()));
-  /** The list is an accessor, so a change draws only what is new, and a row keeps the focus. */
-  const rows = (list: Accessor<readonly EpicListItem[]>, label: string) => (
-    <ul aria-label={label} class="space-y-0.5">
-      <For each={list()}>{(epic) => <EpicRow epic={epic} onPick={props.onPick} />}</For>
-    </ul>
-  );
+  /** The rows of the done epics are made once somebody wants them, apart from the one of the page. */
+  const wasShown = createMemo<boolean>((before) => before || hasDone(), false);
+  const done = () => (wasShown() ? groups().done : groups().done.filter(({ epic_id }) => epic_id === selected()));
+
+  // An epic shows its agents the first time it is selected, and when a chat of one of them is opened.
+  createEffect(() => {
+    const id = selected();
+    if (id !== undefined && untrack(expanded).epics[id] === undefined) untrack(() => setEpic(id, true));
+  });
+  createEffect(() => {
+    const path = currentPath();
+    if (path === seenPath) return;
+    seenPath = path;
+    const route = parseRoute(path);
+    if (route.name === "node-chat") untrack(() => setEpic(route.epicId, true));
+  });
+
+  let nav!: HTMLElement;
+  const motions = createMotions();
+  /** The keys of Vim, from row to row and in and out of what a row has. */
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || isTyping(event.target, nav)) return;
+    const motion = motions(event);
+    if (!motion) return;
+    event.preventDefault();
+    if (motion === "pending") return;
+    const stops = shownRows(nav);
+    const focused = event.target as HTMLElement;
+    // From the chevron of an epic, it counts from its row.
+    const row = focused.closest(".epic-row")?.querySelector<HTMLElement>("[data-stop]") ?? focused;
+    const at = stops.indexOf(row);
+    const go = (to: number | undefined) => {
+      const next = to === undefined ? undefined : stops[to];
+      if (next) focusRow(next);
+    };
+    if (motion !== "collapse" && motion !== "expand") {
+      return go(moveIn(motion, at, stops.length, halfPage(nav.clientHeight, row.offsetHeight)));
+    }
+    const id = row.dataset.epicLink;
+    const isFold = row.hasAttribute("data-done-fold");
+    // A row of an agent, and the button of the done ones, have nothing to close but the epic around them.
+    if (motion === "collapse" && id === undefined && !isFold) {
+      const epicRow = row.closest(".epic-entry")?.querySelector<HTMLElement>("[data-epic-link]");
+      if (epicRow) focusRow(epicRow);
+      return;
+    }
+    const isOpen = id === undefined ? row.getAttribute("aria-expanded") : String(isExpanded(id));
+    if (isOpen === null) return;
+    if (motion === "expand" && isOpen === "true") return go(at + 1);
+    if ((motion === "expand") === (isOpen === "true")) return;
+    if (id === undefined) row.click();
+    else setEpic(id, motion === "expand");
+    // A row stays in sight while what is below it grows.
+    row.focus();
+  };
+
+  const entry = (epic: EpicListItem) => <EpicEntry epic={epic} onPick={props.onPick} />;
   return (
-    <nav aria-label="Epics" class="flex min-h-0 flex-1 flex-col">
-      <div class="flex h-12 shrink-0 items-center gap-1.5 pr-1.5 pl-4 text-sm font-semibold">
-        <span class="flex-1">Epics</span>
+    <nav ref={nav} aria-label="Epics" data-epic-nav="" class="epic-nav" onKeyDown={onKeyDown}>
+      <div class="epic-nav-header">
+        <span class="flex-1 truncate">Epics</span>
+        <ShortcutsButton />
+        <Show when={hook}>
+          {(hook) => (
+            <IconButton label="New epic" title="New epic" variant="ghost" onClick={() => hook().onNewEpic()}>
+              <Plus class="size-4" aria-hidden="true" />
+            </IconButton>
+          )}
+        </Show>
         {props.aside}
       </div>
-      <div class="pelen-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
+      <div class="epic-scroll pelen-scrollbar">
         <Show
           when={query.data()}
           fallback={
@@ -121,71 +225,128 @@ function EpicNav(props: { aside?: JSX.Element; onPick?: () => void }) {
           }
         >
           <Show
-            when={groups().inProgress.length > 0}
+            when={groups().inProgress.length > 0 || hook?.draft}
             fallback={<p class="px-2 py-1.5 text-xs text-muted-foreground">Nothing in progress.</p>}
           >
-            {rows(() => groups().inProgress, "In progress")}
-          </Show>
-          <Show when={groups().done.length > 0}>
-            <button type="button" aria-expanded={hasDone()} onClick={toggleDone} class="epic-fold">
-              <ChevronRight
-                class={cn("size-3.5 shrink-0 motion-safe:transition-transform", hasDone() && "rotate-90")}
-                aria-hidden="true"
-              />
-              Done
-              <span class="tabular-nums">{groups().done.length}</span>
-            </button>
-            {rows(done, "Done")}
+            <ul aria-label="In progress">
+              {hook?.draft?.()}
+              <For each={groups().inProgress}>{(epic) => <li>{entry(epic)}</li>}</For>
+            </ul>
           </Show>
         </Show>
       </div>
+      {/* At the bottom, so it grows upward: its header moves up, and the done epics appear below it. */}
+      <Show when={groups().done.length > 0}>
+        <div class="done-section">
+          <button
+            type="button"
+            data-stop=""
+            data-done-fold=""
+            aria-expanded={hasDone()}
+            onClick={toggleDone}
+            class="epic-fold press"
+          >
+            <ChevronRight class="epic-chevron-icon size-3.5 shrink-0" aria-hidden="true" />
+            Done
+            <span class="tabular-nums">{groups().done.length}</span>
+          </button>
+          <ul aria-label="Done" class="done-list pelen-scrollbar">
+            <For each={done()}>
+              {(epic) => (
+                <li>
+                  {/* The epic of the page is in sight also while the others that are done are not. */}
+                  <Fold open={hasDone() || selected() === epic.epic_id}>{entry(epic)}</Fold>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
     </nav>
   );
 }
 
-/** Leads to the epic in the view that the page shows now. */
-function EpicRow(props: { epic: EpicListItem; onPick?: () => void }) {
+/** One epic and, below it, its agents. Its row leads to the epic in the view that the page shows now. */
+function EpicEntry(props: { epic: EpicListItem; onPick?: () => void }) {
   const { selected, now } = useEpics();
   // An epic keeps its object for as long as it is in the list, so its ID never changes.
   const id = props.epic.epic_id;
+  const agents = createUniqueId();
+  const isOpen = () => isExpanded(id);
+  const wasOpen = createMemo<boolean>((before) => before || isOpen(), false);
+  const href = () => sameView(parseRoute(currentPath()), id);
   const problem = createMemo(() => {
     const { level, reasons } = epicAttention(props.epic, now());
     return level === "none" ? undefined : { look: ATTENTION_LOOKS[level], reasons: reasons.join(", ") };
   });
   const progress = () => props.epic.health;
+  const onClick = (event: MouseEvent) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    // Who is there already only opens or closes its agents.
+    if (href() === currentPath()) {
+      event.preventDefault();
+      setEpic(id, !isOpen());
+      return;
+    }
+    setEpic(id, true);
+    props.onPick?.();
+  };
   return (
-    <li>
-      <AppLink
-        href={sameView(parseRoute(currentPath()), id)}
-        onClick={() => props.onPick?.()}
-        aria-current={selected() === id ? "page" : undefined}
-        title={props.epic.title}
-        class="epic-row press"
-      >
-        <span class="epic-row-color" style={{ background: epicColor(id) }} aria-hidden="true" />
-        <span class="min-w-0 flex-1">
-          <span class="block truncate text-[0.8125rem] leading-5 font-medium">{props.epic.title}</span>
-          <span class="block truncate text-[0.6875rem] leading-4 text-muted-foreground">{props.epic.repo}</span>
-        </span>
-        <span class="flex shrink-0 flex-col items-end gap-0.5">
-          <Show when={progress().total > 0}>
-            <span class="text-[0.6875rem] leading-5 text-muted-foreground tabular-nums">
-              {progress().done}/{progress().total}
-              <span class="sr-only"> done</span>
-            </span>
-          </Show>
-          <Show when={problem()}>
-            {(problem) => (
-              <span title={problem().reasons} class={problem().look.text} data-attention={problem().look.label}>
-                <Dynamic component={problem().look.icon} class="size-3.5" aria-hidden="true" />
-                <span class="sr-only">
-                  {problem().look.label}: {problem().reasons}
-                </span>
+    <div class="epic-entry" style={{ "--epic": epicColor(id) }}>
+      <div class="epic-row press" data-current={selected() === id ? "" : undefined}>
+        <AppLink
+          href={href()}
+          onClick={onClick}
+          aria-current={selected() === id ? "page" : undefined}
+          data-stop=""
+          data-epic-link={id}
+          title={props.epic.title}
+          class="epic-link"
+        >
+          <span class="epic-row-color" aria-hidden="true" />
+          <ProjectIcon epicId={id} repo={props.epic.repo} url={props.epic.icon_url} size={22} />
+          <span class="epic-row-title line-clamp-2">{props.epic.title}</span>
+          <span class="epic-row-facts">
+            <Show when={progress().total > 0}>
+              <span>
+                {progress().done}/{progress().total}
+                <span class="sr-only"> done</span>
               </span>
-            )}
-          </Show>
-        </span>
-      </AppLink>
-    </li>
+            </Show>
+            <Show when={problem()}>
+              {(problem) => (
+                <span title={problem().reasons} class={problem().look.text} data-attention={problem().look.label}>
+                  <Dynamic component={problem().look.icon} class="size-3.5" aria-hidden="true" />
+                  <span class="sr-only">
+                    {problem().look.label}: {problem().reasons}
+                  </span>
+                </span>
+              )}
+            </Show>
+          </span>
+        </AppLink>
+        <button
+          type="button"
+          aria-expanded={isOpen()}
+          aria-controls={isOpen() ? agents : undefined}
+          aria-label={`Agents of ${props.epic.title}`}
+          onClick={() => setEpic(id, !isOpen())}
+          class="epic-chevron press"
+        >
+          <ChevronRight class="epic-chevron-icon size-4" aria-hidden="true" />
+        </button>
+      </div>
+      <Fold open={isOpen()}>
+        <Show when={wasOpen()}>
+          <EpicAgents
+            id={agents}
+            epic={props.epic}
+            showsDone={expanded().done.has(id)}
+            onToggleDone={() => toggleDoneAgents(id)}
+            onPick={props.onPick}
+          />
+        </Show>
+      </Fold>
+    </div>
   );
 }

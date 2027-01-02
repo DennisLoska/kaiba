@@ -48,16 +48,14 @@ test("nobody can read or enter a key, and no speech model loads without a click"
 
 test("the choice for voice stays in this browser", async ({ page }) => {
   await page.goto("/settings");
-  const listen = page.getByRole("switch", { name: "Floating VAD button" });
-  await expect(listen).not.toBeChecked();
-  await listen.click();
+  // The button that listened on every page is gone, and so is its switch.
+  await expect(page.getByRole("switch", { name: "Floating VAD button" })).toHaveCount(0);
   await page.getByText("This browser", { exact: true }).click();
   const onDevice = page.getByRole("switch", { name: "On-device only" });
   await onDevice.click();
   await expect(onDevice).toBeChecked();
   await page.reload();
   await expect(onDevice).toBeChecked();
-  await expect(listen).toBeChecked();
   await expect(page.getByRole("radio", { name: /This browser/ })).toBeChecked();
 });
 

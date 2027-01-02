@@ -99,11 +99,8 @@ export function VoiceCard(props: { canTranscribe: boolean }) {
         <ChatPreferences settings={chatSettings} fields={["speechToText"]} />
 
         <div class="space-y-1.5">
-          <VadSettings settings={chatSettings} fields={["enabled", "floatingButton", "shortcut"]} />
-          <p class="text-sm text-muted-foreground">
-            Every chat can listen hands-free. The floating button is for the assistant on all other pages. Kaiba then
-            sends it what you say after a short pause.
-          </p>
+          <VadSettings settings={chatSettings} fields={["enabled", "shortcut"]} />
+          <p class="text-sm text-muted-foreground">Every chat can listen hands-free.</p>
         </div>
 
         <Slider

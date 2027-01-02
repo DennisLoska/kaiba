@@ -6,6 +6,17 @@ import { expect } from "./problems.ts";
 export const isMobile = (testInfo: TestInfo) => testInfo.project.name.startsWith("mobile");
 export const isDark = (testInfo: TestInfo) => testInfo.project.name.endsWith("dark");
 
+/** The list of epics of the Kaiba page. */
+export const epicNav = (page: Page) => page.getByRole("navigation", { name: "Epics" });
+
+/** In a narrow window the list is a sheet. */
+export async function openEpics(page: Page): Promise<void> {
+  const button = page.getByRole("button", { name: "Epics", exact: true });
+  await expect(page.locator(".view-bar")).toBeVisible();
+  if (await button.isVisible()) await button.click();
+  await expect(epicNav(page)).toBeVisible();
+}
+
 export async function expectNoOverflow(page: Page): Promise<void> {
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

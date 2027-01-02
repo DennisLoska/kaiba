@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import type { EpicDetail } from "../src/shared/contracts.ts";
 import type {
   AgentSession,
   DeliveryStatus,
@@ -6,7 +7,7 @@ import type {
   SessionEntry,
   SessionState,
 } from "../src/shared/sessions.ts";
-import { hideEpics, isMobile } from "./pages.ts";
+import { hideEpics, isMobile, patchJson } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
 test.beforeEach(({ page }) => hideEpics(page));
@@ -539,10 +540,10 @@ test("at the cap, the log follows its end, and a reader further up is not moved"
 test("the page says what happens to a message before it is sent", async ({ page }) => {
   await start(page, { lists: { "issue:43": [session(AGENT), reviewer()] } });
   const word = page.getByTestId("session-state");
-  const expectThread = async (isThere: boolean) => {
+  // A browser cannot open a thread of T3 Code, so the menu offers no way there.
+  const expectNoThread = async () => {
     await openMenu(page);
-    await expect(threadItem(page)).toHaveCount(isThere ? 1 : 0);
-    if (isThere) await expect(threadItem(page)).toHaveAttribute("href", "t3-thread://v2/example/43");
+    await expect(threadItem(page)).toHaveCount(0);
     await closeMenu(page);
   };
   const held: SessionState = { ...FREE, held: true };
@@ -559,7 +560,7 @@ test("the page says what happens to a message before it is sent", async ({ page 
   await setState(page, held);
   await expect(hint(page)).toHaveText(HELD);
   await expect(word).toHaveText("In use");
-  await expectThread(true);
+  await expectNoThread();
 
   const reason = "The folder of this session no longer exists";
   await setState(page, { ...FREE, sendMode: "unsupported", sendReason: reason });
@@ -581,7 +582,18 @@ test("the page says what happens to a message before it is sent", async ({ page 
   await pick(page, /Codex/);
   await setState(page, held);
   await expect(hint(page)).toHaveText(HELD);
-  await expectThread(false);
+  await expectNoThread();
+});
+
+test("the menu leads to a thread that a browser can open", async ({ page }) => {
+  await patchJson<EpicDetail>(page, "/api/epics/example-app-42", (detail) => {
+    detail.truth.nodes["issue:43"]!.thread!.url = "https://t3.example/thread/43";
+    return detail;
+  });
+  await start(page);
+  await openMenu(page);
+  await expect(threadItem(page)).toHaveAttribute("href", "https://t3.example/thread/43");
+  await expect(threadItem(page)).toHaveAttribute("target", "_blank");
 });
 
 test("Enter sends with a keyboard and breaks the line on a phone", async ({ page }, testInfo) => {
