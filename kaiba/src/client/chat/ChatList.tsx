@@ -328,8 +328,7 @@ function AgentLink(props: { row: AgentRow | OrchestratorRow; now: number; onPick
   const { epicId, nodeId } = props.row;
   const address = nodeChatPath(epicId, nodeId);
   const look = () => PHASE_LOOKS[props.row.phase];
-  /** What one does that nobody has found is unknown. */
-  const word = () => ("isKnown" in props.row && !props.row.isKnown ? "Not found yet" : look().label);
+  const word = () => ("word" in props.row && props.row.word) || look().label;
   /** How long it has been at it. Of one that is done, nobody asks. */
   const time = () => {
     const { since, phase } = props.row;

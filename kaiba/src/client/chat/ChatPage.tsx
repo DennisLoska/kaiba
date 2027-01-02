@@ -5,6 +5,7 @@ import { createMemo, createSignal, type JSX, Match, onCleanup, onMount, Show, Sw
 import { AgentChat } from "../agent-chat/AgentChat.tsx";
 import { createMediaQuery } from "../inspector/motion.ts";
 import { ApiError } from "../lib/api.ts";
+import { useEpics } from "../lib/epics.tsx";
 import { safeHref } from "../lib/links.ts";
 import { navigate } from "../lib/navigation.ts";
 import { CHAT_PATH, ORCHESTRATOR } from "../lib/route.ts";
@@ -109,6 +110,9 @@ export default function ChatPage(props: { node: { epicId: string; nodeId: string
 function NodeChat(props: { epicId: string; nodeId: string; listButton: () => JSX.Element }) {
   const data = createEpicData(props.epicId);
   const isPhone = createMediaQuery("(pointer: coarse)");
+  const { epics } = useEpics();
+  /** Also of an epic that is over, whose thread nobody observes. */
+  const orchestratorUrl = () => epics().find(({ epic_id }) => epic_id === props.epicId)?.orchestrator_url ?? undefined;
   const isUnknownEpic = () => {
     const error = data.error();
     return error instanceof ApiError && error.status === 404;
@@ -150,7 +154,8 @@ function NodeChat(props: { epicId: string; nodeId: string; listButton: () => JSX
                 variant="page"
                 start={props.listButton()}
                 end={<WorldCard />}
-                whenEmpty={isOrchestrator ? <NoOrchestrator url={safeHref(thread()?.url)} /> : undefined}
+                threadUrl={isOrchestrator ? orchestratorUrl() : undefined}
+                whenEmpty={isOrchestrator ? <NoOrchestrator url={safeHref(orchestratorUrl())} /> : undefined}
                 // Who picked an agent wants to write to it. The keyboard of a phone would hide the log.
                 ref={(field) => !isPhone() && queueMicrotask(() => field.focus({ preventScroll: true }))}
               />

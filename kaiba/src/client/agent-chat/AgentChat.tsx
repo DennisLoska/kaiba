@@ -37,6 +37,8 @@ export function AgentChat(props: {
   hazards: readonly Hazard[];
   /** What is observed about the agent of the node, `null` without one. */
   thread: NodeThread | null;
+  /** The address of its thread, when something else than the node says it. */
+  threadUrl?: string;
   /** `page`: all of the chat page. `panel`: a part of another page, which already names the node. */
   variant: "page" | "panel";
   /** Whether the user can see it. */
@@ -80,8 +82,11 @@ export function AgentChat(props: {
     }),
   );
 
-  /** Only the agent of the node is the one that Kaiba has observed. */
-  const thread = () => (node.isNodeAgent() ? (props.thread ?? undefined) : undefined);
+  /**
+   * Only the agent of the node is the one that Kaiba has observed. After another one took over, that is not the chosen
+   * one any more, and its question is not for the chosen one either.
+   */
+  const thread = () => (node.isNodeAgent() && !node.hasLeft() ? (props.thread ?? undefined) : undefined);
   const question = createMemo(
     () => (thread()?.state === "asking" ? (thread()?.question ?? undefined) : undefined),
     undefined,
@@ -109,7 +114,7 @@ export function AgentChat(props: {
 
   const context = createMemo(() => nodeContext(props.timeline, props.nodeId, props.hazards));
   const threadUrl = () =>
-    node.isNodeAgent() ? (thread()?.url ?? props.timeline.latest?.nodes[props.nodeId]?.thread?.url) : undefined;
+    node.isNodeAgent() ? (thread()?.url ?? props.threadUrl ?? props.timeline.latest?.nodes[props.nodeId]?.thread?.url) : undefined;
   const isOrchestrator = props.nodeId === ORCHESTRATOR;
   const title = () => {
     const session = chosen();

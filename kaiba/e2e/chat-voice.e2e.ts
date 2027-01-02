@@ -326,6 +326,31 @@ test.describe("a chat that nobody sees", () => {
     expect(await openTracks(page)).toBe(0);
   });
 
+  test("an answer above the inspector ends what that one listens to", async ({ page }, testInfo) => {
+    if (!isMobile(testInfo)) await page.setViewportSize({ width: 1024, height: 800 });
+    await fakeMicrophone(page);
+    await noteTracks(page);
+    await page.addInitScript(() => localStorage.setItem("kaiba:chat:listen", "on"));
+    const held = Promise.withResolvers<void>();
+    await page.route("**/api/chat/transcribe", async (route) => {
+      await held.promise;
+      await route.continue();
+    });
+    await page.goto(`${CANVAS}?node=issue:43`);
+    const first = page.waitForRequest("**/api/chat/transcribe");
+    await page.locator("[data-floating-vad-button]").click();
+    await first;
+    // The words for the assistant are still on their way when the user goes on to the agent.
+    await inspector(page).locator(".node-chat").click();
+    await inInspector(page, START).click();
+    await expect(page.getByRole("group", { name: "Starting" })).toBeVisible();
+    held.resolve();
+    await expect(page.locator(".chat-sidebar")).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await openTracks(page)).toBe(0);
+    await expect(inspector(page).getByRole("textbox", { name: /^Message to/ })).toHaveValue("");
+  });
+
   test.describe("with the speech of the browser", () => {
     test.beforeEach(async ({ page }) => {
       await fakeSpeech(page);

@@ -121,9 +121,9 @@ describe("the list", () => {
 });
 
 describe("the orchestrator", () => {
-  const row = (coordinator: NodeThread | null, status = "active") =>
+  const row = (coordinator: NodeThread | null, status = "active", orchestrator_url?: string) =>
     orchestratorRow({
-      state: { epic_id: "example-app-42", epic: { title: "Offline mode" } },
+      state: { epic_id: "example-app-42", epic: { title: "Offline mode", orchestrator_url } },
       truth: { coordinator, epic: { status, closed_at: null } },
     } as unknown as EpicDetail);
   const boss = { ...thread("asking", 5), title: "orchestrator: Offline mode, wave 2", role: "orchestrator" };
@@ -139,7 +139,7 @@ describe("the orchestrator", () => {
       ref: "",
       phase: "asking",
       since: at(5),
-      isKnown: true,
+      word: null,
     });
     // One from before the rule about names is the orchestrator just as well.
     expect(row({ ...boss, title: "Ship it", role: null })).toMatchObject({ name: "Ship it", role: "orchestrator" });
@@ -151,6 +151,14 @@ describe("the orchestrator", () => {
   });
 
   test("that nobody has found still has a place", () => {
-    expect(row(null)).toMatchObject({ name: "Offline mode", role: "orchestrator", since: null, isKnown: false });
+    for (const status of ["active", "closed"]) {
+      expect(row(null, status)).toMatchObject({ name: "Offline mode", role: "orchestrator", since: null, word: "Not found" });
+    }
+  });
+
+  test("that its epic records is known, also where nobody observes it", () => {
+    // The server observes no thread of an epic that is over.
+    expect(row(null, "closed", "t3-thread://v2/example/42")).toMatchObject({ phase: "done", word: null });
+    expect(row(null, "active", "t3-thread://v2/example/42")).toMatchObject({ phase: "idle", word: "State unknown" });
   });
 });

@@ -5,7 +5,7 @@ import { createMediaQuery } from "../inspector/motion.ts";
 import { epicColor } from "../lib/epic-color.ts";
 import { useEpics } from "../lib/epics.tsx";
 import { navigate } from "../lib/navigation.ts";
-import { type Route, WORLD_PATH } from "../lib/route.ts";
+import { CHAT_PATH, type Route, WORLD_PATH } from "../lib/route.ts";
 import { LoadAlert } from "../ui.tsx";
 import { EpicSheet, EpicSidebar } from "./EpicNav.tsx";
 import { type KaibaView, ViewBar } from "./ViewBar.tsx";
@@ -98,9 +98,13 @@ export function KaibaPage(props: { route: KaibaRoute }) {
                   title="No epics yet"
                   description="An epic appears here by itself as soon as an agent starts one in a repository of this computer."
                   action={
-                    <Button variant="outline" onClick={() => navigate(WORLD_PATH)}>
-                      Look at the world
-                    </Button>
+                    <div class="flex flex-wrap justify-center gap-2">
+                      {/* Without an epic there is no toggle, and the assistant can start the first one. */}
+                      <Button onClick={() => navigate(CHAT_PATH)}>Ask the assistant</Button>
+                      <Button variant="outline" onClick={() => navigate(WORLD_PATH)}>
+                        Look at the world
+                      </Button>
+                    </div>
                   }
                 />
               </Middle>

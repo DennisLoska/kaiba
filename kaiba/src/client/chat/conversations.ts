@@ -1,4 +1,5 @@
 import type { EpicDetail, EpicNode, NodeType } from "../../shared/contracts.ts";
+import { orchestratorUrl } from "../../shared/epic-list.ts";
 import type { NodeTruth, NodeThread } from "../../shared/truth.ts";
 import type { NodeWait } from "../../shared/waits.ts";
 import { canHaveAgent } from "../inspector/session-model.ts";
@@ -45,8 +46,8 @@ export interface AgentRow extends AgentStatus {
 }
 
 export interface OrchestratorRow extends AgentRow {
-  /** Whether Kaiba has found its thread. */
-  isKnown: boolean;
+  /** In the place of the phase, when nobody observes what it does. */
+  word: string | null;
 }
 
 export function agentStatus({ status, thread }: NodeTruth, wait?: Pick<NodeWait, "since" | "level">): AgentStatus {
@@ -81,6 +82,8 @@ export function orchestratorRow({ state, truth }: Pick<EpicDetail, "state" | "tr
   const { epic_id: epicId, epic } = state;
   const { coordinator, epic: observed } = truth;
   const isOver = observed.status === "closed" || observed.status === "failed";
+  // The server observes no thread of an epic that is over, and the epic can still record which one it was.
+  const isKnown = orchestratorUrl(state, truth) !== null;
   return {
     phase: isOver ? "done" : ((coordinator && THREAD_PHASES[coordinator.state]) ?? "idle"),
     since: coordinator?.since ?? null,
@@ -91,7 +94,7 @@ export function orchestratorRow({ state, truth }: Pick<EpicDetail, "state" | "tr
     label: epic.title,
     role: ORCHESTRATOR,
     ref: "",
-    isKnown: coordinator !== null,
+    word: !isKnown ? "Not found" : coordinator || isOver ? null : "State unknown",
   };
 }
 

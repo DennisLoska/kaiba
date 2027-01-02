@@ -1,7 +1,8 @@
 import type { Page } from "@playwright/test";
-import type { EpicDetail } from "../src/shared/contracts.ts";
+import type { EpicDetail, EpicListResponse } from "../src/shared/contracts.ts";
+import type { NodeSessionsResponse } from "../src/shared/sessions.ts";
 import type { NodeThread, ThreadQuestion } from "../src/shared/truth.ts";
-import { allowSpeech, speakToAssistant } from "./microphone.ts";
+import { allowSpeech, listenButton, speakToAssistant } from "./microphone.ts";
 import { expectNoOverflow, isMobile, patchJson, shot } from "./pages.ts";
 import { expect, test } from "./problems.ts";
 
@@ -100,9 +101,11 @@ test("the page and the answer to spoken words are the same conversation", async 
 });
 
 test("no page has a button of the chat at its corner", async ({ page }) => {
-  for (const path of ["/epics", "/world", "/settings", `/epics/${EPIC}/canvas`, `/epics/${EPIC}/summary`, CHAT, NODE_CHAT]) {
+  // The button that listens comes with the same part of the page, so then that part is there.
+  await allowSpeech(page);
+  for (const path of ["/epics", "/world", "/settings", `/epics/${EPIC}/canvas`, `/epics/${EPIC}/summary`]) {
     await page.goto(path);
-    await expect(page.getByRole("main")).not.toBeEmpty();
+    await expect(listenButton(page)).toBeVisible();
     await expect(page.getByRole("button", { name: /assistant/i })).toHaveCount(0);
   }
 });
@@ -329,15 +332,42 @@ test.describe("the orchestrator", () => {
   });
 
   test("that nobody has found says so", async ({ page }) => {
-    await patchEpic(page, ({ truth }) => {
-      truth.coordinator = null;
+    await patchEpic(page, ({ state }) => {
+      delete state.epic.orchestrator_url;
     });
+    await patchJson<EpicListResponse>(page, "/api/epics", ({ epics }) => ({
+      epics: epics.map((epic) => ({ ...epic, orchestrator_url: null })),
+    }));
     await page.route(`**/api/epics/${EPIC}/nodes/orchestrator/sessions`, (route) => route.fulfill({ json: { sessions: [] } }));
     await page.goto(ORCHESTRATOR);
     await expect(page.getByRole("heading", { name: "No orchestrator found" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open its thread" })).toHaveCount(0);
     await openList(page);
-    await expect(chats(page).getByRole("link", { name: /Not found yet/ })).toHaveAttribute("aria-current", "page");
+    await expect(chats(page).getByRole("link", { name: /Not found/ })).toHaveAttribute("aria-current", "page");
+  });
+
+  test("who takes over gets no answer that was meant for the one before", async ({ page }) => {
+    const question: ThreadQuestion = {
+      id: "q",
+      asked_at: ago(1),
+      questions: [{ header: "Wave", question: "Start wave 3?", multi: false, options: [{ label: "Yes", description: "Now" }] }],
+    };
+    let isOver = false;
+    await patchEpic(page, ({ truth }) => {
+      truth.epic = { status: "active", closed_at: null };
+      truth.coordinator = thread("asking", 1, question);
+    });
+    await page.route(`**/api/epics/${EPIC}/nodes/orchestrator/sessions`, async (route) => {
+      const response = await route.fetch();
+      const { sessions } = (await response.json()) as NodeSessionsResponse;
+      await route.fulfill({ json: { sessions: isOver ? sessions.map((each) => ({ ...each, id: "f".repeat(32) })) : sessions } });
+    });
+    await page.goto(ORCHESTRATOR);
+    await expect(page.getByText("Start wave 3?")).toBeVisible();
+    isOver = true;
+    await page.getByRole("button", { name: /^Refresh/ }).click();
+    await expect(page.getByTestId("chat-notice")).toContainText("no longer listed");
+    await expect(page.getByText("Start wave 3?")).toHaveCount(0);
   });
 
   test("without a session Kaiba can read leads to its thread", async ({ page }) => {

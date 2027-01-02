@@ -251,8 +251,9 @@ test.describe("without an epic", () => {
     await shot(page, testInfo, "kaiba-empty");
   });
 
-  test("the chat is of use all the same", async ({ page }) => {
-    await page.goto("/chat");
+  test("the assistant is a click away all the same", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Ask the assistant" }).click();
     await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
     await expect(page).toHaveURL("/chat");
   });
