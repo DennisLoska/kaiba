@@ -81,7 +81,10 @@ describe("images", () => {
     expect(text(`Why?\n\n[Attached image "My [1] \\ shot.png" is saved at: ${path}]`)).toBe(`Why?\n\n![My 1  shot.png](${at(path)})`);
     expect(text(`[Attached image "a.png" is saved at: ${path}]`)).toBe(`![a.png](${at(path)})`);
     expect(text(`He said [Attached image "a.png" is saved at: ${path}]`)).toContain("He said [Attached");
-    expect(text(`[Attached image "a" is saved at: https://x.test/a.png]`)).toBe(`[Attached image "a" is saved at: https://x.test/a.png]`);
+    // The address of another site is a link like every other, and no image.
+    expect(text(`[Attached image "a" is saved at: https://x.test/a.png]`)).toBe(
+      `[Attached image "a" is saved at: [https://x.test/a.png](https://x.test/a.png)]`,
+    );
   });
 
   test.each([
@@ -208,6 +211,108 @@ describe("links to files", () => {
   });
 });
 
+/** The link that a bare address becomes, when nothing in it has to be escaped. */
+const link = (url: string) => `[${url}](${url})`;
+const A = "https://x.test/a";
+
+describe("bare addresses", () => {
+  test.each([
+    [A, link(A)],
+    [`See ${A} and HTTP://X.test.`, `See ${link(A)} and ${link("HTTP://X.test")}.`],
+    [`<${A}>`, link(A)],
+    ["Write <mailto:a@x.test>!", "Write [mailto:a@x.test](mailto:a@x.test)!"],
+    [`${A}?b=1&c=d#e`, link(`${A}?b=1&c=d#e`)],
+    [`${A}., ${A}: ${A}; ${A}! ${A}?`, `${link(A)}., ${link(A)}: ${link(A)}; ${link(A)}! ${link(A)}?`],
+    [`'${A}' "${A}" ${A}…`, `'${link(A)}' "${link(A)}" ${link(A)}…`],
+    [`(see ${A})`, `(see ${link(A)})`],
+    [`${A})).`, `${link(A)})).`],
+    [`**${A}** _${A}_ ~~${A}~~`, `**${link(A)}** _${link(A)}_ ~~${link(A)}~~`],
+    [`- ${A}\n# ${A}\n> ${A}`, `- ${link(A)}\n# ${link(A)}\n> ${link(A)}`],
+    [`| ${A} | b |\n| --- | --- |\n|${A}|c|`, `| ${link(A)} | b |\n| --- | --- |\n|${link(A)}|c|`],
+    [`[${A}]`, `[${link(A)}]`],
+    [`${A}] and ${A}[b](https://y.test)`, `${link(A)}] and ${link(A)}[b](https://y.test)`],
+    [`${A} <b>`, `${link(A)} <b>`],
+    [`<${A} b>`, `<${link(A)} b>`],
+    ['<a href="https://x.test/a">', `<a href="${link(A)}">`],
+    [`\` ${A}`, `\` ${link(A)}`],
+    [`\`code\` ${A} \`more\``, `\`code\` ${link(A)} \`more\``],
+    [`\`a\n\n${A}\n\n\``, `\`a\n\n${link(A)}\n\n\``],
+    [`- \`a\n- ${A}\n- \``, `- \`a\n- ${link(A)}\n- \``],
+    [`> \`\`\`\n> x\n> \`\`\`\n${A}`, `> \`\`\`\n> x\n> \`\`\`\n${link(A)}`],
+  ])("become links: %j", (markdown, expected) => {
+    expect(text(markdown)).toBe(expected);
+  });
+
+  test.each([
+    ["https://x.test/A_(b)", "[https://x.test/A_(b)](https://x.test/A_%28b%29)"],
+    ["https://x.test/a\\_b", "[https://x.test/a_b](https://x.test/a_b)"],
+    ["https://x.test/a[1]", "[https://x.test/a\\[1\\]](https://x.test/a%5B1%5D)"],
+    ["https://x.test/*a*~~b~~!c", "[https://x.test/\\*a\\*\\~\\~b\\~\\~\\!c](https://x.test/%2Aa%2A%7E%7Eb%7E%7E%21c)"],
+    ["http://[::1]:3030/a?b[]=1", "[http://\\[::1\\]:3030/a?b\\[\\]=1](http://[::1]:3030/a?b%5B%5D=1)"],
+  ])("keep their own marks: %j", (markdown, expected) => {
+    expect(text(markdown)).toBe(expected);
+  });
+
+  test.each([
+    `\`${A}\` and \`<${A}>\``,
+    `\`\`${A}\`\``,
+    `\`a\n${A}\nb\``,
+    `> \`a\n> ${A}\``,
+    `\`\`\`\n${A}\n\`\`\``,
+    `> \`\`\`\n> <${A}>\n> \`\`\``,
+    `[a](${A})`,
+    `[${A}](https://y.test)`,
+    `[see ${A} <${A}>](https://y.test)`,
+    `[a](${A} "${A}")`,
+    `[a](<${A}>)`,
+    `[a](see ${A})`,
+    "xhttps://x.test 1http://x.test",
+    "https:// and https://. and <https://>",
+    "\\https://x.test",
+    "mailto:a@x.test www.x.test ftp://x.test <ftp://x.test> <javascript:alert(1)> <t3-thread://a>",
+  ])("stay as they are: %j", (markdown) => {
+    expect(text(markdown)).toBe(markdown);
+  });
+
+  test.each([
+    "!https://x.test/a.png",
+    "!<https://x.test/a.png>",
+    "https://x.test/![p](https://x.test/p.png)",
+    "\\https://x.test/![p](https://x.test/p.png)",
+    "![p]https://x.test/p.png",
+  ])("never make an image: %j", (markdown) => {
+    expect(text(markdown)).not.toContain("![");
+  });
+
+  // A "\" right before a new link would take the "[" of it, and its "](" could then end an "![" further up.
+  test.each([
+    "![p https://?a\\<https://x.test/p.png>",
+    "![p \\<https://x.test/p.png>",
+    "![p https://\\<https://x.test/p.png>",
+    "![p \\https://x.test/p.png",
+  ])("are no address of an image: %j", (markdown) => {
+    // Every link that is added keeps its "[".
+    expect(text(markdown)).not.toMatch(/(?<!\\)(?:\\\\)*\\\[https/);
+  });
+
+  test("stop before an image that may be shown", () => {
+    expect(text(`${A}![p](a.png) <${A}![p](a.png)>`)).toBe(`${link(A)}![p](${at("a.png")}) <${link(A)}![p](${at("a.png")})>`);
+  });
+
+  test("the label of a removed link can be an address", () => {
+    expect(text(`[${A}](t3-thread://b)`)).toBe(link(A));
+  });
+
+  test("a long text is read once", () => {
+    for (const piece of ["https://", "<https://", "a)", "https://x.test/[", "`", "> "]) {
+      const started = performance.now();
+      parts(piece.repeat(20_000));
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+    expect(parts(`${A}${")".repeat(100_000)}`)).toHaveLength(1);
+  });
+});
+
 describe("videos", () => {
   const video = (path: string, label: string) => ({ kind: "video" as const, path, url: at(path), label });
 
@@ -260,7 +365,7 @@ describe("videos", () => {
   });
 
   test("one of another site stays a link", () => {
-    for (const markdown of ["[Demo](https://x.test/a.mp4)", "https://x.test/a.mp4", "`[a](a.mp4)`"]) {
+    for (const markdown of ["[Demo](https://x.test/a.mp4)", "`[a](a.mp4)`"]) {
       expect(parts(markdown)).toEqual([{ kind: "text", text: markdown }]);
     }
     expect(text("![Demo](https://x.test/a.mp4)")).toBe("[Image: Demo](https://x.test/a.mp4)");

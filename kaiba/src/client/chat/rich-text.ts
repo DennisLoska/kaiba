@@ -31,13 +31,29 @@ const OTHER_ADDRESS = /^(?:#\S*|(?!(?:https?|mailto):)[a-z][a-z0-9+.-]*:(?:\/\/.
 const NAME_AND_LINE = /^[^\s/:]*\.[^\s/.:]+(?::\d+)+$/;
 /** As deep as the kit reads links in links. */
 const MAX_DEPTH = 8;
+/** What ends an address: spaces, what can stand around it, and characters that cannot be seen. */
+const URL_END = /[\s<>"`|\u200b-\u200f\u202a-\u202e\u2060-\u2069\ue000\ufeff]/;
+const ADDRESS = /https?:\/\//iy;
+const ANGLED = new RegExp(`<((?:https?://|mailto:)(?:(?!${URL_END.source}).)+)>`, "iy");
+/** Brackets in an address, as in `?a[]=1` or around an IPv6 host, which are no link. */
+const URL_BRACKETS = /\[[^\s[\]<>"`|()]*\](?!\()/y;
+/** What belongs to the sentence or to Markdown, when an address ends with it. */
+const TRAILING = /[.,:;!?'*_~…。，、；：！？）】」』”’»]/;
+/** The marks that a backslash takes the meaning of, for the kit. */
+const ESCAPABLE = "\\`*_[]()#>-+.!~|";
+// The other rules by which the kit cuts a text into blocks, as it has them.
+const HEADING = /^(\s{0,3}#{1,6}\s+)(.*?)(?:\s+#+)?\s*$/;
+const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const BULLET = /^\s*[-*+]\s+(.*)$/;
+const NUMBERED = /^\s*\d{1,9}[.)]\s+(.*)$/;
+const DIVIDER = /^:?-+:?$/;
 
 /**
  * Splits a message into text, HTML and videos, and decides about every image and about every link that the
  * kit cannot show. An image that names a local file gets the address of `urlOf`. Every other one becomes a
  * link, because its address comes from a model and could carry data to another site. The CSP blocks that as
  * well, but would leave a broken picture. A link to a local file is its label and its path, one with another
- * scheme is its label.
+ * scheme is its label. A bare address becomes a link.
  */
 export function richParts(markdown: string, urlOf: FileUrl, isMissing: (url: string) => boolean = () => false): Part[] {
   const parts: Part[] = [];
@@ -57,8 +73,8 @@ export function richParts(markdown: string, urlOf: FileUrl, isMissing: (url: str
     done = [];
   };
   const isShown = (path: string) => files.has(path) || parts.some((part) => "path" in part && part.path === path);
-  const rewrite = (text: string) =>
-    rewriteLinks(text, urlOf, isMissing, (part) => {
+  const rewrite = (text: string) => {
+    const shown = rewriteLinks(text, urlOf, isMissing, (part) => {
       if (!isShown(part.path)) files.set(part.path, part);
     })
       // A label can be left at the start of a line, and must not open a block of code there. The lines below
@@ -66,6 +82,8 @@ export function richParts(markdown: string, urlOf: FileUrl, isMissing: (url: str
       .split("\n")
       .map((line) => (FENCE.test(line) ? JOINER + line : line))
       .join("\n");
+    return onlyOwnImages(autolinked(shown));
+  };
 
   const all = markdown.replaceAll(OWN, "").replace(/\r\n?/g, "\n").split("\n");
   for (let at = 0; at < all.length; at += 1) {
@@ -263,13 +281,295 @@ function rewriteLinks(text: string, urlOf: FileUrl, isMissing: (url: string) => 
     return out;
   };
 
-  const out = walk(text, 0);
-  // After the links, because `!![a](b)` has just become a new image.
-  const last = out.lastIndexOf("](");
-  return out.replace(/!\[/g, (found, index: number) => (index < last ? `!${JOINER}[` : found)).replaceAll(OWN, "!");
+  return walk(text, 0);
+}
+
+/**
+ * Without the "!" of every image but the ones that may be shown, which `OWN` still stands for. It runs when
+ * all links are made, because `!![a](b)` becomes a new image, and so does a "!" before an address.
+ */
+function onlyOwnImages(text: string): string {
+  const last = text.lastIndexOf("](");
+  return text.replace(/!\[/g, (found, index: number) => (index < last ? `!${JOINER}[` : found)).replaceAll(OWN, "!");
 }
 
 const code = (path: string): string => `\`${path.replaceAll("`", "'")}\``;
+
+/**
+ * Makes links of the bare addresses, and of those in angle brackets, which the kit shows as they are. Code
+ * and what is a link already stay.
+ */
+function autolinked(text: string): string {
+  const lines = text.split("\n");
+  const whole = lines.map((line, index): Stretch => ({ line: index, from: 0, to: line.length }));
+  /** For each line, what replaces which of its stretches, from left to right. */
+  const changes = lines.map((): (Stretch & { shown: string })[] => []);
+  for (const block of inlineTexts(whole, lines)) {
+    // A link has no end of a line, so the lines of the block stay as many.
+    const shown = linkAddresses(block.map(({ line, from, to }) => (lines[line] ?? "").slice(from, to)).join("\n")).split("\n");
+    block.forEach((stretch, index) => void changes[stretch.line]?.push({ ...stretch, shown: shown[index] ?? "" }));
+  }
+  return lines
+    .map((line, index) => {
+      let out = "";
+      let at = 0;
+      for (const { from, to, shown } of changes[index] ?? []) {
+        out += line.slice(at, from) + shown;
+        at = to;
+      }
+      return out + line.slice(at);
+    })
+    .join("\n");
+}
+
+/** A part of one line. */
+interface Stretch {
+  readonly line: number;
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * The texts in which the kit reads code and links, cut as the kit cuts them: each is a paragraph, an item of
+ * a list, a heading or a cell of a table, as the stretches of the lines that it is made of.
+ */
+function inlineTexts(lines: readonly Stretch[], source: readonly string[], depth = 0): Stretch[][] {
+  const found: Stretch[][] = [];
+  const read = (at: number): string => {
+    const stretch = lines[at];
+    return stretch ? (source[stretch.line] ?? "").slice(stretch.from, stretch.to) : "";
+  };
+  /** The stretch of a line, or a part of it. */
+  const part = (at: number, from = 0, to = read(at).length): Stretch => {
+    const stretch = lines[at] as Stretch;
+    return { line: stretch.line, from: stretch.from + from, to: stretch.from + to };
+  };
+  const tail = (at: number, words = ""): Stretch => part(at, read(at).length - words.length);
+  const isTable = (at: number) => at + 1 < lines.length && startsTable(read(at), read(at + 1));
+  const startsBlock = (line: string) => [FENCE, HEADING, RULE, QUOTE, BULLET, NUMBERED].some((rule) => rule.test(line));
+  const addCells = (at: number) => {
+    for (const [from, to] of cells(read(at))) found.push([part(at, from, to)]);
+  };
+
+  let at = 0;
+  while (at < lines.length) {
+    const line = read(at);
+    const fence = FENCE.exec(line);
+    const marker = fence?.[1] ?? fence?.[3];
+    const heading = HEADING.exec(line);
+    if (isBlank(line)) at += 1;
+    else if (marker !== undefined) {
+      for (at += 1; at < lines.length && !closes(read(at), marker); ) at += 1;
+      at += 1;
+    } else if (heading) {
+      const [, marks = "", words = ""] = heading;
+      found.push([part(at, marks.length, marks.length + words.length)]);
+      at += 1;
+    } else if (RULE.test(line)) at += 1;
+    else if (QUOTE.test(line)) {
+      const quoted: Stretch[] = [];
+      for (let quote: RegExpExecArray | null; at < lines.length && (quote = QUOTE.exec(read(at))); at += 1) {
+        quoted.push(tail(at, quote[1]));
+      }
+      if (depth < MAX_DEPTH) found.push(...inlineTexts(quoted, source, depth + 1));
+      else found.push(quoted);
+    } else if (BULLET.test(line) || NUMBERED.test(line)) {
+      const rule = NUMBERED.test(line) ? NUMBERED : BULLET;
+      let item: Stretch[] = [];
+      for (; at < lines.length; at += 1) {
+        const current = read(at);
+        const next = rule.exec(current);
+        if (next) {
+          item = [tail(at, next[1])];
+          found.push(item);
+        } else if (isBlank(current)) {
+          let after = at;
+          while (after < lines.length && isBlank(read(after))) after += 1;
+          if (!rule.test(read(after))) break;
+          at = after - 1;
+        } else if (/^\s+\S/.test(current) && !startsBlock(current)) item.push(part(at));
+        else break;
+      }
+    } else if (isTable(at)) {
+      addCells(at);
+      for (at += 2; at < lines.length && !isBlank(read(at)) && !startsBlock(read(at)) && read(at).includes("|"); at += 1) {
+        addCells(at);
+      }
+    } else {
+      const paragraph = [part(at)];
+      for (at += 1; at < lines.length && !isBlank(read(at)) && !startsBlock(read(at)) && !isTable(at); at += 1) {
+        paragraph.push(part(at));
+      }
+      found.push(paragraph);
+    }
+  }
+  return found;
+}
+
+/** Where the cells of a table row are in it, with what is empty before and after the outer marks. */
+function cells(row: string): [number, number][] {
+  const found: [number, number][] = [];
+  let from = 0;
+  for (let at = 0; at < row.length; at += 1) {
+    if (row[at] === "\\" && (row[at + 1] === "\\" || row[at + 1] === "|")) at += 1;
+    else if (row[at] === "|") {
+      found.push([from, at]);
+      from = at + 1;
+    }
+  }
+  found.push([from, row.length]);
+  return found;
+}
+
+/** Whether these are the head of a table and the line below it. */
+function startsTable(head: string, below: string): boolean {
+  if (!head.includes("|") || !below.includes("|")) return false;
+  /** Without the empty ones outside of the outer marks. */
+  const inner = (row: string): string[] => {
+    const text = row.trim();
+    const all = cells(text).map(([from, to]) => text.slice(from, to).trim());
+    if (text.startsWith("|")) all.shift();
+    if (text.length > 1 && text.endsWith("|") && all.at(-1) === "") all.pop();
+    return all;
+  };
+  const dividers = inner(below);
+  return inner(head).length === dividers.length && dividers.every((cell) => DIVIDER.test(cell));
+}
+
+/** The same for the text of one block. */
+function linkAddresses(text: string): string {
+  const taken = takenPlaces(text);
+  let out = "";
+  let at = 0;
+  const keep = (end: number) => {
+    out += text.slice(at, end);
+    at = end;
+  };
+  const add = (link: string, end: number) => {
+    let slashes = 0;
+    while (text[at - 1 - slashes] === "\\") slashes += 1;
+    // A "\" before it would take the "[" its meaning.
+    out += slashes % 2 === 1 ? JOINER + link : link;
+    at = end;
+  };
+  /** A link for what ends here, unless it runs into code or a link. */
+  const linkUpTo = (url: string, end: number) => (taken.subarray(at, end).includes(1) ? null : linkTo(url));
+  while (at < text.length) {
+    const char = text.charAt(at);
+    ADDRESS.lastIndex = at;
+    if (char === "\\") keep(at + 2);
+    else if (taken[at] === 1) keep(at + 1);
+    else if (char === "<") {
+      ANGLED.lastIndex = at;
+      const url = ANGLED.exec(text)?.[1];
+      const end = ANGLED.lastIndex;
+      const link = url === undefined ? null : linkUpTo(url, end);
+      if (link === null) keep(at + 1);
+      else add(link, end);
+    } else if (ADDRESS.test(text) && !/[a-z0-9]/i.test(text.charAt(at - 1))) {
+      const { url, end, next } = readAddress(text, at);
+      const link = linkUpTo(url, end);
+      if (link === null) keep(next);
+      else add(link, end);
+    } else keep(at + 1);
+  }
+  return out;
+}
+
+/**
+ * The places of a text where an address stays as it is: in a link, and in code. The kit pairs no backtick
+ * across italics or struck text, so a stray one can be paired in two ways, and both count. Rather no link than
+ * one in code or in another link.
+ */
+function takenPlaces(text: string): Uint8Array {
+  const taken = new Uint8Array(text.length);
+  const brackets = pairs(text, "[", "]");
+  const parens = pairs(text, "(", ")");
+  const links = [...brackets].flatMap(([open, close]) => {
+    const end = text.charAt(close + 1) === "(" ? parens.get(close + 1) : undefined;
+    return end === undefined ? [] : [{ open, end: end + 1 }];
+  });
+  // From left to right, so that links in links are filled once.
+  let filled = 0;
+  for (const { open, end } of links.sort((one, other) => one.open - other.open)) {
+    if (end > filled) taken.fill(1, Math.max(open, filled), end);
+    filled = Math.max(filled, end);
+  }
+  for (let at = 0; at < text.length; at += 1) {
+    if (text[at] === "\\") at += 1;
+    else if (text[at] === "`") {
+      const end = text.indexOf("`", at + 1);
+      if (end <= at + 1) continue;
+      taken.fill(1, at, end + 1);
+      at = end;
+    }
+  }
+  // The same from right to left. With an even number of them in order, these are the same pairs.
+  for (let end = text.lastIndexOf("`"); end > 0; ) {
+    const start = text.lastIndexOf("`", end - 1);
+    if (start === -1) break;
+    if (end === start + 1) end = start;
+    else {
+      taken.fill(1, start, end + 1);
+      end = start > 0 ? text.lastIndexOf("`", start - 1) : -1;
+    }
+  }
+  return taken;
+}
+
+/**
+ * The address that starts here, without its escapes. `end` is where it ends in the text, without what only
+ * stands behind it, and `next` is where the search for it ended.
+ */
+function readAddress(text: string, start: number): { url: string; end: number; next: number } {
+  const chars: string[] = [];
+  /** Where each of them ends in the text. */
+  const ends: number[] = [];
+  /** How many of the "(" have no ")". */
+  let open = 0;
+  let at = start;
+  while (at < text.length) {
+    URL_BRACKETS.lastIndex = at;
+    const group = URL_BRACKETS.exec(text)?.[0];
+    if (group !== undefined) {
+      for (const char of group) {
+        chars.push(char);
+        at += char.length;
+        ends.push(at);
+      }
+      continue;
+    }
+    let char = text.charAt(at);
+    const marked = text.charAt(at + 1);
+    // Before a mark that ends the address, the "\" belongs to that mark.
+    if (char === "\\" && URL_END.test(marked)) break;
+    const isEscape = char === "\\" && marked !== "" && ESCAPABLE.includes(marked);
+    if (isEscape) char = marked;
+    else if (char === "[" || char === "]") break;
+    if (URL_END.test(char)) break;
+    at += isEscape ? 2 : 1;
+    chars.push(char);
+    ends.push(at);
+    if (char === "(") open += 1;
+    else if (char === ")") open -= 1;
+  }
+  let length = chars.length;
+  for (; length > 0; length -= 1) {
+    const last = chars[length - 1] ?? "";
+    if (last === ")" && open < 0) open += 1;
+    else if (!TRAILING.test(last)) break;
+  }
+  return { url: chars.slice(0, length).join(""), end: ends[length - 1] ?? start, next: at };
+}
+
+/** A link of the kit to a bare address, or null for one that it would not link to. */
+function linkTo(url: string): string | null {
+  // The brackets around an IPv6 host have to stay.
+  const [, host = "", rest = url] = /^([a-z]+:\/\/\[[0-9a-f:.]+\])(.*)$/i.exec(url) ?? [];
+  // Without what the kit could read as a mark, also from a link or from italics around this one.
+  const href = host + rest.replace(/[\\`*~![\]()<>|]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return URL.canParse(url) && URL.canParse(href) ? `[${url.replace(/[\\`*~![\]]/g, "\\$&")}](${href})` : null;
+}
 
 /** Where each open bracket ends. The kit pairs them in the same way. */
 function pairs(text: string, open: string, close: string): Map<number, number> {

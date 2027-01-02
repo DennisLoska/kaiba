@@ -134,6 +134,7 @@ const EVERY = [
   "```ts\nconst answer = 42;\n```",
   '[a link](https://example.com) [a titled link](https://example.com/t "Title") <https://example.com/angle> https://example.com/bare',
   "[the server](/repo/src/server.ts:12) [a thread](t3-thread://v2/example/1) [a section](#scope)",
+  "An address with marks (https://example.com/A_(b)*c*d) and `https://example.com/in-code`.",
   "![a picture](shots/pixel.png)",
   "![a clip](shots/demo.webm)",
   "A footnote[^1].\n\n[^1]: Its text.",
@@ -151,6 +152,15 @@ test("every kind of Markdown, with local files and other schemes as text", async
   await expect(shown.getByRole("table")).toBeVisible();
   await expect(shown.getByRole("button", { name: "Copy code" })).toBeVisible();
   await expect(shown.getByRole("link", { name: "a link", exact: true })).toHaveAttribute("href", "https://example.com");
+  for (const [name, href] of [
+    ["https://example.com/angle", "https://example.com/angle"],
+    ["https://example.com/bare", "https://example.com/bare"],
+    // The kit shows the marks of an address, and reads none of them.
+    ["https://example.com/A_(b)*c*d", "https://example.com/A_%28b%29%2Ac%2Ad"],
+  ] as const) {
+    await expect(shown.getByRole("link", { name, exact: true })).toHaveAttribute("href", href);
+  }
+  await expect(shown.getByRole("link", { name: /in-code/ })).toHaveCount(0);
   for (const path of ["/repo/server.ts:3", "/repo/src/server.ts:12"]) {
     await expect(shown.locator("code", { hasText: path })).toBeVisible();
   }
