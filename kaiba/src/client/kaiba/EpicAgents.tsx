@@ -118,7 +118,8 @@ function AgentLink(props: { row: AgentRow | OrchestratorRow; onPick?: () => void
     const { phase } = props.row;
     const own = "word" in props.row ? props.row.word : null;
     if (own) return own;
-    return isBoss || needsAttention(phase) || phase === "working" || phase === "waiting" ? look().label : undefined;
+    // The dot and the icon say that it works or waits.
+    return isBoss || needsAttention(phase) ? look().label : undefined;
   };
   /** How long it has been at it. Of one that is done, nobody asks. */
   const time = () => {
@@ -145,7 +146,8 @@ function AgentLink(props: { row: AgentRow | OrchestratorRow; onPick?: () => void
         <span class="agent-row-facts">
           <Show when={!isBoss && props.row.role}>
             {(role) => (
-              <span class="agent-fact truncate" data-agent-role={role()}>
+              // A row with a problem needs its room for the words about that.
+              <span class={needsAttention(props.row.phase) ? "sr-only" : "agent-fact truncate"} data-agent-role={role()}>
                 {role()}
               </span>
             )}

@@ -266,6 +266,8 @@ test.describe("with a keyboard", () => {
     await expect(row(page, OTHER)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(`/epics/${OTHER}/chat/orchestrator`);
+    // Its requests for the made up epic are answered before the routes are gone.
+    await expect(page.getByRole("textbox", { name: "Message to T3 Code" })).toBeVisible();
   });
 
   test("Ctrl+D and Ctrl+U go half a page", async ({ page }) => {
